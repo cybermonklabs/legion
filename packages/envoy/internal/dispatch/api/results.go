@@ -268,8 +268,9 @@ type resultRole struct {
 }
 
 // resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_holders), and "" for a session
-// that holds none and for a person, whose actor names no session. While the issue's project
+// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
+// session that holds none and for a person, whose actor names no session. It reads the by-session
+// table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
 // session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
 // architect's, so a credential that proves no session, such as the shared token, records with no
@@ -287,7 +288,7 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 		select p.key, p.proven_sessions, coalesce(h.role, '')
 		from issues i
 		join projects p on p.key = i.project_key
-		left join issue_role_holders h on h.issue_key = i.key and h.session = $2
+		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
 	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1138,7 +1139,7 @@ type lineWords struct {
 
 // plainPunctuation is the punctuation a word of a pull-request body line may hold besides visible
 // letters and digits (plainWord).
-// Runes: . , ; : ! ? ' " - ( ) /
+// Runes: . , ; : ! ? ' " - + ( ) /
 // The line drops whole every word that holds any other rune: every other ASCII punctuation mark
 // and symbol (`*`, `_` and `~` for emphasis and strikethrough, where `_X_` at a word's edge hides
 // where a key ends; the backtick; `<` and `>` for HTML tags and comments; `[` and `]` for links;
@@ -1159,7 +1160,7 @@ type lineWords struct {
 // `:` would drop from the line every word of ordinary prose that ends in `:`.
 // The cost is that a word such as `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` or `it’s` leaves the
 // line, while the record keeps the whole reading.
-const plainPunctuation = `.,;:!?'"-()/`
+const plainPunctuation = `.,;:!?'"-+()/`
 
 // plainWord reports whether every rune of word is a visible letter, a digit or one of
 // punctuation. A letter that is a default-ignorable code point, such as the Hangul fillers

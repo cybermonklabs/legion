@@ -77,7 +77,7 @@ type Pods interface {
 	// no phase and waits for no slot, such as the start a cancelled release queues for each claim
 	// it suspended or the start a wake queues. The outbox resumes the role when that row runs, so
 	// the role is already coming back (store.PodRecords.StartQueued).
-	StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error)
+	StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error)
 	// MarkMessage marks the claim token for an Envoy message that has waited since at, and
 	// answers the mark it wrote, or else the mark that stands once it has: the earliest of the
 	// marks the role has taken no turn since, and the zero time for a claim that takes none. A mark
@@ -851,10 +851,9 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// The role's one backstop belongs to the claim that works its step (record.WorkerClaim,
-	// internal/daemon's armBackstops, store's CancelPodBackstopsOf), so the fire wakes that claim,
-	// read here: a second claim of the role, which the released set holds too, is no backstop's to
-	// wake.
+	// The role's one backstop belongs to the claim that works its step (store.WorkerClaimReader,
+	// the one rule of which backstop belongs to which claim), so the fire wakes that claim, read
+	// here: a second claim of the role, which the released set holds too, is no backstop's to wake.
 	worker, err := e.workerClaim(ctx, tx, *issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
@@ -993,7 +992,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil {
 		return false, err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Token, released.Role, issue.Generation)
+	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Token, issue.Generation)
 	if err != nil {
 		return false, err
 	}

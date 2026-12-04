@@ -158,7 +158,7 @@ func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []st
 // DispatchChildren groups the mirror's rows under the parent each names, as the real store does:
 // the children-first judgement reads it for every issue whose own first phase has not started
 // (record.ChildWaitsOf).
-func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, _ string, parents []string) (map[string][]record.DispatchIssueRow, error) {
+func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, row := range s.mirror {
 		if row.Parent != "" && slices.Contains(parents, row.Parent) {
@@ -474,7 +474,7 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 // completion reported; a worker whose phase has not completed shows neither.
 func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	tester, implementer, reviewer := claim.Token("legion-208-tester"), claim.Token("legion-208-implementer"), claim.Token("legion-208-reviewer")
+	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "needs_review", Phase: phase.Reviewing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
@@ -1062,7 +1062,7 @@ func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 // build the view themselves, so a build that counted every move back and served none - the join
 // below left out - passes every one of them and serves a fleet with no counts in it at all.
 func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
-	implementer, tester := claim.Token("legion-208-implementer"), claim.Token("legion-208-tester")
+	implementer, tester := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleTester)
 	counts := map[string]int{"testing-implementing": 4, "reviewing-implementing": 2}
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
@@ -1097,7 +1097,7 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 // (record.Store.PlanTasksOf); its implementer's phases row counts nothing. An issue with no plan
 // rows shows the counts its implementer's phases row holds, as before plans.
 func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *testing.T) {
-	planned, unplanned := claim.Token("legion-208-implementer"), claim.Token("legion-209-implementer")
+	planned, unplanned := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-209", claim.RoleImplementer)
 	taskMoves := map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}
 	rowMoves := map[string]int{"testing-implementing": 1}
 	issue := func(key string) record.Issue {

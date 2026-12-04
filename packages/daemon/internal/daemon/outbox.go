@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -235,6 +236,17 @@ type outbox struct {
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
 	// outbox a test builds by hand, which runs nothing.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeStatusWrite is told of each Dispatch status row this outbox executes, before it reads
+	// or writes anything of Dispatch for it: the fact that queued the row has committed, so the
+	// daemon records the move while Dispatch may not show it yet. A test's seam alone
+	// (overrides.beforeOutboxStatusWrite), on the lane's goroutine, so the row waits for it to
+	// return; nil in production and in every outbox a test builds by hand, which tells no one.
+	beforeStatusWrite func(record.OutboxRow)
+	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
+	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
+	// until their fact commits: each status row takes its issue's lock around its reads and its
+	// write (status). Nil, as in every outbox a test builds by hand, serializes nothing.
+	issueLocks *issuelock.Locks
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through a daemon of an earlier release during an upgrade, which takes no
@@ -1082,8 +1094,9 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // purpose, because this is computed before settle tests wait.ErrWaiting and a wait that let the
 // refusal through here would be finished rather than retried. A 404, and every other coded 4xx,
 // stay permanent and end the row. A step record and a plan record end on exactly the refusals
-// their routes make for good (recordRefused), so a credential answer retries. The router's 404 of a
-// Dispatch that has no route for a record's or the role holders' write never reaches this: execute
+// their routes make for good (recordRefused), so a credential answer retries. The router's
+// 404 of a Dispatch that has no route for a record's or the role holders' write (NOT_FOUND for an
+// /api/v1 path, NO_ROUTE for an /api/v2 one, both dispatch.NoRoute) never reaches this: execute
 // makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
 // coded 404 it says.
 func permanentRefusal(row record.OutboxRow, err error) bool {
@@ -1292,13 +1305,42 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
+	if r.beforeStatusWrite != nil {
+		r.beforeStatusWrite(row)
+	}
 	rule, err := ruleFor(payload.Kind)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: %w", row.ID, err)
 	}
+	// The row reads and writes under its issue's lock, which an acceptance holds from its read of
+	// Dispatch until its fact commits: no row writes between the acceptance's write and its fact,
+	// and a row queued before it reads the record as that fact left it (overAcceptance).
+	defer r.issueLocks.Lock(row.Issue)()
+	// A row the lane claimed before it waited on the lock may have been deleted meanwhile: the
+	// set-back an acceptance queued before its request, which the act's fact drops once taken
+	// (workflow's closeRoot, signOff), or which the route deletes once nothing is left to undo (the
+	// API's retireSetBack). Its in-memory payload would still run, so the row reads its
+	// own lease, without moving it, and where the lease no longer holds it finishes with no Dispatch
+	// read or write: its finish fences on the lease token and deletes nothing.
+	var held bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the lease of outbox row %d after its issue's lock: %w", row.ID, err)
+	}
+	if !held {
+		r.log.Info("outbox status write finished without reading or writing Dispatch: its row was dropped, or another lane leased it, while it waited on its issue's lock",
+			"row", row.ID, "issue", row.Issue)
+		return nil
+	}
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
+	}
+	if issue, err = r.fenceUnlanded(ctx, row, payload, issue); err != nil {
+		return err
 	}
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
 	if err != nil || !proceed {
@@ -1310,6 +1352,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// why the shared answer is taken after the rule rather than before it.
 	if statusMoved(payload, issue) {
 		return nil
+	}
+	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
+		return err
 	}
 	// A write's reason goes on the issue first, so it is there before the status moves the issue:
 	// a done write's before the close, and a workflow move's before the move it explains.
@@ -1493,6 +1538,43 @@ func statusMoved(payload record.StatusWrite, issue dispatch.Issue) bool {
 	return issue.Status != payload.ObservedStatus && issue.Status != payload.Status
 }
 
+// overAcceptance says whether row, an ordinary or a re-assert status row, would take Dispatch off
+// an acceptance or a close the daemon records: Dispatch shows the issue at retro, the status of
+// its accepted phases, and the record holds it accepted (record.Accepted: in retro or merging, or
+// held from one of them); or Dispatch shows it done and the record holds it done; and the row
+// carries another status. Such a row was queued before the act's fact committed — accepting's
+// needs_review, a status repair's, or the set-back an acceptance or a close queues before its write
+// (the API's queueSetBack) — and the act's own write and its row carry the status Dispatch owes
+// now, so this one finishes having written nothing. Written, it would leave Dispatch showing the
+// issue unaccepted while the daemon records it accepted, and another project's daemon would take
+// a registration on it; or reopen a closed tree, which the daemon would admit again. The record is
+// read under the issue's lock (status), which an acceptance or a close holds until its fact
+// commits, so it is the record that fact left.
+func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
+	if payload.Kind != record.OrdinaryStatusRow && payload.Kind != record.ReassertStatusRow || payload.Status == shown.Status {
+		return false, nil
+	}
+	var holds func(record.Issue) bool
+	switch shown.Status {
+	case workflow.PhaseStatus(phase.Retro):
+		holds = record.Accepted
+	case record.DoneStatus:
+		holds = func(recorded record.Issue) bool { return recorded.Status == record.DoneStatus }
+	default:
+		return false, nil
+	}
+	recorded, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("judge the status write of %s against its acceptance or close: %w", row.Issue, err)
+	}
+	if recorded == nil || !holds(*recorded) {
+		return false, nil
+	}
+	r.log.Info("outbox status write finished without writing: the daemon records the acceptance or the close Dispatch shows",
+		"row", row.ID, "issue", row.Issue, "status", payload.Status, "dispatch", shown.Status, "phase", recorded.Phase, "recorded", recorded.Status)
+	return true, nil
+}
+
 // ordinaryRule judges the workflow moving an issue along inside the workflow
 // (record.OrdinaryStatusRow).
 type ordinaryRule struct{}
@@ -1588,19 +1670,16 @@ func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload 
 	if err != nil {
 		return false, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
-	for _, raw := range events {
-		change, err := intake.StatusChangeOf(raw)
-		if err != nil {
-			return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
-		}
-		if !change.Changed || change.DaemonActor {
-			continue
-		}
-		r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
-			"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
-		return false, nil
+	change, err := intake.FirstStatusChange(events, false)
+	if err != nil {
+		return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
-	return true, nil
+	if change == nil {
+		return true, nil
+	}
+	r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
+		"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
+	return false, nil
 }
 
 // refused leaves nothing behind: the status the record kept is unchanged by a refusal, and the
@@ -1658,6 +1737,35 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 			"row", row.ID, "issue", row.Issue, "tree", payload.HandOverTree, "linger", payload.HandOverLinger)
 	}
 	return follow, told, true
+}
+
+// fenceUnlanded settles the set-back an acceptance or a close queued before one of its requests
+// (the API's queueSetBack) where Dispatch still stands at the sequence that request is fenced on
+// (ObservedSeq), at another status than the request writes (ObservedStatus): the request has not
+// landed by this read, and after an answer the act did not settle, or a daemon that stopped
+// mid-write, it may still be in flight in front of Dispatch, where a later commit would stand with
+// nothing left to undo it. Dispatch refuses a request fenced on a sequence after which any event
+// came (expected_sequence), so the row posts a fence, a message, as its own message (posted once
+// whatever its retries), and answers the read made after it: the request's status where it
+// landed first, which the row then sets back; the status before it otherwise, off which no request
+// fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
+// final whatever its key's answer says, so nothing here sends it again or reads its key. A
+// session's set-back observes the session's own write at its sequence, so it never matches, and
+// every other row and read is answered as it stands.
+func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (dispatch.Issue, error) {
+	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
+		return issue, nil
+	}
+	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
+		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
+	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
+		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
+	}
+	read, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err != nil {
+		return issue, fmt.Errorf("read Dispatch issue %s after fencing its %s write: %w", row.Issue, payload.ObservedStatus, err)
+	}
+	return read, nil
 }
 
 // closeRule judges the daemon's own close of an issue (record.CloseStatusRow): the done a merge
@@ -4184,11 +4292,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
 		// one body, and each takes a released claim over: the machine re-stamps the suspension's
-		// source and this drops the backstop the release left for that claim where it works the
-		// role's step (record.WorkerClaim), so no later backstop acts on a claim this suspension now
-		// owns. A second claim of the role keeps the backstop, which is the step's worker's: a
-		// worker waiting on a deploy has nothing else to bring it back. The decline of an idle
-		// release stays: the issue comes back.
+		// source and this drops the backstop the release left for that claim, where it works the
+		// role's step (store.WorkerClaimReader, the one rule of which backstop a cancel drops), so no
+		// later backstop acts on a claim this suspension now owns. A second claim of the role keeps
+		// the backstop, which is the step's worker's. The decline of an idle release stays: the
+		// issue comes back.
 		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
@@ -4544,9 +4652,9 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
 // until its machine is available, and otherwise finishes without acting. The claim is the one the
 // row names, else its role's own token (record.SuperviseRequest.ClaimOf), which supervise reads
-// once and hands down: two claims of one issue can hold one role (record.WorkerClaim) — the agent of a key on a step of
-// another role, beside that role's own claim of an earlier version of the plan — and a row of the
-// old tree's close names each claim that is not its role's own (workflow's claimTargets).
+// once and hands down: two claims of one issue can hold one role (record.WorkerClaim: a numbered
+// agent of it, `<role>-<n>`, beside the role's own claim) — and a row of the old tree's close
+// names each claim that is not its role's own (workflow's claimTargets).
 // This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
 // re-pointed between this check and the suspension. A stop this call completes wakes the old
 // tree's close rows; this row releases no tree resources itself.
@@ -6610,8 +6718,8 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
 // of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
-// check role's step (record.ReadWorkerClaim), since two claims of one issue can hold one role — the
-// agent of a key on a step of another role, beside that role's own claim — and the other's ready
+// check role's step (record.ReadWorkerClaim), since two claims of one issue can hold one role
+// (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim), and the other's ready
 // says nothing of when the look's claim could take a turn. While the project is paused the row is
 // held and does not run, so a pause read open here began after the row was claimed, and the row
 // ends the look as it would have.

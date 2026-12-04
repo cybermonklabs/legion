@@ -363,8 +363,8 @@ func readError(failed error) string {
 // claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
 // a later pass can tell a decline taken in a pod a relaunch since replaced
 // (pods.IdleDecline.Stands). That claim is told that the release waits for its push
-// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim) — the agent of a key on a step of
-// another role, beside that role's own claim — so the role alone could tell the other one. The
+// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim: a numbered agent
+// `<role>-<n>` of it beside the role's own claim) — so the role alone could tell the other one. The
 // decline itself stays keyed by its role. The store queues that message only where the decline
 // names other work than the decline on record (store's recordDecline). A read that failed tells
 // nobody, since there is nothing the claim can push on its word; it is a log line and a hold

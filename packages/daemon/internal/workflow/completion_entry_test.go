@@ -21,7 +21,11 @@ const stepHead = "0123456789abcdef0123456789abcdef01234567"
 // test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+	token, err := claim.NewToken("legion", key, role)
+	if err != nil {
+		t.Fatalf("the %s token of %s: %v", role, key, err)
+	}
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
@@ -165,7 +169,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 				entry = first
 			}
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
+				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
 				HandoffRecord: "test-2", HandoffVersion: 1})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {

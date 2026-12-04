@@ -16,7 +16,7 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
 // an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role (record.WorkerClaim), a keyed agent `…-implementer-2` beside the
+// of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside the
 // role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
 // walk names the second claim in the row it builds, read back as the executor reads it
 // (record.SuperviseRequest.ClaimOf).
@@ -48,7 +48,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// walkSecondAgent is the token of a keyed agent of role on issue, the role's numbered name
+// walkSecondAgent is the token of a numbered agent of role on issue, the role's numbered name
 // (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
 func walkSecondAgent(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
@@ -73,7 +73,7 @@ func rowNamesClaim(t *testing.T, pool *pgxpool.Pool, issue, op string, want clai
 }
 
 // suspendReachesSecondClaim seeds an issue whose implementer role holds two stored claims — the
-// role's own and a keyed agent's — and checks that Engine.suspend enqueues a suspend row naming the
+// role's own and a numbered agent's — and checks that Engine.suspend enqueues a suspend row naming the
 // second claim (claimTargets reaches every stored claim of the role). A suspend narrowed to the
 // role's own token would name it in no row, and the second claim would run on.
 func suspendReachesSecondClaim(t *testing.T) {
@@ -108,9 +108,9 @@ func suspendReachesSecondClaim(t *testing.T) {
 }
 
 // retireTaskReachesSecondClaim seeds a root in implementing with an open Dispatch child, whose
-// implementer step a keyed agent works (its phases row names the claim), and checks that the
+// implementer step a numbered agent works (its phases row names the claim), and checks that the
 // admission pass's stop (StopForChildren) enqueues a retire_task row naming that claim. A read
-// narrowed to the role's own token would name it in no row, and the keyed agent would run on.
+// narrowed to the role's own token would name it in no row, and the numbered agent would run on.
 func retireTaskReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,9 +140,9 @@ func retireTaskReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// stepStopReachesSecondClaim stops a task at testing whose tester step a keyed agent works, and
+// stepStopReachesSecondClaim stops a task at testing whose tester step a numbered agent works, and
 // checks that stopTask's step_stop names that claim. A read narrowed to the role's own token would
-// name it in no row, and the keyed agent's process would run on.
+// name it in no row, and the numbered agent's process would run on.
 func stepStopReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -154,7 +154,7 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	second := walkSecondAgent(t, root.Key, claim.RoleTester)
 	if _, err := pool.Exec(ctx, `update phases set claim = $1 where issue = $2 and role = 'tester'`, string(second), root.Key); err != nil {
-		t.Fatalf("name the tester's step for the keyed agent: %v", err)
+		t.Fatalf("name the tester's step for the numbered agent: %v", err)
 	}
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
@@ -164,9 +164,9 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lookLifeSecondAgent seeds a merging child (LEGION-209) whose checking role's step (tester) a keyed
-// agent works — its phases row names the tester's second claim — and applies the merge that opens
-// the production check, so the look's start has run. It answers the rig and that keyed claim, the
+// lookLifeSecondAgent seeds a merging child (LEGION-209) whose checking role's step (tester) a
+// numbered agent works — its phases row names the tester's second claim — and applies the merge that
+// opens the production check, so the look's start has run. It answers the rig and that numbered claim, the
 // one the look's start, its retirement and the check's close must each reach (record.WorkerClaim).
 func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	t.Helper()
@@ -206,11 +206,16 @@ func lookRetirementReachesSecondClaim(t *testing.T) {
 }
 
 // checkCloseReachesSecondClaim checks that the check's close (closeCheck's issue_close, driven by
-// the pass) names the second claim that works the checking role's step. A read narrowed to the
+// the pass) names the second claim that works the checking role's step, and no other row does
+// before it: the issue's close at the merge spares that claim (leave's spare of the checking role's
+// step worker), so the issue_close that names it is closeCheck's alone. A read narrowed to the
 // role's own token would name it in no issue_close row.
 func checkCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
+	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", want) {
+		t.Fatalf("an issue_close row of LEGION-209 names the second claim %s before the pass: the merge's close must spare the claim that works the check's step", want)
+	}
 	if res := rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Claim: want, Look: 1, Verdict: "pass", Summary: "driven in production"}); res.Refusal != nil {
 		t.Fatalf("the pass report = %+v, want it closes the check", res.Refusal)
 	}
@@ -219,8 +224,35 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
+// TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep keeps look_claim_close_test.go's
+// role's-own-claim case for the check's close: where the role's own claim works the checking step,
+// every row names none and the executor reads each as the role's own token
+// (record.SuperviseClaimNamed, ClaimOf), so the merge's close spares the role's own token and the
+// check's own close (closeCheck) reaches it, the one the merge's close leaves for it.
+func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	rig := newCheckRig(t)
+	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	own, err := claim.NewToken("legion", "LEGION-209", claim.RoleTester)
+	if err != nil {
+		t.Fatalf("the tester's own token of LEGION-209: %v", err)
+	}
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: own,
+		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
+	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {
+		t.Fatalf("the merge's close reaches the role's own claim %s before the pass; it must spare the claim the look runs on", own)
+	}
+	if res := rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Claim: own, Look: 1, Verdict: "pass", Summary: "driven in production"}); res.Refusal != nil {
+		t.Fatalf("the pass report = %+v, want it closes the check", res.Refusal)
+	}
+	if !rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {
+		t.Fatalf("no issue_close row of LEGION-209 names the role's own claim %s: closeCheck's issue_close must name the claim that works the check's step", own)
+	}
+}
+
 // seedTwoImplementerClaims stores issue and two claims of its implementer role — the role's own
-// token and a keyed agent's — both suspended, and answers the keyed agent's token: the state a
+// token and a numbered agent's — both suspended, and answers the numbered agent's token: the state a
 // walk's row seeds to check a request reaches the second claim.
 func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) claim.Token {
 	t.Helper()
@@ -246,7 +278,7 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 // stopLeftTreeReachesSecondClaim seeds a child carried into another tree, still holding two claims
 // of its implementer role in the old tree, and checks that StopLeftTree's old-tree suspend names the
 // second claim. A read narrowed to the role's own token would name it in no suspend row, and the
-// keyed agent's claim would run on in the old tree.
+// numbered agent's claim would run on in the old tree.
 func stopLeftTreeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

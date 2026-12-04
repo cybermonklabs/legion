@@ -18,8 +18,9 @@ import (
 // step, which an issue with no plan rows keeps on its implementer's phases row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
 // last — the place the task stands at (record.PlanTask.Place) and the task's steps, the issue's
-// phases rows, stepClaim, the claim the role's row names while that row runs a step of the plan
-// (record.PhaseRow.Claim, set with StepTask), "" for a row that runs no step, its pull request
+// phases rows, stepClaim, the claim of the agent that works the role's step while that row runs a
+// step of the plan (record.WorkerClaim, the role's own token where the row names none), "" for a
+// row that runs no step, its pull request
 // record, nil while none is recorded — the completion route judges the head a completion names
 // against it, and the owed route reads it in merging, where a merged pull request is what finishes
 // the phase (record.MergedInMerging), and for the merge forward that holds the asking role
@@ -105,7 +106,9 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		completing := record.PhaseRowOf(rows, role)
 		var stepClaim claim.Token
 		if completing.StepTask != "" {
-			stepClaim = completing.Claim
+			if stepClaim, err = record.WorkerClaim(s.project, key, role, rows); err != nil {
+				return err
+			}
 		}
 		retro, err := s.records.NewestRetroAfterClose(ctx, tx, key)
 		if err != nil {

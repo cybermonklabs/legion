@@ -177,11 +177,7 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 // WorkerClaim yields the role's own token (record.WorkerClaim) and the holder's WorksStep is true.
 func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
-	token, err := claim.NewToken("legion", issue, role)
-	if err != nil {
-		t.Fatalf("the token of %s's %s: %v", issue, role, err)
-	}
-	return string(token)
+	return string(mustClaimToken(t, issue, role))
 }
 
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
@@ -780,7 +776,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 	r.client.answers = []error{
 		fmt.Errorf("publish the role holders of %s: %w", issue, errors.New("Dispatch is down")),
-		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v2/issues/" + issue + "/role-holder-session-set"},
+		&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PUT /api/v2/issues/" + issue + "/role-holder-session-set"},
 		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"},
 		&dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal server error"},
 		&dispatch.Error{Status: http.StatusBadRequest, Message: "<html>400 Bad Request</html>"},
@@ -797,7 +793,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 		requeue bool
 	}{
 		{what: "a Dispatch that is down", rows: 1},
-		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
+		{what: "the router's 404 NO_ROUTE of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a handler's 404 NOT_FOUND for a row it did not find", rows: 1, after: time.Minute},
 		{what: "a 500", rows: 1, after: time.Minute},
 		{what: "a 400 with no code, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
@@ -849,8 +845,8 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	}
 }
 
-// A Dispatch older than the route answers each publication with its router's 404 NOT_FOUND "no
-// route for …" (routes/router.go, staticHandler), and the daemon and Dispatch deploy in either
+// A Dispatch older than the route answers each publication at the /api/v2 path with its router's
+// 404 NO_ROUTE "no route for …" (routes/router.go, writeNoRoute), and the daemon and Dispatch deploy in either
 // order. So the row waits rather than fails: it logs `outbox row waits` and no ERROR line, at INFO
 // on its first run, DEBUG on the next six, and WARN from its seventh retry, when its backoff has
 // reached its cap of about a minute (waitWarnAttempts); each run leaves the row in the outbox with
@@ -876,7 +872,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 		if !routed || req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+issue+"/role-holder-session-set" {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
+				"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v2 lists every route",
 			})
 			return
 		}

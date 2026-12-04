@@ -259,9 +259,9 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
-	// Agent is the plan's name of the step's agent, which NameAgents gives; PlaceAgent reads it for
-	// the name of the agent that works a planned step's place (RunningStep.Agent), the name the
-	// claim that runs the step ends in.
+	// Agent is the plan's name of the step's agent, which NameAgents gives (AgentName applies
+	// plan.StoredAgentName to it). The name the claim that runs the step ends in is RunsAsAgent,
+	// which reads this stored name only where it is a name of the step's own role.
 	Agent claim.Agent
 }
 
@@ -286,13 +286,13 @@ func (s PlanStep) AgentName() claim.Agent {
 // one rule both StepToken (the claim a start runs the step on) and PlaceAgent (the name the step's
 // design news is kept under) read, so the claim and the name never drift. A second agent of a role
 // runs its step on its own numbered claim; a keyed agent that works a step of another role runs it
-// on that role's own claim, as this release does until its re-role lands.
+// on that role's own claim.
 func (s PlanStep) RunsAsAgent() claim.Agent {
 	role := claim.Role(s.Role)
 	if agent := s.AgentName(); claim.AgentOfRole(agent, role) {
 		return agent
 	}
-	return claim.Agent(role)
+	return claim.RoleAgentName(role)
 }
 
 // StepToken is the claim token of the agent whose claim runs step, a step of issue, whose tree is

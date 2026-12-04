@@ -1316,30 +1316,22 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// names that claim from the step's entry on: every read of the worker on the role's step reaches
 	// it (record.WorkerClaim), and a completion from another claim of the role is refused as the
 	// step's worker's from the start (intake.StepWorkerFence), not only once the first handoff has
-	// written the claim. A step whose agent has a name (record.PlaceAgent) — a second agent of a
-	// role, or a keyed agent of another role — runs on that agent's own claim (stepTokenOf), named
-	// on the row (claimNamed), so it runs on a claim and in a session of its own. A step with no
-	// name — the owner's, a run with no plan rows, a default step stored with none — runs on the
-	// role's own, as it does today, and the row names none of it (claimNamed yields "").
+	// written the claim. The claim a step runs on is the one rule PlanStep.RunsAsAgent states
+	// (entryClaim, which reads the entered step once): a step whose agent runs on its own claim — a
+	// numbered agent of the role, or a keyed agent of another role — runs on a claim and in a
+	// session of its own, named on the row (claimNamed), and every other step runs on the role's
+	// own, whose claim the row names none of (claimNamed yields ""). The row names the entered
+	// step's claim for every entered step, so a claim an earlier step or version left never stays
+	// on a row whose step the role's own claim works.
 	var token claim.Token
 	agent := claim.Agent(role)
 	if worker && recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
+		if token, agent, err = entryClaim(issue, *w, role); err != nil {
 			return 0, "", err
 		}
-		if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
-			agent = agentOf(*w, place)
-			if step, planned := stepOf(*w, place); planned && agent != "" {
-				if token, err = stepTokenOf(issue, step); err != nil {
-					return 0, "", err
-				}
-				// The row names exactly the claim that works this step: the step's own claim where its
-				// agent has one (a numbered or keyed name), and none where it is the role's own
-				// (claimNamed yields ""). So a claim another step or version left on the role's row
-				// never stays on a row whose step the role's own claim works.
-				if row.Claim, err = claimNamed(issue, role, token); err != nil {
-					return 0, "", err
-				}
+		if w.Stored {
+			if row.Claim, err = claimNamed(issue, role, token); err != nil {
+				return 0, "", err
 			}
 		}
 	}
@@ -1696,7 +1688,7 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if issue.Phase != phase.Testing {
 		return work, nil
 	}
-	parent, err := e.store.HasDispatchChildren(ctx, tx, e.cfg.Project, issue.Key)
+	parent, err := e.store.HasDispatchChildren(ctx, tx, issue.Key)
 	if err != nil {
 		return "", err
 	}

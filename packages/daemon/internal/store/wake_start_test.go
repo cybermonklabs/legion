@@ -231,7 +231,7 @@ func TestAStartQueuedIsNoProductionChecksLook(t *testing.T) {
 		var queued bool
 		inTx(t, st, func(tx pgx.Tx) error {
 			var err error
-			queued, err = records.StartQueued(context.Background(), tx, rootIssue, releasedToken, claim.RoleImplementer, 1)
+			queued, err = records.StartQueued(context.Background(), tx, rootIssue, releasedToken, 1)
 			return err
 		})
 		return queued
@@ -265,7 +265,7 @@ func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
 		var queued bool
 		inTx(t, st, func(tx pgx.Tx) error {
 			var err error
-			queued, err = records.StartQueued(context.Background(), tx, rootIssue, rootToken(claim.RoleArchitect), claim.RoleArchitect, 1)
+			queued, err = records.StartQueued(context.Background(), tx, rootIssue, rootToken(claim.RoleArchitect), 1)
 			return err
 		})
 		return queued

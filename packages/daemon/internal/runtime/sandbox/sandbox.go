@@ -166,10 +166,15 @@ type Runtime struct {
 	// gitHubRefresh is how often the gh refresher start runs ticks: Options.GitHubRefreshInterval,
 	// or gitHubRefreshInterval where that is zero.
 	gitHubRefresh time.Duration
-	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher is
-	// handed on the answer to each hello (LauncherResolver), nil for a deployment that turned the
-	// issue pods' guard off.
+	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher whose
+	// hello says that its guard acts again after a give-up is handed on the answer to each hello
+	// (LauncherResolver), nil for a deployment that turned the issue pods' guard off.
 	memoryGuard *shimwire.LauncherMemoryGuard
+	// earlierMemoryGuard is what an issue pod's launcher whose hello does not say so is handed,
+	// which configureProber builds from memoryGuard: nil where memoryGuard is, memoryGuard itself
+	// where the deployment sets the issue pods' act share (Options.IssuePodsActPercentSet), and
+	// else memoryGuard at shimwire.MemoryGuardIssueEarlierActDefault.
+	earlierMemoryGuard *shimwire.LauncherMemoryGuard
 	// controllerMemoryGuard is Options.ControllerMemoryGuard: the memory guard settings the
 	// launcher of the controller's pod is handed on the answer to each hello (LauncherResolver),
 	// nil for a deployment that turned that pod's guard off.
@@ -525,6 +530,16 @@ func configureProber(opts Options) (*Runtime, error) {
 			}
 		}
 	}
+	// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+	// is handed MemoryGuard's settings, at the earlier launchers' act share where the deployment
+	// sets none of its own: such a guard reads nothing after a give-up while the reading stays at
+	// or above the mark, where at the issue pods' default a busy pod rests.
+	earlierMemoryGuard := opts.MemoryGuard
+	if earlierMemoryGuard != nil && !opts.IssuePodsActPercentSet {
+		earlier := *earlierMemoryGuard
+		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
+		earlierMemoryGuard = &earlier
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
@@ -541,7 +556,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
-		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
+		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,

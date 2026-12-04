@@ -412,7 +412,9 @@ func (m *manager) logf(format string, args ...any) {
 // a child only once its gh files hold the credential a start names (credentialWait), and that its
 // role-init readies a child's workspace by the start's role (startRoleInit, roleWorkspace): the
 // daemon names a session that way, asks for the read, names a credential, or starts the reviewer
-// in another slot or another role in the reviewer's slot, only of a launcher whose hello said so. The
+// in another slot or another role in the reviewer's slot, only of a launcher whose hello said so. It
+// says too that its guard acts again after it gave a rise up (actsAfterGiveUp), on which alone the
+// daemon sends an issue pod's launcher the issue pods' act share where the file sets none. The
 // acknowledgement is logged as one line, so a launcher the daemon accepted reads apart from one
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
@@ -432,7 +434,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, StartRoleInit: true,
+		ResumesBySession: true, ReadsWorkspace: true, StartRoleInit: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -452,11 +454,13 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// The guard runs by the newest acknowledgement of any role, and an acknowledgement that
 	// carries no settings turns it off: that is how a daemon built before the guard answers, and
 	// how a deployment that turned the guard off does. A connection that merely drops keeps the
-	// settings in force. A microVM pod's launcher, the controller's as an issue pod's, holds no
-	// guard (serveMemoryGuard), so the settings the daemon still sends the controller's reach
-	// nothing there.
+	// settings in force. The guard keeps, by role, whether this role's newest acknowledgement
+	// carried AgentKills, and ends this role's agent only where it did, so a daemon built before
+	// that cause, which sends no member, loses no agent of its roles. A microVM pod's launcher, the
+	// controller's as an issue pod's, holds no guard (serveMemoryGuard), so the settings the daemon
+	// still sends the controller's reach nothing there.
 	if m.memoryGuard != nil {
-		m.memoryGuard.Apply(ack.MemoryGuard)
+		m.memoryGuard.Apply(m.role, ack.MemoryGuard, ack.AgentKills)
 	}
 	m.applyAck(writer, ack)
 	// The end of this connection takes its writers out of force and leaves everything else: the
@@ -469,7 +473,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			m.writer = nil
 		}
 		if m.reportWriter == writer {
-			m.reportWriter, m.reportsCarried = nil, false
+			m.reportWriter, m.reportsCarried, m.reportsAgentKills = nil, false, false
 		}
 		m.mu.Unlock()
 	}()
@@ -482,12 +486,13 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// as an issue pod's (runsGuest), where it carried KernelKills, whatever MemoryGuard says, since
 	// a daemon that sends guard settings and no KernelKills, as one from before the controller's
 	// pod ran in a microVM answers the controller, would tell a role of the kernel's kill in the
-	// guard's words.
+	// guard's words. A report of this role's agent goes only where the acknowledgement carried
+	// AgentKills too (sendMemoryKills).
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
 	}
-	m.openMemoryReports(writer, carried)
+	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
 	go commands.read(reader, m.frameDecoded)
 	// A stop the reader has already read is obeyed even where serve returns before its turn (an
@@ -838,6 +843,12 @@ type request struct {
 type child struct {
 	generation uint64
 	pid        int
+	// agent is the generation's agent executable, the start's AgentExecutable with its links
+	// resolved, as a process's exe link reads it (resolveAgentExecutable): what the pod's
+	// classifier knows the role's agent by (podClassifier, memoryguard.Class.Agent), "" for a
+	// Claude Code start and for a start that names none. It is set once, at the start, and never
+	// written again.
+	agent string
 	// process is the generation's own handle, through which the launcher signals it: once its
 	// wait has reaped it, a signal through the handle reaches nothing (Go holds the process's
 	// pidfd), where one by pid could reach whatever process the kernel gave that number since.
@@ -961,13 +972,15 @@ type manager struct {
 	// is the connection they go on, this role's current one from its state frame on, nil while
 	// none is up; reportsCarried is whether that connection's acknowledgement says the daemon
 	// behind it knows the report: guard settings for a gVisor pod's launcher, KernelKills for a
-	// microVM pod's (serve, openMemoryReports). memorySending is the sequence of the oldest report
-	// while it is being written, 0 while none is, since a guard counts its kills from 1
-	// (sendMemoryKills). All four are guarded by mu.
-	memoryKills    []shimwire.LauncherMemoryKill
-	reportWriter   *shimwire.Writer
-	reportsCarried bool
-	memorySending  uint64
+	// microVM pod's (serve, openMemoryReports); reportsAgentKills is whether it carried AgentKills,
+	// which a report of the role's agent needs besides. memorySending is the sequence of the oldest
+	// report while it is being written, 0 while none is, since a guard counts its kills from 1
+	// (sendMemoryKills). All five are guarded by mu.
+	memoryKills       []shimwire.LauncherMemoryKill
+	reportWriter      *shimwire.Writer
+	reportsCarried    bool
+	reportsAgentKills bool
+	memorySending     uint64
 	// memoryWake tells this role's report sender a report is waiting (sendMemoryKillsUntil), and
 	// memorySend holds one send of the waiting reports at a time (sendMemoryKills).
 	memoryWake chan struct{}
@@ -1231,6 +1244,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
+	// The agent's executable, by which the pod's classifier knows the role's agent (child.agent),
+	// resolved here, before the lock the child is started under.
+	agent, _ := resolveAgentExecutable(command, env)
 	if m.childStarting != nil {
 		m.childStarting(mark)
 	}
@@ -1260,7 +1276,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
 	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
 	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
 	// cannot have reaped role-init, so the number still names it even if it has already exited.

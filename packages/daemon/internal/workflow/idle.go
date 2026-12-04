@@ -251,10 +251,10 @@ type IdleDecision struct {
 	Hold  IdleHold
 	// Claims is the live claims a release or a close suspends, each by its token beside the role it
 	// holds (store.ReleasedClaim), in the order the view read them: the claim token a release or a
-	// close stops, so a role that holds two claims — the agent of a key on a step of another role,
-	// beside that role's own claim (record.WorkerClaim) — has an entry for each, and each stop and
-	// release row names its own claim (record.SuperviseClaimNamed) rather than the role's own token
-	// alone. A pod no claim owns has none, as it has no role.
+	// close stops, so a role that holds two claims — a numbered agent `<role>-<n>` of it beside the
+	// role's own claim (record.WorkerClaim) — has an entry for each, and each stop and release row
+	// names its own claim (record.SuperviseClaimNamed) rather than the role's own token alone. A pod
+	// no claim owns has none, as it has no role.
 	Claims []store.ReleasedClaim
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the

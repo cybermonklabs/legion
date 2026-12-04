@@ -13,11 +13,31 @@ sessions they were owed to (sjawhar/legion#2366):
   error.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
-write, and `-q` keeps psql's `SET` line out of the CSV. The package's test
-(`deliveryaudit_test.go`) runs the same embedded bytes through pgx, binding each psql variable as a
-parameter (`bind`), over records the real API handlers and outbox wrote.
+write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
+here, and `-q` keeps psql's `SET` line out of the CSV. Both write the same bytes: the subcommand
+binds each psql variable as a parameter and writes each result as `psql --csv` does
+(`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs the subcommand's
+runner over records the real API handlers and outbox wrote, and holds its CSV to the bytes psql
+wrote (`testdata/psql-csv.csv`).
 
 ## Running
+
+With the subcommand, from the image or a build of `packages/envoy/cmd/dispatch`, `DATABASE_URL`
+naming the database:
+
+```bash
+envoy-dispatch delivery-audit comments \
+  --from 2026-10-01T00:00:00Z --to 2026-11-01T00:00:00Z > comments.csv
+
+envoy-dispatch delivery-audit trace --comment <comment uuid> > trace.csv
+```
+
+It migrates nothing and holds one connection. It exits 2 on a usage error (`--help` prints the
+usage), and 1 when `DATABASE_URL` is missing or the database cannot be reached or read, saying why
+on stderr with no password.
+
+With psql, from this directory (example-org/deployment's `transcript-store/comment-delivery/run.sh`
+runs this form):
 
 ```bash
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
@@ -31,13 +51,14 @@ psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -f trace.sql > trace.csv
 ```
 
-`from` and `to` are timestamps with a time zone. The window is half-open: a comment created at
+`from` and `to` are timestamps with a time zone; the subcommand takes each as an RFC 3339 time and
+refuses a `--from` that is not before `--to`. The window is half-open: a comment created at
 `from` is in it, and one created at `to` is not. Every timestamp the scripts print is UTC, in the
 form `2026-10-27T04:59:37.551758Z`.
 
-`trace.sql` runs five selects. psql prints each one's header and rows in turn, and the first column
-of each, `section`, names the result: `transaction_events`, `comment_mentions`,
-`comment_deliveries`, `issue_state` and `thread`.
+`trace.sql` runs five selects. psql, and the subcommand, print each one's header and rows in turn,
+and the first column of each, `section`, names the result: `transaction_events`,
+`comment_mentions`, `comment_deliveries`, `issue_state` and `thread`.
 
 ## What a comment is owed
 
@@ -107,7 +128,8 @@ for `report.ts` (`scripts/dispatch/comment-delivery/`) and for people.
 | `claim_used` | The issue's claimant at the time, as `<kind>:<id>`, such as `session:<id>` or `user:<login>`. Empty when the issue had no claim. |
 | `route_source` | Where `route_used` and `claim_used` were read. When both came from one `issue.*` event, this is that event's sequence number. When they came from different events, it is `<route seq>;claim=<claim seq>`. Either part is `issues-row` when no event carried that value and the `issues` row was read instead. Empty when the comment is on no issue. |
 
-`psql --csv` puts a value that holds a comma in double quotes, for example `"steer,btw"`.
+`psql --csv`, and the subcommand, put a value that holds a comma in double quotes, for example
+`"steer,btw"`.
 
 A comment with no target has exactly one row, with `target` empty. Rows are ordered by
 `created_at`, then `comment_id`, then `target`.

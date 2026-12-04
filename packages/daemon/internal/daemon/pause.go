@@ -294,12 +294,22 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
+			// The role's one backstop belongs to the claim that works its step (store.WorkerClaimReader,
+			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
+			// only for that worker: a second claim of the role takes the role's one row before the
+			// worker otherwise, and the worker waits with no backstop.
+			worker, err := record.ReadWorkerClaim(ctx, p.records, tx, p.token, c.Issue, c.Role)
 			if err != nil {
 				return made, err
 			}
-			if gets {
-				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
+			if c.Token == worker {
+				_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
+				if err != nil {
+					return made, err
+				}
+				if gets {
+					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
+				}
 			}
 		}
 	}

@@ -237,8 +237,8 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // standing where keep says (workflow.OpenWorkers of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
 // and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
-// worker of a step is a claim, not a role: two claims of one issue can hold the role — the agent
-// of a key on its step, beside the role's own claim of an earlier version of the plan — and only
+// worker of a step is a claim, not a role: two claims of one issue can hold the role
+// (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim) — and only
 // the claim the record gives the role's step works it (record.WorkerClaim over the issue's phases
 // rows, read in a transaction of its own).
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
