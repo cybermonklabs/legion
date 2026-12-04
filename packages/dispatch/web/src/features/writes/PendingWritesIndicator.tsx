@@ -274,6 +274,7 @@ export function PendingWritesIndicator(): ReactNode {
       uploadedPercent(row) !== undefined
   );
   const actionable = rows.some((row) => row.status === "late" || row.status === "refused");
+  const refusalClass = `min-w-0 flex-1 ${dangerText}`;
   return (
     <section
       aria-label="Pending changes"
@@ -300,6 +301,12 @@ export function PendingWritesIndicator(): ReactNode {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
             const draft = conflict === undefined ? undefined : writeDraft(row);
+            const refusalText =
+              row.status !== "refused"
+                ? undefined
+                : conflict === undefined
+                  ? pendingRefusedText(row.label, refusalReason(row.keyed, row.refusal))
+                  : pendingConflictText(conflict, row.label);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -308,15 +315,17 @@ export function PendingWritesIndicator(): ReactNode {
               >
                 {row.status === "refused" ? (
                   <>
-                    <span
-                      className={`min-w-0 flex-1 ${dangerText}`}
-                      data-sr="sr-shell-pending-refused"
-                      role="alert"
-                    >
-                      {conflict === undefined
-                        ? pendingRefusedText(row.label, refusalReason(row.keyed, row.refusal))
-                        : pendingConflictText(conflict, row.label)}
-                    </span>
+                    {row.refusal instanceof SendStoppedError ? (
+                      <span className={refusalClass}>{refusalText}</span>
+                    ) : (
+                      <span
+                        className={refusalClass}
+                        data-sr="sr-shell-pending-refused"
+                        role="alert"
+                      >
+                        {refusalText}
+                      </span>
+                    )}
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
                     {conflict === undefined ? (
                       <button

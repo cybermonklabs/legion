@@ -36,7 +36,9 @@ import {
 } from "../web/src/features/shell/shell-words";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
+  NO_KEY_RETRY_TEXT,
   notConfirmedText,
+  PENDING_REFUSAL_REASONS,
   pendingOfflineText,
   pendingRefusedText,
   STOP_TRYING_LABEL,
@@ -127,8 +129,8 @@ test.beforeEach(async () => {
   await createProject({ key: PROJECT, name: "Offline view" });
 });
 
-// SLOW(>=2s): Load the Spec and Inbox in one tab, then wait for two writes and a live socket close.
-test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pending-refused] [sr-ask-offline] an offline answer is saved once and a refused review has its own alert", async ({
+// SLOW(>=2s): Load the issue and Inbox in one tab, then wait for two writes, a stopped pin and a live socket close.
+test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pending-refused] [sr-ask-offline] Pending changes alerts on a refused review but not on a stopped pin", async ({
   page,
   context,
 }) => {
@@ -184,9 +186,44 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   });
   expect(await eventCount(asked.key, "ask.answered")).toBe(1);
 
-  // Clear the summary, then let the real socket close without spending its reconnect delay.
+  // A key press clears the reconnect summary.
   await page.keyboard.press("Shift");
   await expect(region(page, "sr-shell-connection")).toHaveText("");
+
+  await navigateInApp(page, reviewPage);
+  const pin = button(page, "Pin issue");
+  await expect(pin).toBeEnabled();
+  const pinPath = `/api/v1/me/issues/${reviewed.key}/state`;
+  await page.route(`**${pinPath}`, (route) =>
+    route.request().method() === "PUT" ? route.abort("failed") : route.fallback()
+  );
+  await Promise.all([
+    page.waitForEvent(
+      "requestfailed",
+      (request) => request.method() === "PUT" && request.url().endsWith(pinPath)
+    ),
+    pin.click(),
+  ]);
+  const pending = pendingWrites(page);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
+  await button(pending, STOP_TRYING_LABEL).click();
+  const stopped = pending.getByText(
+    pendingRefusedText(
+      `${reviewed.key} pinned`,
+      `${PENDING_REFUSAL_REASONS.unconfirmed} ${NO_KEY_RETRY_TEXT}`
+    ),
+    { exact: true }
+  );
+  await expect(stopped).toBeVisible();
+  const stoppedRow = stopped.locator("..");
+  await expect(stoppedRow.getByRole("alert")).toHaveCount(0);
+  await expect(region(stoppedRow, "sr-shell-pending-refused")).toHaveCount(0);
+  const stoppedNote = `${notConfirmedText("the pin status", "saved")} ${NO_KEY_RETRY_TEXT}`;
+  await expect(page.getByRole("alert").filter({ hasText: stoppedNote })).toHaveCount(1);
+  await expect(button(stoppedRow, RETRY_TEXT)).toBeVisible();
+  await expect(button(stoppedRow, "Discard")).toBeVisible();
+
+  // Let the real socket close without spending its reconnect delay.
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
   await disconnectLiveSockets();
   await notice(page, "sr-shell-connection", RECONNECTING_TEXT);
