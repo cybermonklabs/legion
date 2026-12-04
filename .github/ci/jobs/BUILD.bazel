@@ -928,7 +928,11 @@ job_steps_test(
     ],
 )
 
-# plugin-pack: .github/workflows/ci-job-plugin-pack.yaml.
+# plugin-pack: .github/workflows/ci-job-plugin-pack.yaml. Its install step (bun install
+# --frozen-lockfile) reads //:bun_install_inputs, of which its unit's test target holds only some
+# (the lock, the root manifest, the patches and the trees of the workspaces it packs): this one
+# holds all of them, so a change to the manifest of any workspace, the proof editor's tarball or
+# the Bun version runs the job.
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
@@ -937,6 +941,7 @@ job_steps_test(
         ":action_install_omp",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//:bun_install_inputs",
         "//packages/daemon:go.mod",
     ],
 )
@@ -979,7 +984,8 @@ job_steps_test(
     ],
 )
 
-# step-models-chain: .github/workflows/ci-job-plugin-pack.yaml.
+# step-models-chain: .github/workflows/ci-job-plugin-pack.yaml. Its install step reads
+# //:bun_install_inputs, as plugin-pack's does, and this target holds them for the same reason.
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
@@ -992,6 +998,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        "//:bun_install_inputs",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
     ],
@@ -1163,6 +1170,12 @@ job_steps_test(
         "//.github/scripts:go-release-notices.sh",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
+        # go-third-party-notices.sh copies the LICENSE of internal/natschart, and each NOTICE file
+        # beside it, into the notices of pulumi-resource-envoy-infra, which links that package, and
+        # fails when the LICENSE is missing or empty; go_srcs holds only Go sources and embeds. It
+        # reads internal/dispatch/specform/ste's the same way, for a command that links that
+        # package, and none of these commands does.
+        "//packages/envoy/infra/internal/natschart:all_files",
         "//scripts:go-third-party-notices.sh",
     ],
 )

@@ -1,4 +1,12 @@
-# The directories Bazel does not read as part of this repository.
+# The directories Bazel does not read as part of this repository. None holds a file git tracks:
+# a file Bazel does not read reaches no target, so a change to it would start no job, though a
+# step or a test may read it (spec-check guard reads every file under scripts, and text-checks'
+# api_repository_walk_test every tracked *.go, *.ts and *.tsx file). The Go modules no job tests
+# (dispatch://INFRA-6699's plan, D7: scripts/nats-census, docs/research's
+# temporal-evaluation-2026-11/prototype and specgraph's testdata/citations/repo) are therefore
+# read: their files are source files of the package that holds them, and the gazelle:exclude
+# directives of //:BUILD.bazel keep Gazelle from writing Go rules for them.
+# .github/scripts/ci-bazel-jobs.test.sh's ignored-directories-untracked case holds this.
 ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",
@@ -10,10 +18,4 @@ ignore_directories([
     # (//packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
-    # Go modules whose tests no job runs (dispatch://INFRA-6699's plan, D7).
-    "docs/research/temporal-evaluation-2026-11/prototype",
-    "scripts/nats-census",
-    # Not the third module D7 names, packages/envoy/internal/dispatch/specgraph/testdata/citations/repo:
-    # the specgraph tests read it (citations_test.go), so it is data of their go_test, and
-    # Gazelle leaves its Go files alone (the exclude of testdata in //:BUILD.bazel).
 ])

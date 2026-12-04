@@ -38,9 +38,14 @@
 #                              internal/dispatch/store/cmd/connections and go.work in
 #                              pg_connection_ceiling, scripts/daemon-contract-order.sh in
 #                              daemon-go_steps, packages/contracts/scripts/gen-api.ts and its
-#                              OpenAPI documents in proof-sdk-offline_steps, and go.work in
-#                              lint_go_notices_steps, lint_release_paths_steps, docs/site:build
-#                              and packages/dispatch:e2e_data.
+#                              OpenAPI documents in proof-sdk-offline_steps, go.work and
+#                              internal/natschart's LICENSE (go-third-party-notices.sh) in
+#                              lint_go_notices_steps, and go.work in lint_release_paths_steps,
+#                              docs/site:build and packages/dispatch:e2e_data.
+#   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
+#                              file git tracks: Bazel reads no file there, so no target holds
+#                              it and a change to it starts no job, whatever step or test reads
+#                              it.
 #   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
 #                              job that unit belongs to runs it when the tool reaches it, or is
 #                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
@@ -774,6 +779,12 @@ STEP_TRANSITIVE_READS = [
         "go-release-notices.sh runs host `go` under the root Go workspace",
     ),
     (
+        "//.github/ci/jobs:lint_go_notices_steps",
+        "packages/envoy/infra/internal/natschart/LICENSE",
+        "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
+        "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",
+    ),
+    (
         "//.github/ci/jobs:lint_release_paths_steps",
         "go.work",
         "check-legion-release-paths.sh runs `go env GOWORK` and `go list` under the root Go workspace",
@@ -809,6 +820,27 @@ def step_transitive_reads():
             problems.append(f"{target}: {path} is no source file of it ({why})")
 
 
+def ignored_directories_untracked():
+    """No file git tracks is under a directory REPO.bazel's ignore_directories names: Bazel reads
+    no file there, so no target can hold one and bazel-diff sees no change to it, and a step or a
+    test that reads it (spec-check guard's walk of scripts, api_repository_walk_test's of every
+    tracked Go and TypeScript file) would not start for a change to it. An entry is a glob
+    pattern over directories, where ** matches any number of them."""
+    entries = re.findall(r'^\s*"([^"]+)",', Path("REPO.bazel").read_text(), re.M)
+    if not entries:
+        problems.append("REPO.bazel: no ignore_directories entry read, so this case checks nothing")
+    files = sorted(tracked())
+    for entry in entries:
+        pattern = re.compile(re.escape(entry).replace(r"\*\*/", "(?:[^/]+/)*").replace(r"\*", "[^/]*") + "/")
+        under = [path for path in files if pattern.match(path)]
+        for path in under[:5]:
+            problems.append(f"REPO.bazel: ignore_directories names {entry}, and git tracks {path} there, so no "
+                            "target holds it and a change to it starts no job: take the entry out, and keep "
+                            "Gazelle off a Go module there with a gazelle:exclude directive in //:BUILD.bazel")
+        if len(under) > 5:
+            problems.append(f"REPO.bazel: and {len(under) - 5} more files git tracks under {entry}")
+
+
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
@@ -817,6 +849,7 @@ CASES = {
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
     "step-transitive-reads": step_transitive_reads,
+    "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
     problems.clear()
@@ -842,7 +875,7 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
@@ -852,7 +885,7 @@ for name in "${cases[@]}"; do
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
-    step-transitive-reads)
+    step-transitive-reads | ignored-directories-untracked)
       py_cases+=("$name")
       ;;
     *)
@@ -896,7 +929,7 @@ for name in "${cases[@]}"; do
       fi
       check "$name" "$(is "$status" 0)"
       ;;
-    step-transitive-reads)
+    step-transitive-reads | ignored-directories-untracked)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

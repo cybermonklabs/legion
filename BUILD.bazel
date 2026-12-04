@@ -23,9 +23,12 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
 #
-# Go sources outside the modules whose tests a job runs: a module no job tests, sources that the
-# scripts or tests of another language read, and scripts/red-at-base, which its harness builds
-# (scripts/red-at-base/BUILD.bazel holds its sources for it).
+# Go sources outside the modules whose tests a job runs: the Go modules no job tests
+# (scripts/nats-census, and docs/research/temporal-evaluation-2026-11/prototype under the exclude
+# of docs/research; neither is in go.work), sources that the scripts or tests of another language
+# read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
+# its sources for it). Bazel still reads their files, as source files of the package that holds
+# them, so a step or a test that reads them can hold them (REPO.bazel says why).
 # gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
