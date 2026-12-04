@@ -76,15 +76,14 @@ func (l *stalledLog) awaitStuck(t *testing.T) {
 }
 
 // startWithStalledLog starts the service on url with a log that stalls once the test sets its
-// stalled flag, and the reporter on a 10 ms tick, so a line it owes reaches the stalled log within
-// the test rather than a second later. It releases the log before the service's own cleanup closes
-// the service, which waits for every refusal.
-func startWithStalledLog(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps) (*stalledLog, *Service) {
+// stalled flag. By default the reporter ticks every 10 ms, so a line it owes reaches the stalled
+// log within the test rather than a second later. The helper releases the log before the
+// service's own cleanup closes the service, which waits for every refusal.
+func startWithStalledLog(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, options ...replicaOption) (*stalledLog, *Service) {
 	t.Helper()
-	withLiveness(t, 10*time.Millisecond, 10*time.Second)
 	log := newStalledLog()
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
-	service := startService(t, url, keys, deps, Decide)
+	service := startTuned(t, url, keys, deps, Decide, append([]replicaOption{replicaLiveness(10*time.Millisecond, 10*time.Second)}, options...)...)
 	t.Cleanup(log.release)
 	return log, service
 }
@@ -144,7 +143,7 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 // goroutine must end, holding neither a decision slot nor the refusing bound's place. The last
 // row's bound is one refusal, which a refusal still waiting on the log would fill.
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
+	// Not parallel: requireRefusedAtOnce and requireHoldsNothing each hold a step to 500 ms of wall-clock time.
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -156,11 +155,9 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 		"past the waiting bound, with a refusing bound of one": {0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			withWaitingBound(t, row.waitingBound)
-			withRefusingBound(t, row.refusingBound)
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
-			log, service := startWithStalledLog(t, url, keys, Deps{})
+			log, service := startWithStalledLog(t, url, keys, Deps{}, replicaWaitingBound(row.waitingBound), replicaRefusingBound(row.refusingBound))
 			stallWithALine(t, url, log)
 			requireRefusedAtOnce(t, url, "second")
 			requireHoldsNothing(t, service)
@@ -176,12 +173,11 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 // reporter's write stuck on the log: a connection holding no credential is refused in the slot, and
 // a live session connecting after it must be admitted inside half a second.
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withLiveness writes livenessBound, livenessTick, package variables a replica reads
-	withDecisionSlots(t, 1)
+	// Not parallel: requireRefusedAtOnce and requireLiveAdmittedAtOnce each hold a step to 500 ms of wall-clock time.
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
-	log, _ := startWithStalledLog(t, url, keys, Deps{Introspect: introspector(live)})
+	log, _ := startWithStalledLog(t, url, keys, Deps{Introspect: introspector(live)}, replicaSlots(1))
 	stallWithALine(t, url, log)
 
 	requireRefusedAtOnce(t, url, "second")

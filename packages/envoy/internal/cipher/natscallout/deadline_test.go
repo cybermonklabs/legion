@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// raisedBudget is what the control raises decideBudget to: past the two seconds a Go client's
+// raisedBudget is the control replica's budget: past the two seconds a Go client's
 // connect allows, so the same blocking stub makes that client fail rather than be refused.
 const raisedBudget = 2500 * time.Millisecond
 
@@ -28,13 +28,13 @@ const raisedBudget = 2500 * time.Millisecond
 // refused with the budget's reason, naming the step, inside two seconds, and the server logs no
 // authorization timeout. A stub that answers in 100 ms is admitted.
 //
-// The control is what makes the budget mean anything: raise decideBudget to 2.5 s with the same
+// The control is what makes the budget mean anything: give its replica 2.5 s with the same
 // blocking stub, and the client fails its connect rather than being refused, and the server logs
 // giving up on the request (hubGaveUp, which the server writes to its debug log only). Without it
 // a shorter budget would look like caution; with it, an answer the budget would have stopped is
 // shown to cost the connection, and the server's log is shown to name it.
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
-	// Not parallel: it writes decideBudget itself, a package variable a replica reads
+	// Not parallel: the test measures refusals against the Go client's two-second wall-clock deadline.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	account := "system:serviceaccount:example-ns:example-daemon"
@@ -89,10 +89,7 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 	})
 
 	t.Run("control: the same stub with the budget raised to 2.5s", func(t *testing.T) {
-		was := decideBudget
-		decideBudget = raisedBudget
-		t.Cleanup(func() { decideBudget = was })
-		service := startService(t, url, keys, blockingFor(3*time.Second), Decide)
+		service := startTuned(t, url, keys, blockingFor(3*time.Second), Decide, replicaBudget(raisedBudget))
 		t.Cleanup(service.Close)
 		before := len(server.Log())
 		err, took := connectService(t)

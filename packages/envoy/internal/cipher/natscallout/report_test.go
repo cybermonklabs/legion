@@ -55,13 +55,12 @@ func (h countingHandler) WithGroup(name string) slog.Handler {
 // goroutine that made it, before its answer or after, each refusal's line would be a record of its
 // own waiting on the log, holding its goroutine.
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads
-	withLiveness(t, 10*time.Millisecond, 10*time.Second)
+	// Not parallel: requireRefusedAtOnce holds each refusal to 500 ms of wall-clock time.
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	log := newStalledLog()
 	handler := newCountingHandler(slog.NewTextHandler(log, nil))
-	service := startService(t, url, keys, Deps{Log: slog.New(handler)}, Decide)
+	service := startTuned(t, url, keys, Deps{Log: slog.New(handler)}, Decide, replicaLiveness(10*time.Millisecond, 10*time.Second))
 	t.Cleanup(log.release)
 	stallWithALine(t, url, log)
 
@@ -82,13 +81,11 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 // are zero, so every request is dropped; the second drop is made once the reporter's write of the
 // first is stuck on the log, and reaches the metric all the same.
 func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
-	withWaitingBound(t, 0)
-	withRefusingBound(t, 0)
+	// Not parallel: the test waits on wall-clock bounds for the drop metric and the stalled write.
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	registry := metrics.New()
-	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)})
+	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)}, replicaWaitingBound(0), replicaRefusingBound(0))
 	log.stalled.Store(true)
 
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -111,16 +108,15 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 // answers Dropped with an error. The tick is an hour here, so no tick counts them; delivery of the
 // first request is held, and the two sent behind it find the one-request limit full.
 func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
-	// Not parallel: holdDeliveries writes holdDelivery; withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
-	withWaitingBound(t, 0)
-	withRefusingBound(t, 0)
-	withLiveness(t, time.Hour, 2*time.Hour)
-	target, entered, release := holdDeliveries(t)
+	// Not parallel: the test waits on a wall-clock bound for the two clients to reach the pending limit.
+	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	registry := metrics.New()
-	service := startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
-	target.Store(service)
+	service := startTuned(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide,
+		replicaWaitingBound(0), replicaRefusingBound(0), replicaLiveness(time.Hour, 2*time.Hour), replicaHoldDelivery(hold))
+	t.Cleanup(hold.release)
+	hold.arm()
 
 	connect := func() {
 		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
@@ -128,14 +124,14 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 		}
 	}
 	go connect()
-	<-entered
+	<-hold.entered
 	go connect()
 	go connect()
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "nats.go dropping the two past the limit", func() bool {
 		dropped, err := service.sub.Dropped()
 		return err == nil && dropped == 2
 	})
-	release()
+	hold.release()
 	service.Close()
 	require.Contains(t, scrape(t, registry), `broker_nats_callout_dropped_total{reason="pending_limit"} 2`, "the drops since the last tick never reached the metric")
 }

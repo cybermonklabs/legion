@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withLiveness runs the rest of the test with the heartbeat's tick and staleness bound set short,
-// so a stalled loop reads stale in well under a second.
-func withLiveness(t *testing.T, tick, bound time.Duration) {
-	t.Helper()
-	wasTick, wasBound := livenessTick, livenessBound
-	livenessTick, livenessBound = tick, bound
-	t.Cleanup(func() { livenessTick, livenessBound = wasTick, wasBound })
-}
-
 // livenessStatus is the status GET /livez answers for service, nil a broker with none.
 func livenessStatus(service *Service) int {
 	recorder := httptest.NewRecorder()
@@ -43,14 +34,13 @@ func TestLivezIsLiveWithNoService(t *testing.T) {
 // decided, and the heartbeat, which beats only when it can take a slot, goes stale. The control
 // is the same service idle, which stays live for as long as the stalled one takes to go stale.
 func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withLiveness writes livenessBound, livenessTick, package variables a replica reads
-	withLiveness(t, 20*time.Millisecond, 200*time.Millisecond)
-	withDecisionSlots(t, 1)
+	// Not parallel: the idle heartbeat must stay within 200 ms on the wall clock.
+	const bound = 200 * time.Millisecond
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 
-	idle := startService(t, url, keys, Deps{}, Decide)
-	time.Sleep(3 * livenessBound)
+	idle := startTuned(t, url, keys, Deps{}, Decide, replicaLiveness(20*time.Millisecond, bound), replicaSlots(1))
+	time.Sleep(3 * bound)
 	require.Equal(t, http.StatusOK, livenessStatus(idle), "an idle service read as stalled")
 
 	release := make(chan struct{})
@@ -58,8 +48,8 @@ func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 		<-release
 		return Decision{}, nil
 	}
-	stalled := startService(t, url, keys, Deps{}, stuck)
-	// Registered after startService's own Close, so it runs first: Close waits for the decision
+	stalled := startTuned(t, url, keys, Deps{}, stuck, replicaLiveness(20*time.Millisecond, bound), replicaSlots(1))
+	// Registered after startTuned's own Close, so it runs first: Close waits for the decision
 	// it holds, which ends only here.
 	t.Cleanup(func() { close(release) })
 	idle.Close()
@@ -83,27 +73,4 @@ func TestCloseEndsTheHeartbeatBeforeItReturns(t *testing.T) {
 	default:
 		t.Fatal("Close returned with the heartbeat still running")
 	}
-}
-
-// A running replica reads the liveness settings and the two bounds as it starts and never again
-// (start), so a test that changes or restores them while a replica's heartbeat ticks, its delivery
-// goroutine delivers and its liveness is read races with nothing. Here they are written while all
-// three run. Under -race a replica that read the package's variables from those goroutines fails
-// this test with a data race; a plain build cannot see one.
-func TestARunningReplicaReadsNoSettingATestChanges(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
-	withLiveness(t, 10*time.Millisecond, time.Second)
-	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
-	a := newSession(t, "ses_a", 15*time.Minute)
-	service := startService(t, url, keys, Deps{Introspect: introspector(a)}, Decide)
-	time.Sleep(50 * time.Millisecond)
-	withLiveness(t, 20*time.Millisecond, 2*time.Second)
-	withWaitingBound(t, 5)
-	withRefusingBound(t, 5)
-	nc, err := connectSession(t, url, a, nil)
-	require.NoError(t, err, "the session was not admitted")
-	nc.Close()
-	time.Sleep(50 * time.Millisecond)
-	require.Equal(t, http.StatusOK, livenessStatus(service))
 }

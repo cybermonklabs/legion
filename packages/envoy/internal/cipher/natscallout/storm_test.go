@@ -123,7 +123,7 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 // that service: one it never decided is one it dropped without a word, which neither its log nor
 // its decided nonces could show.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
-	// Not parallel: it writes decideBudget itself, a package variable a replica reads
+	// Not parallel: the test compares the slowest decision of the storm against the wall-clock budget.
 	connections := 500
 	if raceEnabled {
 		connections = 200
@@ -227,9 +227,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 		// (hubTimeout), which ends long after that, so the service admits a client the server has
 		// already refused; each request after it is decided at once.
 		hubTimeout := testnats.CalloutAuthTimeout * time.Second
-		was := decideBudget
-		decideBudget = 2 * hubTimeout
-		t.Cleanup(func() { decideBudget = was })
 		keys := testnats.NewCalloutKeys(t)
 		_, url := startQuickCalloutServer(t, keys)
 		const control = 5
@@ -261,9 +258,9 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 		}
 		// lateFirst runs on the service's own goroutine, so it holds a first request with a select
 		// on the channel that closes once its client signs a nonce after the request's, and on the
-		// decision's own context (decideBudget). The client signed the request's nonce before the
-		// server sent the request, so a nonce with no channel is one no control client signed:
-		// lateFirst answers it with an error naming it, and the control fails naming it below.
+		// decision's own context, which carries the raised budget. The client signed the request's
+		// nonce before the server sent the request, so a nonce with no channel is one no control
+		// client signed: lateFirst answers it with an error, and the control fails naming it below.
 		var seen sync.Map
 		lateFirst := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			if _, again := seen.LoadOrStore(req.Token, true); !again {
@@ -283,7 +280,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 			}
 			return Decide(ctx, deps, services, req)
 		}
-		late := startService(t, url, keys, Deps{Introspect: introspector(controls...)}, decidedHere.wrap(lateFirst))
+		late := startTuned(t, url, keys, Deps{Introspect: introspector(controls...)}, decidedHere.wrap(lateFirst), replicaBudget(2*hubTimeout))
 		conns := make([]*nats.Conn, control)
 		errs := make([]error, control)
 		var wait sync.WaitGroup
@@ -523,6 +520,47 @@ func (d *decidedNonces) undecidedSince(clients *lastNonces, since time.Time) (un
 // refuses that client itself, and an answer arriving after it is read by no one.
 const hubGaveUp = "not received in time"
 
+// hubReadLine is how nats-server writes the refusal it read from the auth service, at every log
+// level, with no client id (server/auth_callout.go; captured from v2.15.1 on
+// dispatch://INFRA-6803/artifact/hub-lines-capture-md): the hub read the service's answer inside
+// its authorization timeout, so its timer for that request ended.
+const hubReadLine = "[WRN] Auth callout service returned an error: "
+
+// hubReadRefusals is how many refusals whose reason begins with reason server's log says it read
+// from the auth service. The line can reach the log after the client has heard its refusal, so a
+// test waits for the count to rise (testwait.Until) rather than reading it once.
+func hubReadRefusals(server *testnats.Server, reason string) int {
+	return hubReadRefusalsIn(server.Log(), reason)
+}
+
+// hubReadRefusalsIn is hubReadRefusals over log, a part of a server's log.
+func hubReadRefusalsIn(log, reason string) int {
+	prefix := hubReadLine + reason
+	count := 0
+	for line := range strings.Lines(log) {
+		if strings.HasPrefix(line, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+// hubGaveUps is how many requests server's log says it gave up on (hubGaveUp), which a debug hub
+// alone writes.
+func hubGaveUps(server *testnats.Server) int { return hubGaveUpsIn(server.Log()) }
+
+// hubGaveUpsIn is hubGaveUps over log, a part of a server's log.
+func hubGaveUpsIn(log string) int {
+	const prefix = "[DBG] Authorization callout response " + hubGaveUp + " on account "
+	count := 0
+	for line := range strings.Lines(log) {
+		if strings.HasPrefix(line, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
 // debugCalloutConfig is testnats.CalloutConfig with nats-server's debug log on, so that hubGaveUp
 // reaches Server.Log: without it a test that reads the server's log for one reads nothing,
 // whatever the service does.
@@ -549,25 +587,37 @@ func startQuickCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats
 	return server, url
 }
 
+// startQuickDebugCalloutServer also enables debug so the hub logs when it gives up on a request.
+func startQuickDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
+	t.Helper()
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	server.Restart(t, quickCalloutConfig(t, keys)+"\ndebug: true\n")
+	requireQuickCalloutTimeout(t, server)
+	return server, url
+}
+
 // restartQuickCalloutServer restarts server with quickCalloutConfig, and fails the test unless its
 // /varz then reports controlHubTimeout as its authorization timeout (hubAuthTimeout).
 func restartQuickCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
 	t.Helper()
 	server.Restart(t, quickCalloutConfig(t, keys))
-	require.Equal(t, controlHubTimeout.Seconds(), hubAuthTimeout(t, server),
-		"the control's server's authorization timeout, in seconds, is not controlHubTimeout, so the control is not the one it names")
+	requireQuickCalloutTimeout(t, server)
 }
 
-// controlHubTimeout is the authorization timeout of the storm controls' own servers
-// (quickCalloutConfig): a quarter of the deployed hub's two seconds (testnats.CalloutAuthTimeout).
-// What a control proves does not rest on the timeout's length, only on the server's refusal once
-// it has passed, so a control's server waits this long rather than the hub's whole timeout.
+func requireQuickCalloutTimeout(t *testing.T, server *testnats.Server) {
+	t.Helper()
+	require.Equal(t, controlHubTimeout.Seconds(), hubAuthTimeout(t, server), "the hub's /varz auth_timeout")
+}
+
+// controlHubTimeout is the authorization timeout of a test hub whose requests go unanswered by
+// design (quickCalloutConfig), a quarter of the deployed hub's two seconds. These tests need the
+// hub to refuse the client when the timeout passes, not to wait the deployed two seconds.
 const controlHubTimeout = 500 * time.Millisecond
 
 // quickCalloutConfig is testnats.CalloutConfig with the server's authorization timeout at
 // controlHubTimeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as "timeout: 0.5".
-// It fails the test where the configuration does not hold that line exactly once, since then the
-// server would not wait what the control names.
+// It fails the test if that line does not appear exactly once, since then the hub would not use
+// the shorter timeout.
 func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
 	t.Helper()
 	config := testnats.CalloutConfig(keys)
@@ -607,21 +657,10 @@ func hubAuthTimeout(t *testing.T, server *testnats.Server) float64 {
 	return *varz.AuthTimeout
 }
 
-// refusalCost is what each refusal's work takes here (withRefusalWork): a stand-in, scaled up, for
+// refusalCost is what each refusal's work takes here (replicaRefusalWork): a stand-in, scaled up, for
 // the work of answering one request, which for a refusal is about 0.3 ms of CPU to open, read, sign
 // and seal it (3.6 ms under -race, measured with the service's own keys).
 const refusalCost = 50 * time.Millisecond
-
-// withRefusalWork runs the rest of the test with every refusal taking cost before it is answered
-// (refusalWork): made one after another, as the delivery goroutine once made them, the hundred or
-// so refusals of a storm take about five seconds, past the hub's two-second authorization timeout
-// in either build, and made side by side they take about one refusal's time. Set before any
-// replica starts; its cleanup, registered first, runs after every replica's Close.
-func withRefusalWork(t *testing.T, cost time.Duration) {
-	t.Helper()
-	refusalWork = func() { time.Sleep(cost) }
-	t.Cleanup(func() { refusalWork = nil })
-}
 
 // refusedFor is how many connections registry counts refused under label, of every kind.
 func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
@@ -744,19 +783,16 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // every request behind it, and the last of a storm were delivered after the hub had refused their
 // clients, given a fresh budget, and answered to no one. The bounds here are two slots and sixteen
 // waiting, so the storm is the regime a storm past the deployed bounds is, and each refusal's work
-// is scaled up (withRefusalWork).
+// is scaled up (replicaRefusalWork).
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
-	withRefusalWork(t, refusalCost)
-	withDecisionSlots(t, 2)
-	withWaitingBound(t, 16)
+	// Not parallel: every client in the storm must hear from the replica inside the hub's wall-clock timeout.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
 	registry := metrics.New()
 	deps.Metrics = NewMetrics(registry)
-	startService(t, url, keys, deps, Decide)
+	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(16), replicaRefusalWork(refusalCost))
 
 	errs, took := connectAll(t, url, sessions)
 	admitted := requireEveryClientHeardInsideTheHubsTimeout(t, server, registry, errs, took)
@@ -768,17 +804,15 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 // storm sends past the waiting bound and refuses those clients itself, and its count holds every one
 // of them.
 func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
-	withRefusalWork(t, testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond)
-	withDecisionSlots(t, 2)
-	withWaitingBound(t, 16)
+	// Not parallel: the control puts each refusal's work 500 ms past the hub's wall-clock timeout.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_late_storm", stormRequests)
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
 	registry := metrics.New()
 	deps.Metrics = NewMetrics(registry)
-	startService(t, url, keys, deps, Decide)
+	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(16),
+		replicaRefusalWork(testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond))
 
 	errs, took := connectAll(t, url, sessions)
 	storm := readStorm(t, server, registry, errs, took)
@@ -793,14 +827,11 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 // waiting, as a flood outruns the cores of a replica, and what goes past them is refused off the
 // delivery goroutine.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
-	withRefusalWork(t, refusalCost)
-	withDecisionSlots(t, 1)
-	withWaitingBound(t, 16)
+	// Not parallel: every client in the flood must hear from the replica inside the hub's wall-clock timeout.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	registry := metrics.New()
-	startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
+	startTuned(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide, replicaSlots(1), replicaWaitingBound(16), replicaRefusalWork(refusalCost))
 
 	errs := make([]error, stormRequests)
 	took := make([]time.Duration, stormRequests)

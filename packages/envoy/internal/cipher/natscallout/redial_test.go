@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,11 +29,59 @@ func hubConnects(t *testing.T, server *testnats.Server) int64 {
 	return *varz.TotalConnections
 }
 
+// testRedialWait is the wait a replica given a redialRecorder takes in place of each one its
+// schedule draws, so no test waits the schedule out. No verdict reads it: a test reads the drawn
+// waits the recorder was handed.
+const testRedialWait = 10 * time.Millisecond
+
+// redialPass is one wait the redial schedule drew (bus.WithRedialWait), with the pass it was for.
+type redialPass struct {
+	pass int
+	wait time.Duration
+}
+
+// redialRecorder keeps the waits the schedule drew, in the order it handed them to take, and has
+// the replica wait testRedialWait in place of each (replicaRedialWait).
+type redialRecorder struct {
+	mu     sync.Mutex
+	passes []redialPass
+}
+
+func newRedialRecorder() *redialRecorder { return &redialRecorder{} }
+
+// take records pass and its drawn wait and answers testRedialWait.
+func (r *redialRecorder) take(pass int, wait time.Duration) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passes = append(r.passes, redialPass{pass: pass, wait: wait})
+	return testRedialWait
+}
+
+// mark is the position of the next wait to be recorded, for since.
+func (r *redialRecorder) mark() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.passes)
+}
+
+// recorded is every wait recorded so far.
+func (r *redialRecorder) recorded() []redialPass { return r.since(0) }
+
+// since is every wait recorded at or after mark.
+func (r *redialRecorder) since(mark int) []redialPass {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.passes[mark:])
+}
+
 // startRefused starts the auth service against the server at url with keys' seeds, stopped when
 // the test ends, without waiting for it to connect: here the hub refuses it.
-func startRefused(t *testing.T, url string, keys testnats.CalloutKeys) *Service {
+func startRefused(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, options ...replicaOption) *Service {
 	t.Helper()
-	service, err := Start(t.Context(), serviceSettings(t, url, keys), Deps{Log: slog.New(slog.DiscardHandler)})
+	if deps.Log == nil {
+		deps.Log = slog.New(slog.DiscardHandler)
+	}
+	service, err := Start(t.Context(), serviceSettings(t, url, keys).withReplica(options...), deps)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	return service
@@ -65,8 +115,7 @@ const (
 // low for a hub that does not count a refused connect; and the replica must be counted at least
 // redialsAtLeast times, so it cannot pass with a replica that stopped dialling.
 func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads
-	withLiveness(t, 20*time.Millisecond, 500*time.Millisecond)
+	// Not parallel: the test counts the replica's reconnects in a five-second wall-clock window.
 	keys := testnats.NewCalloutKeys(t)
 	_, other := testnats.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, other)
@@ -78,7 +127,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 
 	start := hubConnects(t, server)
 	refusing := time.Now()
-	service := startRefused(t, url, keys)
+	service := startRefused(t, url, keys, Deps{}, replicaLiveness(20*time.Millisecond, 500*time.Millisecond))
 	for time.Since(refusing) < redialWindow {
 		require.Equal(t, http.StatusOK, livenessStatus(service), "/livez failed while the hub refused the replica")
 		require.False(t, service.conn.IsClosed(), "the replica gave up on the hub")
@@ -112,7 +161,7 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	link := testnats.StartProxy(t, url)
 
 	start := hubConnects(t, server)
-	service := startRefused(t, link.URL(), keys)
+	service := startRefused(t, link.URL(), keys, Deps{})
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "six refused connects", func() bool {
 		return hubConnects(t, server)-start >= 6
 	})

@@ -28,9 +28,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
-// environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
-// are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
+// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
+// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -63,6 +63,7 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
+	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -103,7 +104,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial)
+		settings = append(settings, promptRedial(o.redialWait))
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -339,6 +340,17 @@ func WithSilentCutPingInterval(interval time.Duration) DialOption {
 // replicas is nothing to the hub. The jitter keeps two replicas from dialling in the same instant.
 func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
+}
+
+// WithRedialWait gives take each wait drawn by WithPromptReconnect on every connection, along
+// with the pass it was drawn for. The connection waits for the duration take returns instead.
+// Without WithPromptReconnect it changes nothing, and a nil take keeps the drawn waits. The
+// order of the two options does not matter.
+//
+// Like WithReconnectWait, this is exported for tests of programs that dial through this package.
+// No deployment sets it. Tests check the drawn waits handed to take, not how long a redial took.
+func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
+	return func(o *connectOpts) { o.redialWait = take }
 }
 
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
@@ -866,7 +878,7 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.

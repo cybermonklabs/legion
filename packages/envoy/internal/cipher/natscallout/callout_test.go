@@ -41,6 +41,64 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideF
 	return service
 }
 
+// replicaOption sets one of a test replica's own settings (replicaSettings), in place of the
+// package variables a test once wrote while other tests' replicas read them: each replica reads
+// its own, so the tests that tune one run beside each other.
+type replicaOption func(*replicaSettings)
+
+// withReplica is s with the deployed settings (deployed) and options applied over them, in order.
+func (s Settings) withReplica(options ...replicaOption) Settings {
+	rs := deployed()
+	for _, option := range options {
+		option(&rs)
+	}
+	s.replica = &rs
+	return s
+}
+
+// startTuned is startService with options applied over the deployed settings of its replica.
+func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
+	t.Helper()
+	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
+}
+
+// replicaSlots gives the replica n decision slots. It and the options after it each set the one
+// setting they name: the decision slots, the waiting and refusing bounds, the heartbeat's tick and
+// staleness bound, the decision's budget, the refusal's work, the redial waits and the delivery hold.
+func replicaSlots(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.slots = n }
+}
+
+func replicaWaitingBound(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxWaiting = n }
+}
+
+func replicaRefusingBound(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxRefusing = n }
+}
+
+func replicaLiveness(tick, bound time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.tick, rs.bound = tick, bound }
+}
+
+func replicaBudget(d time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.budget = d }
+}
+
+// replicaRefusalWork uses a sleep to stand in for the CPU each refusal costs, so a storm's worth
+// of refusals would take much longer if they ran one at a time on the delivery goroutine.
+func replicaRefusalWork(cost time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.refusalWork = func() { time.Sleep(cost) } }
+}
+
+func replicaRedialWait(take func(pass int, wait time.Duration) time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.redialWait = take }
+}
+
+func replicaHoldDelivery(h *deliveryHold) replicaOption {
+	return func(rs *replicaSettings) { rs.holdDelivery = h.hold }
+}
+
 // serviceSettings are the settings of an auth service that connects to the server at url with
 // keys' seeds, each written to a file of the test's own, and admits exampleServices.
 func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settings {
@@ -286,8 +344,8 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 // line; the late one, inside the same minute, is in the line the replica writes as it closes, at
 // error too.
 func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
-	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
-	target, entered, release := holdDeliveries(t)
+	// Not parallel: the test uses a wall-clock sleep to hold the second request past the hub's timeout.
+	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
 	config := keys
 	config.XKeyPublic = ""
@@ -295,19 +353,20 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	first, late := newSession(t, "ses_first", 15*time.Minute), newSession(t, "ses_late", 15*time.Minute)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
-	service := startService(t, url, keys, Deps{Introspect: introspector(first, late), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry)}, Decide)
+	service := startTuned(t, url, keys, Deps{Introspect: introspector(first, late), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry)}, Decide, replicaHoldDelivery(hold))
+	t.Cleanup(hold.release)
 
 	_, err := connectSession(t, url, first, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization)
-	target.Store(service)
+	hold.arm()
 	refused := make(chan error, 1)
 	go func() {
 		_, err := connectSession(t, url, late, nil)
 		refused <- err
 	}()
-	<-entered
+	<-hold.entered
 	time.Sleep(7 * time.Second)
-	release()
+	hold.release()
 	require.ErrorIs(t, <-refused, nats.ErrAuthorization)
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "both requests refused as unsealed", func() bool {
 		return strings.Contains(scrape(t, registry), `outcome="refused",reason="unsealed"} 2`)

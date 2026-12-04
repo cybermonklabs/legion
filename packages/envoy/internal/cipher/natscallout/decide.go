@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -45,8 +46,14 @@ type Deps struct {
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
 	// names: its account, and when the token was issued and expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
-	// Now is time.Now unless a test replaces it.
+	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
+	// issueless allowance. It is time.Now unless a test replaces it.
 	Now func() time.Time
+	// Clock times requests (arrival, budget deadline and remaining budget, the hub's wait, and
+	// recorded duration), the heartbeat, Livez and the tally log intervals. Nil is clock.Real().
+	// A fake's deadline context reports no deadline for hold.Gate.checkUntil to read, so a test
+	// that passes a fake uses no hold gate.
+	Clock clock.Clock
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
 	// counted: a line for each kind at most once a minute and one more as the replica closes, each
 	// key with its first event's detail, which for a refusal names the connection's host, and never

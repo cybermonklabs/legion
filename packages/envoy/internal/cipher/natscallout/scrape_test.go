@@ -60,13 +60,12 @@ func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
 // refused in the slot, and a live session connecting after it must be admitted inside half a
 // second, with the replica then holding nothing.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
-	withDecisionSlots(t, 1)
+	// Not parallel: requireRefusedAtOnce, requireLiveAdmittedAtOnce and requireHoldsNothing each hold a step to 500 ms of wall-clock time.
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
 	registry := metrics.New()
-	service := startService(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide)
+	service := startTuned(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide, replicaSlots(1))
 	stallScrape(t, url, registry)
 
 	requireRefusedAtOnce(t, url, "second")

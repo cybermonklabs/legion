@@ -26,7 +26,7 @@ import (
 // Each row logs one line, counts more within the minute, closes the replica, and requires a second
 // line naming them.
 func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
+	// Not parallel: the test relies on the reporter's wall-clock tick and counts both later requests inside its log interval.
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 		line, count                 string
@@ -37,13 +37,11 @@ func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 		"drops": {0, 0, "dropped authorization requests", "past_bounds=2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			withWaitingBound(t, row.waitingBound)
-			withRefusingBound(t, row.refusingBound)
-			withLiveness(t, 20*time.Millisecond, 10*time.Second)
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
 			log := &logtest.Buffer{}
-			service := startService(t, url, keys, Deps{Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			service := startTuned(t, url, keys, Deps{Log: slog.New(slog.NewTextHandler(log, nil))}, Decide,
+				replicaWaitingBound(row.waitingBound), replicaRefusingBound(row.refusingBound), replicaLiveness(20*time.Millisecond, 10*time.Second))
 			connect := func() {
 				nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
 				if err == nil {
