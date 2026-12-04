@@ -290,9 +290,9 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
 	// dir is built from rel, which the check above holds equal to owner/name, so it is the same
-	// path; CodeQL's go/path-injection query takes filepath.Rel's result as sanitized, and every
-	// path of the clone (the maintenance pass's trash and loose-object directories among them) is
-	// built from dir.
+	// path. CodeQL's go/path-injection query takes rel as sanitized once filepath.IsLocal(rel)
+	// holds (its IsLocalCheck), and every path of the clone, the maintenance pass's trash and
+	// loose-object directories among them, is built from dir.
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
 		dir:              dir,
