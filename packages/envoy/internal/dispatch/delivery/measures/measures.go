@@ -38,9 +38,9 @@ type PR struct {
 
 // PROf is pr as the day builders read it, shipped by the deploy attributed to it (pr.Deploy, the
 // first deploy whose commit holds its merge), unshipped where none is yet, and lead-timed where
-// that deploy says so: one stored pull request as the day rows and the eval items route of
-// cybermonklabs/legion#3976 build it. pr carries its opening and its merge; a partial row has no
-// lead time to count, and its caller leaves it out.
+// that deploy says so: one stored pull request as the day rows and the eval items route build it.
+// pr carries its opening and its merge; a partial row has no lead time to count, and its caller
+// leaves it out.
 func PROf(pr delivery.DeliveryPullRequest) PR {
 	measured := PR{
 		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,

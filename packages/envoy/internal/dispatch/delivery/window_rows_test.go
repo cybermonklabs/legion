@@ -593,9 +593,8 @@ func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t
 // and the bound, while the second day is answered as before, although it leaves all but two of its
 // share unused. A limit the days shared, twice the bound here, answered the first day one pull
 // request more than a window's read holds, and with more still kept the oldest of both days'
-// together, leaving out the newest, which the deploys ship (dispatch://INFRA-2916); and a refusal
-// of the whole read failed the second day with the first
-// (dispatch://INFRA-2916/comment/0d936c90-6b07-4049-bca2-7b08ea901db3).
+// together, leaving out the newest, which the deploys ship; and a refusal of the whole read failed
+// the second day with the first.
 func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	days := []time.Time{time.Date(2024, 5, 10, 0, 0, 0, 0, time.UTC), time.Date(2024, 5, 11, 0, 0, 0, 0, time.UTC)}

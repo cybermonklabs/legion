@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -443,8 +442,7 @@ func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from t
 // of them through delivery_pull_requests' primary key, so it reads no pull request another deploy
 // shipped and no time bounds it. A pull request has one stored deploy, so its ship columns are
 // those pullRequestShipJoin attaches to it. repo, runIDs and before are placeholders or
-// expressions of the statement that embeds it; a statement that selects its rows from a subquery
-// selects their ship columns by name (shipColumnsOf).
+// expressions of the statement that embeds it.
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
 			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
@@ -454,46 +452,6 @@ func earlierPullRequests(repo, runIDs, before string) string {
 		) ship
 		join delivery_pull_requests on repo = ` + repo + ` and number = ship.shipped
 		where merged_at < ` + before
-}
-
-// pullRequestShipNames is the name pullRequestShipColumns gives each of its columns, in its
-// order (selectedNames).
-var pullRequestShipNames = selectedNames(pullRequestShipColumns)
-
-// selectedNames is the name of each item of a select list, in its order: the identifier the item
-// ends in, after its last dot or blank, which is the column it names or the name `as` gives it.
-// The items are the parts of the list between its commas outside parentheses.
-func selectedNames(list string) []string {
-	var names []string
-	depth, start := 0, 0
-	end := func(at int) {
-		item := strings.TrimSpace(list[start:at])
-		names = append(names, item[strings.LastIndexAny(item, ". \t\n")+1:])
-		start = at + 1
-	}
-	for i, c := range list {
-		switch {
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case c == ',' && depth == 0:
-			end(i)
-		}
-	}
-	end(len(list))
-	return names
-}
-
-// shipColumnsOf is pullRequestShipColumns as a statement selects them from alias, a subquery that
-// selected them: each by the name pullRequestShipColumns gives it (pullRequestShipNames), in its
-// order, so a column added there is selected here too.
-func shipColumnsOf(alias string) string {
-	columns := make([]string, len(pullRequestShipNames))
-	for i, name := range pullRequestShipNames {
-		columns[i] = alias + "." + name
-	}
-	return strings.Join(columns, ", ")
 }
 
 // collectBoundedPullRequests reads rows of PullRequestColumns, pullRequestShipColumns and the
@@ -530,9 +488,9 @@ func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window 
 // its deploy (DeliveryPullRequest.Deploy, the first deploy whose commit holds the merge), whenever
 // they merged: those of window (the pull requests ReadWindowRows or ListPullRequestsInWindow reads
 // of d's window) and those merged before it, of d.Earlier, each list in that order. A deploy is one
-// with pull requests when it ships one, whenever the pull request merged (dispatch://INFRA-2916):
-// the deploy-frequency measure's with_prs (measures.Run.ShippedPRs) uses this rule on the delivery
-// routes. The pointers are into window and d.Earlier.
+// with pull requests when it ships one, whenever the pull request merged: the deploy-frequency
+// measure's with_prs (measures.Run.ShippedPRs) uses this rule on the delivery routes. The pointers
+// are into window and d.Earlier.
 func (d Deploys) ShippedBy(window []DeliveryPullRequest) map[int64][]*DeliveryPullRequest {
 	deploys := make(map[int64]bool, len(d.Applies))
 	for _, apply := range d.Applies {
@@ -700,16 +658,15 @@ func ListPullRequestsOnDays(ctx context.Context, q Querier, days []time.Time) ([
 // which of a window's rows the statement takes does not matter: it answers them only where they
 // are every one of the window's. A refusal affects only its window, so every other day is answered
 // whatever one day holds; a refusal of the whole read would fail every day, those under the bound
-// included, on every attempt (dispatch://INFRA-2916/comment/0d936c90-6b07-4049-bca2-7b08ea901db3).
-// A limit the windows shared (maxPullRequestsPerWindow times their number) let a window take the
-// share another left unused, and past it kept the oldest of every window's together without a
-// word, leaving out a window's newest, which its deploys ship (dispatch://INFRA-2916).
+// included, on every attempt. A limit the windows shared (maxPullRequestsPerWindow times their
+// number) let a window take the share another left unused, and past it kept the oldest of every
+// window's together without a word, leaving out a window's newest, which its deploys ship.
 func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.Time) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
 	if len(from) == 0 {
 		return [][]DeliveryPullRequest{}, []*RefusedWindow{}, nil
 	}
 	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+shipColumnsOf("p")+`, d.i
+		select p.*, d.i
 		from unnest($1::timestamptz[], $2::timestamptz[]) with ordinality as d(from_at, to_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
@@ -1004,7 +961,7 @@ func listEarlierPullRequests(ctx context.Context, q Querier, repo string, before
 		}
 	}
 	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+shipColumnsOf("p")+`, d.i
+		select p.*, d.i
 		from unnest($2::timestamptz[]) with ordinality as d(before_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`

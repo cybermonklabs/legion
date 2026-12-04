@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +18,8 @@ import (
 
 // compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
 // a deploy's commit and a merge commit, the answer GitHub gave for cybermonklabs/legion that the
-// pair stands for (githubapp/testdata/compare-*.json), or a 502. It counts each pair it is asked.
+// pair stands for (githubapp/testdata/compare-*.json), a 404, or a 502. It counts each pair it is
+// asked.
 type compareAnswers struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -26,12 +28,15 @@ type compareAnswers struct {
 }
 
 // The answers a pair can stand for: the deploy holds the merge (behind, identical), or not (ahead,
-// diverged), or GitHub fails.
+// diverged), or GitHub cannot compute the pair (not found: the 404 GitHub answers for a commit a
+// readable repository does not hold, a failure of the pair), or GitHub fails (a 502, a failure of
+// the repository).
 const (
 	answerBehind    = "compare-behind.json"
 	answerIdentical = "compare-identical.json"
 	answerAhead     = "compare-ahead.json"
 	answerDiverged  = "compare-diverged.json"
+	answerNotFound  = "not found"
 	answerFails     = "fails"
 )
 
@@ -51,6 +56,9 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 		case !known:
 			t.Errorf("the compare of deploy %s with merge %s was asked, which the test does not answer", base, head)
 			w.WriteHeader(http.StatusNotFound)
+		case answer == answerNotFound:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		case answer == answerFails:
 			w.WriteHeader(http.StatusBadGateway)
 		default:

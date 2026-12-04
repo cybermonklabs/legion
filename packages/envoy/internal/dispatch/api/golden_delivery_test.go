@@ -194,7 +194,7 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 // deploysShippingOnlyEarlier is how many of the fixture's deploys started in [from, to) ship pull
 // requests every one of which merged before from, by the fixture's own attribution
 // (deliveryseed.Fixture.Shipped): the deploys the base head's rule counted as shipping none in that
-// window and INFRA-2916's counts as shipping some.
+// window and the current rule counts as shipping some.
 func deploysShippingOnlyEarlier(fixture deliveryseed.Fixture, from, to time.Time) int {
 	// shipsInWindow holds every deploy that ships a pull request, true where one of them merged in
 	// the window or after it.

@@ -13,6 +13,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -100,6 +101,13 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	return nil
 }
 
+// ErrCompareNotFound is GitHub's 404 that is no rate limit on the compare CommitOnBranch reads,
+// always wrapped together with ErrRepositoryUnreadable. GitHub answers it for a repository the
+// installation cannot see and for a pair of commits it cannot compare in a repository it can read,
+// such as one with a commit the repository does not hold, so only a caller that knows the
+// repository readable may take it for an answer about the pair (delivery's attribution step).
+var ErrCompareNotFound = errors.New("GitHub answered 404 for the compare")
+
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
 // "ahead" and "diverged" both mean the branch does not contain sha.
@@ -109,8 +117,11 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 // to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
 // every page carries status.
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable. GitHub also returns
-// 404 for a missing commit, so a 404 does not prove that the branch lacks the commit.
+// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
+// test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
+// the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
+// branch lacks the commit nor that the App cannot read the repository.
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
@@ -121,8 +132,11 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	// on its own so a `/` in a branch name travels as %2F.
 	path := repoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
-	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	body, status, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
+		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
+			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
+		}
 		return false, err
 	}
 	var comparison struct {

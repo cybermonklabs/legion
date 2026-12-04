@@ -16,11 +16,11 @@ import (
 )
 
 // turnsEnded is when each pull request of acme/widgets last ended its turn of the attribution step
-// at a pair GitHub could not answer (attribution_unknown_at), by number, for those that did.
+// with no holder (attribution_tried_at), by number, for those that did.
 func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	t.Helper()
-	rows, err := rig.pool.Query(rig.ctx, `select number, attribution_unknown_at from delivery_pull_requests
-		where repo = 'acme/widgets' and attribution_unknown_at is not null`)
+	rows, err := rig.pool.Query(rig.ctx, `select number, attribution_tried_at from delivery_pull_requests
+		where repo = 'acme/widgets' and attribution_tried_at is not null`)
 	if err != nil {
 		t.Fatalf("read the ends of the turns: %v", err)
 	}
@@ -48,7 +48,7 @@ func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, s
 	for _, number := range numbers {
 		at, stamped := ended[number]
 		if !stamped {
-			t.Fatalf("%s: acme/widgets#%d has no attribution_unknown_at, want the end of its turn", what, number)
+			t.Fatalf("%s: acme/widgets#%d has no attribution_tried_at, want the end of its turn", what, number)
 		}
 		if !at.After(previous) {
 			t.Fatalf("%s: acme/widgets#%d's turn ended at %v, not after %v: the turns are not in the order %v", what, number, at, previous, numbers)
@@ -57,15 +57,18 @@ func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, s
 	}
 }
 
-// TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn: a deploy whose compare GitHub answers with
-// a failure on every pass, in a repository that holds the deploy's commit, is the first candidate
-// of 60 pull requests merged before it. The failure is each pair's, not the repository's. The first
-// pass attributes a pull request of the same repository merged after that deploy, reads the
-// deploy's commit once, takes the later deploy that holds the 60 merges for none of them, stores no
-// answer for a blocked pair, and records the end of each blocked pull request's turn
-// (attribution_unknown_at) in the order it took them, oldest merge first. A pull request merged
-// after the 60 that no turn has tried is listed before all of them in the next pass, whose turns
-// then follow the order of the earlier ones; those records log no change of a row for the views.
+// TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn: a deploy whose compare GitHub answers 404
+// on every pass, in a repository that holds the deploy's commit, is the first candidate of 60 pull
+// requests merged before it. GitHub answers 404 on the compare for a pair it cannot compute in a
+// readable repository, so the failure is each pair's, not the repository's, even where the pass
+// takes the commit's read from an earlier pull request's turn; a 502 there would be the
+// repository's (deployCommitHeld). The first pass attributes a pull request of the same repository
+// merged after that deploy, reads the deploy's commit once, takes the later deploy that holds the
+// 60 merges for none of them, stores no answer for a blocked pair, and records the end of each
+// blocked pull request's turn (attribution_tried_at) in the order it took them, oldest merge
+// first. A pull request merged after the 60 that no turn has tried is listed before all of them in
+// the next pass, whose turns then follow the order of the earlier ones; those records log no change
+// of a row for the views.
 func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -87,7 +90,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	for number := 1; number <= blocked; number++ {
 		merge := commitNumbered(1000 + number)
 		rig.merged(t, "acme/widgets", number, merge, merged.Add(time.Duration(number)*time.Second))
-		rig.compares.answer(unanswerable, merge, answerFails)
+		rig.compares.answer(unanswerable, merge, answerNotFound)
 		rig.compares.answer(holding, merge, answerBehind)
 		numbers = append(numbers, number)
 	}
@@ -134,7 +137,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 
 	untried := blocked + 2
 	rig.merged(t, "acme/widgets", untried, commitNumbered(1000+untried), merged.Add(30*time.Minute))
-	rig.compares.answer(unanswerable, commitNumbered(1000+untried), answerFails)
+	rig.compares.answer(unanswerable, commitNumbered(1000+untried), answerNotFound)
 	rig.compares.answer(holding, commitNumbered(1000+untried), answerBehind)
 	pending, err := listUnattributedPullRequests(ctx, pool, attributionPassPullRequests)
 	if err != nil {
@@ -151,7 +154,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	logged := changes()
 	rig.pass(t)
 	if got := changes(); got != logged {
-		t.Errorf("the second pass logged %d changes of a row, want none: attribution_unknown_at is no field of a view", got-logged)
+		t.Errorf("the second pass logged %d changes of a row, want none: attribution_tried_at is no field of a view", got-logged)
 	}
 	if total, _ := rig.compares.calls(); total != 2*(blocked+1) {
 		t.Fatalf("the second pass asked %d compares, want %d, one for each blocked pull request", total-(blocked+1), blocked+1)

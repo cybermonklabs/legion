@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -204,13 +205,23 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) HoldAnswer {
+	answer, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
+	return answer
+}
+
+// commitHolds is CommitHolds with GitHub's failure beside HoldUnknown, and nil beside every other
+// answer, so the attribution step reads from the failure itself whether it is the pair's
+// (pairFailure) and asks GitHub nothing more to learn it.
+func (c *Branches) commitHolds(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
+) (HoldAnswer, error) {
 	var holds bool
 	err := pool.QueryRow(ctx, `
 		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
 	`, repoFull, commit, merge).Scan(&holds)
 	switch {
 	case err == nil:
-		return holdAnswerOf(holds)
+		return holdAnswerOf(holds), nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 	}
@@ -222,21 +233,38 @@ func (c *Branches) CommitHolds(
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 		}
-		return HoldUnknown
+		return HoldUnknown, err
 	}
 	if readOnly {
-		return holdAnswerOf(holds)
+		return holdAnswerOf(holds), nil
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
-	return holdAnswerOf(holds)
+	return holdAnswerOf(holds), nil
+}
+
+// pairFailure reports whether err, the failure commitHolds answers beside HoldUnknown, is GitHub's
+// answer that it cannot compare the pair: the compare's 404 (githubapp.ErrCompareNotFound, which
+// GitHub answers for a commit a readable repository does not hold as for a repository the App
+// cannot see) or its 422. Only the read of the commit can then say whose failure it is
+// (firstHoldingDeploy). Every other failure is the repository's: a 403 that is no rate limit (the
+// App may not read the repository), the token mint's (ErrTokenMint, an App installed on no
+// repository covering this one among them), a name GitHub's names do not allow, a deployment with
+// no App key, a rate limit, a 5xx and a transport failure.
+func pairFailure(err error) bool {
+	if errors.Is(err, ErrTokenMint) {
+		return false
+	}
+	var status *githubapp.StatusError
+	return errors.Is(err, githubapp.ErrCompareNotFound) ||
+		errors.As(err, &status) && status.Status == http.StatusUnprocessableEntity
 }
 
 // storeCommitHolds stores GitHub's answer for one pair, whether commit's history holds merge in
 // repoFull, in commit_holds under the repository in lower case, checked at now, and keeps it for
 // good: a pair that already has an answer keeps it. It is the one write of commit_holds, for the
 // compare's answer (CommitHolds) and for the attribution step's proof that the repository does not
-// hold commit (readDeployCommit). A write that fails is logged and stores nothing, so the next read
-// of the pair asks GitHub again.
+// hold commit (firstHoldingDeploy, from readDeployCommit's deployCommitAbsent). A write that fails
+// is logged and stores nothing, so the next read of the pair asks GitHub again.
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)

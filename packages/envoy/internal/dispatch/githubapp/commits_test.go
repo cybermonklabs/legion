@@ -207,6 +207,53 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 	}
 }
 
+// TestCommitOnBranchTellsTheComparesNotFoundFromARefusal: GitHub's 404 on the compare, which it
+// answers for a pair it cannot compare as for a repository the installation cannot see, is
+// ErrCompareNotFound and ErrRepositoryUnreadable both; a 403 that is no rate limit is
+// ErrRepositoryUnreadable alone; a rate limit is neither, and a 422 is GitHub's status.
+func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		status               int
+		header               http.Header
+		body                 string
+		notFound, unreadable bool
+	}{
+		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
+		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},
+		{name: "RateLimited", status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`},
+		{name: "Unprocessable", status: http.StatusUnprocessableEntity, body: `{"message":"Validation Failed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				for name, values := range tc.header {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
+			if held || err == nil {
+				t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and an error", tc.status, held, err)
+			}
+			if got := errors.Is(err, ErrCompareNotFound); got != tc.notFound {
+				t.Errorf("CommitOnBranch answered %d: errors.Is(%v, ErrCompareNotFound) = %v, want %v", tc.status, err, got, tc.notFound)
+			}
+			if got := errors.Is(err, ErrRepositoryUnreadable); got != tc.unreadable {
+				t.Errorf("CommitOnBranch answered %d: errors.Is(%v, ErrRepositoryUnreadable) = %v, want %v", tc.status, err, got, tc.unreadable)
+			}
+			var limited *RateLimitError
+			if got := errors.As(err, &limited); got != (tc.name == "RateLimited") {
+				t.Errorf("CommitOnBranch answered %d: a rate limit = %v (%v)", tc.status, got, err)
+			}
+			var status *StatusError
+			if got := errors.As(err, &status) && status.Status == http.StatusUnprocessableEntity; got != (tc.status == http.StatusUnprocessableEntity) {
+				t.Errorf("CommitOnBranch answered %d: a StatusError 422 = %v (%v)", tc.status, got, err)
+			}
+		})
+	}
+}
+
 // TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
 // pull request's merge commit, read from GitHub's compare of the two.
 // Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-*.json, each
