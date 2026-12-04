@@ -8,12 +8,11 @@
 -- index of asks led by block_artifact_id held every ask: asks_block_id_unique leads with it but
 -- holds only the asks whose block_id is not null, so the check read every row of asks, while the
 -- removal holds the issue's owner lock that every comment, ask and upload of the issue waits on.
--- This index holds every ask, keyed by block_artifact_id alone, so the check is one probe of it
--- (this issue's spec R7).
+-- This index holds every ask, keyed by block_artifact_id alone, so the check is one probe of it.
 --
 -- asks grows with every ask. A concurrent build does not hold off its writers while it scans the
 -- table, so the migration runs outside a transaction, alone in its file, as the census admits a
--- concurrent build of any table's size (pgmigrate's ConcurrentIndex, this issue's spec R19). It is
+-- concurrent build of any table's size (pgmigrate's ConcurrentIndex). It is
 -- a performance index: no constraint and no later migration depends on it, and the release before
 -- reads and writes asks as it did. A failed concurrent build leaves an INVALID index of this name on
 -- asks, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.

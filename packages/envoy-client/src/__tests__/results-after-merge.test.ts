@@ -434,15 +434,28 @@ test("escapes a check's words, a recorded check's and a CI check's, so neither p
   expect(ciOutput).toContain("CI check words.\\n- c-v (before_merge). A pass stands: yes");
 });
 
-test("escapes bidirectional marks, embeddings, overrides and isolates so free text cannot reorder its line", () => {
-  const bidi = "\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
-  const escaped =
-    "\\u200e\\u200f\\u061c\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069";
-  const output = render({
-    text: `The check${bidi} holds.`,
-    results: [{ ...pass, observed: `ok${bidi}fail` }],
+// Each character a reader cannot see in place prints as an escape: a point of the basic plane as
+// \uXXXX, and a tag character, past it, as \u{X…}. The bidirectional marks, embeddings, overrides
+// and isolates would reorder the line; the rest would show nothing.
+const unseenCharacters: readonly [string, string, string][] = [
+  [
+    "the bidirectional marks, embeddings, overrides and isolates",
+    "\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
+    "\\u200e\\u200f\\u061c\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069",
+  ],
+  ["a zero-width space", "\u200b", "\\u200b"],
+  ["U+FEFF", "\ufeff", "\\ufeff"],
+  ["a tag character", "\u{e0041}", "\\u{e0041}"],
+  ["a lone surrogate", "\ud800", "\\ud800"],
+];
+for (const [name, characters, escaped] of unseenCharacters) {
+  test(`escapes ${name} so free text cannot hide in or reorder its line`, () => {
+    const output = render({
+      text: `The check${characters} holds.`,
+      results: [{ ...pass, observed: `ok${characters}fail` }],
+    });
+    expect(output).toContain(`  The check's words: The check${escaped} holds.`);
+    expect(output).toContain(`    Reading: ok${escaped}fail`);
+    expect([...output].filter((character) => characters.includes(character))).toEqual([]);
   });
-  expect(output).toContain(`  The check's words: The check${escaped} holds.`);
-  expect(output).toContain(`    Reading: ok${escaped}fail`);
-  expect([...output].filter((character) => bidi.includes(character))).toEqual([]);
-});
+}

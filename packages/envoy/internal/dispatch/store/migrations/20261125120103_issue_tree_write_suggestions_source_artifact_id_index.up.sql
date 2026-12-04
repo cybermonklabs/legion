@@ -9,13 +9,12 @@
 -- write_suggestions_pending_artifact leads with it but holds only the suggestions whose outcome is
 -- still 'ignored', so the delete read every row of write_suggestions, while the removal holds the
 -- issue's owner lock that every comment, ask and upload of the issue waits on. This index holds
--- every suggestion, keyed by source_artifact_id alone, so the delete is one probe of it (this
--- issue's spec R7).
+-- every suggestion, keyed by source_artifact_id alone, so the delete is one probe of it.
 --
 -- write_suggestions grows with the suggestions offered on every issue and ask filed. A concurrent
 -- build does not hold off its writers while it scans the table, so the migration runs outside a
 -- transaction, alone in its file, as the census admits a concurrent build of any table's size
--- (pgmigrate's ConcurrentIndex, this issue's spec R19). It is a performance index: no constraint
+-- (pgmigrate's ConcurrentIndex). It is a performance index: no constraint
 -- and no later migration depends on it, and the release before reads and writes write_suggestions
 -- as it did. A failed concurrent build leaves an INVALID index of this name on write_suggestions,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.

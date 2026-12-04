@@ -14,19 +14,20 @@ import { actorText } from "../actor-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-/** Escapes every control character (`\p{Cc}`: C0, DEL and C1), Unicode line/paragraph separator,
- *  bidirectional mark (U+200E, U+200F, U+061C) and bidirectional embedding, override and isolate
- *  (U+202A-U+202E, U+2066-U+2069) of one printed line, `\n` as `\n` and others as `\uXXXX`.
- *  `formatCheckResults` runs it over each line it assembles and the issue key it names,
- *  `formatNoVerificationDocument` over the issue key it names, and the fixed wording holds no such
- *  character, so no stored field can start a line, emit terminal escapes or reorder how the rest
- *  of its line shows. */
+/** Escapes, in one printed line, each control, format and separator character and each lone
+ *  surrogate (`\p{Cc}`, `\p{Cf}`, `\p{Zl}`, `\p{Zp}`, `\p{Cs}`): `\n` as `\n`, a point of the basic
+ *  plane as `\uXXXX` and one past it as `\u{X…}`. `formatCheckResults` runs it over each line it
+ *  assembles and the issue key it names, and `formatNoVerificationDocument` over the issue key it
+ *  names, so no stored field starts a line, emits terminal escapes, reorders how its line shows,
+ *  or holds a control, format or separator character a reader cannot see. */
 function escapeLineText(text: string): string {
-  return text.replace(
-    /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
-    (character) =>
-      character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (character) => {
+    if (character === "\n") return "\\n";
+    const point = character.codePointAt(0) ?? 0;
+    return point > 0xffff
+      ? `\\u{${point.toString(16)}}`
+      : `\\u${point.toString(16).padStart(4, "0")}`;
+  });
 }
 
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
@@ -231,9 +232,11 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
+  // A cut by code point, so no character is cut in two and printed as a lone surrogate.
+  const points = Array.from(observed);
+  if (cut && points.length > BRIEF_READING_CHARACTERS) {
     return [
-      `${indent}Reading: ${observed.slice(0, BRIEF_READING_CHARACTERS)}… (result ${result.id})`,
+      `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
     ];
   }
   return [`${indent}Reading: ${observed}`];
