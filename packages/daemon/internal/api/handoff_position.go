@@ -24,7 +24,7 @@ import (
 // holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
 // opened, and the record of its newest run that holds a retro Legion opened after the issue's
 // close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
-// reads a role's row where the task stands from these (roleRow).
+// reads a role's row where the task stands from these (roleRow, stepClaim).
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -50,6 +50,17 @@ type completionPosition struct {
 // (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+}
+
+// stepClaim is the claim role's row where the task stands names while that row runs a step of the
+// plan (record.PhaseRow.Claim, set with StepTask), and "" for a row that runs no step. The owed
+// route holds the asking claim to it as the completion route holds a completion to it (workflow's
+// HANDOFF_NOT_THE_STEPS_WORKER), from the row each reads in the same snapshot. p holds an issue.
+func (p completionPosition) stepClaim(role claim.Role) claim.Token {
+	if row := p.roleRow(role); row.StepTask != "" {
+		return row.Claim
+	}
+	return ""
 }
 
 // handoffPosition reads key's position (completionPosition) for the completing role or the role
