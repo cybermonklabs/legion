@@ -13,13 +13,15 @@ import {
   journalPosition,
   LISTENER_SEND,
   type ListenerRow,
-  logsFromFile,
+  type LogRows,
   type Mark,
   namedPressLogWindow,
   parseJSON,
   projectFleet,
   projectJournal,
   projectListener,
+  projectLogArray,
+  projectLogLine,
   projectLoad,
   projectMark,
   projectRequest,
@@ -29,6 +31,7 @@ import {
   type RumScope,
   record,
   stamp,
+  TimingError,
   type Turn,
   timestamp,
   transcriptLoadsQuery,
@@ -63,6 +66,49 @@ export async function file(path: string, name: string): Promise<string> {
   } catch {
     return fail(`Cannot read ${name}.`);
   }
+}
+
+async function readLogFile(path: string): Promise<LogRows> {
+  const rows: LogRows = { requests: [], listeners: [] };
+  let format: "array" | "lines" | undefined;
+  let pending = "";
+  // Keep one nonblank line back so only the end of the file loses trailing whitespace.
+  let lastLine = "";
+  try {
+    for await (let chunk of Bun.file(path).stream().pipeThrough(new TextDecoderStream())) {
+      if (format === undefined) {
+        chunk = chunk.trimStart();
+        if (chunk === "") continue;
+        format = chunk.startsWith("[") ? "array" : "lines";
+      }
+      if (format === "array") {
+        pending += chunk;
+        continue;
+      }
+      let start = 0;
+      for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+        const line = (pending + chunk.slice(start, end)).trimStart();
+        if (line !== "") {
+          if (lastLine !== "") projectLogLine(rows, lastLine);
+          lastLine = line;
+        }
+        pending = "";
+        start = end + 1;
+      }
+      pending += chunk.slice(start);
+    }
+  } catch (error) {
+    if (error instanceof TimingError) throw error;
+    return fail("Cannot read the request and listener logs.");
+  }
+  if (format === "array") {
+    projectLogArray(rows, pending.trimEnd());
+    return rows;
+  }
+  const tail = pending.trim();
+  if (lastLine !== "") projectLogLine(rows, tail === "" ? lastLine.trimEnd() : lastLine);
+  if (tail !== "") projectLogLine(rows, tail);
+  return rows;
 }
 
 export interface Logging {
@@ -799,9 +845,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
   let requests: RequestRow[];
   let listeners: ListenerRow[];
   if (opts.logFile !== undefined) {
-    ({ requests, listeners } = logsFromFile(
-      await file(opts.logFile, "the request and listener logs")
-    ));
+    ({ requests, listeners } = await readLogFile(opts.logFile));
     queries.push(
       "- Request and listener Send logs: local file passed with `--log-file`. No Cloud Logging read."
     );

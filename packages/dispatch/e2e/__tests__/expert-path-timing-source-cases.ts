@@ -41,30 +41,34 @@ import {
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
 
-test("file-only CLI and Cloud Logging envelope give the same numbers without raw log fields", async () => {
+test("file-only CLI gives the same numbers for slog, JSON lines and log arrays", async () => {
   const directory = dirs();
   const lines = Array.from({ length: 20 }, (_, i) => requestText(i + 1));
+  const entries = lines.map((textPayload, i) => ({
+    insertId: `fixture-${i}`,
+    textPayload,
+    timestamp: stamp(window.from + 100 + i),
+  }));
   const local = join(directory, "requests.log");
+  const jsonLines = join(directory, "requests.jsonl");
   const cloud = join(directory, "logging.json");
   const offline = join(directory, "no-external-io.js");
-  await Bun.write(offline, NO_EXTERNAL_IO);
-  await Bun.write(local, lines.join("\n"));
-  await Bun.write(
-    cloud,
-    JSON.stringify(
-      lines.map((textPayload, i) => ({
-        insertId: `fixture-${i}`,
-        textPayload,
-        timestamp: stamp(window.from + 100 + i),
-      }))
-    )
+  await Promise.all([
+    Bun.write(offline, NO_EXTERNAL_IO),
+    Bun.write(local, lines.join("\n")),
+    Bun.write(cloud, `\n${JSON.stringify(entries, null, 2)}\n`),
+  ]);
+  const serialized = entries.map((entry, i) =>
+    JSON.stringify(i === 0 ? { ...entry, ignored: "secret-exampleé".repeat(70_000) } : entry)
   );
-  const [a, b] = await Promise.all([
+  await Bun.write(jsonLines, `\uFEFF\r\n  ${serialized.join("\r\n\r\n  ")}`);
+  const [slogRun, arrayRun, lineRun] = await Promise.all([
     cli([...readFlags, "--log-file", local], undefined, offline),
     cli([...readFlags, "--log-file", cloud], undefined, offline),
+    cli([...readFlags, "--log-file", jsonLines], undefined, offline),
   ]);
   const timing = "| 20 | 10.5 | 18 | 20 | Request log:";
-  for (const run of [a, b]) {
+  for (const run of [slogRun, arrayRun, lineRun]) {
     expect(run.status).toBe(0);
     expect(run.stderr).toBe("");
     expect(run.stdout).toContain(timing);
@@ -73,6 +77,7 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     expect(run.stdout).not.toContain("- Event log:");
     checkRecord(run.stdout);
   }
+  expect(lineRun.stdout).toBe(arrayRun.stdout);
   // The handler exit time in the Go line, not ingestion time, also survives the envelope.
   expect(logsFromFile(await Bun.file(cloud).text()).requests.map(({ at }) => at)).toEqual(
     logsFromFile(await Bun.file(local).text()).requests.map(({ at }) => at)
@@ -115,6 +120,34 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     dbWait: undefined,
   });
   expect(JSON.stringify(structured)).not.toContain("secret-example");
+});
+
+test("file-only CLI refuses invalid JSON and unreadable logs without printing raw input", async () => {
+  const directory = dirs();
+  const badLine = join(directory, "bad-line.jsonl");
+  const badArray = join(directory, "bad-array.json");
+  const missing = join(directory, "private-missing-path.log");
+  const offline = join(directory, "no-external-io.js");
+  await Promise.all([
+    Bun.write(badLine, `${requestText(1)}\n{"secret-example":\n${requestText(2)}\n`),
+    Bun.write(badArray, '\n [ {"secret-example": ]'),
+    Bun.write(offline, NO_EXTERNAL_IO),
+  ]);
+  const invalidJSON = "The log file returned invalid JSON.\n";
+  const cases = [
+    [badLine, invalidJSON],
+    [badArray, invalidJSON],
+    [missing, "Cannot read the request and listener logs.\n"],
+  ] as const;
+  await Promise.all(
+    cases.map(async ([path, stderr]) => {
+      expect(await cli([...readFlags, "--log-file", path], undefined, offline)).toEqual({
+        status: 2,
+        stdout: "",
+        stderr,
+      });
+    })
+  );
 });
 
 test("historical journal CLI follows descending cursors past 64 pages", async () => {

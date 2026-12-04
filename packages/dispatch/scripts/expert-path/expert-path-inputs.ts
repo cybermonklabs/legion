@@ -474,31 +474,42 @@ export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   if (commit && at !== undefined) return { commit, at };
 }
 
-export function logsFromFile(input: string): { requests: RequestRow[]; listeners: ListenerRow[] } {
-  const requests: RequestRow[] = [];
-  const listeners: ListenerRow[] = [];
-  function project(entry: unknown): void {
-    const log = unwrapLog(entry);
-    if (log.fields?.msg === REQUEST) {
-      const row = requestLog(log);
-      if (row !== undefined) requests.push(row);
-    } else if (log.fields?.msg === LISTENER_SEND) {
-      const row = listenerLog(log);
-      if (row !== undefined) listeners.push(row);
-    }
+export interface LogRows {
+  requests: RequestRow[];
+  listeners: ListenerRow[];
+}
+
+function projectLogEntry(rows: LogRows, entry: unknown): void {
+  const log = unwrapLog(entry);
+  if (log.fields?.msg === REQUEST) {
+    const row = requestLog(log);
+    if (row !== undefined) rows.requests.push(row);
+  } else if (log.fields?.msg === LISTENER_SEND) {
+    const row = listenerLog(log);
+    if (row !== undefined) rows.listeners.push(row);
   }
+}
+
+export function projectLogLine(rows: LogRows, source: string): void {
+  projectLogEntry(rows, source.startsWith("{") ? parseJSON(source, "The log file") : source);
+}
+
+export function projectLogArray(rows: LogRows, source: string): void {
+  const entries = parseJSON(source, "The log file");
+  if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
+  for (const entry of entries) projectLogEntry(rows, entry);
+}
+
+// In-memory fixture input. The CLI projects file lines as it reads them.
+export function logsFromFile(input: string): LogRows {
+  const rows: LogRows = { requests: [], listeners: [] };
   const value = input.trim();
   if (value.startsWith("[")) {
-    const entries = parseJSON(value, "The log file");
-    if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
-    for (const entry of entries) project(entry);
+    projectLogArray(rows, value);
   } else {
-    for (const line of value.split(/\r?\n/)) {
-      const source = line.trimStart();
-      project(source.startsWith("{") ? parseJSON(source, "The log file") : source);
-    }
+    for (const line of value.split(/\r?\n/)) projectLogLine(rows, line.trimStart());
   }
-  return { requests, listeners };
+  return rows;
 }
 
 export type JournalEvent = { id: number; at: number; message: string; session: string } & (
