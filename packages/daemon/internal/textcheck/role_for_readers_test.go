@@ -78,6 +78,8 @@ type roleForReader struct {
 // (record.NoticeStartsAtParent, for a notice).
 // Engine.tellConfirmedConflict sends an informational notice to the architect at admitted
 // if the issue has an open pull request. It starts no worker.
+// Engine.claimFailed handles architects before calling Engine.holdsNothingFor. At admitted that
+// helper reads the architect as the phase's role, so a non-architect's failure holds nothing.
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
@@ -106,7 +108,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/effects.go", fn: "HeldNotice"}:                           {calls: 1, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                              {calls: 1, test: "TestRoleForAnswersEveryPhaseOfPhaseAll"},
 	{file: "internal/workflow/effects.go", fn: "backwardMoveReason"}:                   {calls: 1, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
-	{file: "internal/workflow/engine.go", fn: "Engine.claimFailed"}:                    {calls: 1, test: "TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"},
+	{file: "internal/workflow/engine.go", fn: "Engine.holdsNothingFor"}:                {calls: 1, test: "TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing"},
 	{file: "internal/workflow/engine.go", fn: "Engine.leftItsPhase"}:                   {calls: 1, test: "TestArchitectUnchangedByAWorkersCompletionAtAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "Engine.restartPhase"}:                   {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
