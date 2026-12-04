@@ -210,6 +210,7 @@ test("a pasted answered ask holds its server attributes at their defaults, as an
   expect(ask.attrs.multiple).toBe(false);
   const askType = doc.type.schema.nodes.ask;
   if (askType === undefined) throw new Error("the schema has no ask");
+  expect(SERVER_ATTRIBUTES.ask?.length ?? 0).toBeGreaterThan(0);
   for (const name of SERVER_ATTRIBUTES.ask ?? []) {
     expect(ask.attrs[name], name).toEqual(askType.spec.attrs?.[name]?.default);
   }

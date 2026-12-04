@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes"
 )
 
@@ -1065,6 +1066,44 @@ func TestLiteralURLReadsEachOffsetAsAFreshRead(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A line of many addresses whose links the rule takes off is read in time linear in the line, and
+// holds no link. Each link that goes asks whether a web address would then reach into its text
+// (webAddressReachesInto), which reads the text beside the link only as far as the space on each
+// side of it. Read to the line's ends, as it was, a line of `o'a@x.co`, whose `'` GFM does not
+// link in a local part, took four times as long to parse for each doubling: in a two-processor
+// gVisor pod, 57 ms for 1,000 addresses and 0.89 s for 4,000, and its CPU time grew 154 times
+// from 64 addresses to 1,024, where read to the spaces it grew 19 times. The parse's CPU time over
+// that step grows less than growthBound times (cputest.Growth), as timeGrowsLinearly holds a timed
+// row.
+func TestLinkifyUnlinksALineOfManyAddressesInLinearTime(t *testing.T) {
+	const addresses = 1_024
+	line := func(count int) string { return strings.Repeat("o'a@x.co ", count) + "\n" }
+	doc, err := Parse(line(addresses))
+	if err != nil {
+		t.Fatalf("Parse a line of %d addresses: %v", addresses, err)
+	}
+	for _, run := range inlineRuns(doc) {
+		if run.Link != "" {
+			t.Fatalf("a line of %d addresses holds a link on %q to %s, want none", addresses, run.Text, run.Link)
+		}
+	}
+	parse := func(count int) func() func() {
+		markdown := line(count)
+		return cputest.Again(func() {
+			if _, err := Parse(markdown); err != nil {
+				t.Fatalf("Parse a line of %d addresses: %v", count, err)
+			}
+		})
+	}
+	small := addresses / growthScale
+	growth, smallWork, largeWork := cputest.Growth(growthSamples, growthScale, parse(small), parse(addresses))
+	if growth >= growthBound {
+		t.Fatalf("the parse's CPU time grew %.1f times, from %v for %d parses of %d addresses to %v for one of %d, want less than %d times",
+			growth, smallWork, growthScale, small, largeWork, addresses, growthBound)
+	}
+	t.Logf("the parse's CPU time grew %.1f times, from %v for %d parses of %d addresses to %v for one of %d, at most %d", growth, smallWork, growthScale, small, largeWork, addresses, growthBound)
 }
 
 func inlineSummary(paragraph *Node) string {

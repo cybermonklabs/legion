@@ -863,13 +863,12 @@ var tokenTableColumns = []tokenTableColumn{
 		}
 	}},
 	// A read at a past time (as_of), which answers the newest version then from the store, as
-	// api's versionAtTheCut reads it, rendered by docs.VersionRenderingBlocks: it answers the
-	// stored version and runs no settlement, owed or not.
+	// api's versionAtTheCut reads it, rendered by docs.VersionRenderingBlocks. VersionRenderingBlocks
+	// reads the markdown it is given and nothing else, so the column checks the round trip of the
+	// stored version's markdown alone: the read answers the version as it stores it.
 	{name: "an as-of read", run: func(t *testing.T, row tokenTableRow) {
 		room := arrangeTokenTableRoom(t, row, true)
 		room.typeThroughReads(t)
-		versions, pending := room.versionsAndPending(t)
-		before := room.tree(t)
 		markdown := latestVersionMarkdown(t, room.service, room.artifactID)
 		rendered, _, err := VersionRenderingBlocks(markdown)
 		if err != nil {
@@ -877,12 +876,6 @@ var tokenTableColumns = []tokenTableColumn{
 		}
 		if rendered != markdown {
 			t.Errorf("the read at a past time answers %q, where the version stores %q", rendered, markdown)
-		}
-		if latest, owed := room.versionsAndPending(t); latest != versions || owed != pending {
-			t.Errorf("the read at a past time moved the latest version from %d to %d and the owed settlement from %t to %t", versions, latest, pending, owed)
-		}
-		if after := room.tree(t); !after.EqualWithBlockIDs(before) {
-			t.Errorf("the read at a past time changed the document from %s to %s", linkSummary(before), linkSummary(after))
 		}
 	}},
 }

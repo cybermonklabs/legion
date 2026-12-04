@@ -248,15 +248,16 @@ function linksOf(runs: readonly TextRun[]): LinkRun[] {
   return links;
 }
 
-/** The characters of `fragment`'s textblocks in order, each with its link mark, an inline node
- *  that is no text as one character. */
+/** The characters of `slice`'s textblocks in order, each with its link mark: each UTF-16 code
+ *  unit of a text, as a document position counts it, and an inline node that is no text as one
+ *  character. */
 function sliceCharacters(slice: Slice): { char: string; link: Mark | undefined }[] {
   const out: { char: string; link: Mark | undefined }[] = [];
   slice.content.descendants((node) => {
     if (!node.isInline) return true;
     const link = node.marks.find((mark) => mark.type.name === "link");
-    if (node.isText) for (const char of node.text ?? "") out.push({ char, link });
-    else out.push({ char: "\ufffc", link });
+    const text = node.isText ? (node.text ?? "") : "\ufffc";
+    for (let at = 0; at < text.length; at += 1) out.push({ char: text.charAt(at), link });
     return false;
   });
   return out;

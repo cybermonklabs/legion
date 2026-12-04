@@ -149,7 +149,7 @@ func generatedEngineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
 	path := os.Getenv(generatedEngineAnswersEnv)
 	if path == "" {
-		t.Skipf("%s is unset, and this generated set's engine pass reads its answers from the file it names: from pmdoc, run `bash gen/engine-answers.sh --generated \"$TMPDIR/generated-engine-answers.json\"` (needs go and Bun), then set %s to that file",
+		t.Skipf("%s is unset, and this generated set's engine pass reads its answers from the file it names: from pmdoc, run `bash gen/engine-answers.sh --generated \"${TMPDIR:-/tmp}/generated-engine-answers.json\"` (needs go and Bun), then set %s to that file",
 			generatedEngineAnswersEnv, generatedEngineAnswersEnv)
 	}
 	source := engineAnswerSource{

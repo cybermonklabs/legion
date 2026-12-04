@@ -666,9 +666,10 @@ func linkHrefOf(node *pmdoc.Node) string {
 	return ""
 }
 
-// withoutLinkMark is marks with no link mark, a slice of its own.
+// withoutLinkMark is marks with no link mark, a slice of its own, or nil where none is left, as
+// pmdoc.Read leaves a text node with no marks.
 func withoutLinkMark(marks []pmdoc.Mark) []pmdoc.Mark {
-	out := make([]pmdoc.Mark, 0, len(marks))
+	var out []pmdoc.Mark
 	for _, mark := range marks {
 		if mark.Type != "link" {
 			out = append(out, mark)
@@ -677,9 +678,10 @@ func withoutLinkMark(marks []pmdoc.Mark) []pmdoc.Mark {
 	return out
 }
 
-// sameMarkSet reports whether a and b, two text nodes' marks in their one order, are the same.
+// sameMarkSet reports whether a and b, two text nodes' marks in their one order, are the same:
+// two that hold none are, nil or empty.
 func sameMarkSet(a, b []pmdoc.Mark) bool {
-	return reflect.DeepEqual(a, b)
+	return len(a) == 0 && len(b) == 0 || reflect.DeepEqual(a, b)
 }
 
 // changesTextHoldingAt reports whether after, the tree a write over before leaves, holds a

@@ -11,13 +11,13 @@ body: |-
   keeps the links its markdown names.
 
   Every write that carries the writer's text (an upload, `POST /api/v1/markdown/round-trip`, an
-  edit's insert, block replace and inline replace, an accepted suggestion) stores what main stores:
-  where the rule's tree does not read back, the write stores the first of three tiers that does
-  (the base reader's links on that tree, the base reader's reading of the writer's markdown, that
-  reading written by this renderer), and a tier is taken only where it differs from the rule's
-  reading in links alone. An edit stores what an upload of the same text stores, and keeps a
-  comment's anchor. The exception: for a shape of the third tier, a second write of the stored
-  text can store it in another spelling, which `dispatch artifact` then names.
+  edit's insert, block replace and inline replace, an accepted suggestion) stores what the previous
+  release stores: where the rule's tree does not read back, the write stores the first of three
+  tiers that does (the base reader's links on that tree, the base reader's reading of the writer's
+  markdown, that reading written by this renderer), and a tier is taken only where it differs from
+  the rule's reading in links alone. An edit stores what an upload of the same text stores, and
+  keeps a comment's anchor. The exception: for a shape of the third tier, a second write of the
+  stored text can store it in another spelling, which `dispatch artifact` then names.
 
   The browser editor keeps each `mailto:` link whose text is its target's whole address on the
   whole address, in every transaction a person dispatches (typing, a paste, a drop, a deletion, a
@@ -28,19 +28,21 @@ body: |-
   by what it changes in the room's tree (so a heading's id or a list item's label stops none), and
   repairs at the next settlement a link it wrote that a keystroke left on part of an address, also
   across a restart (table `doc_live_repair_links`). The browser path's exception: a paste of one of
-  10 of the deep review's 19,914 generated shapes that main stores (1794, 4781, 6772, 9161, 9382,
-  11970, 15366, 17501, 17667, 19977) can be versioned so that it reads back otherwise in its text
-  or marks, and 17586 in its links alone, and no other; of the 86 texts main refuses, a paste
-  versions at most 51 so (50 of them as at the pre-split commit, and 2732 in its links alone, whose last address the engine
-  leaves plain where a `*` splits it while the room's rendering links it whole).
+  10 of the deep review's 19,914 generated shapes that the previous release stores (1794, 4781,
+  6772, 9161, 9382, 11970, 15366, 17501, 17667, 19977) can be versioned so that it reads back
+  otherwise in its text or marks, and 17586 in its links alone, and no other; of the 86 texts the
+  previous release refuses, a paste versions at most 51 so: 50 in their text, marks or links, and
+  2732 in its links alone, whose last address the engine leaves plain where a `*` splits it while
+  the room's rendering links it whole.
 
   A paste into the browser editor puts in the engine's reading of the pasted text, with no round
   trip through HTML, so a quote around a list, a table's unaligned column, `Hello<br>world` and a
   Dispatch link keep what the writer pasted; a pasted soft line break stays a hard break. A
   Dispatch link pasted as HTML takes its target from `data-dispatch-href`, then
   `data-dispatch-ref`, then `href`. A mark a person sets over a selection marks the text in it
-  alone, never a footnote reference or an image, as the readers store it, and `Mod-Shift-z` redoes
-  the last undo whichever undo history took it and, with nothing left to redo, changes nothing.
+  alone, never a footnote reference or an image, as the readers store it, and `Mod-Shift-z` and
+  `Mod-y` redo the last undo whichever undo history took it and, with nothing left to redo, change
+  nothing.
 
   The stored rendering's `RendererVersion` is 5 and the display tree's `DisplayTreeVersion` is 8.
 time: 2026-12-04T00:30:00Z

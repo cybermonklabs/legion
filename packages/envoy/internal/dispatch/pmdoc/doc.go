@@ -102,8 +102,8 @@
 // naming the variable and the command, while the variable is unset; the set's
 // Go half runs either way. To run the engine passes, from this directory:
 //
-//	bash gen/engine-answers.sh --generated "$TMPDIR/generated-engine-answers.json"
-//	PMDOC_GENERATED_ENGINE_ANSWERS="$TMPDIR/generated-engine-answers.json" PMDOC_REVIEW_SHAPES_FULL=1 go test -run '<the sets>' .
+//	bash gen/engine-answers.sh --generated "${TMPDIR:-/tmp}/generated-engine-answers.json"
+//	PMDOC_GENERATED_ENGINE_ANSWERS="${TMPDIR:-/tmp}/generated-engine-answers.json" PMDOC_REVIEW_SHAPES_FULL=1 go test -run '<the sets>' .
 //
 // The --generated step records its questions with PMDOC_REVIEW_SHAPES_FULL=1 and
 // leaves testdata/engine-answers.json as it is.

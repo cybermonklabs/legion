@@ -747,37 +747,48 @@ func mailtoHref(href string) bool {
 // the transform links (findURLs) that reaches into link's text, so that the link stays
 // (wholeEmailLinks): a fresh read of that text would link the web address, which no spelling of
 // it stops, since both readers search the decoded text. The joined text is the engine's one text
-// node there on link's line: the text and string nodes before link, as runText reads them
-// (runPiece), back to another node or to a text that ends the line before, link's own text, and
-// those after it, up to another node or through the text that ends its line. A web address does
-// not run over a line's end, and after one it starts as at the text's start.
+// node there on link's line, as far as a web address that reaches into link can run: the text and
+// string nodes before link, as runText reads them (runPiece), back to another node, to a text that
+// ends the line before or to the last space, tab or line ending before link, link's own text, and
+// those after it, up to another node or through the text that ends its line or holds the first
+// such character after link. No web address holds one or runs over a line's end, and after one a
+// web address starts as at the text's start (transformPrevious), so the search finds what a search
+// of the whole line finds there, as the engine's port searches it (URL_END, whole-email-links.ts),
+// and a line of many links that go is read in time linear in it.
 func webAddressReachesInto(link *ast.AutoLink, source []byte) bool {
-	first := ast.Node(link)
+	// The decoded texts before link, from the nearest back, the farthest cut after its last space,
+	// tab or line ending.
+	var held [4]string
+	before := held[:0]
 	for node := link.PreviousSibling(); node != nil; node = node.PreviousSibling() {
 		text, isText := node.(*ast.Text)
 		if _, isString := node.(*ast.String); !isText && !isString || isText && (text.SoftLineBreak() || text.HardLineBreak()) {
 			break
 		}
-		first = node
+		value := runPiece(node, source, false).value
+		if at := strings.LastIndexAny(value, " \t\r\n"); at >= 0 {
+			before = append(before, value[at+1:])
+			break
+		}
+		before = append(before, value)
 	}
 	var joined strings.Builder
-	start, end := 0, 0
-join:
-	for node := first; node != nil; node = node.NextSibling() {
-		switch node := node.(type) {
-		case *ast.Text, *ast.String:
-			joined.WriteString(runPiece(node, source, false).value)
-			if text, ok := node.(*ast.Text); ok && (text.SoftLineBreak() || text.HardLineBreak()) {
-				break join
-			}
-		default:
-			if node != ast.Node(link) {
-				break join
-			}
-			label, _ := autolinkText(link, source)
-			start = joined.Len()
-			joined.WriteString(label)
-			end = joined.Len()
+	for index := len(before) - 1; index >= 0; index-- {
+		joined.WriteString(before[index])
+	}
+	label, _ := autolinkText(link, source)
+	start := joined.Len()
+	joined.WriteString(label)
+	end := joined.Len()
+	for node := link.NextSibling(); node != nil; node = node.NextSibling() {
+		text, isText := node.(*ast.Text)
+		if _, isString := node.(*ast.String); !isText && !isString {
+			break
+		}
+		value := runPiece(node, source, false).value
+		joined.WriteString(value)
+		if isText && (text.SoftLineBreak() || text.HardLineBreak()) || strings.ContainsAny(value, " \t\r\n") {
+			break
 		}
 	}
 	return slices.ContainsFunc(findURLs(joined.String()), func(url foundLink) bool {

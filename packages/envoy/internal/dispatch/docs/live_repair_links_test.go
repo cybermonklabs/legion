@@ -568,6 +568,30 @@ func TestASettlementRepairsALinkItWroteThatAKeystrokeCrossed(t *testing.T) {
 	}
 }
 
+// withoutCrossedLinks leaves the text it takes a crossed link off in one text node with the
+// unmarked text on each side of it, as the reader reads such text: a room's text node with no
+// marks holds none (pmdoc.Read leaves Marks nil), and the text that loses its link holds none
+// either.
+func TestWithoutCrossedLinksJoinsTheTextItUnlinksWithTheTextBesideIt(t *testing.T) {
+	t.Parallel()
+	const id = "crossed"
+	target := "mailto:" + laterAddress
+	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
+		Type:  "paragraph",
+		Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: id},
+		Children: []*pmdoc.Node{
+			{Type: "text", Text: "Write to "},
+			{Type: "text", Text: laterAddress + "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.Attrs{"href": target}}}},
+			{Type: "text", Text: " today."},
+		},
+	}}}
+	untangled := withoutCrossedLinks(tree, []liveRepairLink{{BlockID: id, Text: laterAddress, Target: target}})
+	children := untangled.Children[0].Children
+	if want := "Write to " + laterAddress + "x today."; len(children) != 1 || children[0].Text != want || len(children[0].Marks) != 0 {
+		t.Fatalf("withoutCrossedLinks leaves %s, want one unmarked text node %q", linkSummary(untangled), want)
+	}
+}
+
 // joinedTexts is nodes with neighbouring text nodes under the same marks one, as the parser joins
 // them.
 func joinedTexts(nodes []*pmdoc.Node) []*pmdoc.Node {

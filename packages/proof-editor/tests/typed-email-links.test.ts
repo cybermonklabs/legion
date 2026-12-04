@@ -1109,3 +1109,18 @@ test("row 24: a link the rule made once the links stood comes off where a link i
     ]);
   });
 });
+
+test("row 25: a plain-text paste inside a link takes the link off each pasted character, past an astral character", async () => {
+  // `😀` is two UTF-16 code units in the document's text, which the paste's reading of its slice
+  // must step through one by one too, or it stops at the emoji and leaves ` hello` linked.
+  const [links, text] = await pastedLinks(
+    "[write to us](mailto:a@b.co)",
+    (view) => placeCaret(view, at(view.state.doc, "write", 5)),
+    "😀 hello"
+  );
+  expect(text).toEqual(["write😀 hello to us"]);
+  expect(links, "😀 hello pasted inside [write to us](mailto:a@b.co)").toEqual([
+    ["write", "mailto:a@b.co"],
+    [" to us", "mailto:a@b.co"],
+  ]);
+});
