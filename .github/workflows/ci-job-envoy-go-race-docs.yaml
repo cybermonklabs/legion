@@ -89,6 +89,9 @@ jobs:
       # The race step runs its go test under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-race, restored only, as envoy-go-race restores it: it holds this job's race test
       # binary's objects and its modules, where go-envoy held the modules alone.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
@@ -122,7 +125,7 @@ jobs:
       # Under Go's cleanup detector too, GODEBUG=checkfinalizers=1: at each collection the runtime
       # reports a cleanup or a finalizer whose closure or argument reaches the object it is
       # attached to, a cycle that keeps that object alive for the life of the process, which is the
-      # defect that held this package's memory (dispatch://INFRA-1085). It goes to the test binary
+      # defect that held this package's memory. It goes to the test binary
       # alone, as go test's -exec 'env GODEBUG=checkfinalizers=1': set on the go command itself,
       # GODEBUG makes the go tool run the detector too, and the `checkfinalizers: queue:` lines it
       # prints to its own standard error are what gotestsum lists under `=== Errors` and

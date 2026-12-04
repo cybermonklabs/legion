@@ -1,5 +1,7 @@
 package main
 
+//ci:builds packages/envoy ./cmd/listener TestTheListenerNamesEveryInboxByItsConnection's packageInboxCalls runs go list -deps . in cmd/listener and parses the GoFiles of each linked envoy-module package
+
 import (
 	"errors"
 	"go/ast"

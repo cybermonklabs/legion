@@ -16,7 +16,7 @@
 # fails its case rather than leaving the set.
 #
 # It fixes the terms of three outputs the changes job does not have yet, each with the job it
-# gates (dispatch://INFRA-5794/spec#b-r8): daemon_live and agent_harness held, lifted on a pull
+# gates: daemon_live and agent_harness held, lifted on a pull
 # request by lane:<own name> alone, and named as that label names them, with an
 # underscore; kind on no pull request whatever the labels, and on a merge group or a dispatch its
 # filter selects, or on every-job. A copy of ci.yaml with the three written so passes; a kind
@@ -132,7 +132,7 @@ mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 echo "case: exactly the sixteen slow suites' outputs, and the siblings' held ones, are held back"
 # A count and the names, so an output whose label term is deleted outright fails here by name
 # rather than leaving the set. A seventeenth gated suite adds its name to this list. The two held
-# outputs dispatch://INFRA-5794/spec#b-r8 fixes for the sibling children, daemon_live and
+# outputs for the sibling children, daemon_live and
 # agent_harness, join the set where the changes job writes them, so a sibling that adds its
 # output with those terms passes here, and the sibling cases below hold each one's terms.
 gated='daemon_go_tests dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'
@@ -250,7 +250,7 @@ PY
 }
 
 # sibling_terms <workflow> <filters file>: what keeps the outputs daemon_live, agent_harness and
-# kind from the terms dispatch://INFRA-5794/spec#b-r8 fixes, one line each; and `absent: <name>`
+# kind from the terms, one line each; and `absent: <name>`
 # for each of them the workflow's changes job does not have yet, since each comes with the job it
 # gates. daemon_live and agent_harness are held: on a pull request each is true only where its
 # filter says yes and the pull request carries lane:<its own name>, so the other's
@@ -303,7 +303,7 @@ sibling_terms() {
   done
 }
 
-# The three outputs as dispatch://INFRA-5794/spec#b-r8 has them written, in main's form, each on
+# The three outputs as they are written, in main's form, each on
 # a filter of its own name added to a copy of the computed filters.
 sibling_filters=$work/sibling-filters.yaml
 cp "$filters" "$sibling_filters"
@@ -389,10 +389,10 @@ check "every other lane label still turns its own output on" \
 # generator wrote.
 statement='Say what decided each slow suite on this run'
 # The scripts a copied tree runs lane-verdicts.py with: it, every module of this directory it
-# imports, directly or through another (ci_filter_coverage.py imports the last three), and the jq
+# imports, directly or through another (ci_filter_coverage.py imports the last four), and the jq
 # program ci_ok_classes.py runs.
 verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
-  go_build_tags.py workflow_paths.py)
+  go_test_steps.py go_build_tags.py workflow_paths.py)
 # statement_of <workflow> <event> [--filters-file <file>] <argument>...: lane-verdicts.py run once over
 # the env that workflow's statement step is handed on that run. The step's FILTERS_FILE must be the
 # file the workflow's paths-filter step reads (--filter-step's `filters`); a case whose step reads

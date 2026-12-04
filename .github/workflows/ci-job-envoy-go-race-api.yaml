@@ -90,6 +90,9 @@ jobs:
       # The race step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

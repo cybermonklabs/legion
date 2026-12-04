@@ -1,0 +1,51 @@
+name: Install bpftrace
+description: >-
+  Installs the pinned bpftrace, the tracer each Go test binary runs under on a runner
+  (.github/scripts/go-test-trace.bt, .github/scripts/go-test-trace.sh), and puts it on PATH for the
+  job's later steps, before the one on PATH the runner image ships (0.20.2, which refuses path() on
+  these kernels).
+
+  The `bpftrace` row of .github/ci-tools.yaml, or its `bpftrace-aarch64` row on an arm64 runner,
+  names the version, the one sha256 of the whole release binary that both sources are checked
+  against, and the second source this install reads when GitHub's release assets do not serve the
+  bytes: the copy in ghcr.io/cybermonklabs/legion/ci.
+runs:
+  using: composite
+  steps:
+    - name: Install bpftrace
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=bpftrace ;;
+          aarch64 | arm64) row=bpftrace-aarch64 ;;
+          *)
+            echo "::error::install-bpftrace: .github/ci-tools.yaml holds no bpftrace row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # The release build is a nix-bundle AppImage: the real bpftrace binary and every library it
+        # loads name their paths under /nix/store absolutely (the ELF interpreter and each RUNPATH).
+        # AppRun makes those resolve by bind-mounting the tree's own store at /nix inside a fresh
+        # mount namespace it sets up under a `mountroot` in the tree each time it starts, so two
+        # starts at once race on that one mountroot (mkdir .../mountroot/usr: File exists). go test
+        # runs test binaries in parallel, each traced through a wrapper, so starts do collide.
+        # Instead, extract the tree once, point /nix at its store, and run the real binary directly:
+        # no AppRun, no per-start mount and no race. ci_tools_fetch checked the sha256 of the
+        # downloaded AppImage against the row, and --appimage-extract unpacks that very verified
+        # file, so the tree is the content of the digest-covered release binary.
+        mkdir -p "$RUNNER_TEMP/bpftrace"
+        ci_tools_fetch "$row" "$RUNNER_TEMP/bpftrace/bpftrace.appimage"
+        chmod +x "$RUNNER_TEMP/bpftrace/bpftrace.appimage"
+        rm -rf "$RUNNER_TEMP/bpftrace/squashfs-root"
+        ( cd "$RUNNER_TEMP/bpftrace" && ./bpftrace.appimage --appimage-extract >/dev/null )
+        sudo ln -sfn "$RUNNER_TEMP/bpftrace/squashfs-root/nix" /nix
+        # bpftrace on PATH is the tree's real binary: the extract's `entrypoint` symlink names it
+        # under the store now reachable at /nix. The install fails closed: set -e stops the step on a
+        # failed fetch, extraction or version read, so no job runs untraced on a half-installed tracer.
+        ln -sf squashfs-root/entrypoint "$RUNNER_TEMP/bpftrace/bpftrace"
+        echo "$RUNNER_TEMP/bpftrace" >> "$GITHUB_PATH"
+        sudo "$RUNNER_TEMP/bpftrace/bpftrace" --version

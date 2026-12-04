@@ -2,7 +2,7 @@
 GATE = harness("go_test_step_expansion_test", "Test the go test step expansion",
         f"{SCRIPTS}/go-test-step-expansion.test.sh", [
     (f"{SCRIPTS}/go-test-step-expansion.py", "the module under test, loaded by path (`.github/scripts/go-test-step-expansion.test.sh#spec_from_file_location`)"),
-    (f"{SCRIPTS}/go_test_steps.py", "the module imports its step reader's definitions from it: the step and command patterns, go_command, expand and the workflow helpers"),
+    (f"{SCRIPTS}/go_test_steps.py", "the step reader the module reads every step with: its Step and GoTest, audited_step, commands_of and the workflow helpers, which the engine imports too"),
     (f"{SCRIPTS}/ci_filter_coverage.py", "its agreement case calls its step_go_lines, and ci_job_reads.py, which its AUDITED_SCRIPTS case imports, imports the engine"),
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs and reading_of, which the module and go_test_steps.py import and its AUDITED_SCRIPTS case reads the digests of"),
     (f"{SCRIPTS}/go_test_step_exceptions.py", "the declared exceptions, which the module imports and its EXCEPTIONS case reads"),

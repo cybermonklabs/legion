@@ -1,5 +1,7 @@
 package conflicts_test
 
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/origin.sh TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder's mergewindowtest.NewOrigin runs bash on ../mergewindow/testdata/origin.sh to build the fixture commit graph
+
 import (
 	"bytes"
 	"encoding/base64"

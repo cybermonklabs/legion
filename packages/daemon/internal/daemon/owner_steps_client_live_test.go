@@ -22,6 +22,8 @@
 // same check's predicate on an answer it must refuse, and fails the run unless it does.
 package daemon
 
+//ci:reads scripts/daemon-contract.sh contractAt (TestOwnerStepsClientLive) runs bash scripts/daemon-contract.sh to print a commit's daemon API contract
+
 import (
 	"bufio"
 	"bytes"

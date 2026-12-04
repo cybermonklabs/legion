@@ -200,7 +200,7 @@ def darwin_vet_script(workdir):
             'done <<< "$flags"')
 
 
-def darwin_vet(job, step, workdir):
+def darwin_vet(job, step, workdir, workflow=""):
     """A step that vets every package of a module, its tests and every tagged file included, as
     darwin/arm64 compiles them: the vet each Go module's job runs so that a file compiling on
     linux alone fails the pull request, not a Mac. The step loops over the tag sets BUILD_TAGS
@@ -210,19 +210,23 @@ def darwin_vet(job, step, workdir):
     set, which makes the closure the one darwin compiles. check-ci-filters.sh's rule 20 then asks
     go list whether those vets between them pass over any file darwin builds under some tags.
 
+    `job` and `workflow` are the job and the file the citation names (pinned_step), the envoy
+    module's vet in DARWIN_VET_JOB of ENVOY_GO_BUILD_FILE beside that file's job envoy-go-build,
+    the daemon's and envoy-infra's in their own job's file.
+
     The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans;
     darwin_vet_reads names both for the gate's `reads`."""
     return pinned_step(job, step, workdir, darwin_vet_script(workdir), [
         (workdir, ["./..."], f"GOOS=darwin GOARCH=arm64 go vet -tags {','.join(tags) or '(none)'} ./...",
          {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "darwin", "GOARCH": "arm64"}})
         for tags in tag_sets(Path(workdir), "darwin", "arm64")
-    ])
+    ], workflow)
 
 
-def darwin_vet_reads(job, step, workdir):
+def darwin_vet_reads(job, step, workdir, workflow=""):
     return reads(
-        (BUILD_TAGS, f"{at(job, step)} runs it for the vet's tag sets"),
-        (f"{workdir}/**/*.go", f"{at(job, step)}: {BUILD_TAGS} reads the build constraint of each"),
+        (BUILD_TAGS, f"{at(job, step, workflow)} runs it for the vet's tag sets"),
+        (f"{workdir}/**/*.go", f"{at(job, step, workflow)}: {BUILD_TAGS} reads the build constraint of each"),
     )
 
 
@@ -230,6 +234,15 @@ def darwin_vet_reads(job, step, workdir):
 DAEMON_DARWIN_VET = "Vet the Go daemon for darwin, its e2e-tagged live proofs included"
 ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
 INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
+
+
+# ci.yaml's job envoy-go-build calls ENVOY_GO_BUILD_FILE, which holds the darwin vet of the envoy
+# module in DARWIN_VET_JOB, a job beside the file's job envoy-go-build
+# (.github/ci-notes/ci.md#the-darwin-vet-job-beside-envoy-go-build). Its gate stays on ci.yaml's
+# envoy-go-build, and each citation of that step names DARWIN_VET_JOB and that file, as the notices
+# step names NOTICES_JOB of LINT_FILE.
+ENVOY_GO_BUILD_FILE = job_file("envoy-go-build")
+DARWIN_VET_JOB = "darwin-vet"
 
 
 def reads(*entries):
@@ -471,19 +484,34 @@ def edited_migrations_base_reads(job, step, why, workflow=""):
 
 
 def go_test_events(job, workflow=""):
-    return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
+    """The upload of the job's go test events and, after it, the check of each package's traced
+    reads (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary): the engine module whose
+    reads-check mode it runs, and the modules that module imports."""
+    return reads(
+        (".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)),
+        (".github/scripts/ci_filter_coverage.py", "`.github/actions/go-test-events-upload/action.yml#reads-check` runs "
+                                                  "its reads-check mode over the job's records"),
+        (".github/scripts/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` matches each read "
+                                              "as the filters match"),
+        (".github/scripts/audited_scripts.py", "`.github/scripts/ci_filter_coverage.py#reading_of` is imported with it"),
+        (".github/scripts/go_test_steps.py", "`.github/scripts/ci_filter_coverage.py#script_lines` is imported with it"),
+        (".github/scripts/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it"),
+    )
 
 
 def go_test_runner(job, workflow=""):
     """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
     of the gotestsum it runs (install_gotestsum), the runner and the jsonfile reader it includes,
-    and the upload of the job's go test events (go_test_events), which carries each run's jsonfile
-    and its rerun report. race_memory.py is read where a step passes --race-memory, by that job's
-    gate."""
+    the -exec program it runs each test binary under on a runner, and the upload of the job's go
+    test events (go_test_events), which carries each run's jsonfile, its rerun report and the
+    records of its traced reads, and checks those records. race_memory.py is read where a step
+    passes --race-memory, by that job's gate."""
     return install_gotestsum(job, workflow) + go_test_events(job, workflow) + reads(
         (".github/scripts/go-test.sh", f"{at(job, 'Install gotestsum', workflow)}: the job's go test "
                                        "commands run under it"),
         (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
+        (".github/scripts/go-test-trace.sh", "`.github/scripts/go-test.sh#wrapper` is the -exec program each test "
+                                             "binary runs under on a runner"),
     )
 
 
@@ -2742,9 +2770,10 @@ DAEMON_RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(DAEMON, DAEMON_RACE_IMPOS
 # main's merge order (scripts/daemon-contract-order.sh), in two steps. The first,
 # DAEMON_CONTRACT_ORDER_STEP, fetches the history that script reads and writes the stamp as its
 # output; the gate, DAEMON_STAMPED_GATE_STEP, is one go test of the gate's two tests linked with
-# that output. The gate is one line because go-test-step-expansion.py's step reader refuses a
-# step whose $(…) call is not of go-tagged-tests.sh. -ldflags and -run are no form
-# check-ci-filters.sh reduces, so the gate step's whole script is pinned.
+# that output. The gate is one line because the step reader go-test-step-expansion.py reads a step
+# with (go_test_steps.py) refuses a step whose $(…) call is neither go-tagged-tests.sh's nor a go
+# list lister. -ldflags and -run are no form check-ci-filters.sh reduces, so the gate step's whole
+# script is pinned.
 DAEMON_CONTRACT_ORDER_STEP = "Stamp HEAD's contract entries in main's merge order"
 DAEMON_STAMPED_GATE_STEP = "Test the shape gate in main's merge order"
 DAEMON_STAMPED_GATE_SCRIPT = under_runner(DAEMON, (

@@ -1,0 +1,412 @@
+#!/usr/bin/env bpftrace
+/*
+ * .github/scripts/go-test-trace.bt
+ *
+ * The tracer .github/scripts/go-test-trace.sh keys on each Go test binary's own cgroup. It stops
+ * no process: the kernel's hooks see each read and the program draws the event
+ * off the ring buffer, so a traced test behaves as it does untraced.
+ *
+ * .github/scripts/go-test.sh starts one for its whole run, before gotestsum, as
+ *
+ *   bpftrace -B line go-test-trace.bt MARKER ENDMARKER ROOT ROOTINO ROOTDEV >STREAM 2>STDERR
+ *
+ * and waits for the BEGIN line ("go-test-trace.bt: ready") before it runs a test. MARKER and
+ * ENDMARKER are two paths of the run's scratch. ROOT is the checkout root with a trailing slash,
+ * ROOTINO the inode number of that directory, and ROOTDEV its device as the kernel encodes s_dev
+ * ((major << 20) | minor). For each test binary go-test-trace.sh makes a
+ * cgroup of its own under a parent of the run, starts the binary in it, and registers it by having
+ * a process of the cgroup open MARKER: this program sets @traced[cgroup] on that open and prints
+ * the canary line for the cgroup, which must reach the wrapper before the binary starts. Every
+ * other probe prints only for a @traced cgroup, each line prefixed with the cgroup id, so the
+ * wrapper reads its binary's slice by that id, between the canary mark and the end mark. When a
+ * process of the cgroup opens ENDMARKER the program prints the end line and forgets the cgroup.
+ *
+ * `-B line` keeps the output line-buffered, so the wrapper reads each event whole as it is written,
+ * and the config block below sizes the ring buffer up to its maximum, so a whole Go job's events
+ * fit without the kernel dropping them under load.
+ *
+ * THE CHECKOUT-ROOT FILTER. An open's or a stat's path that does not begin with ROOT is no read of
+ * the repository (the Go toolchain, the module cache, the temporary directories), and a whole Go
+ * job makes millions of them. They are dropped here, in the kernel, before they reach the ring
+ * buffer, so the buffer holds only the paths a record can keep and no event is lost under the
+ * flood. @dropped counts the opens and stats dropped so, and the END probe prints the count, which
+ * go-test.sh puts in the job's log beside the count of lines the stream held.
+ *
+ * THE REPEATED-READ FILTER. A read event an earlier one of the same cgroup, program (comm) and file
+ * (inode), of the same kind, already reported is no new information for the record, so it is dropped
+ * here too, before the ring buffer: a whole Go job reads the same file over and over, and only the
+ * first read of a file by a program needs to reach the record. @seen is a bounded map keyed on the
+ * cgroup, comm, the kind (0 a read open, 1 a stat) and the inode; a read whose key is already set is
+ * dropped and counted in @deduped, and the first read of each key is kept and printed. The config
+ * block bounds @seen (max_map_keys), and a key that no longer fits is simply not deduped, never a
+ * read dropped: every first read, every write, every exec and every fork is kept. The END probe
+ * prints @deduped, which go-test.sh puts in the job's log beside @dropped. Writes (an open whose
+ * flags write, a truncate, an unlink, a rename, a link) are never deduped.
+ *
+ * THE EVENTS, and the reads each covers. The open, stat, truncate and
+ * exec hooks bear a struct path, so the kernel resolves it with path() and the line holds the
+ * absolute path; the reader (ci_filter_coverage.py's Trace) reads it whole. A read event carries
+ * comm, the process's program name at that moment, which names the read: the kernel sets comm at
+ * exec and the read happens after it, so comm is the reader's program whatever order the events of
+ * different CPUs reach the stream in (a child's read can arrive before its own exec event). comm is
+ * a cut of the program name at 15 bytes, so the reader keeps the exec events to spell the full name
+ * where comm is a prefix of one a process execed.
+ *   security_file_open      an open: the file's bytes are read, or written by its flags (O_WRONLY,
+ *                           O_RDWR, O_CREAT, O_TRUNC). path(file->f_path) is the file the kernel
+ *                           opened. Covers open, openat, openat2, creat.
+ *   security_inode_getattr  a stat: path(path). This one hook is reached by stat, lstat, statx,
+ *                           newfstatat and fstatat and their 32-bit flavours alike.
+ *   vfs_truncate            a truncate: path(path). A write of the path.
+ *   sched_process_exec      an exec: the program a process runs, whose base name spells out a comm
+ *                           the reader saw cut to 15 bytes. Covers execve, execveat.
+ *   sched_process_fork      a fork: the process tree. Covers clone, clone3, fork, vfork.
+ *
+ * THE DENTRY WALK, for the reads and writes whose hook bears a dentry but no struct path. The
+ * verifier allows path() only on the struct path of a small allowlist of hooks (the kernel's
+ * btf_allowlist_d_path: security_file_open, security_inode_getattr, vfs_truncate and a few more).
+ * access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
+ * path of that allowlist, so path() is refused for them. For each, the program walks the dentry's
+ * d_parent chain toward the root twice: a first walk finds the outcome `s` without printing, and
+ * only where that outcome is 1 (the walk met the checkout root) a second walk prints each d_name as
+ * a `C` line (the component, leaf first) keyed by the thread id (tid); then, whatever the outcome,
+ * a terminator line names the call, the process (pid), comm and `s`: 1 where the walk met the
+ * checkout root (the dentry whose inode is ROOTINO and whose superblock device is ROOTDEV — both
+ * are compared, so a directory of another filesystem, a tmpfs or an overlay, that reuses the root's
+ * inode number is not taken for the root), 2 where it met the filesystem root first (a path outside
+ * the checkout), 0 where it passed DEPTH names below the root without meeting it. The bound DEPTH
+ * counts the names below the root. A walk whose outcome is 2 or 0 prints no component at all, since
+ * the reader joins a tid's `C` lines into the repository path for outcome 1 and emits nothing for 2
+ * or 0, counting each by its terminator: so the ring buffer and the stream carry a component line
+ * only for a path the record keeps, not for the far more numerous reads of the temporary
+ * directories and caches outside the checkout. A tid runs one walk at a time (one thread, one
+ * syscall), so its `C` lines and the terminator that ends them are the one walk's. The terminators:
+ *   security_inode_permission  A  access, where the mask's MAY_ACCESS bit is set (faccessat's own
+ *                              call, not a path-walk component's): a read of the inode's path, got
+ *                              from the inode's first dentry alias. Covers access, faccessat,
+ *                              faccessat2.
+ *   security_inode_readlink    L  readlink: a read of the symbolic link. Covers readlink, readlinkat.
+ *   security_inode_unlink      U  unlink: a write of the path removed. Covers unlink, unlinkat.
+ *   security_inode_rename      R  rename: a write of each of the two paths (two terminators). Covers
+ *                              rename, renameat, renameat2. A rename onto a tracked file marks it
+ *                              written, so a later open of it is its own output, not a read.
+ *   security_inode_link,       H  link and symlink: a write of the new path. Covers link, linkat,
+ *   security_inode_symlink        symlink, symlinkat.
+ * The walk stops at the checkout root's own directory, known by ROOTINO, so a path outside the
+ * checkout (a temporary directory a launcher test fills with a tree deeper than DEPTH) meets the
+ * filesystem root or passes DEPTH and emits nothing, rather than failing a record closed. DEPTH
+ * sits a wide margin above the deepest tracked file's names below the root
+ * (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary), and a check at the filters' generation
+ * fails closed if a tracked file ever comes within that margin of the bound.
+ *
+ * git's opens and stats are dropped here, in the kernel (comm == "git"), the first of the reader's
+ * trace_left_out rules: git reads its index and objects and stats every work-tree file, which the
+ * record never keeps, and dropping them keeps git's flood off the ring buffer so a whole Go job
+ * loses no event. The reader's git rule still stands for a recorded stream that holds git's events.
+ *
+ * A write to cgroup.procs, MARKER and ENDMARKER are the wrapper's own, under the run's scratch and
+ * the cgroup filesystem, not the repository, so the reader passes over them.
+ */
+
+#define DEPTH 40
+
+config = {
+	perf_rb_pages = 4096;
+	max_map_keys = 200000;
+}
+
+BEGIN
+{
+	@root = str($3);
+	@rl = strlen(@root);
+	@rootino = $4;
+	@rootdev = $5;
+	printf("go-test-trace.bt: ready\n");
+}
+
+fentry:security_file_open
+{
+	$p = path(args.file->f_path);
+	if ($p == str($1)) {
+		@traced[cgroup] = 1;
+		printf("%lu\tM\t%d\n", cgroup, pid);
+		return;
+	}
+	if ($p == str($2)) {
+		printf("%lu\tE\t%d\n", cgroup, pid);
+		delete(@traced[cgroup]);
+		return;
+	}
+	if (!@traced[cgroup] || comm == "git") {
+		return;
+	}
+	if (str($p, @rl + 1) != @root) {
+		@dropped = count();
+		return;
+	}
+	$flags = args.file->f_flags;
+	$w = (($flags & 3) || ($flags & 0x40) || ($flags & 0x200)) ? 1 : 0;
+	if ($w == 0) {
+		$ino = args.file->f_inode->i_ino;
+		if (@seen[cgroup, comm, 0, $ino]) { @deduped = count(); return; }
+		@seen[cgroup, comm, 0, $ino] = 1;
+	}
+	printf("%lu\tO\t%d\t%s\t%d\t%s\n", cgroup, pid, comm, $w, $p);
+}
+
+fentry:security_inode_getattr
+/@traced[cgroup] && comm != "git"/
+{
+	$p = path(args.path);
+	if (str($p, @rl + 1) != @root) {
+		@dropped = count();
+		return;
+	}
+	$ino = args.path->dentry->d_inode->i_ino;
+	if (@seen[cgroup, comm, 1, $ino]) { @deduped = count(); return; }
+	@seen[cgroup, comm, 1, $ino] = 1;
+	printf("%lu\tS\t%d\t%s\t%s\n", cgroup, pid, comm, $p);
+}
+
+fentry:vfs_truncate
+/@traced[cgroup]/
+{
+	printf("%lu\tT\t%d\t%s\n", cgroup, pid, path(args.path));
+}
+
+tracepoint:sched:sched_process_exec
+/@traced[cgroup]/
+{
+	printf("%lu\tX\t%d\t%s\n", cgroup, pid, str(args.filename));
+}
+
+tracepoint:sched:sched_process_fork
+/@traced[cgroup]/
+{
+	printf("%lu\tF\t%d\t%d\n", cgroup, args.parent_pid, args.child_pid);
+}
+
+// THE DENTRY WALK. Each probe below first walks a dentry's d_parent chain toward the root, up to
+// DEPTH names below the checkout root (known by ROOTINO), to find the walk's outcome `s` (1 met the
+// root, 2 met the filesystem root first, 0 passed DEPTH) without printing; then, only where the
+// walk met the checkout root (s == 1), it walks the same chain again and prints each component as a
+// `C` line keyed by the thread id. A walk that met the filesystem root or passed DEPTH (a path
+// outside the checkout) prints no component, since the reader discards a non-root walk's components
+// and counts it by its terminator alone, so no component line a record keeps is kept off the ring
+// buffer by the flood of outside-checkout walks. Every probe then prints its terminator naming the
+// call, the pid, comm and `s`. See this file's header and
+// .github/ci-notes/ci.md#the-trace-of-each-go-test-binary. git is dropped as it is for opens.
+
+fentry:security_inode_permission
+/@traced[cgroup] && comm != "git" && (args.mask & 0x10)/
+{
+	$h = args.inode->i_dentry.first;
+	if ($h != 0) {
+		$d0 = (struct dentry *)((uint64)$h - (uint64)offsetof(struct dentry, d_u));
+		$d = $d0;
+		$i = 0;
+		$s = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+			$par = $d->d_parent;
+			if ($par == $d) { $s = 2; break; }
+			$d = $par;
+			$i++;
+		}
+		if ($s == 1) {
+			$d = $d0;
+			$i = 0;
+			while ($i < DEPTH) {
+				if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+				$par = $d->d_parent;
+				if ($par == $d) { break; }
+				printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+				$d = $par;
+				$i++;
+			}
+		}
+		printf("%lu\tA\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+	}
+}
+
+fentry:security_inode_readlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d0 = args.dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tL\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+}
+
+fentry:security_inode_unlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d0 = args.dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tU\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+}
+
+fentry:security_inode_rename
+/@traced[cgroup] && comm != "git"/
+{
+	$d0 = args.old_dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tR\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+	$d0 = args.new_dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tR\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+}
+
+fentry:security_inode_link
+/@traced[cgroup] && comm != "git"/
+{
+	$d0 = args.new_dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tH\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+}
+
+fentry:security_inode_symlink
+/@traced[cgroup] && comm != "git"/
+{
+	$d0 = args.dentry;
+	$d = $d0;
+	$i = 0;
+	$s = 0;
+	while ($i < DEPTH) {
+		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
+		$par = $d->d_parent;
+		if ($par == $d) { $s = 2; break; }
+		$d = $par;
+		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
+	printf("%lu\tH\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
+}
+
+END
+{
+	print(@dropped);
+	print(@deduped);
+	clear(@dropped);
+	clear(@deduped);
+	clear(@seen);
+	clear(@traced);
+	clear(@root);
+	clear(@rl);
+	clear(@rootino);
+	clear(@rootdev);
+}

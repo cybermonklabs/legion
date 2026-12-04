@@ -40,6 +40,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "
                                          "rule 7 holds to ci.yaml's if:s"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
+    (".github/scripts/go_test_steps.py", "the step reader check-ci-filters.sh's engine imports its reading of a step's "
+                                         "lines, its directory, the workflows a job calls and the go test wrapper from"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),

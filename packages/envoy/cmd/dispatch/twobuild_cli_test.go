@@ -14,6 +14,11 @@ package main
 // direction passes over those blocks' patterns.
 //ci:reads packages/envoy-client/bin/dispatch.ts currentCLI runs `bun ../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which currentCLI runs, imports src/dispatch-cli.ts
+//ci:reads package.json currentCLI's bun resolves the workspace from the repository root
+//ci:reads packages/contracts/package.json currentCLI's bun resolves the contracts package dispatch.ts imports modules of
+//ci:reads packages/contracts/tsconfig.json currentCLI's bun resolves the contracts package dispatch.ts imports modules of
+//ci:reads packages/envoy-client/package.json currentCLI's bun resolves the envoy-client package bin/dispatch.ts is in
+//ci:reads packages/envoy-client/tsconfig.json currentCLI's bun resolves the envoy-client package bin/dispatch.ts is in
 
 import (
 	"bytes"

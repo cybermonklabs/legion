@@ -44,9 +44,8 @@
 # GITHUB_ACTIONS is set (`if os.Getenv("CI") != "" { t.Skip(…) }`) fails under any row, whatever
 # its class: GitHub sets both, to `true`, in every job, so no job ci-ok needs runs what it keeps out.
 #
-# A gate of a test that dispatch://INFRA-3411 has not given its home yet is not a row here: the
-# search names it, and .github/test-reach-unhomed.yaml lists it until the pull request that gives
-# it its home.
+# A gate of a test whose home the tree does not give yet is not a row here: the search names it,
+# and .github/test-reach-unhomed.yaml lists it until the pull request that gives it its home.
 #
 # Each row also says why, in a sentence a reviewer can check against the gate.
 variables:

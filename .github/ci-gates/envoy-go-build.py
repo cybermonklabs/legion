@@ -65,7 +65,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     pinned_step("envoy-go-build", NO_INLINE_TABLE_STEP, ENVOY, NO_INLINE_TABLE_SCRIPT, [
         (ENVOY, ["./internal/dispatch/pmdoc/"], "go test -gcflags=all=-l ./internal/dispatch/pmdoc/", {}),
     ]),
-    darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
+    darwin_vet(DARWIN_VET_JOB, ENVOY_DARWIN_VET, ENVOY, ENVOY_GO_BUILD_FILE),
 ], reads=reads(
     (f"{ENVOY}/**", f"{at('envoy-go-build', 'Check Go formatting')}: gofmt -l . in packages/envoy reads every .go file under it, infra included"),
     ("packages/contracts/scripts/gen-go.ts", f"{at('envoy-go-build', 'Check Go contracts are generated from the shared schema')} (packages/contracts/package.json check:go)"),
@@ -150,5 +150,5 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
   + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
-  + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
+  + darwin_vet_reads(DARWIN_VET_JOB, ENVOY_DARWIN_VET, ENVOY, ENVOY_GO_BUILD_FILE)
   + go_test_runner("envoy-go-build"))

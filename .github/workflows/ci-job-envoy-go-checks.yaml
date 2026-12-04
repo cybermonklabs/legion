@@ -116,6 +116,9 @@ jobs:
       # before the pool's first start for the same reason as the helm above.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # The runner's load once a second, from before the first harness is queued until the step
       # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
       # below its wall waited, and the record the upload keeps then says on what over its interval.

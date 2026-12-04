@@ -1,13 +1,15 @@
 """The `go test` commands of ci.yaml's jobs, read off the workflow text: the step reader
-check-test-reach.sh imports.
+check-test-reach.sh and go-test-step-expansion.py import.
 
-Its caller walks the workflows and hands `step_of` each run: a step makes, with the directory it
-runs in and the Go modules to read. `step_of` keeps a run: that runs a script AUDITED_SCRIPTS
-reads, one whose script `script_step` reads, and one that holds a `go test` (or a gotestsum
-command) in one of those modules; `commands_of` reads such a step line by line into its
+The test-reach search walks the workflows and hands `step_of` each run: a step makes, with the
+directory it runs in and the Go modules to read. `step_of` keeps a run: that runs a script
+AUDITED_SCRIPTS reads, one whose script `script_step` reads, and one that holds a `go test` (or a
+gotestsum command) in one of those modules; `commands_of` reads such a step line by line into its
 `go test` commands (`read_block`): packages, `-tags`, `-race`, `-run` and `-skip`, through the
 variables a line sets before its command, the wrappers GO_WRAPPERS names and `for` loops over
-packages.
+packages. go-test-step-expansion.py picks the steps of its three modules itself, each row of a
+matrix job a `Step` of its own (`Step.row`), and reads each with the same `audited_step` and
+`commands_of`.
 
 The caller reads a step in each form the workflows write it in, with the helpers here. A matrix
 job's step is read once for each leg of its matrix (`matrix_legs`), with each
@@ -38,8 +40,11 @@ runs.
 
 It needs PyYAML, and audited_scripts.py beside it, which holds the readings of the scripts a step
 runs (AUDITED_SCRIPTS) for every reader of what a step runs. The helpers that say which files a
-job's steps live in (`called_workflows`), which lines a script holds (`script_lines`) and which
-directory a step runs in (`step_workdir`) are here.
+job's steps live in (`called_workflows`), which lines a script holds (`script_lines`, `squash`)
+and which directory a step runs in (`step_workdir`, `run_default`) are here, and
+check-ci-filters.sh's engine (ci_filter_coverage.py) imports them, with GO_WRAPPERS and
+GO_WRAPPER_OPTIONS, so that check, the search and the expansion read a step's lines, its directory
+and its wrapper through one definition of each.
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ import os
 import re
 import shlex
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
@@ -170,13 +175,13 @@ def step_workdir(document: dict, job: dict, step: dict) -> str:
 
 # The scripts a step runs that the reader cannot read whole, each read by a person with the one
 # `go test` it runs for each argument list a step passes it, are audited_scripts.AUDITED_SCRIPTS:
-# the one table of such readings, which go-test-step-expansion.py and check-ci-filters.sh's
-# TAG_RUNS rule read a step through too. audited_step below reads a step through it, the entries
-# only this search reads (search_only) among them. A wrapper script a Go step calls in place of
-# `go test` (one that runs gotestsum for it) is read only once its command name is in
-# GOTESTSUM_COMMANDS above, its path is in GO_WRAPPERS above (so that the go command it is handed
-# is read in its place), or it has an entry there; until then the tests its steps run read as run
-# by no step, and the search fails on each of them.
+# the one table of such readings, which check-ci-filters.sh's TAG_RUNS rule reads a step through
+# too. audited_step below reads a step through it: for the test-reach search (step_of) with the
+# entries only that search reads (search_only), for go-test-step-expansion.py without them. A
+# wrapper script a Go step calls in place of `go test` (one that runs gotestsum for it) is read
+# only once its command name is in GOTESTSUM_COMMANDS above, its path is in GO_WRAPPERS above (so
+# that the go command it is handed is read in its place), or it has an entry there; until then the
+# tests its steps run read as run by no step, and the search fails on each of them.
 
 # A variable a step sets before its command, as the steps write it: RACE_MEM_LIMIT_KB=8388608
 # behind `xargs env`.
@@ -226,10 +231,25 @@ class Step:
     name: str
     workdir: str  # repository-relative, as the file writes it
     script: str
+    # The matrix row this copy of the step is, `leg 2`, or "" for a step read with no row of its
+    # own. go-test-step-expansion.py reads each row of a matrix job apart, since each is a job of
+    # its own with the row's values written into the run:, and all of them are the one step the
+    # file writes.
+    row: str = ""
 
     @property
     def label(self) -> str:
-        return f"{self.workflow}'s {self.job} / {self.name}"
+        shown = f"{self.name} ({self.row})" if self.row else self.name
+        return f"{self.workflow}'s {self.job} / {shown}"
+
+    # The file and the step's name, which is what an EXCEPTIONS entry of go_test_step_exceptions.py
+    # declares: a step name is unique within the file that holds it, while a job id is ci.yaml's
+    # and the name of the step may be another file's too. A matrix row is keyed on its step's own name, not the row: the rows
+    # of a legs step run disjoint shares of one step's tests, so a pair one row runs is a pair that
+    # step runs, and an entry declared on the step holds for whichever row its tests fall in.
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.workflow, self.name)
 
 
 @dataclass
@@ -269,7 +289,7 @@ def step_of(workflow: str, job: str, name: str, workdir: str, script: str,
     AUDITED_SCRIPTS script's entry; the lines of a script script_step reads; or the run: itself,
     where it holds a `go test` or a gotestsum command and runs in one of `modules`
     (check-test-reach.sh's every module of the tree)."""
-    audited = audited_step(workflow, job, name, workdir, script)
+    audited = audited_step(workflow, job, name, workdir, script, search=True)
     if audited is not None:
         return audited
     step = Step(workflow=workflow, job=job, name=name, workdir=workdir, script=script)
@@ -443,29 +463,32 @@ def script_step(step: Step, modules: tuple[str, ...]) -> Step | None:
     return followed
 
 
-def audited_step(workflow: str, job: str, name: str, workdir: str, script: str) -> Step | None:
+def audited_step(workflow: str, job: str, name: str, workdir: str, script: str, row: str = "",
+                 search: bool = False) -> Step | None:
     """The step a run: that is an AUDITED_SCRIPTS script makes: audited_scripts.reading_of's
-    reading of it, its search_only entries included, in the directory that reading names - the one
-    reading of such a step, which go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule
-    take too - or None where the run's text holds no such script's file name. A run: that names one
-    in a form no entry reads (reading_of's Unreadable) is refused by step rather than read or
-    skipped, as is a script whose text no longer has its entry's SHA-256. For a legs step the
-    reading is the lister piped into the entry's go test, which read_block's xargs branch then
-    reads, with the packages the lister prints."""
-    label = f"{workflow}'s {job} / {name}"
+    reading of it, in the directory that reading names - the one reading of such a step, which
+    check-ci-filters.sh's TAG_RUNS rule takes too - or None where the run's text holds no such
+    script's file name. `search` reads the search_only entries too: step_of asks for them, and
+    go-test-step-expansion.py does not, so a search_only script's file name names no script to it.
+    A run: that names one in a form no entry reads (reading_of's Unreadable) is refused by step
+    rather than read or skipped, as is a script whose text no longer has its entry's SHA-256. For a
+    legs step the reading is the lister piped into the entry's go test, which read_block's xargs
+    branch then reads, with the packages the lister prints. `row` is the matrix row the run: is,
+    kept on the step and named in a refusal."""
+    step = Step(workflow=workflow, job=job, name=name, workdir=workdir, script=script, row=row)
     try:
-        reading = reading_of(workdir, script, search=True)
+        reading = reading_of(workdir, script, search=search)
     except Unreadable as unreadable:
-        raise Refused(f"{label}: {unreadable}") from None
+        raise Refused(f"{step.label}: {unreadable}") from None
     if reading is None:
         return None
     digest = hashlib.sha256((ROOT / reading.path).read_bytes()).hexdigest()
     if digest != reading.entry.sha256:
-        raise Refused(f"{label}: {reading.path} has SHA-256 {digest}, and its entry in "
+        raise Refused(f"{step.label}: {reading.path} has SHA-256 {digest}, and its entry in "
                       f".github/scripts/audited_scripts.py's AUDITED_SCRIPTS was read from "
                       f"{reading.entry.sha256}; read the script again and update the entry's "
                       "commands and digest")
-    return Step(workflow=workflow, job=job, name=name, workdir=reading.module, script=reading.script)
+    return replace(step, workdir=reading.module, script=reading.script)
 
 
 @cache

@@ -103,6 +103,9 @@ jobs:
       # Every go test below runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       - name: Check the text packages/envoy pins
         run: ../../.github/scripts/go-test.sh go test -count=1 ./internal/textcheck/
         working-directory: packages/envoy

@@ -62,8 +62,9 @@
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
 # (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
 # (ci_report_rule.py), the path model they
-# import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
-# fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
+# import (workflow_paths.py), the step reader the engine imports its reading of a step's lines and
+# directory from (go_test_steps.py), the generation's fail-open wrapper (ci-filters-generate.sh)
+# and the fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
@@ -242,7 +243,7 @@ fixture() {
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
   for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
     workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py \
-    ci_ok_classes.py ci-ok-classes.jq; do
+    go_test_steps.py ci_ok_classes.py ci-ok-classes.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -5476,7 +5477,7 @@ check "passes, the command reduced to the Run's closure" "$(is "$status" 0)"
 check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
 
 # GOCACHE names where go keeps what it compiled, keyed on the inputs, so a step that sets it in
-# its env - as envoy-go-build's darwin vet does, for a build cache of its own - still compiles
+# its env - as the darwin-vet job's vet does, for a build cache of its own - still compiles
 # what the bare command compiles.
 echo "case: a GOCACHE in a claimed simple go command's step env"
 root=$(fixture gocache-env)

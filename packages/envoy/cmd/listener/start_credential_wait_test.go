@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/**/*.go !**/*_test.go !**/testdata/** TestTheListenerStartEndsAtTheCredentialBound's optionCalls walks ../.. and os.ReadFile every non-test .go file, passing over testdata, vendor, node_modules and dot directories, to find the bus-option calls and declarations
+
 import (
 	"bytes"
 	"context"

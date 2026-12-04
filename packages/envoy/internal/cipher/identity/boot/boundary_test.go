@@ -1,5 +1,7 @@
 package boot_test
 
+//ci:reads packages/envoy/**/*.go !**/*_test.go !packages/envoy/infra/** TestEachProviderStaysInItsPackage runs go list ./... in the module root (../../../..), which go/build opens every non-test .go file of each package to read its imports
+
 import (
 	"os/exec"
 	"path/filepath"

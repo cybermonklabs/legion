@@ -1,5 +1,9 @@
 package daemon
 
+//ci:reads packages/daemon/internal/admit/*_test.go TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord's readDecisionWalk type-checks admit through testtypes.CheckPackage (build.ImportDir), which opens every .go file of the directory, the test files among them
+//ci:reads packages/daemon/internal/record/*_test.go TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord's readDecisionWalk type-checks record through testtypes.CheckPackage (build.ImportDir), which opens every .go file of the directory, the test files among them
+//ci:reads packages/daemon/internal/workflow/*_test.go TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord's readDecisionWalk type-checks workflow through testtypes.CheckPackage (build.ImportDir), which opens every .go file of the directory, the test files among them
+
 import (
 	"fmt"
 	"go/ast"

@@ -9,6 +9,10 @@
 # job's readers (.github/scripts/check-ts-filters.sh, .github/scripts/check-image-trigger-paths.sh)
 # hold to the tsc programs and the image builds. <out> is what the job's dorny/paths-filter step
 # reads: the same filters, but each one the change may have altered without selecting it is `'**'`.
+# Beside <out>.computed.yaml the generation writes <out>.computed.yaml.packages.json, what it
+# attributes to each tested Go package's tests, which the changes job uploads with the filters and
+# each Go job holds its traced reads to (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary);
+# a run that falls open writes none, and those jobs then fail naming the fall.
 #
 # THE COMPUTATION ITSELF. A change to a file the filters are computed with - the engine and the
 # shared read table under .github/scripts, the scripts that run them, a file they read such as

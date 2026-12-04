@@ -786,11 +786,14 @@
 # remedy: it writes each PUSH_WORKFLOWS workflow's on.push.paths. `generate <path>` computes every
 # filter and writes them to <path>, running only what they are computed from - the table, the go
 # commands, the //ci: lines and the listed blocks, which need Bun and the workspace's node_modules
-# - and fails, writing nothing, on any problem of that work, since the filters would then be
-# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A run of
-# any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
-# workflows for `write`, <path> and <path>.inputs for `generate` - fails as the header says above,
-# and a `generate` run that fails so removes what it wrote. Any other word fails naming the three.
+# - and beside them <path>.packages.json, what the computation attributes to each tested Go
+# package's tests (ci_filter_coverage.package_attribution), which the Go jobs hold their traced
+# reads to (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary); it fails, writing nothing,
+# on any problem of that work, since the filters would then be unknown; ci-filters-generate.sh
+# turns that failure into a file that selects every job. A run of any mode that changes a file of
+# the tree but those that mode writes - the PUSH_WORKFLOWS workflows for `write`, <path>,
+# <path>.inputs and <path>.packages.json for `generate` - fails as the header says above, and a
+# `generate` run that fails so removes what it wrote. Any other word fails naming the three.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.sh
 #                    .github/scripts/check-ci-filters.sh write
@@ -988,7 +991,7 @@ if mode == "write":
     written = list(getattr(ci_job_reads, "PUSH_WORKFLOWS", {}).values())
 elif mode == "generate":
     out = os.environ["CI_FILTERS_OUT"]
-    written = [out, out + ".inputs"]
+    written = [out, out + ".inputs", out + ci_filter_coverage.PACKAGES_SUFFIX]
 writable = {os.path.relpath(path) for path in written}
 problems = []
 unread = next((side for side in (before, after) if isinstance(side, str)), None)

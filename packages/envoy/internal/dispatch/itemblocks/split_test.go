@@ -1,5 +1,7 @@
 package itemblocks
 
+//ci:reads packages/envoy/internal/dispatch/pmdoc/testdata/corpus/** FuzzSplit globs ../pmdoc/testdata/corpus/*.md and reads each .md file of the parser's corpus as a seed
+
 import (
 	"os"
 	"path/filepath"

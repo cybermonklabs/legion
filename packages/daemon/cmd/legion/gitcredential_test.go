@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/daemon/internal/leakguard/testdata/fork-read/* forkReadFixture builds the path of each fork-read fixture under ../../internal/leakguard/testdata/fork-read, which the fork tests serve as GitHub's answer
+
 import (
 	"bytes"
 	"context"

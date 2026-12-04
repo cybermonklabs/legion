@@ -50,6 +50,7 @@ var table = []Class{
 	{Name: "lean", Reason: "The airlock-lean job builds the model with warnings as errors."},
 	{Name: "quint", Reason: "The envoy-go replay tests run pinned Quint, and models validate reads declarations."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
+	{Name: "bpftrace", Reason: "No standard bpftrace linter. bpftrace refuses a program that does not compile when it loads it, and the real-tracer cases of .github/scripts/go-test-trace.test.sh load .github/scripts/go-test-trace.bt in CI."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
 	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},
 	{Name: "c", Reason: "Two helpers that their callers compile. The Dispatch end-to-end suite compiles one, and the worker image's tar stage and scripts/e2e/tar-pin.sh compile packages/daemon/docker/tar/openat2-enosys.c."},

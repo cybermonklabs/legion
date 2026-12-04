@@ -1,6 +1,7 @@
 package docs
 
 //ci:reads packages/envoy/cmd/**/*.go !packages/envoy/cmd/**/*_test.go dispatchSourceFiles walks ../../../cmd for every non-test Go file, for requireOnlyTheFenceWritesTheOwedRow and requireEveryPassReadsItsSource
+//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go dispatchSourceFiles walks .. for every non-test Go file of the Dispatch tree, for requireOnlyTheFenceWritesTheOwedRow and requireEveryPassReadsItsSource
 
 import (
 	"context"
