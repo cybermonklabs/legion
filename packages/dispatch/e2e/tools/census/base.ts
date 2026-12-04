@@ -86,8 +86,11 @@ function originUrl(repoRoot: string, env?: NodeJS.ProcessEnv): string {
   );
 }
 
-/** Ensure `rev` is present locally as a commit with its tree and blobs, fetching from `origin`
- *  in ONE request without `--filter` when absent. For a pinned PR head, tries `refs/pull/<n>/head`
+/** Ensure `rev` is present locally as a commit with its tree, fetching it from `origin` in ONE
+ *  request, with no `--filter` of the census's own, when absent. The fetch brings its blobs too,
+ *  but in a checkout that is already a partial clone (the lint job's daemon API contract step
+ *  fetches its base with `--filter=blob:none`) git applies that clone's filter, and `git archive`
+ *  then fetches the blobs it reads in one batch. For a pinned PR head, tries `refs/pull/<n>/head`
  *  first, then the commit SHA directly. */
 export function ensureCommit(
   repoRoot: string,

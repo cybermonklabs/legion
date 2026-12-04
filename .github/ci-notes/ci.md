@@ -2814,6 +2814,10 @@ nested biome.json that sets none (packages/claude-envoy's), which stays at Biome
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
 every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
 
+The same step then runs `bun run lint` in packages/dispatch for the fixed-wait rule, a Biome plugin in a config of its own (packages/dispatch/biome/fixed-waits.json) that the whole-tree check does not load.
+The package's census runs that config with `--reporter=json --max-diagnostics=none` and reads every diagnostic of the report.
+The command's first half, `bunx biome check web/src e2e`, carries neither flag of this section, and it runs only once the whole-tree check has passed over the same files with the same root config, so it has no diagnostic to leave out.
+
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
