@@ -385,7 +385,8 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, and the cap's message names the parent as waiting on its children.
+// round, and the cap's message names the parent as waiting on its children and the agents it
+// prompted.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -436,7 +437,8 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
+			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)." +
+			capPromptedOnDefault
 		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != want {
 			t.Fatalf("messages = %q, want the cap's %q", bodies, want)
 		}

@@ -1200,6 +1200,16 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
+// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
+// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
+// would end that wait: the idle rule keeps the pod because a suspension the operator or the
+// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
+// that hold); or no claim records the pod, no update round is open over it and no pause's hold
+// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
+// pod stands (told once per wait by the start's fence). Its Role is the first waiting role, and
+// its Reason what the controller is told, in words built from structured fields alone. It tells
+// nobody to delete the pod: the pod's disk can hold work a role did not push.
+//
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
 // the project key, as a tick's is, its Role is the controller, and its Reason names the process,
@@ -1244,6 +1254,7 @@ const (
 	ProviderErrorsNotice    NoticeKind = "provider-errors"
 	TreeStalledNotice       NoticeKind = "tree-stalled"
 	ArchitectStalledNotice  NoticeKind = "architect-stalled"
+	PodWaitHeldNotice       NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice   NoticeKind = "memory-guard-kill"
 	ProjectPausedNotice     NoticeKind = "project-paused"
 	ProjectResumedNotice    NoticeKind = "project-resumed"
@@ -1892,8 +1903,9 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // (internal/daemon's checkIssueWorkspace). The daemon pushes nothing for a role.
 //
 // It stops nothing, so a release cancelled here costs only the read, and it sits before the
-// release's boundary (the first `release` row), so a delivery queued while it runs still cancels
-// the whole release (outbox.cancelRelease). The teardown waits for it (store.IssueRelease).
+// release's boundary (the first `release` row), so a delivery queued while it runs, save a start
+// that waits for its pod, still cancels the whole release (outbox.cancelRelease). The teardown
+// waits for it (store.IssueRelease).
 //
 // CloseRoles, where it names any role, makes the row the first act of another act: the close of a
 // pod whose issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no
@@ -2005,17 +2017,23 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // recipient can read the pull request's checks on GitHub for itself.
 //
 // A role whose claim is released is told nothing either, and is not woken for the message: the
-// row finishes without a publish. The message's three senders in the workflow - tellChecks (a CI
-// settlement), tellGateMoved (a design gate's move) and tellStuckMergeState (an approved round
-// stuck on its merge state) - only inform; before a release stopped its session cleanly, such a
-// message to a released role was dropped all the same once that session expired; and a wake for
-// each would start a pod for every CI settlement and every gate move, once per released role.
+// row finishes without a publish. The message's senders in the workflow - tellChecks (a CI
+// settlement), tellGateMoved (a design gate's move), tellStuckMergeState (an approved round stuck
+// on its merge state), memoryGuardKill (a role's process stopped for memory), awaitChildren (a
+// merge forward a move into awaiting_children dropped) and recordRound (the review round cap's
+// prompt to the agents of a task) - only inform; before a release stopped its session cleanly,
+// such a message to a released role was dropped all the same once that session expired; and a
+// wake for each would start a pod for every CI settlement and every gate move, once per released
+// role.
 // Published, the message would meet a released role as one nobody holds: the listener answers
 // holder_lapsed, or unclaimed once the reaper has freed the claim, and raises the role's wake
 // beside either, so the pod would come back for a message the row had already dropped. The one
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// The cap's message, which the architect's pr-blocked notice carries, names each agent the cap's
+// prompt was addressed to, and leaves out one whose claim could not be named (workflow's capAgents,
+// logUnnamable).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
@@ -4369,7 +4387,7 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	switch kind {
 	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,
-		ArchitectStalledNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice:
+		ArchitectStalledNotice, PodWaitHeldNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice:
 		return true
 	default:
 		return false
