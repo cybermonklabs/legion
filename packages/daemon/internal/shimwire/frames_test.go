@@ -1224,23 +1224,40 @@ func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	}
 }
 
-// A cause other than the four MemoryKillCause values is one no note says, and the frame's own
-// rule refuses it, naming the cause; the four it knows are taken.
+// A cause other than those in MemoryKillCauses is one no note says, and the frame's own rule
+// refuses it, naming the cause and the non-empty causes it knows; every cause in the list is taken,
+// and mutating the returned slice changes neither MemoryKillCauses nor Validate.
 func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
-	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
+	causes := MemoryKillCauses()
+	var named []string
+	for _, cause := range causes {
 		k := memoryKill()
 		k.Cause = cause
 		if err := k.Validate(); err != nil {
 			t.Fatalf("cause %q is refused: %v", cause, err)
 		}
+		if cause != "" {
+			named = append(named, fmt.Sprintf("%q", cause))
+		}
 	}
+	mutated := MemoryKillCauses()
+	mutated[0] = "mutated"
+	if got := MemoryKillCauses(); !reflect.DeepEqual(got, causes) {
+		t.Fatalf("MemoryKillCauses() after caller mutation = %v, want %v", got, causes)
+	}
+	bad := memoryKill()
+	bad.Cause = "mutated"
+	if err := bad.Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("Validate after caller mutation = %v, want ErrMalformedFrame", err)
+	}
+	wantList := strings.Join(named, ", ")
 	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected ",
 		"agent", "Guard-agent", "guard-agent ", "guard_agent"} {
 		t.Run(string(cause), func(t *testing.T) {
 			k := memoryKill()
 			k.Cause = cause
 			err := k.Validate()
-			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"guard-agent\", \"kernel\", \"kernel-protected\" or none", cause)
+			want := fmt.Sprintf("launcher_memory_kill cause is %q, not %s or none", cause, wantList)
 			if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Validate = %v, want ErrMalformedFrame naming %q", err, want)
 			}
@@ -1437,8 +1454,8 @@ func TestHelloAckEncodesKernelKillsOnlyWhenTrue(t *testing.T) {
 	}
 }
 
-// A report of a process of no role, of each of the three causes other than a role's own agent's,
-// crosses the wire whole through the writer and the reader a launcher and the daemon speak,
+// A report of a process of no role, of the guard's cause and each of the kernel's, crosses the
+// wire whole through the writer and the reader a launcher and the daemon speak,
 // `noRole` last, and the frame's own rule takes it: a process of no role can be one the guard
 // ends, or one the pod's kernel stops, protected or not. A report of a role's process carries no
 // noRole member, so it is the bytes it was before the member existed, and those bytes decode with

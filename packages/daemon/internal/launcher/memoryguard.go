@@ -696,7 +696,7 @@ type killReportQueue struct {
 	label killReportLabel
 	// carrier is called under mu with the head: it gives the connection the head goes on; or no
 	// connection and the reason the head cannot go, which drops every waiting report, or the head
-	// alone where headOnly is set, the reports behind it then going on the same connection; or
+	// alone where headOnly is set, the reports behind it each asked of the carrier in turn; or
 	// neither while no connection is up.
 	carrier func(head shimwire.LauncherMemoryKill) (writer *shimwire.Writer, reason string, headOnly bool)
 	// logf writes one line, which linef formats.

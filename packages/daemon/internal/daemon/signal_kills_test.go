@@ -144,7 +144,7 @@ func TestSignalInputGuardKill(t *testing.T) {
 	}
 	// Every cause the wire knows (shimwire.MemoryKillCauses), of a role's process and of one of no
 	// role, has a row, but for a pair the wire refuses (shimwire.LauncherMemoryKill.Validate).
-	for _, cause := range shimwire.MemoryKillCauses {
+	for _, cause := range shimwire.MemoryKillCauses() {
 		for _, noRole := range []bool{false, true} {
 			report := memoryGuardKill()
 			report.Cause, report.NoRole = cause, noRole

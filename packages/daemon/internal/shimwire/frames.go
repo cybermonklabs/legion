@@ -417,9 +417,9 @@ type LauncherMemoryKill struct {
 }
 
 // MemoryKillCause is what stopped the process a launcher_memory_kill names, which chooses the
-// note its role is told. It is one kind with four values, since a kill has exactly one of them,
-// and its empty value, MemoryKillCauseGuard, is the guard's own kill, which every launcher built
-// before the member reports.
+// note its role is told. It is one kind with the values in MemoryKillCauses, since a kill has
+// exactly one of them, and its empty value, MemoryKillCauseGuard, is the guard's own kill, which
+// every launcher built before the member reports.
 //
 // MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
 // gVisor issue pod's memory guard ended: where it would otherwise give a rise up, the agent that
@@ -445,9 +445,11 @@ const (
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
 
-// MemoryKillCauses is every MemoryKillCause, in the order they are declared: the causes
+var memoryKillCauses = []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected}
+
+// MemoryKillCauses returns every MemoryKillCause, in the order they are declared: the causes
 // LauncherMemoryKill.Validate takes.
-var MemoryKillCauses = []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected}
+func MemoryKillCauses() []MemoryKillCause { return slices.Clone(memoryKillCauses) }
 
 // MemoryKillExecutableBytes is the most bytes of a process's name a launcher_memory_kill carries:
 // a base name on Linux is at most 255 bytes, so the bound holds whole any name that needs no
@@ -1815,12 +1817,12 @@ func (g LauncherMemoryGuard) Validate() error {
 // Validate refuses a kill report the daemon could not apply once or tell a role of: one naming no
 // guard or a sequence below the 1 the guard counts from, which together are the report's
 // identity; one naming no process or no limit; one whose executable is longer than the bound a
-// role's note is held to; one whose cause is none of the four MemoryKillCause values, which no
-// note says; and one that marks NoRole with MemoryKillCauseGuardAgent, since that cause is the
-// guard's end of a role's own agent, which is never of no role. It takes NoRole either way with
-// each other cause: a process of no role is one the guard may end, or one the pod's kernel stops
-// among those the guard may end or among those the launcher protects (the test database's
-// server), and its report is kept with the same identity.
+// role's note is held to; one whose cause is not in MemoryKillCauses, which no note says; and one
+// that marks NoRole with MemoryKillCauseGuardAgent, since that cause is the guard's end of a role's
+// own agent, which is never of no role. It takes NoRole either way with each other cause: a
+// process of no role is one the guard may end, or one the pod's kernel stops among those the guard
+// may end or among those the launcher protects (the test database's server), and its report is
+// kept with the same identity.
 func (f LauncherMemoryKill) Validate() error {
 	switch {
 	case f.Guard == "":
@@ -1833,9 +1835,15 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case !slices.Contains(MemoryKillCauses, f.Cause):
-		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
-			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
+	case !slices.Contains(memoryKillCauses, f.Cause):
+		named := make([]string, 0, len(memoryKillCauses))
+		for _, c := range memoryKillCauses {
+			if c != "" {
+				named = append(named, strconv.Quote(string(c)))
+			}
+		}
+		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %s or none",
+			ErrMalformedFrame, f.Cause, strings.Join(named, ", "))
 	case f.NoRole && f.Cause == MemoryKillCauseGuardAgent:
 		return fmt.Errorf("%w: launcher_memory_kill marks noRole with cause %q, which is only a role's own agent",
 			ErrMalformedFrame, f.Cause)
