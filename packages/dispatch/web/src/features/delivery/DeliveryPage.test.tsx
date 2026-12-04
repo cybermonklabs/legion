@@ -27,6 +27,7 @@ import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
   DeliveryPR,
+  DeliveryRun,
   DeliverySessionGroup,
   DeliverySettings,
   DeliveryTimelineWithMeasures,
@@ -650,6 +651,65 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
   expect(within(details).getByText("1.2h")).toBeDefined();
   await user.click(within(details).getByRole("button", { name: "Close details" }));
   expect(screen.queryByRole("dialog", { name: "Details" })).not.toBeInTheDocument();
+});
+
+test("the deploy drill-down writes job durations in minutes and hours beside their conclusions", async () => {
+  const user = userEvent.setup();
+  const completedAt = "2024-06-01T03:10:00Z";
+  const run: DeliveryRun = {
+    id: 500,
+    url: "https://github.com/acme/widgets/actions/runs/500",
+    head_sha: "abc123",
+    head_at: "2024-06-01T01:00:00Z",
+    started_at: "2024-06-01T01:10:00Z",
+    completed_at: completedAt,
+    conclusion: "success",
+    production: { conclusion: "success", completed_at: completedAt },
+    failed_jobs: [],
+    root_failing_job: null,
+    prs: [{ id: listedPR.id, title: listedPR.title }],
+  };
+  const getDeliveryRun = spyOn(api, "getDeliveryRun").mockResolvedValue({
+    id: run.id,
+    url: run.url,
+    jobs: [
+      {
+        name: "Build",
+        started_at: run.started_at,
+        completed_at: "2024-06-01T01:15:00Z",
+        conclusion: "success",
+      },
+      {
+        name: "Deploy",
+        started_at: run.started_at,
+        completed_at: run.completed_at,
+        conclusion: "success",
+      },
+    ],
+  });
+  try {
+    renderPage();
+    await answered({
+      ...emptyTimeline,
+      prs: [
+        {
+          ...listedPR,
+          deploy_run: run.id,
+          deployed_at: run.completed_at,
+          deployed_status: "deployed",
+        },
+      ],
+      runs: [run],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    const details = within(await screen.findByRole("dialog", { name: "Details" }));
+    expect(await details.findByText("success (5.0m)")).toBeInTheDocument();
+    expect(details.getByText("success (2.0h)")).toBeInTheDocument();
+    expect(getDeliveryRun).toHaveBeenCalledWith(500);
+  } finally {
+    getDeliveryRun.mockRestore();
+  }
 });
 
 test("the measures panel sits between the freshness row and the view controls and shows the timeline's own measures, subscribing no second view", async () => {

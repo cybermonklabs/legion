@@ -196,7 +196,7 @@ test("hovering a deploy names its run, and clicking it lists what it shipped and
   await expect(details.getByRole("heading", { name: "Deploy: run #500" })).toBeVisible();
   await expect(details.getByText("acme/widgets#1 — feat: a shipped widget")).toBeVisible();
   await expect(details.getByText("widgets-release / widgets-release")).toBeVisible();
-  await expect(details.getByText("success (480s)")).toBeVisible();
+  await expect(details.getByText("success (8.0m)")).toBeVisible();
   await details.getByRole("button", { name: "Close details" }).click();
   await expect(details).toHaveCount(0);
   await context.close();

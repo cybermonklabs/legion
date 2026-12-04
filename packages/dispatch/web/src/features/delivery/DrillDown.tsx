@@ -149,7 +149,7 @@ function RunJobs({ runId, durations }: { runId: number; durations: boolean }): R
         <span className={textPrimaryOnSurface}>{job.name}</span>
         <span className={job.conclusion === "failure" ? dangerText : textSecondaryOnSurface}>
           {job.conclusion}
-          {durations && durationMs !== null ? ` (${Math.round(durationMs / 1000)}s)` : ""}
+          {durations && durationMs !== null ? ` (${formatMinutes(durationMs / 60_000)})` : ""}
         </span>
       </div>
     );
