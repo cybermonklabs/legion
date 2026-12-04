@@ -2244,14 +2244,14 @@ type Machine struct {
 	// lostCompaction is the compaction a gone verdict dropped with the process it ran over
 	// (compactionLostProcess), kept for the let-go of that process, nil for none. letGo and
 	// build clear it, and so does clearLostCompaction for a claim that keeps take bookkeeping.
-	// A take claim keeps it only while stored working. The gone verdict drops the compaction
-	// before the death or the displacement records what the process ended, and a relaunch the
-	// wake pacing parks lets the process go a wake's turn later with the claim still in the
-	// working the compaction took it to, so recordEnd reads this, as it reads compacting, to tell
-	// that working from a turn's (endState). The other readers are the controller's turn limit
-	// (endTurnPastBound), the stall backstop (backstopStalledTurn) and, for a take, cutsTurn
-	// (recordGoneEnd, interruptedTake, reportMissedAtDeadline, suspendTakeAtTimeout): for the rest
-	// of the daemon the compaction is gone. It is memory only, as compacting is.
+	// The gone verdict drops the compaction before the death or the displacement records what
+	// the process ended, and a relaunch the wake pacing parks lets the process go a wake's turn
+	// later with the claim still in the working the compaction took it to, so recordEnd reads
+	// this, as it reads compacting, to tell that working from a turn's (endState). The other
+	// readers are the controller's turn limit (endTurnPastBound), the stall backstop
+	// (backstopStalledTurn) and, for a take, cutsTurn (recordGoneEnd, interruptedTake,
+	// reportMissedAtDeadline, suspendTakeAtTimeout). For the rest of the daemon the compaction
+	// is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):

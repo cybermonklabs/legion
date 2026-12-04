@@ -541,12 +541,14 @@ func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 // asks only once its host is idle, so the take is the worker's word that it is: the claim is
 // idle again, the turn the store recorded is over, and the take is answered as an idle claim's
 // is. Its turn then starts as any task's does, and moves the claim to working for that take.
+// A take that reaches the claim during this daemon's own compaction is refused in-turn;
+// the compaction's end offers the task again.
 func takeInTurn(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestTake)
 	if m.answeredFromRecord(request) {
 		return nil
 	}
-	if !m.askFirst {
+	if !m.askFirst || m.compacting != nil {
 		return m.refuseTake(ctx, request, HoldInTurn)
 	}
 	m.log.Info("supervise: a take reached a claim a restart restored working; the worker's take says its host is idle, so the turn the store recorded is over",

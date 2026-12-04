@@ -449,9 +449,8 @@ func (m *Machine) setTurnUnseen(unseen bool) { m.turnUnseen = unseen }
 // one rule of every answer the daemon reads: a turn running over a claim not busy is a turn start,
 // the take's own over a take awaiting its turn (turnStarted), and no turn over a claim in one is
 // that turn's end (turnEnded), so an end frame the connection lost leaves no claim working for
-// ever. A streaming answer with no compaction in flight also clears a dropped compaction
-// (clearLostCompaction), even if the claim is already working. The bounds are armed whole
-// from here at the end of this decision, or at the end of the turn the answer started.
+// ever. A streaming answer clears a dropped compaction (clearLostCompaction). The bounds are
+// armed whole from here at the end of this decision, or at the end of the turn the answer started.
 //
 // A turn running over a claim whose session is being compacted with no turn started under the
 // compaction is a turn's start too, by the rule of every start (turnStartedWhileBusy): the
@@ -473,7 +472,7 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 	if cut {
 		m.log.Info(viewAnsweredLine, "streaming", streaming)
 	}
-	if streaming && m.compacting == nil {
+	if streaming {
 		m.clearLostCompaction()
 	}
 	switch {

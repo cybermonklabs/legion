@@ -269,19 +269,10 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // launch waits its turn waits with it (sendPending's launchWaits), and the wake's turn relaunches
 // an idle claim exactly as it relaunches a working one. The record then reads the idle claim as
 // it stands.
-//
-// A take claim can be idle while its compaction is still recorded: a take can reach a restored
-// claim during the handoff and idle it before the compaction ends (takeInTurn). Such a claim's
-// working is already over, so its dropped compaction is not kept. lostCompaction therefore stays
-// nil for an idle take claim, and the next path back into working reads no stale state.
 func (m *Machine) compactionLostProcess() {
-	if m.compacting == nil {
-		return
+	if m.compacting != nil {
+		m.lostCompaction, m.compacting = m.compacting, nil
 	}
-	if m.busy() || !m.keepsTakeBookkeeping() {
-		m.lostCompaction = m.compacting
-	}
-	m.compacting = nil
 }
 
 // clearLostCompaction forgets the compaction a gone verdict dropped, for a claim that keeps take

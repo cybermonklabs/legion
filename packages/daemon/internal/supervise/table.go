@@ -2022,9 +2022,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		// Streaming answers askFirst's question for good: the agent is still in the turn an
 		// earlier daemon saw start, and its agent_end ends it (turnEnded). It leaves busyTurn's
 		// armed, as the doc above says.
-		if m.compacting == nil {
-			m.clearLostCompaction()
-		}
+		m.clearLostCompaction()
 		m.askFirst = false
 		return nil
 	}
@@ -2885,9 +2883,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
-	if m.compacting == nil {
-		m.clearLostCompaction()
-	}
+	m.clearLostCompaction()
 	if takeRow || ranTake {
 		m.resetPromptBudgets()
 		if !ranTake {

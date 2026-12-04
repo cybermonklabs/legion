@@ -145,9 +145,9 @@ func TestTurnEndAfterAFalseCompactionDeathLetsTheTakesLaterTurnBeCut(t *testing.
 }
 
 func TestStreamingSweepAfterAFalseCompactionDeathCutsTheTurnOfATakeWorkerWithAPushRow(t *testing.T) {
-	h, _, finish := compactOverARestoredPushRow(t)
+	h, finish := compactOverARestoredPushRow(t)
 	dropCompactionAtFalseDeath(h, errUnanswered)
-	finish()
+	finish(ErrCompactProcessGone)
 	h.wantState(StateWorking)
 	generation := h.generation()
 	h.conn.SetStreaming(true)
@@ -163,10 +163,10 @@ func TestStreamingSweepAfterAFalseCompactionDeathCutsTheTurnOfATakeWorkerWithAPu
 }
 
 func TestTakeIntoAFalseCompactionDeathLetsItsTurnBeCut(t *testing.T) {
-	h, _, finish := compactOverARestoredPushRow(t)
+	h, finish := compactOverARestoredPushRow(t)
 	replaceRestoredPushRow(h)
 	dropCompactionAtFalseDeath(h, errUnanswered)
-	finish()
+	finish(ErrCompactProcessGone)
 	h.wantState(StateWorking)
 	h.observe(runtime.Alive)
 
@@ -175,22 +175,32 @@ func TestTakeIntoAFalseCompactionDeathLetsItsTurnBeCut(t *testing.T) {
 	wantTurnCutAfterTheIdleTake(h)
 }
 
-func TestCompactionLostAfterATakeIdledTheClaimLetsItsTurnBeCut(t *testing.T) {
-	h, store, finish := compactOverARestoredPushRow(t)
+func TestTakeWaitsForLiveCompactionThenRuns(t *testing.T) {
+	h, finish := compactOverARestoredPushRow(t)
 	replaceRestoredPushRow(h)
 	// The worker's host is idle and asks before the daemon reads the end of the handoff.
-	h.mustTake()
-	h.wantState(StateIdle)
-	// The death's take-back write is refused, so the take stays accepted and no relaunch runs.
-	store.unanswered = 0
-	unavailable := brokenConnection()
-	h.store.fail("PutDelivery", unavailable)
-	dropCompactionAtFalseDeath(h, unavailable)
-	h.store.fail("PutDelivery", nil)
-	finish()
-	h.observe(runtime.Alive)
+	number := h.pending().Number
+	h.wantRefused(HoldInTurn)
+	h.wantState(StateWorking)
+	writes := len(h.taskValues().written())
 
-	wantTurnCutAfterTheIdleTake(h)
+	finish(nil)
+	h.wantState(StateReady)
+	if stored := h.store.load(h.token); stored.State != StateReady {
+		t.Fatalf("stored state after compaction = %s, want %s", stored.State, StateReady)
+	}
+	if got := len(h.taskValues().written()); got != writes+1 {
+		t.Fatalf("compaction end wrote %d task values, want one", got-writes)
+	}
+
+	h.mustTake()
+	h.must(StreamTurnStart{Claim: h.token})
+	if p := h.pending(); p.Number != number || !p.startRecorded() {
+		t.Fatalf("after the turn's start the claim holds %+v, want task %d's take given that turn", p, number)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.wantFinishedOnce(finishedByReport)
 }
 
 func replaceRestoredPushRow(h *takeHarness) {
@@ -202,12 +212,11 @@ func replaceRestoredPushRow(h *takeHarness) {
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 }
 
-func compactOverARestoredPushRow(t *testing.T) (*takeHarness, *epochStore, func()) {
+func compactOverARestoredPushRow(t *testing.T) (*takeHarness, func(error)) {
 	t.Helper()
 	h := newBareTakeHarness(t)
 	h.manualTakes()
-	store := &epochStore{memStore: h.store, epoch: 1, unanswered: 1}
-	h.deps.Store = store
+	h.deps.Store = &epochStore{memStore: h.store, epoch: 1, unanswered: 1}
 	// The worker is already on the take contract, but the delivery was queued
 	// before the contract was enabled. It stays unsent on the first hello.
 	h.deps.DeliveryWaits = func(c Claim) error {
@@ -223,10 +232,11 @@ func compactOverARestoredPushRow(t *testing.T) (*takeHarness, *epochStore, func(
 	h.helloOf(true, false)
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
-	return h, store, func() {
+	return h, func(want error) {
+		t.Helper()
 		release()
-		if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
-			t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+		if err := <-compacted; !errors.Is(err, want) {
+			t.Fatalf("compaction answered %v, want %v", err, want)
 		}
 	}
 }
