@@ -348,7 +348,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	var moved []model.Event
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
-		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, pool.IsRequest()); err != nil {
+		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -418,15 +418,12 @@ type IssuePullRequestAttributionEventPayload struct {
 // writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
 // It returns the stored events for publication after commit.
 //
-// The unpark runs as the owner (store.QueueAsOwner) where asOwner says the write runs on the
-// request pool: on the results path the head write runs under its caller's viewer, and the parked
-// row is keyed by the repository in lower case, while the rule of its pull request
-// (dispatch_pull_request_visible) finds the head row by the repository as GitHub spells it, so the
-// policy of pull_request_link_reads would hide the row from a viewer who reads the head by its
-// issue alone, and the read would stay parked. It makes due only the read of the pull request this
-// write stores and returns no row the caller reads. On the system pool, which runs as the owner,
-// it is queued as it is, so a head write of the intake or the reconcile sends no statement to ask
-// what role its transaction runs as.
+// The unpark runs as the owner (store.QueueAsOwner): on the results path the head write runs under
+// its caller's viewer, and the parked row is keyed by the repository in lower case, while the rule
+// of its pull request (dispatch_pull_request_visible) finds the head row by the repository as GitHub
+// spells it, so the policy of pull_request_link_reads would hide the row from a viewer who reads
+// the head by its issue alone, and the read would stay parked. It makes due only the read of the
+// pull request this write stores and returns no row the caller reads.
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
@@ -435,7 +432,7 @@ type IssuePullRequestAttributionEventPayload struct {
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove, asOwner bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
@@ -463,14 +460,9 @@ func writeHeadAttributionAndLinkRead(
 				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 			}
 		}
-		unpark := func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
 			b.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
-		}
-		if asOwner {
-			store.QueueAsOwner(batch, unpark)
-		} else {
-			unpark(batch)
-		}
+		})
 		return nil
 	}); err != nil {
 		return nil, err

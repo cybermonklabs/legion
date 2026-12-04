@@ -30,9 +30,10 @@
 --     renamed away from while the read is keyed by the canonical name, so each runs as the owner
 --     (store.QueueAsOwner, store.AsOwnerIn), the refused read's with the stamp it shares a
 --     statement with.
---   - The head write's read owed for an incomplete attribution runs under the request role: that
---     write's row names no issue, so pull_request_heads' policy passes it only by the repository
---     rule, and the repository arm passes the owed read's row of the same repository.
+--   - The head write's read owed for an incomplete attribution runs under the request role because
+--     no request reaches that statement: only delivery.Attributor.FreshPullRequestHead sets
+--     windowAttributionPending, and only for a head GitHub answers as open, while the only refresh
+--     on the request pool, api's refreshMerge (api/results_merge.go), refreshes merged rows.
 -- dispatch_repo_visible compares a repository by its lower case form, which is the form the row
 -- stores. Each rule function runs as its owner (20261128165628_row_security_functions), so no
 -- policy reads pull_request_heads, projects or issues under row security. The sequence
