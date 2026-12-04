@@ -146,8 +146,11 @@ type Deps struct {
 	// a link stored under either name of a pair. The zero value holds no pairs.
 	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
-	// for (delivery.Attributor.ReadThroughCommitPulls). NewDeps builds it of Renames, so it
-	// attributes by the same pairs renamedRepo and resolveIssueRef read.
+	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
+	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
+	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
+	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
+	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
@@ -383,6 +386,11 @@ type DepsInput struct {
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
+	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
+	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
+	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
+	// issue write changes (delivery.Attributor.WithMergeWindow). None is the window off.
+	MergeWindowRepos []string
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -530,7 +538,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHub:                 github,
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
-		Attributor:             delivery.NewAttributor(input.Renames),
+		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
@@ -806,14 +814,6 @@ type server struct {
 	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
 	// lease however long the machine takes sets the lease to the run's time left or past it.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
-	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
-	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
-	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt
-	// out for (owedMessageAttempt); zero, which every server the deployment builds leaves it, keeps
-	// that. Only a test sets it, so a claim staged at the database's now() stays live for a span
-	// the test chose rather than one a loaded machine can outrun, and a claim staged past that
-	// span reads as lapsed.
-	messageClaimLapse time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
 	// the deployment builds leaves it, means time.Now. Only a test sets it, so a read past the span
@@ -874,6 +874,10 @@ type server struct {
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
+	// priorityMembers is what this process has read of the fill of priority_members, which the
+	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
+	// a done read is kept for the process's life, a not-done one for a second.
+	priorityMembers priorityMembersRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -2331,7 +2335,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				kept.URL = &stripped
 				r = kept
 			}
-			serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
+			serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 			return
 		}
 		if queryDecoded && !answers {
@@ -2388,7 +2392,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			r = s.withResolvedCaller(r)
 		}
-		serveAtCut(w, r, name, cut, next)
+		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
 	}
 }
 
@@ -2935,32 +2939,16 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
 // literal sets a clock.
+// It is also the clock the server stamps the moments it dates itself with, rather than the
+// database: a priority's acts (its create, its writes and its removal) and an issue's advances
+// relation. A test that judges such a stamp sets Deps.Clock, through clocktest.WithNow where the
+// server's timers must keep running on another clock, so its stamps and its timers read one clock,
+// as they do in production.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
 	}
 	return clock.Real()
-}
-
-// messageClaimLapseInterval is the lapse of a sender's claim on a targeted message's delivery
-// attempt as a Postgres interval literal in whole seconds: model.DeliveryClaimLapseInterval, or
-// messageClaimLapse's on a server a test set it on.
-func (s *server) messageClaimLapseInterval() string {
-	if s.messageClaimLapse > 0 {
-		return fmt.Sprintf("interval '%d seconds'", int64(s.messageClaimLapse/time.Second))
-	}
-	return model.DeliveryClaimLapseInterval
-}
-
-// messageClaimFreeSQL is model.DeliveryClaimFreeSQL under this server's lapse of a targeted
-// message's delivery claim (messageClaimLapseInterval): true of an attempt no sender holds, never
-// claimed or claimed more than that lapse ago. Every read of a message_deliveries claim in this
-// package judges it so; a comment_deliveries claim is judged by model.DeliveryClaimFreeSQL itself.
-func (s *server) messageClaimFreeSQL() string {
-	if s.messageClaimLapse > 0 {
-		return model.DeliveryClaimFreeAfterSQL(s.messageClaimLapseInterval())
-	}
-	return model.DeliveryClaimFreeSQL
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

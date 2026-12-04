@@ -174,6 +174,18 @@ const machinePathPattern = /^\/machines\/([^/]+)$/;
  *  reference as its own name. */
 export const CONVERSATION_REFERENCE_SEGMENT = "log";
 
+/** The key of the issue `route` names as the issue itself: an issue, and a tab of its page whose
+ *  route is the tab itself or its conversation, each of which a reference reads as the issue, as
+ *  `@legion/contracts`'s text reader reads them and `buildDispatchReference` writes them. Each is
+ *  drawn as the issue's status mark and its key. Undefined for every other route: a document of the
+ *  issue, its spec among them, and an item on it. */
+export function issueOfRoute(route: DispatchReferenceRoute): string | undefined {
+  return "key" in route &&
+    (route.kind === "issue" || route.kind === "conversation" || isPlainIssueRoute(route))
+    ? route.key
+    : undefined;
+}
+
 export function isProjectRoute(
   route: DispatchRoute | DispatchReferenceRoute
 ): route is ProjectRoute {

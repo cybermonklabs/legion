@@ -1342,6 +1342,22 @@ export function getArtifact(id: string, options: ApiOptions = {}) {
   return get("/api/v2/artifacts/{id}", { params: { id } }, options);
 }
 
+/** `PATCH /api/v2/artifacts/{id}`: corrects a document's name, under an `Idempotency-Key` of its
+ *  own unless `options` names one. Its slug, and so every reference to it, stays the one its
+ *  first name gave it, so a document whose address is short can be named at any length. The route
+ *  takes a person's credential alone. */
+export function renameArtifact(
+  id: string,
+  input: Body<"/api/v2/artifacts/{id}", "patch">,
+  options: ApiOptions = {}
+) {
+  return patch(
+    "/api/v2/artifacts/{id}",
+    { body: input, params: { id } },
+    { idempotencyKey: crypto.randomUUID(), ...options }
+  );
+}
+
 /** The document's versions, oldest first, every page (`GET /api/v2/artifacts/{id}/versions`). */
 export async function listArtifactVersions(id: string, options: ApiOptions = {}) {
   return (

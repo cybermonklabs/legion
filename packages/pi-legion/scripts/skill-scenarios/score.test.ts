@@ -1,26 +1,19 @@
-import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
-import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
-
-// Every test and hook gets the limit test-limit.ts computes from the bounds of what it waits for.
-// The longest wait is the staging hook's (the first `beforeAll` below): the pushed-code run's
-// seven git calls, one after another (init, add, commit, rev-parse, commit, rev-parse and the
-// bare clone). The score hook's one score.ts run (SCRIPT_RUN) and each row's waits are shorter.
-// Neither hook names a limit of its own: a hook runs on no row's clock (row-clock.ts), so a hook
-// limit under its processes' bounds ends a slow process with Bun's hook timeout before
-// spawnWithin's refusal can name it.
-setDefaultTimeout(fileRowLimit(...Array.from({ length: 7 }, () => VCS_COMMAND)));
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
 // score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
 // then did nothing the scenario asks is a failure.
+
+// This file runs in its own command. Its own hooks and rows use that command's guard; the
+// directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
 
 // The world is staged as rig.sh lays it out (rig.sh's header, "the map"): each run's directory
 // under <work>/runs and each label's profile, with its checkout file, under <work>/profiles, and
@@ -46,9 +39,18 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
  * selects no row of this file runs no hook of it, where a module body that staged its world
  * would leave every file of it behind.
  */
-const stagings: (() => void)[] = [];
+const stagings: (() => void | Promise<void>)[] = [];
 
-beforeAll(() => {
+/**
+ * This file's two `beforeAll` hooks, the staging below and the scoring further down, run the
+ * processes the rows read (the seven `git` commands of the pushed-code run, then `bun score.ts
+ * runs` over the staged world). Each takes the command's guard (package.json's `test:score` note
+ * gives its readings), for Bun's kill and for the shared wait's deadline, so a child that never
+ * exits fails the hook by name first. No row mark falls between the two hooks, so a wait in the
+ * scoring hook counts from the same mark as the staging hook's, the one taken before the file's
+ * first hook, and ends earlier than its own clock would allow, never later.
+ */
+beforeAll(async () => {
   mkdirSync(mapRuns, { recursive: true });
   mkdirSync(path.join(work, "maps", "profiles"), { recursive: true });
   for (const label of ["head", "base", "cross", "on", "off"]) {
@@ -58,8 +60,31 @@ beforeAll(() => {
   }
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
-  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) stage();
+  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) await stage();
 });
+
+/**
+ * Runs `command` to its exit and resolves to what it printed and its exit code. The exit is
+ * waited on through the shared wait, so a child that never exits fails the hook or row naming
+ * `what` before the command's guard; a child still running then is killed rather than outliving
+ * the run (a no-op for one that exited).
+ */
+async function exitOf(what: string, command: string[], env?: Record<string, string | undefined>) {
+  const child = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe" });
+  try {
+    const [stdout, stderr, exitCode] = await settled(
+      what,
+      Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+    );
+    return { stdout, stderr, exitCode };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
 
 /** Oh My Pi's transcript header entries: what a session writes before its first model request. */
 const header = [
@@ -317,27 +342,27 @@ recordRun("tester-proof-rec-3", { "daemon.log": accepted("h-test", 2) });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
-stagings.push(() => {
-  const git = (...args: string[]) => {
-    const result = spawnWithin(
-      { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
+stagings.push(async () => {
+  const git = async (...args: string[]) => {
+    const result = await exitOf(
+      `git ${args.join(" ")} in the pushed-code repository to exit`,
       ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
-      { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }
+      { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.toString().trim();
+    return result.stdout.trim();
   };
-  git("init", "-q", "-b", "legion/LWEVAL-1");
+  await git("init", "-q", "-b", "legion/LWEVAL-1");
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 1;\n");
-  git("add", "-A");
-  git("commit", "-qm", "code");
-  const code = git("rev-parse", "HEAD");
+  await git("add", "-A");
+  await git("commit", "-qm", "code");
+  const code = await git("rev-parse", "HEAD");
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 2;\n");
-  git("commit", "-qam", "changed");
-  const pushed = git("rev-parse", "HEAD");
+  await git("commit", "-qam", "changed");
+  const pushed = await git("rev-parse", "HEAD");
   const remote = path.join(runs, "tester-proof-rec-4", "remote.git");
   mkdirSync(path.dirname(remote), { recursive: true });
-  git("clone", "-q", "--bare", pushWork, remote);
+  await git("clone", "-q", "--bare", pushWork, remote);
   recordRun("tester-proof-rec-4", {
     "world.json": worldOf(code),
     "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
@@ -3175,14 +3200,14 @@ for (const [n, faults] of [2, 4, 3].entries())
  *  read in a hook, below the one that stages that world. */
 let out = "";
 let scoredExitCode: number | null = null;
-beforeAll(() => {
-  const scored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs" }, [
+beforeAll(async () => {
+  const scored = await exitOf("`bun score.ts runs` over the staged world to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "runs",
     mapRuns,
   ]);
-  out = scored.stdout.toString();
+  out = scored.stdout;
   scoredExitCode = scored.exitCode;
 });
 
@@ -3703,8 +3728,8 @@ beforeAll(() => {
   );
 });
 
-test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = spawnWithin({ ...SCRIPT_RUN, part: "score.ts live-read" }, [
+test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", async () => {
+  const read = await exitOf("`bun score.ts live-read` over the staged skill files to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "live-read",
@@ -3712,7 +3737,7 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
     liveSkills,
     liveLogs,
   ]);
-  const text = read.stdout.toString();
+  const text = read.stdout;
   expect(read.exitCode).toBe(0);
   const skillChars = [...skillWhole].length;
   const notesChars = [...notesWhole].length;
@@ -4297,8 +4322,8 @@ scoredRun("owner-walk-root-B-claude-head-3", null, [
 ]);
 
 /** The row.json `score.ts runs <runs> --run <name>` writes for the run. */
-function scoredRowOf(name: string): { outcome: string; error?: string } {
-  const scored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+async function scoredRowOf(name: string): Promise<{ outcome: string; error?: string }> {
+  const scored = await exitOf(`\`bun score.ts runs --run ${name}\` to exit`, [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "runs",
@@ -4312,13 +4337,13 @@ function scoredRowOf(name: string): { outcome: string; error?: string } {
 
 // Catches: a scored run on a model its label did not name counted in its label's cells, as when a
 // fallback answered for the gateway's model.
-test("a run on another model is a rig error", () => {
-  expect(scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
+test("a run on another model is a rig error", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
     outcome: "rig-error",
     error:
       "its transcript names 2 models, anthropic/claude-opus-4-8 and openai/gpt-6.1-sol: a scored run runs on its label's model alone",
   });
-  expect(scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
     outcome: "rig-error",
     error:
       "its transcript names the model anthropic/claude-sonnet-5-5, and its label's built-from names anthropic/claude-opus-4-8",
@@ -4326,8 +4351,8 @@ test("a run on another model is a rig error", () => {
 });
 
 // Catches: a model check that passes a run whose label names no model, which it cannot check.
-test("a scored run whose label's built-from names no model line is a rig error, saying so", () => {
-  expect(scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
+test("a scored run whose label's built-from names no model line is a rig error, saying so", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
     outcome: "rig-error",
     error: "its label's built-from names no model line, so the run's model cannot be checked",
   });

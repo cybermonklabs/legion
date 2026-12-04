@@ -11,3 +11,10 @@ export function isBlocksRead(url: URL, artifactId?: string): boolean {
     url.searchParams.getAll("include").includes("blocks")
   );
 }
+
+/** An issue's summary, the read a reference to it draws its status mark from:
+ *  `GET /api/v2/issues/{key}` with no `include` (`getIssueSummary`, `web/src/api/client.ts`). The
+ *  page's read of the issue's details names an `include`, so this matcher leaves it out. */
+export function isIssueSummaryRead(url: URL): boolean {
+  return /^\/api\/v2\/issues\/[^/]+$/.test(url.pathname) && !url.searchParams.has("include");
+}
