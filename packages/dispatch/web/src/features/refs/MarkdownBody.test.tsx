@@ -1754,6 +1754,41 @@ describe("The names a body's links read, with the engine's chunk held", () => {
     }
   });
 
+  // A tag of raw HTML is drawn as its characters, and an address that stands in one of its
+  // attributes is linked where it stands, as any address in text is: so the link the engine draws
+  // of it reads its target's name, and that read goes out before the body draws, beside the read
+  // of an address that stands in the text after the tag. The tester of INFRA-6276 drove this at
+  // dc23c6df in the Inbox, with the engine's chunk held 400 ms: the attribute's name read went
+  // out only once the body drew, a third wave, for `href`, `src` and `title`, quoted or bare.
+  test("an address in an attribute of a tag of raw HTML reads its name before the body draws, as its link does after", async () => {
+    const markdown = '<a href="dispatch://CORE-2/spec">the plan</a> and dispatch://CORE-1/spec.';
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key).sort();
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => expect(asked()).toContain("CORE-1"));
+      expect(asked(), "the names read before the engine draws the body").toEqual([
+        "CORE-1",
+        "CORE-2",
+      ]);
+      await engine.release();
+      await waitFor(() =>
+        expect(
+          [...view.container.querySelectorAll("a")].map((link) => link.getAttribute("href"))
+        ).toEqual(["/issues/CORE-2/spec", "/issues/CORE-1/spec"])
+      );
+      expect(asked(), "each name is read once").toEqual(["CORE-1", "CORE-2"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
   // The inline variant draws its first block as any body draws it, a worded link as the link it
   // is, and every later block as its plain words (`paintInline`), a link's words among them, its
   // address left out: an address those words hold is linked on its own there, and the link's own
