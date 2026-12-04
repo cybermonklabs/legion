@@ -6,16 +6,15 @@ import { AttentionBadge } from "../../components/Badge";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
-import { issueProject } from "../../lib/issue-key";
+import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
-  checkboxAccent,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
@@ -23,8 +22,8 @@ import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
@@ -133,24 +132,37 @@ const renderings = (
     header: "Key",
     accessorFn: (item) => item.issue.key,
     sortingFn: (a, b) =>
-      Number(a.original.issue.key.split("-")[1]) - Number(b.original.issue.key.split("-")[1]),
-    cell: ({ row }) => (
-      <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
-        <Link
-          className={`${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
-          {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
-        >
-          {row.original.issue.key}
-        </Link>
-        {issueIsUnread(
-          row.original.issue,
-          userState?.[row.original.issue.key]?.last_read_seq ?? 0
-        ) ? (
-          <UnreadDot />
-        ) : null}
-      </span>
-    ),
+      Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
+    // The key whole: in a column too narrow for it on one line it wraps after its hyphen, so the
+    // project stands over the number that tells the rows apart, and a project key too long for
+    // the column breaks inside it. No column holds every key, so nothing cuts one. The link is
+    // named the key itself, whatever line it breaks on. The unread dot moves under the key where
+    // the two do not fit on one line.
+    cell: ({ row }) => {
+      const key = row.original.issue.key;
+      const number = issueNumber(key);
+      return (
+        <span className="flex flex-wrap items-center gap-1 font-semibold">
+          <Link
+            aria-label={key}
+            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key, kind: "issue" })}
+            {...referenceTriggerProps({ key, kind: "issue" })}
+          >
+            {issueProject(key)}
+            {number === "" ? null : (
+              <>
+                -<wbr />
+                {number}
+              </>
+            )}
+          </Link>
+          {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
+            <UnreadDot />
+          ) : null}
+        </span>
+      );
+    },
   },
   title: {
     header: "Title",

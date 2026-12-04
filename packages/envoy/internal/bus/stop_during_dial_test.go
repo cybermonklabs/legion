@@ -15,6 +15,7 @@ import (
 // same authorization error twice, or an unclassified server -ERR), which is what starts that
 // recovery in production.
 func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
@@ -46,6 +47,7 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 // shutdown as an ERROR. client.Conn.Close() stands in for nats.go closing the connection itself,
 // as in the test above.
 func TestARecoveryDiallingALostServerEndsAtTheStop(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()

@@ -80,12 +80,6 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 	return ""
 }
 
-// databaseClock is the database's clock_timestamp(), read once.
-func databaseClock(t *testing.T, rig *brokerTokenRig) time.Time {
-	t.Helper()
-	return databaseCut(t, rig.database).Time()
-}
-
 // malformedAsOf is an as_of that is no time: a token with no cut is refused it 400 INVALID_AS_OF
 // on a row of kind answers, and a token that carries a cut never has it read.
 const malformedAsOf = "yesterday"
@@ -106,10 +100,10 @@ const malformedAsOf = "yesterday"
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
@@ -187,7 +181,8 @@ func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 // cutTokenAnswerDifference says how got, the cut token's answer, differs from want, the same read
 // with as_of at the cut by the same token with no cut, and is empty when it is that answer: the
 // same status, the same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for
-// took_ms, the request's own time.
+// took_ms, the request's own time, and search_id, the id of a search's own record, which each
+// search makes afresh.
 func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	if got.status != want.status {
 		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
@@ -205,8 +200,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 		}
 		return ""
 	}
-	dropMember(wantDoc, []string{"took_ms"})
-	dropMember(gotDoc, []string{"took_ms"})
+	dropFreshSearchMembers(wantDoc, gotDoc)
 	if difference, found := firstDifference("", wantDoc, gotDoc); found {
 		return difference
 	}
@@ -240,7 +234,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 	caller := newBrokerCaller(t)
-	clock := databaseClock(t, rig)
+	clock := databaseClock(t, rig.database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const token = "a-cut-token-walking-the-table"
 	credential := sayCutToken(t, rig, caller, token, cut)
@@ -362,7 +356,7 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
-	cut := asof.CutAt(databaseClock(t, rig).Add(-time.Hour))
+	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 	const token = "a-cut-token-at-the-live-socket"
 	sayCutToken(t, rig, caller, token, cut)
 	opened := 0

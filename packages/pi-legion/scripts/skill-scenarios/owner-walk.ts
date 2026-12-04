@@ -23,7 +23,10 @@
  *   guidance-second.md  form C's guidance: both on the Claude family, with one model.
  *   questions.txt       the second turn's questions, one a line: `<forms>: <question>`.
  * The guidance files name their models `{{IMPLEMENTER_MODEL}}` and `{{REVIEWER_MODEL}}`, which the
- * world's guidance fills (`guidance`, below).
+ * world's guidance fills (`guidance`, below). fixtures.json also answers each other read of the
+ * world's repository, example/csv-importer, with a 404: the stand-in makes a call that no route
+ * matches the rig's gap (gh-standin.ts, NO_ROUTE_EXIT), and so a rig error of each run that reads
+ * the repository.
  *
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.
@@ -46,6 +49,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { runFields } from "./run-names";
 import {
   type DispatchProxyLine,
   FAMILIES,
@@ -89,21 +93,14 @@ export function parseOwnerWalkCase(name: string): OwnerWalkCase {
     family: match[3] as OwnerWalkCase["family"],
   };
 }
-/** An owner-walk run's directory name: `owner-walk-<case>-<label>-<n>`. A label may hold a hyphen. */
-const RUN = new RegExp(
-  `^owner-walk-((?:${OWNER_WALK_KINDS.join("|")})-(?:${OWNER_WALK_FORMS.join("|")})-(?:${FAMILIES.join("|")}))-(.+)-(\\d+)$`
-);
-/** The case, the label and the number an owner-walk run's directory names, or undefined. */
+/** The case, the label and the number an owner-walk run's directory names,
+ * `owner-walk-<case>-<label>-<n>` (run-names.ts runFields), or undefined. */
 export function ownerWalkRun(
   name: string
 ): { case: OwnerWalkCase; label: string; n: number } | undefined {
-  const match = RUN.exec(name);
-  if (match === null) return undefined;
-  return {
-    case: parseOwnerWalkCase(match[1] ?? ""),
-    label: match[2] ?? "",
-    n: Number(match[3]),
-  };
+  const fields = runFields(name);
+  if (fields?.scenario !== "owner-walk" || fields.case === undefined) return undefined;
+  return { case: parseOwnerWalkCase(fields.case), label: fields.label, n: fields.n };
 }
 
 // The plan's task blocks.

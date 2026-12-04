@@ -24,7 +24,6 @@ type AdoptionBackgroundHold struct {
 	RetryAt          time.Time
 }
 
-// AdoptionBackgroundStall identifies the hold and the delivery it prevents.
 type AdoptionBackgroundStall struct {
 	AdoptionBackgroundHold
 	DeliveryID string
@@ -98,8 +97,6 @@ func (m *Machine) issueBackgroundWork(ctx context.Context) (AdoptionBackgroundHo
 	return hold, nil
 }
 
-// noteAdoptionBackgroundHold logs the reason for the hold and queues an architect notice at the
-// configured limit. The limit never authorizes adoption.
 func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, activity AdoptionBackgroundHold) error {
 	reason := "background work reported running"
 	if activity.AwaitingReport {

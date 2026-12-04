@@ -36,23 +36,21 @@ import (
 // A write that leaves the document no bigger and no heavier than it was passes, so a document
 // already past the bound - stored before it, or grown by browser edits, which no server write
 // carries - can still be trimmed or split. Each refusal is ErrDocumentTooLarge, served as 413
-// CAP_EXCEEDED. An answer is caller text the server writes twice: the answer route writes it into
-// its ask's block, and settlement writes it back into a block that returns to the document. Where
-// the document has no room for it, each records who answered and when and leaves the answer out of
-// the block (SetBlockAttributes, withholdAnswers), and the ask keeps it. Of the other writes that
-// run through neither, a rebuild weighs the markdown a caller supplies as SeedText weighs
-// a new document's, and restores a latest version whatever it weighs, since that is the server's
-// own text (RebuildDocument); the block-id backfill (stampBlockIDs) and the sweep of unrecorded
-// marks (unmarkExpired) add no caller text, and settlement's own repair of a returning answer
-// (withholdAnswers, returnAnswersWithRoom) is weighed for size the same way a caller's answer is.
-// None of these three calls refuseGrowth, so none reaches refuseUndecodable either: a document
-// already past the decode cap still accepts them, unrefused (LEGION-545). Settlement's own
-// repair is the one of the three with a plausible route there - two rounds of a 50,000-byte
-// answer added 24 clocks, so reaching the cap this way takes on the order of tens of thousands
-// of repair cycles on one document. The other two are narrower triggers, not cheaper ones: the
-// block-id backfill runs only for a duplicate or missing id a browser edit left (LEGION-487's
-// gap), and the mark sweep only for a mark a browser race left with no comment, ask or
-// suggestion row to match; neither fires on every settlement the way an answer's return can.
+// CAP_EXCEEDED. An answer is no text of the document's: it is held on its ask's node alone, and
+// while another build serves the server keeps a copy of it in the
+// block for that build's pages (rollWindowAskAttributes), whose words the answer route and
+// settlement each leave out of a block the document has no room for, as the release before does
+// (KeepAskBlockInStep, withholdAnswersWithoutRoom). The text routes serve no answer in the
+// markdown, so an agent's read uploads back as its rendering does: they take the server-owned
+// attributes off every ask block and answer each ask beside the text (TextWithAsks). Of the
+// other writes that run through none of these, a rebuild weighs the
+// markdown a caller supplies as SeedText weighs a new document's, and restores a latest version
+// whatever it weighs, since that is the server's own text (RebuildDocument); the block-id backfill
+// (stampBlockIDs) and the sweep of unrecorded marks (unmarkExpired) add no caller text. None of
+// these calls refuseGrowth, so none reaches refuseUndecodable either: a document already past the
+// decode cap still accepts them, unrefused (LEGION-545). Each is a narrow trigger: the block-id
+// backfill runs only for a duplicate or missing id a browser edit left (LEGION-487's gap), and the
+// mark sweep only for a mark a browser race left with no comment, ask or suggestion row to match.
 // What the bound weighs is the document a write leaves, not the history its store keeps - that
 // is now compaction's (LEGION-496), which folds the document's rows older than compactTail into
 // its state once they are due (the compaction queue, checkCompaction) and at the hourly sweep
@@ -62,8 +60,6 @@ import (
 // growth is what one write leaves a document, as refuseGrowth weighs it. The live state it leaves
 // is checked apart (refuseUndecodable), once the write has let go of the tree before it.
 type growth struct {
-	// before and after are the document's renderings before the write and after it, and unchanged
-	// whether they are the same.
 	before, after string
 	unchanged     bool
 	// margin is the margin records the write changed, and anchors the actor ids its anchor marks
@@ -71,10 +67,10 @@ type growth struct {
 	margin  *marginWatch
 	anchors anchorWatch
 	// serverState reports whether the write changed the document's tree only in the state the
-	// server keeps on its typed blocks, an answer apart (pmdoc.EqualOutsideServerState). Such a
-	// write is weighed as one that left the rendering as it was, so an ask on a document already
-	// past the bound can still be answered, resolved or retracted, while an answer's own words and
-	// the options it selects are measured as any caller text is.
+	// server keeps on its typed blocks (pmdoc.EqualOutsideServerState). Such a write is weighed as
+	// one that left the rendering as it was, so an ask on a document already past the bound can
+	// still be answered, resolved or retracted while another build serves and its block is kept in
+	// step with the answer.
 	serverState func() bool
 }
 
@@ -99,14 +95,10 @@ func refuseGrowth(g growth) error {
 	return nil
 }
 
-// weighRendering is the refusal of after, a document's rendering once a write has run, against
-// before, its rendering until then (weigh).
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))
 }
 
-// rendering is a document's rendering as weigh judges it: its length, and what an upload's parse
-// measures of it (pmdoc.MeasureDocument), which is measured only when a judgement turns on it.
 type rendering struct {
 	bytes    int
 	measured func() pmdoc.DocumentSize
@@ -121,12 +113,6 @@ func (r rendering) size() pmdoc.DocumentSize {
 	size := r.measured()
 	size.Bytes = r.bytes
 	return size
-}
-
-// longer is r with n bytes more that make no element: text an ask block's attributes carry, which
-// its directive writes quoted on its one opening line (pmdoc.IsAnswerAttribute).
-func (r rendering) longer(n int) rendering {
-	return rendering{bytes: r.bytes + n, measured: r.measured}
 }
 
 // weigh is the refusal of after against before: after is refused past either of an upload's
@@ -169,7 +155,6 @@ type marginWatch struct {
 	was   map[string]any
 }
 
-// watchMargin records the margin records the writes fork takes next change, until stop.
 func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
 	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
@@ -186,9 +171,6 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	return watch, stop
 }
 
-// refusal is the refusal of a write that leaves a margin record it changed holding more than
-// maxMarginRecordBytes of text and more than it held, or the margin holding more than
-// maxMarginBytes and more than it held, or nil. A write that changes no record weighs nothing here.
 func (w *marginWatch) refusal() error {
 	grew := 0
 	for key, was := range w.was {
@@ -224,8 +206,6 @@ const maxAnchorBytes = maxMarginBytes
 // are weighed as a new document's would be: against none.
 type anchorWatch struct{ before, after *pmdoc.Node }
 
-// refusal is the refusal of a write that leaves the anchor marks of the document holding more than
-// maxAnchorBytes of text and more than they held, or nil.
 func (w anchorWatch) refusal() error {
 	held := anchorText(w.after)
 	if held <= maxAnchorBytes {
@@ -239,9 +219,6 @@ func (w anchorWatch) refusal() error {
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
 }
 
-// anchorText is the text the anchor marks on tree's text carry: every string in each comment's,
-// suggestion's and ask's mark, counted once however many texts the mark covers. No tree carries
-// none.
 func anchorText(tree *pmdoc.Node) int {
 	seen := map[string]bool{}
 	text := 0
@@ -263,8 +240,6 @@ func anchorText(tree *pmdoc.Node) int {
 	return text
 }
 
-// binarySize is bytes as a refusal names a bound: in mebibytes or kibibytes where it is a whole
-// number of them.
 func binarySize(bytes int) string {
 	switch {
 	case bytes%(1<<20) == 0:
@@ -294,7 +269,6 @@ func marginText(record any) int {
 	return text
 }
 
-// textIn is the length of every string in value, at any depth.
 func textIn(value any) int {
 	text := 0
 	switch value := value.(type) {
@@ -312,9 +286,6 @@ func textIn(value any) int {
 	return text
 }
 
-// heavier reports whether after makes more elements than before, as an upload's parse counts them.
-// Markdown whose parse stopped at the guard makes more than any the parse read whole, and two that
-// both stopped are compared by their bytes, all either measure says of them.
 func heavier(before, after pmdoc.DocumentSize) bool {
 	switch {
 	case after.Counted && before.Counted:
@@ -328,8 +299,6 @@ func heavier(before, after pmdoc.DocumentSize) bool {
 	}
 }
 
-// elements is how many elements size names: its count, or more than the limit where the parse
-// stopped at the guard.
 func elements(size pmdoc.DocumentSize) string {
 	if size.Counted {
 		return fmt.Sprint(size.Elements)

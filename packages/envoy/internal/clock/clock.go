@@ -62,6 +62,9 @@ type Timer interface {
 	Stop() bool
 	// Reset arms the timer again for d from now, and reports whether it was armed.
 	Reset(d time.Duration) bool
+	// ResetAt arms the timer again for the instant at, and reports whether it was armed. An at the
+	// clock has already reached fires the timer at once, as a Reset of zero or less does.
+	ResetAt(at time.Time) bool
 }
 
 // Real is the wall clock: the time package's own timers and contexts.
@@ -108,6 +111,8 @@ func (t realTimer) C() <-chan time.Time { return t.timer.C }
 func (t realTimer) Stop() bool { return t.timer.Stop() }
 
 func (t realTimer) Reset(d time.Duration) bool { return t.timer.Reset(d) }
+
+func (t realTimer) ResetAt(at time.Time) bool { return t.timer.Reset(time.Until(at)) }
 
 // unreported is how far off WithShownDeadline shows a deadline that ctx does not report: the
 // farthest a time.Duration reaches, which no call meets.

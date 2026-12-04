@@ -661,7 +661,7 @@ func checkLegionEntry(t *testing.T, key string, got, want legionBoardFacts) {
 // later than every answer the hub sent and every growing value has grown by an hour since.
 func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	t.Parallel()
-	clock := &fakeHubClock{offset: -time.Hour}
+	clock, move := newBehindHubClock(time.Hour)
 	rig := newClockedHubRig(t, clock)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
@@ -708,7 +708,7 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	held := snapshot.Body
 
 	// The Legion intake's next read, a minute on: the header carries it, and no stored row moved.
-	clock.Advance(time.Minute)
+	move(time.Minute)
 	seedLegionRead(t, rig.database, "INFRA", clock.Now(), "")
 	notifyChannel(t, rig.database, legion.StateChannel, "INFRA")
 	read := conn.delta(t, "b")

@@ -7,14 +7,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // directConversation is a human's direct message to s1 on a fresh handler whose fake listener
@@ -30,11 +31,20 @@ func directConversation(t *testing.T) (http.Handler, model.Message, func(body st
 // identity source spells it.
 func directConversationFrom(t *testing.T, login string) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
+	return directConversationOn(t, login, testServerOptions{})
+}
+
+// directConversationOn is directConversationFrom on a server built with options, whose envoyURL
+// it points at the conversation's own stand-in listener (as newTargetedMessageHandlerOn does): a
+// test passes the store and the clock the server runs on.
+func directConversationOn(t *testing.T, login string, options testServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+	t.Helper()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	options.envoyURL = listener.URL
+	handler, database, _ := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, login)
@@ -426,18 +436,28 @@ func TestAgentStateRefusesASessionIDNoRouteNames(t *testing.T) {
 	}
 }
 
-// A browser clock running fast stamps a read mark or a Clear slightly in the future. The route
-// still accepts it, but stores it as no later than the server's now, so a reply that arrives in
-// that gap still counts as unread instead of being hidden by a mark the viewer never read past.
+// A browser clock running fast stamps a read mark or a Clear in the future. The route accepts one
+// up to agentStateCutoffSkew ahead of the server's clock, but stores it as no later than the
+// database's now() (putUserAgentState's least(mark, now())), so a reply that arrives after the
+// write still counts as unread instead of being hidden by a mark the viewer never read past.
+//
+// The server runs on a fake clock that stands still a day (pastTheRun) ahead of the database's,
+// as on a host whose clock runs fast, and the browser is 30 s ahead of that server. The mark lies
+// inside the server's one-minute allowance, so the route must take it, and a day past the
+// database's now(), so the reply counts unread only because the store clamped the mark to that
+// now(). The server's clock does not move, so both hold however slowly the run goes.
 func TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"read_through", "cleared_before"} {
 		t.Run(field, func(t *testing.T) {
-			handler, _, reply, _ := directConversation(t)
-			ahead := time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano)
+			t.Parallel()
+			database := storetest.Open(t)
+			server := clocktest.New(databaseNow(t, database.Pool).Add(pastTheRun))
+			handler, _, _, reply, _ := directConversationOn(t, "alice", testServerOptions{store: database, clock: server})
+			ahead := server.Now().Add(30 * time.Second).UTC().Format(time.RFC3339Nano)
 			marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{field: ahead}, "alice")
 			if marked.Code != http.StatusOK {
-				t.Fatalf("mark 30s ahead: status=%d body=%s", marked.Code, marked.Body.String())
+				t.Fatalf("mark 30s ahead of the server's clock: status=%d body=%s", marked.Code, marked.Body.String())
 			}
 			reply("Arrived inside the gap.")
 			if got := unreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
@@ -1154,6 +1174,7 @@ func TestRepliesReadByIDTakeEveryFormOfAnIDThatParses(t *testing.T) {
 		{"braced upper case", func(id string) string { return "{" + strings.ToUpper(id) + "}" }},
 	} {
 		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
 			handler, _, reply, _ := directConversation(t)
 			answer := decodeBody[model.Message](t, reply("On it."))
 			marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
@@ -1353,6 +1374,14 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 	const rounds, size = 20, 40
 	var failures []string
+	// write is one read-by-id write of batch, in the order batch names the replies.
+	write := func(batch []string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
+				"read_replies": batch,
+			}, "alice")
+		}
+	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
 			insert into messages (issue_key, author, body, target, in_reply_to)
@@ -1369,23 +1398,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 		}
 		reversed := slices.Clone(ids)
 		slices.Reverse(reversed)
-		start := make(chan struct{})
-		answered := make(chan *httptest.ResponseRecorder, 2)
-		var writes sync.WaitGroup
-		for _, batch := range [][]string{ids, reversed} {
-			writes.Add(1)
-			go func() {
-				defer writes.Done()
-				<-start
-				answered <- dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
-					"read_replies": batch,
-				}, "alice")
-			}()
-		}
-		close(start)
-		writes.Wait()
-		close(answered)
-		for response := range answered {
+		forward, backward := race(t, round, write(ids), write(reversed))
+		for _, response := range []*httptest.ResponseRecorder{forward, backward} {
 			if response.Code != http.StatusOK {
 				failures = append(failures, fmt.Sprintf("round %d: %d %s", round, response.Code, response.Body.String()))
 			}

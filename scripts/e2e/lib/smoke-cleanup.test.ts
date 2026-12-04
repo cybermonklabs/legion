@@ -62,7 +62,7 @@ case "\${pos[0]}" in
         has_branch "$head" || refuse "pull request create failed: no branch $head"
         n=$(jq 'map(.number) | max + 1' "$state/prs.json")
         prs --argjson n "$n" --arg url "https://github.com/$repo/pull/$n" --arg head "$head" \\
-          '. + [{number: $n, url: $url, headRefName: $head, state: "OPEN"}]'
+          '. + [{number: $n, url: $url, headRefName: $head, state: "OPEN", isCrossRepository: false}]'
         echo "https://github.com/$repo/pull/$n" ;;
       view) jq -n --arg state "$(pr_field "$n" state)" '{mergeStateStatus: "CLEAN", state: $state}' | answer ;;
       merge)
@@ -196,10 +196,13 @@ const clean3 = `begin smoke-main-clean
 clean_smoke_main
 pass`;
 
+// isCrossRepository is gh's field: true for a fork's pull request, whose branch may carry any name,
+// and false, as run seeds it where a case gives none, for one of the smoke repository itself.
 interface PullRequest {
   number: number;
   headRefName: string;
   state: "OPEN" | "CLOSED" | "MERGED";
+  isCrossRepository?: boolean;
 }
 interface Fake {
   mergeFails?: string;
@@ -235,6 +238,7 @@ function run(
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, "branches"), ["main", ...branches].map((b) => `${b}\n`).join(""));
   const seeded = prs.map((p) => ({
+    isCrossRepository: false,
     ...p,
     url: `https://github.com/sjawhar/legion-smoke/pull/${p.number}`,
   }));
@@ -403,6 +407,31 @@ describe("Stage 4b's teardown of done's cleanup pull request", () => {
     expect(r.calls.slice(merged + 1).filter((c) => c.includes("clean-main"))).toEqual([]);
     untouched(r, others4b.branches, [2, 3]);
   });
+
+  // Anyone can open a pull request from a fork whose branch is named as the run's cleanup branch.
+  // It is not the run's: the teardown closes the run's own and leaves the fork's open.
+  test("a fork's pull request on the cleanup branch's name is not the run's, and its teardown leaves it", () => {
+    const fork = {
+      number: 4,
+      headRefName: "proof/clean-main-legsmoke",
+      state: "OPEN",
+      isCrossRepository: true,
+    } satisfies PullRequest;
+    const r = run(
+      stage4b(done4b),
+      "stage4b-sandbox-tree.sh",
+      others4b.branches,
+      [...others4b.prs, fork],
+      {
+        mergeFails: gateway504,
+      }
+    );
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain(`   closed the run's cleanup pull request ${url(5)}\n`);
+    expect(r.pr(5)).toBe("CLOSED");
+    expect(r.stdout).not.toContain(url(4));
+    untouched(r, others4b.branches, [2, 3, 4]);
+  });
 });
 
 // This run's held-worker pull request, another lane's issue pull request, and its cleanup.
@@ -463,5 +492,26 @@ describe("Stage 3's teardown of smoke-main-clean's cleanup pull request", () => 
     expect(r.stderr).toContain("closed sjawhar/legion-smoke#2 and deleted its branch\n");
     expect(r.calls.filter((c) => c.includes("clean-main"))).toEqual([]);
     untouched(r, ["legion/S387654321-5", "proof/clean-main-s387654321"], [3, 4]);
+  });
+
+  // Anyone can open a pull request from a fork whose branch is named as one of the run's issue
+  // branches. It is not the run's: the teardown closes the run's own and leaves the fork's open.
+  test("a fork's pull request on an issue branch's name is not the run's, and its teardown leaves it", () => {
+    const fork = {
+      number: 6,
+      headRefName: "legion/S312345678-9",
+      state: "OPEN",
+      isCrossRepository: true,
+    } satisfies PullRequest;
+    const r = run(
+      stage3('begin rework\nfail "round 2 was not pushed"'),
+      "stage3-devbox-workflow.sh",
+      others3.branches,
+      [...others3.prs, fork]
+    );
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("closed sjawhar/legion-smoke#2 and deleted its branch\n");
+    expect(r.stderr).not.toContain("sjawhar/legion-smoke#6");
+    untouched(r, ["legion/S387654321-5", "proof/clean-main-s387654321"], [3, 4, 6]);
   });
 });
