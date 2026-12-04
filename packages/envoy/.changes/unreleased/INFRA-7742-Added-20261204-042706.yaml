@@ -13,7 +13,10 @@ body: |-
   `GET /api/v2/artifacts/{id}/versions/{number}` tags a file's bytes and a document's Markdown
   download with a quoted hash of the stored hash, or of the Markdown, and the file name, so a
   rename moves the tag, and answers `304` to a read that still names it; `/api/v1` keeps a file's
-  bare hash and answers no `304`. No other `/api/v1` answer changes.
+  bare hash and answers no `304`. A version read with its blocks, `include=blocks` and `/api/v1`'s
+  `blocks=true`, gives each block the same id on each read (an id named from the stored text and
+  the block's place), so an unchanged version with `include=blocks` answers `304`. No other
+  `/api/v1` answer changes.
 time: 2026-12-04T04:27:06Z
 custom:
   Issue: INFRA-7742

@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -508,6 +509,105 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 	if downloaded.Code != http.StatusOK || downloaded.Body.String() != markdown || len(downloaded.Header().Values("ETag")) > 0 {
 		t.Errorf("GET %s naming If-None-Match: * answered %d with %q and ETag %q, want 200 with the Markdown and no ETag",
 			v1Download, downloaded.Code, downloaded.Body.String(), downloaded.Header().Values("ETag"))
+	}
+}
+
+// TestAVersionReadGivesEachBlockTheSameIDOnEachRead holds R6's block ids: each read of one stored
+// version with its blocks, GET /api/v2/artifacts/{id}/versions/{number}?include=blocks and GET
+// /api/v1's ?blocks=true, gives each block the same id, so an unchanged version's JSON with
+// include=blocks has the same bytes on each read and a reader who holds its tag is answered 304,
+// where a new random id on each read moved the bytes and the tag every time. The stored text holds
+// a typed block that names its id, which keeps it, a typed block that names none, as a version
+// another build stored can, and a paragraph. The upload writes an id into each typed block's
+// opening line, so the test writes that text into version 1's row itself, and inserts a version 2
+// that holds the same unnamed block in another text: the id a version mints is named from that
+// version's own text, so version 2's is not version 1's.
+func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	const tasks = ":::plan_task{#named steps=\"implementer\"}\nNamed.\n:::\n\n:::plan_task{steps=\"reviewer\"}\nUnnamed.\n:::\n"
+	const stored = tasks + "\nA paragraph.\n"
+	document := createIssueDocument(t, handler, issue, "plan.md", stored)
+	// The settlement writes after the create answers, and would move the answer between the reads.
+	awaitSettledDocuments(t, database)
+	// The upload wrote an id of its own into the second task's opening line; the text the reads
+	// below are of names none.
+	if written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, document.ID, stored); err != nil || written.RowsAffected() != 1 {
+		t.Fatalf("store version 1's text with a task that names no id: %v, %d rows; want one", err, written.RowsAffected())
+	}
+	if plain := decodeBody[versionBlocksAnswer](t, listRead(t, handler, "/api/v1/artifacts/"+document.ID+"/versions/1", listReadOptions{})); plain.Markdown != stored {
+		t.Fatalf("version 1 answers the text %q, want the stored %q", plain.Markdown, stored)
+	}
+
+	// ids is the type and the id of each block answer lists, in its order.
+	ids := func(answer versionBlocksAnswer) []string {
+		listed := make([]string, len(*answer.Blocks))
+		for index, block := range *answer.Blocks {
+			listed[index] = block.Type + " " + block.ID
+		}
+		return listed
+	}
+	// mintedOf is the id answer gives the task whose stored text names none, beside the task named
+	// named, which must keep that id.
+	mintedOf := func(t *testing.T, answer versionBlocksAnswer, what string) string {
+		t.Helper()
+		var minted []string
+		keptNamed := false
+		for _, block := range *answer.Blocks {
+			switch {
+			case block.Type != "plan_task":
+			case block.ID == "named":
+				keptNamed = true
+			default:
+				minted = append(minted, block.ID)
+			}
+		}
+		if !keptNamed || len(minted) != 1 || minted[0] == "" {
+			t.Fatalf("%s lists %q, want the task named named under that id and one other task under an id of its own", what, ids(answer))
+		}
+		return minted[0]
+	}
+
+	v2Read := "/api/v2/artifacts/" + document.ID + "/versions/1?include=blocks"
+	what := "GET " + v2Read
+	first := listRead(t, handler, v2Read, listReadOptions{})
+	tag := listETagOf(t, first, what)
+	again := listRead(t, handler, v2Read, listReadOptions{})
+	if againTag := listETagOf(t, again, what+" read again"); againTag != tag {
+		t.Errorf("%s read twice carries ETag %s, then %s, want one tag", what, tag, againTag)
+	}
+	if !bytes.Equal(first.Body.Bytes(), again.Body.Bytes()) {
+		t.Errorf("%s read twice answers two bodies, want the same bytes:\n%s\n%s", what, first.Body.Bytes(), again.Body.Bytes())
+	}
+	firstAnswer, againAnswer := decodeBody[versionBlocksAnswer](t, first), decodeBody[versionBlocksAnswer](t, again)
+	if firstAnswer.Blocks == nil || againAnswer.Blocks == nil {
+		t.Fatalf("%s answers no blocks key: %s", what, first.Body.Bytes())
+	}
+	if !slices.Equal(ids(firstAnswer), ids(againAnswer)) {
+		t.Errorf("%s read twice lists the blocks %q, then %q, want each block under the same id", what, ids(firstAnswer), ids(againAnswer))
+	}
+	minted := mintedOf(t, firstAnswer, what)
+	requireNotModified(t, listRead(t, handler, v2Read, listReadOptions{etag: tag}), tag, what+" naming read 1's tag")
+
+	v1Read := "/api/v1/artifacts/" + document.ID + "/versions/1?blocks=true"
+	v1First, v1Again := readVersionBlocks(t, handler, v1Read), readVersionBlocks(t, handler, v1Read)
+	if !reflect.DeepEqual(*v1First.Blocks, *v1Again.Blocks) {
+		t.Errorf("GET %s read twice lists the blocks\n%+v\nthen\n%+v\nwant the same blocks under the same ids", v1Read, *v1First.Blocks, *v1Again.Blocks)
+	}
+	if !slices.Equal(ids(v1First), ids(firstAnswer)) {
+		t.Errorf("GET %s lists the blocks %q, and %s lists %q, want the same ids from one stored text", v1Read, ids(v1First), what, ids(firstAnswer))
+	}
+
+	const secondStored = tasks + "\nAnother paragraph.\n"
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')
+	`, document.ID, secondStored); err != nil {
+		t.Fatalf("store version 2 with the same task that names no id: %v", err)
+	}
+	second := "/api/v2/artifacts/" + document.ID + "/versions/2?include=blocks"
+	if other := mintedOf(t, readVersionBlocks(t, handler, second), "GET "+second); other == minted {
+		t.Errorf("GET %s gives the task that names no id %s, the id version 1 gives it, want one named from version 2's own text", second, other)
 	}
 }
 

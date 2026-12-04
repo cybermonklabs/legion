@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -1428,18 +1431,41 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	return rendered.markdown, rendered.blocks, nil
 }
 
+// versionBlockIDNamespace is the namespace of the ids VersionRenderingBlocks mints. It means
+// nothing of its own: it only keeps those ids apart from every other name-based id.
+var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
+
 // VersionRenderingBlocks is every block of a stored document version, read from that version's
-// own markdown rather than the live tree: the version parsed as a rendering (pmdoc.ParseRendering),
-// then rendered once into its markdown and its blocks (documentBlocks). The markdown it answers is
-// that rendering, which the blocks' byte ranges index. Only a typed block's opening line writes its
-// id into the stored text, so the parse mints a new id, which no reader knows, for each other block
-// each time, and each block's token is of the tree that holds those ids: a reader that names an
-// untyped block gives it an id from a record of its own (api's blocksAtTheCut, for a read of a
-// document at a past time, since the live document holds the present only). A version holding an
-// element this build does not know is a NewerContentError, any other refusal an
-// OutsideSchemaError (documentSchemaError).
+// own markdown rather than the live tree: the version parsed as a rendering with a block-id mint of
+// its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
+// (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
+// A block whose stored text names its id keeps it, and only a typed block's opening line can name
+// one. The mint names the id of every other block from the stored text: its n-th id, n from 0, is
+// the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of stored's hex
+// SHA-256, a line feed and n. So one stored text gives each block the same id on each read, and
+// two different stored texts mint different ids. That is what lets an unchanged version's JSON
+// with include=blocks keep the same bytes on each read, which api's conditional-read layer answers
+// 304 (conditional_reads.go); a new random id on each read would move those bytes every time. The
+// mint is the call's own, so reads on other goroutines share nothing, and n grows on each call, so
+// it never answers one id twice and ensureBlockIDs, which asks again on a duplicate, gets a new
+// one. No id it mints is one a reader knows from elsewhere: a reader that names an untyped block
+// gives it an id from a record of its own (api's blocksAtTheCut, for a read of a document at a
+// past time, since the live document holds the present only). A version holding an element this
+// build does not know is a NewerContentError, any other refusal an OutsideSchemaError
+// (documentSchemaError).
 func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
-	tree, err := pmdoc.ParseRendering(stored)
+	sum := sha256.Sum256([]byte(stored))
+	const prefix = 2*sha256.Size + 1
+	name := make([]byte, prefix, prefix+20)
+	hex.Encode(name, sum[:])
+	name[prefix-1] = '\n'
+	n := 0
+	mint := func() string {
+		name = strconv.AppendInt(name[:prefix], int64(n), 10)
+		n++
+		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
+	}
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, mint)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
@@ -1449,7 +1475,9 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 // VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
 // the rendering their byte ranges index; it is stored unless a renderer before this build's wrote
 // the version otherwise. Only typed blocks are listed, because only a typed block has the same id
-// in every read of the version and in every later version that keeps it.
+// in every read of the version and in every later version that keeps it: an untyped block's id
+// is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
+// each read of one version and moves with any other change of the text.
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
