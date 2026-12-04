@@ -8,8 +8,8 @@
 // looks for the cause of a failure of its own then spends a round ruling it out. Require is the
 // rule's check, which each such package runs from a test of its own.
 //
-// The package is not internal, so the packages of the daemon and envoy-infra modules, which
-// require this module, call the same check.
+// The package is not internal, so a package of any module that requires this one (such as the
+// daemon module) calls the same check.
 package testparallel
 
 import (
