@@ -5,6 +5,7 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { shownWhenUnsent } from "./shown-writes";
 import {
   type UnreadableWrite,
   useWriteSelection,
@@ -16,12 +17,14 @@ import { storageRefusedNote, UNREADABLE_KEEP_LABEL } from "./write-words";
 
 /** The writes a signed-out page still shows. A read mark appears only if storage refused it. */
 function keptWrites(rows: readonly Write[]): readonly Write[] {
-  return rows.filter(
-    (row) =>
-      row.login !== undefined &&
-      row.status !== "made" &&
-      (row.presentation !== "quiet" || row.storageRefused)
-  );
+  return rows.filter((row) => row.login !== undefined && shownWhenUnsent(row));
+}
+
+const NO_UNREADABLE: readonly UnreadableWrite[] = Object.freeze([]);
+const emptyUnreadable = () => NO_UNREADABLE;
+
+export function useUnreadableWrites(writes: Writes): readonly UnreadableWrite[] {
+  return useSyncExternalStore(writes.subscribe, writes.unreadable ?? emptyUnreadable);
 }
 
 /** Both lists give an unreadable entry the same label and controls. Its storage slot is used
@@ -36,7 +39,7 @@ export function UnreadableWriteContents({
   return (
     <>
       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-        {item.login === undefined ? UNREADABLE_KEEP_LABEL : (item.label ?? UNREADABLE_KEEP_LABEL)}
+        {item.label ?? UNREADABLE_KEEP_LABEL}
       </span>
       {item.reloadable ? (
         <button
@@ -65,7 +68,7 @@ export function UnreadableWriteContents({
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("kept-while-signed-out", keptWrites);
-  const unreadable = useSyncExternalStore(writes.subscribe, writes.unreadable);
+  const unreadable = useUnreadableWrites(writes);
   if (rows.length === 0 && unreadable.length === 0) return null;
   const logins = new Set<string | undefined>();
   for (const row of rows) logins.add(row.login);

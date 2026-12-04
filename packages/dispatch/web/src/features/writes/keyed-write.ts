@@ -167,6 +167,11 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
 }
 
+/** Whether a write ended as a stop rather than as an interruption by reload. */
+export function stoppedByReader(error: unknown): error is SendStoppedError {
+  return error instanceof SendStoppedError && !(error instanceof SendInterruptedError);
+}
+
 /** The refusals `writeUnderKey` ended a write with after an attempt of that write that may have
  *  landed unseen (`refusedByDispatch`). */
 const refusedAfterUnanswered = new WeakSet<ApiError>();

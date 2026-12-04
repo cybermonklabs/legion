@@ -1326,7 +1326,7 @@ function asksBeforeUnload(): boolean {
   return leaving.defaultPrevented;
 }
 
-test("storage-refused surface inventory says the agreed S7 words for every surface and stopped-note kind (will not survive a reload)", async () => {
+test("storage-refused surface inventory says which changes will not survive a reload", async () => {
   // The write-what and stopped-note censuses check the production call sites. Here their
   // press-time words go through the real store and the shell, in each presentation.
   const surfaces = [

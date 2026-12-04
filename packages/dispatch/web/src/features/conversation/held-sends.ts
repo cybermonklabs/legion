@@ -656,7 +656,7 @@ export class HeldSends {
         what:
           owner.kind === "session" || request.replyTo?.parentKind === "message"
             ? "your message"
-            : request.replyTo !== undefined && request.replyTo !== null
+            : request.replyTo !== null
               ? "your reply"
               : "your comment",
         presentation: "composer",

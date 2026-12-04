@@ -7,7 +7,7 @@
  * arrived. The bar reports one press downward and renders what it is told.
  */
 
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
 import { type SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -172,10 +172,13 @@ export function useInboxSelection({
     total: number;
   }>();
   const held = useHeldStops();
-  const snoozeRefusal =
-    snoozeFailures === undefined
-      ? undefined
-      : snoozeRefusalText(snoozeFailures.failed, snoozeFailures.total, held);
+  const snoozeRefusal = useMemo(
+    () =>
+      snoozeFailures === undefined
+        ? undefined
+        : snoozeRefusalText(snoozeFailures.failed, snoozeFailures.total, held),
+    [snoozeFailures, held]
+  );
   /** The rows the reader has pressed Dismiss on here, by `rowId`, while that press is out: the
    *  list's hand-hold skips them, so a row they dismissed leaves the list at once even with their
    *  hand still on it. An id leaves once its press settles - the rollback of a refused one puts

@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { SendStoppedError } from "../writes/keyed-write";
-import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
+import { type Attempt, plainWrite, stillShown, type Writes } from "../writes/write-store";
 
 /** The one row an offer lists in the bar: the id the arrows and `aria-activedescendant` read,
  *  what it says, and what pressing it does. The row carries its own `select`, so an offer with
@@ -31,7 +31,7 @@ export interface Offer {
  * notices it, as React's own render-phase update, so no row and no line of the words before
  * ever reaches the reader.
  */
-export function useWordsState<T extends { readonly words: string }>(
+function useWordsState<T extends { readonly words: string }>(
   words: string
 ): readonly [T | undefined, (state: T) => void] {
   const [state, setState] = useState<T | undefined>(undefined);
@@ -39,6 +39,15 @@ export function useWordsState<T extends { readonly words: string }>(
     setState(undefined);
   }
   return [state?.words === words ? state : undefined, setState];
+}
+
+/** The offer's state, hiding a stopped press once the store no longer holds it. */
+export function useHeldOfferState<
+  T extends { readonly kind: string; readonly words: string; readonly refusal?: unknown },
+>(words: string, held: readonly SendStoppedError[]): readonly [T | undefined, (state: T) => void] {
+  const [state, setState] = useWordsState<T>(words);
+  const here = state?.kind === "stopped" && !stillShown(held, state.refusal) ? undefined : state;
+  return [here, setState];
 }
 
 /** The quiet line the bar says under its list: what an offer is writing, what it wrote, what it

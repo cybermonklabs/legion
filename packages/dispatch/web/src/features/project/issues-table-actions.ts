@@ -508,11 +508,12 @@ export function useIssueTableActions({
   const moveIntoWork = async (epic: string, id?: string) => {
     const write = newSendKey();
     recovery.record({ intoWork: write }, id);
+    const what = `the move of ${epic} into work`;
     try {
       const answer = await request(
         statusChangeRequest(epic, INTO_WORK),
         `Move ${epic} into work from the issues table`,
-        `the move of ${epic} into work`,
+        what,
         epic,
         write
       );
@@ -522,7 +523,6 @@ export function useIssueTableActions({
       // place of the error's own, a composer's. Finish makes a step of an action again: it checks
       // the epic again and asks before it moves it. A Retry in Pending changes would send the move
       // past those checks.
-      const what = `the move of ${epic} into work`;
       const why =
         error instanceof SendStoppedError
           ? id === undefined

@@ -11,7 +11,7 @@ import {
   type OfferRow,
   type UnconfirmedPress,
   unconfirmedPress,
-  useWordsState,
+  useHeldOfferState,
 } from "./offer";
 
 /** The group the offer's one row sits in, and the row's own id, which the bar's arrows and
@@ -23,7 +23,7 @@ export const NEW_ISSUE_OPTION_ID = "search-option-new-issue";
  *  absent for one Dispatch had no answer naming, and carrying the write onto it that Dispatch
  *  refused where there was one), the create itself refused, in the person's words, or stopped by
  *  the person before Dispatch confirmed it. Nothing pressed is no state at all
- *  (`useWordsState`). */
+ *  (`useHeldOfferState`). */
 type OfferState =
   | { readonly kind: "making"; readonly words: string }
   | { readonly filed: FiledIssue | undefined; readonly kind: "made"; readonly words: string }
@@ -74,14 +74,13 @@ export function useNewIssueOffer({
     ...newIssueSettingsQuery(),
     enabled: offered && project !== undefined,
   });
-  const [state, setState] = useWordsState<OfferState>(words);
   const held = useHeldStops();
-  const here = state?.kind === "stopped" && !stillShown(held, state.refusal) ? undefined : state;
+  const [here, setState] = useHeldOfferState<OfferState>(words, held);
   // Nothing pressed and nothing to offer is no offer at all. Once a press has been made the
   // line stays, whatever the list behind it does: the search re-answers after the create and
   // now matches the issue that press just made, which withdraws the row - rightly, since there
   // is no second issue to make - but the sentence is about the press, not about whether an
-  // offer is still on the table. Words the person has typed since drop it (`useWordsState`),
+  // offer is still on the table. Words the person has typed since drop it (`useHeldOfferState`),
   // because then it answers a question they have moved on from.
   if (!offered || project === undefined || settings.data === undefined) {
     return here === undefined

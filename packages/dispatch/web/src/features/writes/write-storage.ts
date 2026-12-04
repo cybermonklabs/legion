@@ -39,6 +39,10 @@ export function keptSlot(key: string): string {
   return `${ENTRY_PREFIX}${key}`;
 }
 
+function keyOfSlot(name: string): string {
+  return name.slice(ENTRY_PREFIX.length);
+}
+
 /** The format this build reads and writes. Other versions stay in storage unread. */
 const FORMAT_VERSION = 1;
 
@@ -141,12 +145,6 @@ export interface UnreadableKeptWrite {
   readonly login: string | undefined;
 }
 
-/** The readable and unreadable entries a store can collect for a login. */
-export interface LoadedKeptWrites {
-  readonly readable: KeptWrite[];
-  readonly unreadable: UnreadableKeptWrite[];
-}
-
 const keptRefusalShape = shape.either(
   shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
   shape.record({
@@ -218,6 +216,11 @@ const keptEntryShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
   what: shape.optional(shape.string),
 }) satisfies Shape<KeptEntry>;
+
+/** Whether an entry with a readable login fits this build and belongs in this slot. */
+function readableEntry(entry: unknown, key: string): entry is KeptEntry {
+  return keptEntryShape(entry) && entry.key === key;
+}
 
 const nonBlankString: Shape<string> = (value): value is string =>
   typeof value === "string" && value.trim() !== "";
@@ -329,10 +332,7 @@ export class WriteStorage {
     let written = false;
     if (storage !== undefined) {
       try {
-        storage.setItem(
-          `${ENTRY_PREFIX}${write.key}`,
-          JSON.stringify({ ...write, version: FORMAT_VERSION })
-        );
+        storage.setItem(keptSlot(write.key), JSON.stringify({ ...write, version: FORMAT_VERSION }));
         written = true;
       } catch {
         // The browser can refuse a write without losing what it already has.
@@ -355,7 +355,7 @@ export class WriteStorage {
     } = {}
   ): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    removeEntry(this.#storage, keptSlot(write.key));
     this.#track(write, unkept, settled);
   }
 
@@ -363,11 +363,10 @@ export class WriteStorage {
   holds(key: string, resumes: (kind: string) => boolean): boolean {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return false;
-    const entry = readEntry(storage, `${ENTRY_PREFIX}${key}`);
+    const entry = readEntry(storage, keptSlot(key));
     return (
       readableLogin(entry) !== undefined &&
-      keptEntryShape(entry) &&
-      entry.key === key &&
+      readableEntry(entry, key) &&
       (entry.request !== null || resumes(entry.kind))
     );
   }
@@ -390,18 +389,21 @@ export class WriteStorage {
     if (this.#retired) return;
     removeEntry(this.#storage, storageKey);
     if (!storageKey.startsWith(ENTRY_PREFIX)) return;
-    const key = storageKey.slice(ENTRY_PREFIX.length);
+    const key = keyOfSlot(storageKey);
     this.#unconfirmed.delete(key);
     this.#storageRefused.delete(key);
     this.#stopped.delete(key);
     this.#syncConfirm();
   }
 
-  /** The key suffix of every kept-write slot, readable or not. */
-  keys(): string[] {
+  /** Reads each slot in storage order, from the names captured before any slot is removed. */
+  *#slots() {
     const storage = this.#storage;
-    if (storage === undefined || this.#retired) return [];
-    return entryNames(storage, ENTRY_PREFIX).map((name) => name.slice(ENTRY_PREFIX.length));
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const entry = readEntry(storage, name);
+      yield { name, entry, owner: readableLogin(entry) };
+    }
   }
 
   /** Whether any write is unconfirmed or could not be kept. A page reloads itself only while
@@ -420,18 +422,14 @@ export class WriteStorage {
    *  Dispatch. An entry this release wrote holds both fields, `null` included, and is read as it
    *  was written. */
   load(login: string): KeptWrite[] {
-    const storage = this.#storage;
-    if (storage === undefined || this.#retired) return [];
     const loaded: KeptWrite[] = [];
-    for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const entry = readEntry(storage, name);
-      const owner = readableLogin(entry);
+    for (const { name, entry, owner } of this.#slots()) {
       if (owner === undefined) continue;
       if (owner !== login) {
         this.forgetName(name);
         continue;
       }
-      if (!keptEntryShape(entry) || `${ENTRY_PREFIX}${entry.key}` !== name) continue;
+      if (!readableEntry(entry, keyOfSlot(name))) continue;
       const { carried: keptCarried, keyed, version: _version, ...write } = entry;
       // What that older release derived, read only where the entry itself holds no record: one
       // this release wrote is read as written, the `null` of a key nothing went out under too.
@@ -454,16 +452,12 @@ export class WriteStorage {
 
   /** Entries `load` cannot read and does not remove. Only an entry of `login` can show its label. */
   unreadable(login: string): UnreadableKeptWrite[] {
-    const storage = this.#storage;
-    if (storage === undefined || this.#retired) return [];
     const unreadable: UnreadableKeptWrite[] = [];
-    for (const storageKey of entryNames(storage, ENTRY_PREFIX)) {
-      const entry = readEntry(storage, storageKey);
-      const owner = readableLogin(entry);
-      const key = storageKey.slice(ENTRY_PREFIX.length);
+    for (const { name: storageKey, entry, owner } of this.#slots()) {
+      const key = keyOfSlot(storageKey);
       if (owner === undefined) {
         unreadable.push({ key, label: undefined, login: undefined, storageKey });
-      } else if (owner === login && (!keptEntryShape(entry) || entry.key !== key)) {
+      } else if (owner === login && !readableEntry(entry, key)) {
         unreadable.push({
           key,
           label: labelShape(entry) ? entry.label : undefined,
@@ -477,24 +471,18 @@ export class WriteStorage {
 
   /** Drops every entry known to belong to another login. */
   dropOtherLogins(login: string): void {
-    const storage = this.#storage;
-    if (storage === undefined || this.#retired) return;
-    for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const owner = readableLogin(readEntry(storage, name));
+    for (const { name, owner } of this.#slots()) {
       if (owner !== undefined && owner !== login) this.forgetName(name);
     }
   }
 
   /** Drops `login`'s entries and those with no readable login, and returns their key suffixes. */
   dropLogin(login: string): string[] {
-    const storage = this.#storage;
-    if (storage === undefined || this.#retired) return [];
     const dropped: string[] = [];
-    for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const owner = readableLogin(readEntry(storage, name));
+    for (const { name, owner } of this.#slots()) {
       if (owner !== undefined && owner !== login) continue;
       this.forgetName(name);
-      dropped.push(name.slice(ENTRY_PREFIX.length));
+      dropped.push(keyOfSlot(name));
     }
     return dropped;
   }

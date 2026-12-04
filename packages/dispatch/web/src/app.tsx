@@ -99,6 +99,7 @@ import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { shownWhenUnsent } from "./features/writes/shown-writes";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Writes, writesOf } from "./features/writes/write-store";
 import { UNREADABLE_KEEP_LABEL } from "./features/writes/write-words";
@@ -1329,11 +1330,7 @@ const signIns = new SignInChannel(
 export function unsentChanges(writes: Writes, login: string): UnsentChange[] {
   const changes: UnsentChange[] = [];
   for (const row of writes.rows()) {
-    if (
-      row.login === login &&
-      row.status !== "made" &&
-      (row.presentation !== "quiet" || row.storageRefused)
-    ) {
+    if (row.login === login && shownWhenUnsent(row)) {
       changes.push({ key: row.key, label: row.label });
     }
   }

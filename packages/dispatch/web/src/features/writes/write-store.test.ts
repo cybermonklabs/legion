@@ -218,8 +218,6 @@ interface StopOptions {
   readonly endsWithSession?: boolean;
   /** Awaited once the press is made, before the clock moves: a file keep a test releases. */
   readonly ready?: () => Promise<void>;
-  /** How each attempt ends: with no verdict, and with the connection failing, unless it names one. */
-  readonly fails?: () => Error;
 }
 
 /** Presses a write in `writes` that is out past its deadline, stops it as Stop trying does, and
@@ -251,7 +249,7 @@ async function stopInline(writes: Writes, options: StopOptions = {}): Promise<Wr
   const held = writes.rows()[0];
   if (held === undefined) throw new Error("No write to stop");
   expect(writes.stop(held.id)).toBe(true);
-  answer.reject((options.fails ?? dropped)());
+  answer.reject(dropped());
   expect(await outcome).toBeInstanceOf(SendStoppedError);
   return held;
 }
@@ -3265,7 +3263,7 @@ test("a write whose first keep fails and a later keep succeeds stops saying it w
   });
 });
 
-test("a write whose later keep fails keeps its earlier record, shows no S7, and a reload recovers it", async () => {
+test("a write whose later keep fails keeps its earlier record, shows no storage warning, and a reload recovers it", async () => {
   await onFakeClock(async () => {
     const { tab, writes } = storeOf();
     void statusWrite(writes, () => noAnswer).catch(() => {});
@@ -3878,7 +3876,7 @@ test("an entry that does not parse stays in storage and shows with Discard", () 
 });
 
 /** Puts an upload of `old.bin` under `key` into `files` as a page did more than
- *  `IDEMPOTENCY_KEY_TTL_MS` ago, which the page's age sweep of main removes. */
+ *  `IDEMPOTENCY_KEY_TTL_MS` ago, old enough for earlier builds to sweep. */
 async function keepAged(files: KeptFiles, key: string): Promise<void> {
   const clock = spyOn(Date, "now").mockReturnValue(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1_000);
   try {

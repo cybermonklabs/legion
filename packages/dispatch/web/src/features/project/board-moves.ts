@@ -320,8 +320,7 @@ export function useBoardMoves(
     [commit, isVisible]
   );
   return {
-    error:
-      error?.refusal instanceof Error && !stillShown(held, error.refusal) ? undefined : error?.text,
+    error: stillShown(held, error?.refusal) ? error?.text : undefined,
     moveCard,
     moveCardToLane,
     question: parentStatus.question,

@@ -6,7 +6,6 @@ import {
   useId,
   useLayoutEffect,
   useRef,
-  useSyncExternalStore,
 } from "react";
 
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
@@ -22,8 +21,8 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { UnreadableWriteContents } from "./KeptWrites";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { UnreadableWriteContents, useUnreadableWrites } from "./KeptWrites";
+import { retryNote, SendInterruptedError, SendStoppedError, stoppedByReader } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
@@ -72,11 +71,7 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
 }
 
 function stopped(row: Write): boolean {
-  return (
-    row.status === "refused" &&
-    row.refusal instanceof SendStoppedError &&
-    !(row.refusal instanceof SendInterruptedError)
-  );
+  return row.status === "refused" && stoppedByReader(row.refusal);
 }
 
 /** Pending changes also names writes from other surfaces if storage refused them or the reader
@@ -255,7 +250,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", shown);
-  const unreadable = useSyncExternalStore(writes.subscribe, writes.unreadable);
+  const unreadable = useUnreadableWrites(writes);
   // Before the early return, so it outlives the panel going while nothing is pending.
   const panel = usePanelFocusReturn();
   if (rows.length === 0 && unreadable.length === 0) return null;

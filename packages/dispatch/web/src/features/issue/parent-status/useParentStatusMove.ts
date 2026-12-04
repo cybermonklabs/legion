@@ -491,10 +491,7 @@ export function useParentStatusMove(): ParentStatusMove {
           close,
           issues: asking.issues,
           key: asking.pick.key,
-          refusal:
-            asking.refusal?.error instanceof Error && !stillShown(held, asking.refusal.error)
-              ? undefined
-              : asking.refusal?.text,
+          refusal: stillShown(held, asking.refusal?.error) ? asking.refusal?.text : undefined,
           status: asking.pick.status,
           writing: asking.writing,
         };

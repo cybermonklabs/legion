@@ -675,11 +675,9 @@ test.each([
       ]);
       expect(keptWrites()).toEqual([`dispatch.write:${firstKey}`]);
       const attempts = uploadArtifact.mock.calls.length;
-      const answer = Promise.withResolvers<typeof UPLOADED>();
-      uploadArtifact.mockReturnValue(answer.promise);
-      await user.click(screen.getByRole("button", { name: "Retry" }));
-      await untilAttempted(uploadArtifact, attempts + 1);
-      await act(async () => answer.resolve(UPLOADED));
+      await answerNextUpload(uploadArtifact, () =>
+        user.click(screen.getByRole("button", { name: "Retry" }))
+      );
       await tick(0);
       const retry = uploadArtifact.mock.calls.at(-1);
       expect(retry?.[2].key).not.toBe(firstKey);

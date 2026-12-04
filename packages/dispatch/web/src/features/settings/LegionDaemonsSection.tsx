@@ -120,7 +120,7 @@ export function LegionDaemonsSection(): ReactNode {
   // The form was submitted with no project picked, and says so until one is.
   const [projectMissing, setProjectMissing] = useState(false);
   const [stateUrl, setStateUrl] = useState("");
-  const [failed, setFailedAction] = useState<FailedAction>();
+  const [failed, setFailed] = useState<FailedAction>();
   const held = useHeldStops();
   const failedAction =
     failed === undefined || failed.kind === "input" || stillShown(held, failed.refusal)
@@ -143,7 +143,7 @@ export function LegionDaemonsSection(): ReactNode {
     what: ({ project }) => `the Legion daemon of ${project}`,
     onError: (error, variables, context) => {
       queryClient.setQueryData(daemonKey(variables.project), context?.previous);
-      setFailedAction({
+      setFailed({
         kind: "save",
         message:
           error instanceof SendStoppedError
@@ -177,7 +177,7 @@ export function LegionDaemonsSection(): ReactNode {
       if (setting !== null) {
         replaceQueryData(queryClient, daemonKey(setting.project), setting);
       }
-      setFailedAction(undefined);
+      setFailed(undefined);
       setProject("");
       setStateUrl("");
     },
@@ -194,7 +194,7 @@ export function LegionDaemonsSection(): ReactNode {
     what: (named) => `the removal of ${named}'s Legion daemon`,
     onError: (error, named, context) => {
       queryClient.setQueryData(daemonKey(named), context?.previous);
-      setFailedAction({
+      setFailed({
         kind: "remove",
         message:
           error instanceof SendStoppedError
@@ -215,7 +215,7 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.setQueryData(key, null);
       return { previous };
     },
-    onSuccess: () => setFailedAction(undefined),
+    onSuccess: () => setFailed(undefined),
     onSettled: (_answer, _error, named) =>
       queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
   });
@@ -249,7 +249,7 @@ export function LegionDaemonsSection(): ReactNode {
     }
     const { refusal, url } = legionStateUrl(stateUrl);
     if (refusal !== "") {
-      setFailedAction({ kind: "input", message: refusal });
+      setFailed({ kind: "input", message: refusal });
       return;
     }
     saveDaemon.mutate({ project, state_url: url });

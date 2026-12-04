@@ -9,7 +9,7 @@ import { calleeName, readProgram, text, where } from "./composer-census/program"
 const fallback = "DEFAULT_WRITE_WHAT";
 const boardMoveWhat = "({ key }: BoardMoveVariables) => `the move of ${key}`";
 
-// The plan's “Every write and its words” table. Keys name bindings or helpers, not line numbers.
+// The “Every write and its words” table. Keys name bindings or helpers, not line numbers.
 // readProgram already excludes app-sign-out-fixture.tsx as test support.
 const expected: ReadonlyMap<string, string | null> = new Map([
   ["app.tsx#signOut", null], // Sign-out is not kept, so it has no what.
@@ -32,7 +32,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/conversation/ConversationTab.tsx#TargetedMessageTurn.retry", fallback],
   [
     "features/conversation/held-sends.ts#send",
-    'owner.kind === "session" || request.replyTo?.parentKind === "message" ? "your message" : request.replyTo !== undefined && request.replyTo !== null ? "your reply" : "your comment"',
+    'owner.kind === "session" || request.replyTo?.parentKind === "message" ? "your message" : request.replyTo !== null ? "your reply" : "your comment"',
   ],
   ["features/credentials/CredentialRequestsSection.tsx#dismiss", '"the dismissal of this request"'],
   ["features/credentials/MachineLoginPage.tsx#lookup", '"the lookup of that code"'],
@@ -243,7 +243,6 @@ test("every write of the app names the words of its own surface", () => {
         if (name === "run" && ts.isPropertyAccessExpression(node.expression)) {
           const receiver = text(node.expression.expression);
           write =
-            receiver === "Writes" ||
             receiver === "writes" ||
             receiver === "this.#writes" ||
             calleeName(node.expression.expression) === "writesOf";

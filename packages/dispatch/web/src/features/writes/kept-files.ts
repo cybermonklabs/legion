@@ -16,6 +16,7 @@ const STORE = "files";
 interface KeptFileRow {
   readonly key: string;
   readonly login: string;
+  /** Retained for compatibility with existing IndexedDB rows and tests. */
   readonly at: number;
   readonly bytes: ArrayBuffer;
   readonly name: string;
@@ -151,12 +152,11 @@ export function indexedDbFiles(): KeptFiles {
     },
     get: async (key) => fileFrom(await run("readonly", (store) => settled(store.get(key)))),
     keepOnly: async (login) => {
-      const sweeps = (file: { readonly login: string }): boolean =>
-        login === undefined || file.login !== login;
+      const sweeps = (file: { readonly login: string }): boolean => file.login !== login;
       await run("readwrite", async (store) => {
         // Both shapes hold a key and a login.
         const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "key" | "login">[];
-        const swept = rows.filter(sweeps);
+        const swept = login === undefined ? rows : rows.filter(sweeps);
         // A put still reading its bytes would write its row back behind the sweep, as it would
         // behind a `delete`, so the sweep marks every put its own rule covers. A pending put has
         // no row here to be swept, so the rule is read off the put rather than off the rows

@@ -4,7 +4,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
 import { ApiError, WRITE_METHODS, type WriteMethod, type WriteRequest } from "../../api/client";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
-import { type Shape, shape } from "./tab-storage";
+import { entryNames, type Shape, shape } from "./tab-storage";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptField,
@@ -132,7 +132,11 @@ test("an entry that does not parse or fails shape stays in storage and Discard r
       expect(tab.storage.getItem(`${SLOT}${key}`)).toBe(raw);
     }
     expect(loaded).toEqual([good]);
-    expect(page.keys().sort()).toEqual([...Object.keys(bad), "good"].sort());
+    expect(
+      entryNames(tab.storage, "dispatch.write:")
+        .map((name) => name.slice("dispatch.write:".length))
+        .sort()
+    ).toEqual([...Object.keys(bad), "good"].sort());
     const unreadable = page.unreadable("alice");
     expect(unreadable.map(({ key }) => key).sort()).toEqual(Object.keys(bad).sort());
     expect(unreadable.find(({ key }) => key === "moved")).toEqual({
@@ -199,7 +203,11 @@ test("an entry of another login is dropped even when unreadable (cannot read)", 
     tab.storage.setItem(`${SLOT}ownerless`, "{");
     page.keep(kept("bob-readable", { login: "bob" }));
     page.dropOtherLogins("alice");
-    expect(page.keys().sort()).toEqual(["mine", "ownerless"]);
+    expect(
+      entryNames(tab.storage, "dispatch.write:")
+        .map((name) => name.slice("dispatch.write:".length))
+        .sort()
+    ).toEqual(["mine", "ownerless"]);
 
     page.keep(kept("alice-readable"));
     tab.storage.setItem(`${SLOT}theirs`, other);

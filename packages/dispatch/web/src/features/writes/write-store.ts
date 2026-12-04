@@ -21,8 +21,8 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendExpiredError,
-  SendInterruptedError,
   SendStoppedError,
+  stoppedByReader,
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
@@ -37,6 +37,7 @@ import {
   refusalFrom,
   requestFrom,
   resumesOnItsOwn,
+  type UnreadableKeptWrite,
   type WriteStorage,
   writeStorage,
 } from "./write-storage";
@@ -378,12 +379,8 @@ export type WriteOutcome =
  *  holds. It stays in storage, sends nothing and is shown until the person discards it
  *  (`Writes.discardUnreadable`): under `label` where its entry gives one and names a login, and
  *  with Reload where a build that reads it can send it (`reloadable`). */
-export interface UnreadableWrite {
+export interface UnreadableWrite extends UnreadableKeptWrite {
   readonly id: number;
-  readonly key: string;
-  readonly storageKey: string;
-  readonly label: string | undefined;
-  readonly login: string | undefined;
   readonly reloadable: boolean;
 }
 
@@ -819,10 +816,7 @@ export class Writes {
       return;
     }
     const key = newSendKey();
-    const move = () => {
-      entry.moved = this.#leaving(entry);
-      this.#retryUnder(entry, key, false);
-    };
+    const move = () => this.#moveTo(entry, key);
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
@@ -830,6 +824,11 @@ export class Writes {
       return;
     }
     move();
+  }
+
+  #moveTo(entry: Entry, key?: string): void {
+    entry.moved = this.#leaving(entry);
+    this.#retryUnder(entry, key ?? newSendKey(), false);
   }
 
   /** Puts the refused `entry` back in its target's line under `key`, at the back, to be made
@@ -1616,8 +1615,7 @@ export class Writes {
     // of, so a key spent with no answer is no end of it: before its press hears anything it goes
     // on under a new key, the record under the spent one standing until the new one is kept.
     if (refusal instanceof SendExpiredError && entry.write.presentation === "quiet") {
-      entry.moved = this.#leaving(entry);
-      this.#retryUnder(entry, newSendKey(), false);
+      this.#moveTo(entry);
       return;
     }
     const press = entry.press;
@@ -1631,23 +1629,16 @@ export class Writes {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
       for (const lookup of this.#cancelLookups((owner) => owner === login)) {
-        this.#kept.forget(lookup.key);
-        if (lookup.file) void this.#files.delete(lookup.key);
+        this.#forgetRecord(lookup.key, lookup.file);
       }
       void askSignInAgain(this.#client);
       return;
     }
     // A stop leaves the shell's line to show the write from then on, beside its surface's own
     // note, so no surface has to say when it stops showing it. A sign-out is no kept write.
-    const stopped =
-      refusal instanceof SendStoppedError &&
-      !(refusal instanceof SendInterruptedError) &&
-      !entry.endsWithSession;
-    const inline = stopped
-      ? false
-      : typeof entry.inline === "function"
-        ? entry.inline(refusal)
-        : entry.inline;
+    const stopped = stoppedByReader(refusal) && !entry.endsWithSession;
+    const inline =
+      !stopped && (typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline);
     const stays = inline !== true && entry.write.presentation !== "quiet";
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
     const claimed =
@@ -1865,8 +1856,7 @@ export class Writes {
     if (moved === undefined) {
       return { file: file !== undefined, key: write.key, resends: write.status !== "refused" };
     }
-    this.#kept.forget(write.key);
-    if (file !== undefined) void this.#files.delete(write.key);
+    this.#forgetRecord(write.key, file !== undefined);
     return moved;
   }
 
@@ -1875,19 +1865,18 @@ export class Writes {
     const { moved } = entry;
     if (moved === undefined) return;
     entry.moved = undefined;
-    this.#kept.forget(moved.key);
-    if (moved.file) void this.#files.delete(moved.key);
+    this.#forgetRecord(moved.key, moved.file);
+  }
+
+  #forgetRecord(key: string, file: boolean): void {
+    this.#kept.forget(key);
+    if (file) void this.#files.delete(key);
   }
 
   /** Shows a kept write this build cannot take up in `unreadable`, under its storage slot (its
    *  key's, where `unread` names none), with Reload where `reloadable`. */
   #unread(
-    unread: {
-      readonly key: string;
-      readonly label: string | undefined;
-      readonly login: string | undefined;
-      readonly storageKey?: string;
-    },
+    unread: Omit<UnreadableKeptWrite, "storageKey"> & { readonly storageKey?: string },
     reloadable: boolean
   ): void {
     const { key, label, login, storageKey = keptSlot(key) } = unread;
@@ -2056,6 +2045,6 @@ export function useHeldStops(): readonly SendStoppedError[] {
 
 /** Whether a surface still shows `refusal`, the one its press was refused with: a refusal that is
  *  no stop is the surface's to show, and a stop only while the store holds it (`useHeldStops`). */
-export function stillShown(held: readonly SendStoppedError[], refusal: Error): boolean {
+export function stillShown(held: readonly SendStoppedError[], refusal: unknown): boolean {
   return !(refusal instanceof SendStoppedError) || held.includes(refusal);
 }
