@@ -91,14 +91,13 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
+		return Standing{workingCopy: workingCopyLineOf(name, "")}
 	}
-	role := RoleFor(issue.Phase)
 	where := ""
 	if dir != nil {
-		where = dir(name, repo, role)
+		where = dir(name, repo, RoleFor(issue.Phase))
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, role, dir), where: where}
+	return Standing{workingCopy: workingCopyLineOf(name, where), where: where}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -131,6 +130,12 @@ func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir Wor
 	if dir != nil {
 		where = dir(name, repo, role)
 	}
+	return workingCopyLineOf(name, where)
+}
+
+// workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
+// when where is empty: the one formatter shared by workingCopyOf and workingCopyAt.
+func workingCopyLineOf(name, where string) string {
 	if where == "" {
 		return workingCopyOpening(name) + "."
 	}
