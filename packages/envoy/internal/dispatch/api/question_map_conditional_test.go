@@ -1777,13 +1777,16 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 }
 
 // TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes holds the map route to its rule for a
-// document the reader may not see, here one reserved for its author: it answers as a document no
-// row holds does, 200 with its id, no question and no ETag, so no validator tells the two apart.
-// Writes that move the hidden document's revision leave that answer as it was; a tag the reader
-// took while it could see the document answers no 304 once the document is hidden, nor after
-// those writes; the author reads the document with a tag all along; and once the reader may see
-// it again, the map answers with its questions and a tag that answers 304, where the tag from
-// before it was hidden still answers none.
+// document the reader may not see, here one reserved for its author. Read as a document
+// (kind=artifact) by its whole id, it answers as a document no row holds does, 200 with its id, no
+// question and no ETag, so no validator tells the two apart. Read through an ask on one of its
+// blocks, a comment anchored to it or a message of the issue whose spec it is, it answers 404
+// NOT_FOUND with no ETag and no cache header, as a source whose text belongs to no document does.
+// Either way, writes that move the hidden document's revision leave that answer as it was; a tag
+// the reader took while it could see the document answers no 304 once the document is hidden, nor
+// after those writes; the author reads the map with a tag all along; and once the reader may see
+// the document again, the map answers with its questions and a tag that answers 304, where the tag
+// from before it was hidden still answers none.
 func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1801,7 +1804,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
 	}
 	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="" `
-	askOn := func(issueKey, doc, blockID string) string {
+	askOn := func(t *testing.T, issueKey, doc, blockID string) string {
 		t.Helper()
 		id := uuid.NewString()
 		seedExec(t, db, "the ask of "+blockID, `
@@ -1814,7 +1817,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	issue := qmCreateIssue(t, handler, db, "HIDE", "Hidden map", "# Spec")
 	doc := qmNewDocument(t, handler, db, issue.Key, "hidden")
 	qmInsertVersion(t, db, doc, "# Hidden\n\n"+questionBlockText("hq1", "Hidden?"))
-	firstAsk := askOn(issue.Key, doc, "hq1")
+	firstAsk := askOn(t, issue.Key, doc, "hq1")
 	refKey := qmArtifactRefKey(t, db, doc)
 	missing := uuid.NewString()
 
@@ -1840,7 +1843,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 
 	before := qmDocRevision(t, db, doc)
 	qmInsertVersion(t, db, doc, "# Hidden v2\n\n"+questionBlockText("hq1", "Hidden?")+"\n"+questionBlockText("hq2", "Hidden?"))
-	askOn(issue.Key, doc, "hq2")
+	askOn(t, issue.Key, doc, "hq2")
 	if after := qmDocRevision(t, db, doc); after <= before {
 		t.Fatalf("control: a new version and an ask block left the hidden document's revision at %d, want above %d", after, before)
 	}
@@ -1862,6 +1865,81 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	require304(t, srv, "bob", "artifact", doc, shownTag, "bob's tag once he may see the document again")
 	if res, _ := srv.poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 		t.Errorf("bob's tag from before the document was hidden: status=%d ETag=%q, want 200 with a fresh ETag", res.Code, res.Header().Get("ETag"))
+	}
+
+	// requireNotFound holds bob's read of the map of the source kind and id names, with the tags
+	// given, to the answer of a source whose text belongs to no document he may see: 404 NOT_FOUND
+	// with no validator and no cache header.
+	requireNotFound := func(t *testing.T, kind, id, what string, tags ...string) {
+		t.Helper()
+		res, _ := srv.poll(t, "bob", kind, id, tags...)
+		if code := responseCode(t, res); res.Code != http.StatusNotFound || code != "NOT_FOUND" {
+			t.Errorf("%s: status=%d code=%q body=%s, want 404 NOT_FOUND", what, res.Code, code, res.Body.String())
+		}
+		if got := res.Header().Get("ETag"); got != "" {
+			t.Errorf("%s: ETag=%q, want none", what, got)
+		}
+		if got := res.Header().Get("Cache-Control"); got != "" {
+			t.Errorf("%s: Cache-Control=%q, want none", what, got)
+		}
+	}
+
+	// Each row reads a source whose text belongs to an issue's spec, which is the document hidden
+	// from bob: an ask on one of its blocks, a comment anchored to it, or a message of its issue.
+	// The source itself stays visible to bob all along.
+	for _, kind := range []string{"ask", "comment", "message"} {
+		t.Run(kind, func(t *testing.T) {
+			owner := qmCreateIssue(t, handler, db, "HIDE", "Hidden "+kind+" map", "# Spec")
+			spec := owner.PrimaryArtifactID
+			qmInsertVersion(t, db, spec, "# Hidden spec\n\n"+questionBlockText("sq1", "Hidden?"))
+			specAsk := askOn(t, owner.Key, spec, "sq1")
+			var source string
+			switch kind {
+			case "ask":
+				source = specAsk
+			case "comment":
+				source = replyChain(t, db, owner.Key, spec, 0)[0]
+			case "message":
+				source = uuid.NewString()
+				seedExec(t, db, "a message of the issue", `
+					insert into messages (id, issue_key, author, body)
+					values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'About the spec')
+				`, source, owner.Key)
+			}
+			specRef := qmArtifactRefKey(t, db, spec)
+
+			visibleTag, visible := requireFreshTag(t, srv, "bob", kind, source, "bob's "+kind+" while he may see the spec")
+			if visible.Document != spec || len(visible.Questions) != 1 || visible.Questions[0].Ask != specAsk {
+				t.Fatalf("control: bob reads %+v of the %s while he may see the spec, want spec %s with sq1's ask %s", visible, kind, spec, specAsk)
+			}
+			require304(t, srv, "bob", kind, source, visibleTag, "bob's "+kind+" tag while he may see the spec")
+
+			qmSetNodeVisibility(t, db, graphstore.KindArtifact, specRef, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+			requireNotFound(t, kind, source, "bob's read of the "+kind+" once its spec is hidden")
+			requireNotFound(t, kind, source, "bob's read of the "+kind+" once its spec is hidden, with the tag he took while he could see it", visibleTag)
+			if _, own := requireFreshTag(t, srv, "alice", kind, source, "alice reads the "+kind+" whose spec is hidden from bob"); len(own.Questions) != 1 {
+				t.Errorf("control: alice reads %+v of the %s whose spec is hidden from bob, want sq1's ask", own, kind)
+			}
+
+			before := qmDocRevision(t, db, spec)
+			qmInsertVersion(t, db, spec, "# Hidden spec v2\n\n"+questionBlockText("sq1", "Hidden?")+"\n"+questionBlockText("sq2", "Hidden?"))
+			askOn(t, owner.Key, spec, "sq2")
+			if after := qmDocRevision(t, db, spec); after <= before {
+				t.Fatalf("control: a new version and an ask block left the hidden spec's revision at %d, want above %d", after, before)
+			}
+			requireNotFound(t, kind, source, "bob's read of the "+kind+" after its hidden spec changed")
+			requireNotFound(t, kind, source, "bob's read of the "+kind+" after its hidden spec changed, with his old tag", visibleTag)
+
+			qmSetNodeVisibility(t, db, graphstore.KindArtifact, specRef, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
+			shownTag, shown := requireFreshTag(t, srv, "bob", kind, source, "bob's "+kind+" once he may see the spec again")
+			if shown.Document != spec || len(shown.Questions) != 2 {
+				t.Fatalf("bob reads %+v of the %s once he may see the spec again, want spec %s with sq1 and sq2", shown, kind, spec)
+			}
+			require304(t, srv, "bob", kind, source, shownTag, "bob's "+kind+" tag once he may see the spec again")
+			if res, _ := srv.poll(t, "bob", kind, source, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
+				t.Errorf("bob's %s tag from before the spec was hidden: status=%d ETag=%q, want 200 with a fresh ETag", kind, res.Code, res.Header().Get("ETag"))
+			}
+		})
 	}
 }
 

@@ -719,12 +719,13 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 }
 
 // questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,
-// read for the source of kind kind, or nil for a map that carries none: a map of a document the
-// reader may not see answers as one no row holds does, so neither carries a validator, and a hidden
-// document's writes move nothing the reader can tell from a missing one's; nor does a map holding a
-// copy whose source only its opening line names or whose source ask the read found on no document
-// or not at all, nor one a comment's walk to it left its own owner for. The owner whose revision
-// the tag holds is the document's own for a document version, else the source's.
+// read for the source of kind kind, or nil for a map that carries none: the map of a document the
+// reader may not see, read as kind artifact, answers as one no row holds does, so neither carries
+// a validator (a source of another kind on such a document answers 404 before it is read here);
+// nor does a map holding a copy whose source only its opening line names or whose source ask the
+// read found on no document or not at all, nor one a comment's walk to it left its own owner for.
+// The owner whose revision the tag holds is the document's own for a document version, else the
+// source's.
 func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *questionMapTagState {
 	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
 		return nil

@@ -7198,10 +7198,11 @@ Each item below names a path with its method and identity, then its purpose.
   An `If-None-Match` that holds that tag, alone or in a comma-separated list of at most 8 entity tags compared weakly (RFC 9110 §13.1.2, `*` read as no field), answers `304` with the tag and no body, from one statement of the revision tables, until a write of the map's document, of a document its copies are read from, of the owner's reply chains, primary spec, copies, removals or node visibility, or of the project's access;
   a longer list reads the map, which answers `200` with a fresh tag.
   A tag opens only for the reader, the source, the build and the `Dispatch-Trees` variant it was sealed for, and two reads of one state give two tags.
-  No `ETag` goes on a read by an id prefix, a document that is not stored or that the reader may not see (it answers `[]` as a document declaring none does, so a reader cannot tell from a tag whether a document it may not see changed), a map that holds a copy whose source only its opening line names, a map that holds a copy whose source ask is missing or on no document, a comment whose scope walk read a comment or an ask of another owner, or a refusal.
+  No `ETag` goes on a read by an id prefix, a read of `kind=artifact` by a whole id of a document that is not stored or that the reader may not see (it answers `200` with `[]`, as a document declaring none does), a map that holds a copy whose source only its opening line names, a map that holds a copy whose source ask is missing or on no document, a comment whose scope walk read a comment or an ask of another owner, or a refusal.
   The map of an ask, a comment or a message carries `Cache-Control: private, max-age=60` and `Vary: Cookie` on a `200` and on a `304`, and a document's map, which an event refreshes, carries no cache header.
   `GET /api/v2/asks?source=<kind>:<id>`, its `/api/v2` successor, reads the same map and answers no `ETag` and no `304`.
-  A source whose text belongs to no document is `404 NOT_FOUND`, a `kind` none of the four `400 INVALID_KIND`, a missing `id` `400 INVALID_QUERY`, and a prefix two sources carry `409 ID_AMBIGUOUS`.
+  A source whose text belongs to no document (a direct message, an `ask`, `comment` or `message` id nothing holds, or a `kind=artifact` id prefix nothing holds) and an `ask`, `comment` or `message` source whose document the reader may not see are `404 NOT_FOUND` with no `ETag`;
+  a `kind` none of the four is `400 INVALID_KIND`, a missing `id` `400 INVALID_QUERY`, and a prefix two sources carry `409 ID_AMBIGUOUS`.
 
 - `/api/v1/block-links?from=&to=` (GET; cookie, trusted header, or bearer)
 
