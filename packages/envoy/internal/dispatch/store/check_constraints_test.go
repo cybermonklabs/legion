@@ -227,6 +227,8 @@ var checkKinds = map[string]checkClass{
 	"people.people_check":                                                             rowInvariant,
 	"people.people_email_check":                                                       canonicalText,
 	"post_body_history.post_body_history_one_owner":                                   rowInvariant,
+	"priority_members.priority_members_check":                                         rowInvariant,
+	"priority_members_fill.priority_members_fill_singleton_check":                     singleton,
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,

@@ -279,7 +279,7 @@ itself, whose tests import its sources by relative path.
 
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the
-  container (`startNats` in `scripts/e2e/lib/nats-stream.test.ts`). Remove it with `docker rm -f
+  container. Remove it with `docker rm -f
   -v`, and give it the CPU and memory limits "Containers a test starts" below requires.
 
 - A server a suite or a rig script starts never binds a port the caller found free and let go of:

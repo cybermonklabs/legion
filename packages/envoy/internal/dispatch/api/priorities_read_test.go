@@ -13,10 +13,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -350,6 +352,25 @@ func TestPrioritiesRead(t *testing.T) {
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
 	}
 
+	// The reads above walk the issues, since no fill of priority_members has run on this store.
+	// Once it has run, a server reads the member issues from priority_members, which the writes
+	// above kept through its triggers (priorityMembersFilled), and answers each read byte for byte
+	// as the walk did.
+	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
+	walked := make([][]byte, len(targets))
+	for index, query := range targets {
+		walked[index] = readPrioritiesBytes(t, handler, query)
+	}
+	fillPriorityMembers(t, database)
+	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
+	requirePriorityMembersRead(t, storedServer, true, "the filled store")
+	for index, query := range targets {
+		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
+			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
+				query, len(got), len(walked[index]), got, walked[index])
+		}
+	}
+
 	// A deployment that has written no priority: the empty list, the sentence saying why, and
 	// no error.
 	empty, _ := newTestHandlerWithStore(t)
@@ -367,6 +388,20 @@ func TestPrioritiesRead(t *testing.T) {
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
 func readPriorities(t *testing.T, handler http.Handler, query string) model.Priorities {
 	t.Helper()
+	return decodeBody[model.Priorities](t, readPrioritiesResponse(t, handler, query))
+}
+
+// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
+// the bytes the route wrote.
+func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
+	t.Helper()
+	return readPrioritiesResponse(t, handler, query).Body.Bytes()
+}
+
+// readPrioritiesResponse reads GET /api/v1/priorities as alice with the query the caller names, and
+// stops the test unless the route answers 200 OK.
+func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
+	t.Helper()
 	target := "/api/v1/priorities"
 	if query != "" {
 		target += "?" + query
@@ -375,7 +410,7 @@ func readPriorities(t *testing.T, handler http.Handler, query string) model.Prio
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response)
+	return response
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.
