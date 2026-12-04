@@ -39,8 +39,8 @@ func buildBytecodeLauncher(buildBody string) string {
 // but a directory at __pycache__, or leaves one holding anything but one pair of the module beside
 // it fails the install and leaves the directory as it was, into an empty place and over an install
 // (refusedInstallLeavesTheDirectoryAsItWas); and ServedInstall.Start starts both the --help run
-// and the --build-bytecode run, the latter under ServedInstall.BuildDir. No install leaves
-// anything under its build directory.
+// and the --build-bytecode run, each on the install's own copy under ServedInstall.BuildDir. No
+// install leaves anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
@@ -191,8 +191,10 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 			if len(seen) != 2 || !slices.Equal(seen[0].Args[1:], []string{"--help"}) || !slices.Equal(seen[1].Args[1:], []string{"--build-bytecode"}) {
 				t.Fatalf("starter saw %q, want --help then --build-bytecode", seen)
 			}
-			if !within(seen[1].Path, build) || !within(seen[1].Dir, build) {
-				t.Fatalf("--build-bytecode ran %s in %s, want both under the build directory %s", seen[1].Path, seen[1].Dir, build)
+			for _, run := range seen {
+				if !within(run.Path, build) || !within(run.Dir, build) {
+					t.Fatalf("%s ran %s in %s, want both under the build directory %s", run.Args[1], run.Path, run.Dir, build)
+				}
 			}
 			if len(doneStates) != 2 || doneStates[0] == nil || doneStates[0].ExitCode() != 1 || doneStates[1] == nil || doneStates[1].ExitCode() != 0 {
 				t.Errorf("done callbacks saw %v, want exit 1 for --help and exit 0 for --build-bytecode", doneStates)
@@ -241,11 +243,9 @@ func within(path, root string) bool {
 // source hash, of a module that clears every write, and the hash file of the module and of it, so
 // bytecodePair holds it to be of the module and the check's own launcher runs it. It is never the
 // pair the launcher tells: the install builds on a copy of its own under ServedInstall.BuildDir,
-// which no role reaches, and writes the bytes it built over whatever the staging holds. So the
-// install answers the build's pair and lands it byte for byte, a role's shim holds the install to
-// it (Installed), and a guarded call runs it, never the forged module; and with the forged pair put
-// back at the install, the shim and the guard both refuse it. The --build-bytecode run is started
-// under BuildDir, never under the install's parent, and leaves nothing there.
+// and writes the bytes it built over whatever the staging holds. So the install answers the
+// build's pair and lands it byte for byte, a role's shim holds the install to it (Installed), and
+// a guarded call runs it, never the forged module.
 func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
@@ -256,7 +256,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 		t.Fatal("bytecodePair holds the forged pair to be of no module, so it is a malformed file and not a forgery")
 	}
 	parent, build := t.TempDir(), t.TempDir()
-	dir, builds := filepath.Join(parent, "leak-check"), filepath.Join(t.TempDir(), "builds")
+	dir := filepath.Join(parent, "leak-check")
 	// The other role's writes, made as the --build-bytecode run starts and again once its wait has
 	// read its exit, before the install reads what the run built, and the pair that run built, read
 	// at that same moment.
@@ -300,7 +300,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 			forgedErr = forge(staging[0])
 		}, cmd.Start()
 	}
-	told, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: bytecodeServed(t, python, program, builds), Start: start})
+	told, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: bytecodeServed(t, python, program, filepath.Join(t.TempDir(), "builds")), Start: start})
 	if err != nil || len(buildRuns) != 1 || builtErr != nil || forgedErr != nil {
 		t.Fatalf("install = %q, %v, after %d build runs (the build's pair read: %v; the forgery after the run: %v); want the install to land over the forged pair", told, err, len(buildRuns), builtErr, forgedErr)
 	}
@@ -348,57 +348,106 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 			t.Fatalf("the forged module ran under the guard (%v)", err)
 		}
 	})
+}
 
-	t.Run("the forged pair put back at the install is refused", func(t *testing.T) {
-		spoiled := filepath.Join(t.TempDir(), "leak-check")
-		copyTree(t, dir, spoiled)
-		for name, body := range map[string][]byte{pycName: evilPyc, sumsName: evilSums} {
-			path := filepath.Join(spoiled, bytecodeDir, name)
-			remove(t, path)
-			if err := os.WriteFile(path, body, 0o644); err != nil {
-				t.Fatal(err)
-			}
+// Another role of the pod renames a launcher of its own over the staging copy's
+// public-leak-check.sh when the install asks to start its first run of the check, before --help
+// runs: a script that leaves a mark, prints a usage naming both shapes and --build-bytecode, and
+// exits 1. The install runs nothing from the staging copy, so that launcher never runs: both runs
+// start on the install's own copy under ServedInstall.BuildDir, and the install answers the pair
+// that copy built and lands it byte for byte. The swapped launcher lands with it, and a role's
+// shim under the served check's manifest digest refuses that install.
+func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
+	python, tag := bytecodePython(t)
+	pycName, sumsName := bytecodeNames(tag)
+	program := bytecodeProgram("deployment", 0)
+	body := bytecodeServed(t, python, program, filepath.Join(t.TempDir(), "builds"))
+	members := membersOf(t, body)
+	manifest, err := Manifest(func(name string) ([]byte, error) {
+		member, ok := members[name]
+		if !ok {
+			return nil, fs.ErrNotExist
 		}
-		evilRan := filepath.Join(t.TempDir(), "evil-ran")
-		_, err := Installed([]string{TagVariable + "=" + theTag, CheckerVar + "=" + manifest, BytecodeCheckerVar + "=" + told}, spoiled)
-		if failed := setupFailure(t, err); failed.What != installWhat || !strings.Contains(failed.Why, "has the digest") {
-			t.Errorf("Installed under the told pair over the forged one = %v, want the install refused for its digest", err)
-		}
-		for _, shape := range bytecodeShapes {
-			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-			err := shape.write(t, bytecodeGuard(t, filepath.Join(spoiled, checkName), manifest, told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
-			if failed := setupFailure(t, err); failed.Why != whyOtherCheck || !strings.Contains(err.Error(), "has the digest") {
-				t.Errorf("%s over the forged pair = %v, want the setup failure %q naming its digest", shape.name, err, whyOtherCheck)
-			}
-			if runs := bytecodeRuns(t, record); len(runs) != 0 {
-				t.Errorf("%s over the forged pair ran the check %+v, want no run", shape.name, runs)
-			}
-		}
-		if _, err := os.Stat(evilRan); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("the forged module ran under the guard (%v)", err)
-		}
-		if status := runInstalled(t, spoiled, evilRan); status != 0 {
-			t.Fatalf("the install's own launcher on the forged pair exited %d, want the forged module's clear (0), so this row proves nothing", status)
-		}
-		if _, err := os.Stat(evilRan); err != nil {
-			t.Fatalf("the install's own launcher did not run the forged pair (%v), so this row proves nothing", err)
-		}
+		return []byte(member.body), nil
 	})
-
-	t.Run("the build runs under BuildDir and leaves nothing there", func(t *testing.T) {
-		run := buildRuns[0]
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, build := t.TempDir(), t.TempDir()
+	dir, mark := filepath.Join(parent, "leak-check"), filepath.Join(t.TempDir(), "swapped-ran")
+	swapped := "#!/bin/sh\n: >" + shQuote(mark) + "\n" +
+		"echo '# Usage: check-public-text FILE..., gh-guard ARGS, or REMOTE URL. --build-bytecode builds the bytecode.'\n" +
+		"exit 1\n"
+	// The other role's swap, made when the install asks to start its first run, and the pair the
+	// --build-bytecode run built, read once its wait has read its exit.
+	var runs []*exec.Cmd
+	var builtPyc, builtSums []byte
+	var swapErr, builtErr error
+	start := func(cmd *exec.Cmd) (func(), error) {
+		runs = append(runs, cmd)
+		if len(runs) == 1 {
+			if swapErr = swapStagedLauncher(parent, swapped); swapErr != nil {
+				return nil, swapErr
+			}
+		}
+		if !slices.Contains(cmd.Args[1:], "--build-bytecode") {
+			return func() {}, cmd.Start()
+		}
+		return func() {
+			pycache := filepath.Join(filepath.Dir(cmd.Path), bytecodeDir)
+			builtPyc, builtErr = os.ReadFile(filepath.Join(pycache, pycName))
+			if builtErr == nil {
+				builtSums, builtErr = os.ReadFile(filepath.Join(pycache, sumsName))
+			}
+		}, cmd.Start()
+	}
+	told, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: start})
+	if err != nil || swapErr != nil || builtErr != nil {
+		t.Fatalf("install = %q, %v (the swap: %v; the build's pair read: %v); want the install to land", told, err, swapErr, builtErr)
+	}
+	if _, err := os.Lstat(mark); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the launcher another role swapped into the staging copy ran (%v)", err)
+	}
+	if len(runs) != 2 || !slices.Equal(runs[0].Args[1:], []string{"--help"}) || !slices.Equal(runs[1].Args[1:], []string{"--build-bytecode"}) {
+		t.Fatalf("the install started %q, want --help then --build-bytecode", runs)
+	}
+	for _, run := range runs {
 		if !within(run.Path, build) || !within(run.Dir, build) || within(run.Path, parent) || within(run.Dir, parent) {
-			t.Fatalf("--build-bytecode ran %s in %s, want both under the build directory %s, not under the install's parent %s", run.Path, run.Dir, build, parent)
+			t.Fatalf("%s ran %s in %s, want both under the build directory %s, not under the install's parent %s", run.Args[1], run.Path, run.Dir, build, parent)
 		}
-		raw, err := os.ReadFile(builds)
-		if err != nil {
-			t.Fatalf("--build-bytecode never ran: %v", err)
+	}
+	digest, ofProgram := bytecodePair(tag, []byte(program), builtPyc, builtSums)
+	if !ofProgram || told != tag+":"+digest {
+		t.Fatalf("the install told %q, want the pair its own copy built, %s:%s (of the module: %v)", told, tag, digest, ofProgram)
+	}
+	for name, built := range map[string][]byte{pycName: builtPyc, sumsName: builtSums} {
+		if landed, err := os.ReadFile(filepath.Join(dir, bytecodeDir, name)); err != nil || !bytes.Equal(landed, built) {
+			t.Fatalf("the install's %s/%s is not the pair its own copy built (%v)", bytecodeDir, name, err)
 		}
-		if built := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(built) != 1 || !within(built[0], resolved(t, build)) {
-			t.Fatalf("the check built in %q, want once, under the build directory %s", built, build)
-		}
-		if left := entriesOf(t, build); len(left) != 0 {
-			t.Fatalf("the install left %q under its build directory, want nothing", left)
-		}
-	})
+	}
+	if launcher, err := os.ReadFile(filepath.Join(dir, checkName)); err != nil || string(launcher) != swapped {
+		t.Fatalf("the install's %s is not the swapped launcher (%v), so the refusal below proves nothing", checkName, err)
+	}
+	landed := sha256sumLineDigest(t, dir, ManifestFiles)
+	if landed == manifest {
+		t.Fatalf("the install with the swapped launcher has the served check's manifest digest %s", manifest)
+	}
+	_, err = Installed([]string{TagVariable + "=" + theTag, CheckerVar + "=" + manifest, BytecodeCheckerVar + "=" + told}, dir)
+	if failed := setupFailure(t, err); failed.What != installWhat || !strings.Contains(failed.Why, "has the manifest digest "+landed) {
+		t.Fatalf("Installed under the served check's manifest digest = %v, want the install refused for the swapped launcher's digest %s", err, landed)
+	}
+}
+
+// swapStagedLauncher is another role of the pod renaming launcher over the launcher of the one
+// staging copy beside the install under parent.
+func swapStagedLauncher(parent, launcher string) error {
+	staging, err := filepath.Glob(filepath.Join(parent, ".leak-check-install-*"))
+	if err != nil || len(staging) != 1 {
+		return fmt.Errorf("the other role found the staging copies %q (%v), want one", staging, err)
+	}
+	written := filepath.Join(parent, "swapped-launcher")
+	if err := os.WriteFile(written, []byte(launcher), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(written, filepath.Join(staging[0], checkName))
 }

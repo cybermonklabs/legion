@@ -276,20 +276,6 @@ func bytecodeGuard(t *testing.T, check, manifest, bytecode, record, base string,
 	return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), PrivateCopyBase: base, Env: append(env, extra...)})
 }
 
-// entriesOf is the names directly under dir.
-func entriesOf(t *testing.T, dir string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	return names
-}
-
 // resolved is path with its symbolic links followed, as the stand-in names its own directory.
 func resolved(t *testing.T, path string) string {
 	t.Helper()

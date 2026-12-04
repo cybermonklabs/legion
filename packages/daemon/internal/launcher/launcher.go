@@ -344,15 +344,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	// run: waitid: no child processes` (or, under gVisor, `wait: no child processes` or `waitid: no
 	// such process`), and the role's launch with it.
 	//
-	// The install builds the check's bytecode in a directory only this launcher reaches, since
-	// every role is told the pair it builds (leakguard.ServedInstall.BuildDir), never under the
-	// install's parent, the scratch every role writes. An issue pod's container builds it under
-	// the role homes volume (RoleHomesDir): role-init covers the whole roles directory in every
-	// role's namespace (RoleCover.replaced) and binds back only each role's own directories, its
-	// homes under RoleHomesDir among them, so a directory the install makes directly under
-	// RoleHomesDir is reached by the launcher alone. The controller's single-role container
-	// builds it in its own memory-backed private directory: that pod runs one role, so no other
-	// role is there to write it.
+	// The install runs the served check only from its own copy of the served bytes, unpacked
+	// under buildDir (leakguard.ServedInstall.BuildDir), and runs nothing from the staging copy
+	// under the scratch, which every role writes. An issue pod's container passes the role homes
+	// volume (RoleHomesDir): role-init covers the whole roles directory in every role's namespace
+	// (RoleCover.replaced) and binds back only each role's own directories, its homes under
+	// RoleHomesDir among them. The controller's single-role container passes its own
+	// memory-backed private directory: that pod runs one role, so no other role is there to write
+	// it.
 	buildDir := cfg.PrivateDir
 	if cfg.RolesDir != "" {
 		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)

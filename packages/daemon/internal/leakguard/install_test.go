@@ -133,20 +133,18 @@ func leftovers(t *testing.T, dir string) []string {
 	return left
 }
 
-// buildLeftovers is every entry under buildDir, an install's ServedInstall.BuildDir: an install
-// leaves none, since it builds the bytecode under a directory of its own there and removes it on
-// every return.
-func buildLeftovers(t *testing.T, buildDir string) []string {
+// entriesOf is the names directly under dir.
+func entriesOf(t *testing.T, dir string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(buildDir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var left []string
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		left = append(left, entry.Name())
+		names = append(names, entry.Name())
 	}
-	return left
+	return names
 }
 
 // install is InstallServed of body at tag into dir, with every line it logs collected, building
@@ -158,7 +156,7 @@ func install(t *testing.T, dir, tag string, body []byte) ([]string, error) {
 	_, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: tag, Body: body, Start: procgroup.NoReaper, Log: func(format string, args ...any) {
 		logged = append(logged, format)
 	}})
-	if left := buildLeftovers(t, build); len(left) != 0 {
+	if left := entriesOf(t, build); len(left) != 0 {
 		t.Errorf("the install (%v) left %v under its build directory %s, want nothing", err, left, build)
 	}
 	return logged, err
@@ -498,7 +496,7 @@ func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []b
 		if left := leftovers(t, dir); left != nil {
 			t.Errorf("a failed install left %v beside the install path", left)
 		}
-		if left := buildLeftovers(t, build); left != nil {
+		if left := entriesOf(t, build); len(left) != 0 {
 			t.Errorf("a failed install left %v under its build directory %s", left, build)
 		}
 	}
@@ -553,21 +551,33 @@ func TestAnInstallNamingNoBuildDirectoryIsRefused(t *testing.T) {
 }
 
 // The launcher that runs the install is the pod's first process and holds every role's launcher
-// token, so the one --help run is handed PATH, and HOME and TMPDIR set to the install's parent,
-// and nothing else of the process's environment. The stand-in check writes the environment it was
-// handed into its TMPDIR, and answers its help as the real one does.
+// token, so the one --help run is handed PATH, and HOME and TMPDIR set to the directory the
+// install's own copy of the check is unpacked under, under its build directory, and nothing else
+// of the process's environment. The stand-in check writes the environment it was handed into its
+// TMPDIR, which the test reads as the run ends, before the install removes that directory, and
+// answers its help as the real one does.
 func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
 	t.Setenv("LEGION_LAUNCHER_TOKEN", "a token the check must never see")
 	t.Setenv("GH_TOKEN", "another")
 	printsItsEnvironment := strings.Replace(answersItsHelp, "echo '# Usage:", "env > \"$TMPDIR/help-env\"\necho '# Usage:", 1)
-	parent := t.TempDir()
-	dir := filepath.Join(parent, "leak-check")
-	if _, err := install(t, dir, theTag, served(t, wholeCheck(t, printsItsEnvironment))); err != nil {
+	dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
+	var root string
+	var printed []byte
+	var readErr error
+	start := func(cmd *exec.Cmd) (func(), error) {
+		return func() {
+			root = cmd.Dir
+			printed, readErr = os.ReadFile(filepath.Join(cmd.Dir, "help-env"))
+		}, cmd.Start()
+	}
+	if _, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: served(t, wholeCheck(t, printsItsEnvironment)), Start: start}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	printed, err := os.ReadFile(filepath.Join(parent, "help-env"))
-	if err != nil {
-		t.Fatalf("the check wrote no environment under the install's parent: %v", err)
+	if filepath.Dir(root) != build || !strings.HasPrefix(filepath.Base(root), ".leak-check-build-") {
+		t.Fatalf("the --help run ran in %q, want a directory of the install's own directly under the build directory %s", root, build)
+	}
+	if readErr != nil {
+		t.Fatalf("the check wrote no environment into the directory it ran in: %v", readErr)
 	}
 	seen := map[string]string{}
 	for line := range strings.Lines(string(printed)) {
@@ -578,7 +588,7 @@ func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
 	for _, own := range []string{"PWD", "OLDPWD", "SHLVL", "_"} {
 		delete(seen, own)
 	}
-	want := map[string]string{"PATH": os.Getenv("PATH"), "HOME": parent, "TMPDIR": parent}
+	want := map[string]string{"PATH": os.Getenv("PATH"), "HOME": root, "TMPDIR": root}
 	if len(seen) != len(want) {
 		t.Errorf("the --help run saw %q, want %q alone", seen, want)
 	}
@@ -971,10 +981,10 @@ func remove(t *testing.T, path string) {
 
 // The install's one run of the check starts through the caller's starter (ServedInstall.Start),
 // which is how the pod's launcher, its container's PID 1, holds the run out of its own reaper:
-// the starter is given the staged check's --help, and its done is called only once the run's own
-// wait has read the exit. A start the starter refuses refuses the install, and an install named no
-// starter at all is refused before it writes anything, rather than run the check under a start
-// nobody chose; either leaves nothing behind.
+// the starter is given the --help of the install's own copy of the check, and its done is called
+// only once the run's own wait has read the exit. A start the starter refuses refuses the install,
+// and an install named no starter at all is refused before it writes anything, rather than run the
+// check under a start nobody chose; either leaves nothing behind.
 func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 	t.Run("a starter", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")

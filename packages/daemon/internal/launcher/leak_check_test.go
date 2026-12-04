@@ -480,12 +480,11 @@ exit 1
 `
 
 // The pod's launcher records the bytecode pair its install built (leakguard.InstallServed's
-// answer: the cache tag and what sha256sum prints of the pair's two sha256sum lines), built under
-// its build directory, which it leaves empty, and a role's shim told it finds the install holds it
-// (leakguard.Installed). Every role the launcher starts is told that pair under
-// leakguard.BytecodeCheckerVar where it is told the deployment's checker (leakguard.CheckerVar),
-// over whatever value the start or the container carried, and is told none where it is told no
-// checker or the install built none; a launcher with no install tells none.
+// answer: the cache tag and what sha256sum prints of the pair's two sha256sum lines), and a role's
+// shim told it finds the install holds it (leakguard.Installed). Every role the launcher starts is
+// told that pair under leakguard.BytecodeCheckerVar where it is told the deployment's checker
+// (leakguard.CheckerVar), over whatever value the start or the container carried, and is told none
+// where it is told no checker or the install built none; a launcher with no install tells none.
 func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing.T) {
 	t.Parallel()
 	dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
@@ -499,9 +498,6 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	}
 	if !last.OK || !last.Installed {
 		t.Fatalf("the install answered %#v, want Installed", last)
-	}
-	if entries, err := os.ReadDir(build); err != nil || len(entries) != 0 {
-		t.Fatalf("the install left %v (%v) under its build directory, want nothing", entries, err)
 	}
 	var lines strings.Builder
 	for _, name := range []string{"__pycache__/public_leak_check.standin-1.pyc", "__pycache__/public_leak_check.standin-1.sha256"} {
@@ -555,14 +551,14 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	}
 }
 
-// The pod's launcher builds the check's bytecode where no role reaches
+// The pod's launcher runs the check from its own copy under its build directory
 // (leakguard.ServedInstall.BuildDir), never beside the install, under the scratch every role
-// writes. An issue pod's container builds it under the role homes volume (RoleHomesDir), which
-// role-init covers with the rest of the roles directory in every role's namespace, binding back
-// each role's own directories alone; the controller's single-role container builds it in its own
-// private directory. An install through the roles-dir form's managers builds its pair there and
-// leaves nothing behind.
-func TestTheLeakCheckInstallBuildsItsBytecodeWhereNoRoleReaches(t *testing.T) {
+// writes. An issue pod's container passes the role homes volume (RoleHomesDir), which role-init
+// covers with the rest of the roles directory in every role's namespace, binding back each role's
+// own directories alone; the controller's single-role container passes its own private directory,
+// which no other role exists to write. An install through the roles-dir form's managers builds its
+// pair there and leaves nothing behind.
+func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	private := t.TempDir()

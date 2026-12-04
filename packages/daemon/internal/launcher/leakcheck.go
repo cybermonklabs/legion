@@ -26,9 +26,9 @@ type checkInstall struct {
 	// pin is the launcher's own pin, "" when its environment names none; dir is where the check
 	// is installed, never "" (leakguard.InstallDir unless Config.LeakCheckDir names another).
 	pin, dir string
-	// buildDir is where the install builds the check's bytecode (leakguard.ServedInstall.BuildDir):
-	// a directory only this launcher reaches, which newManagers names, so no role writes the pair
-	// the launcher then tells every role.
+	// buildDir is where the install unpacks its own copy of the served check and runs it
+	// (leakguard.ServedInstall.BuildDir), which newManagers names: never the staging copy under the
+	// scratch, which every role writes.
 	buildDir string
 	// start starts the install's run of the check (leakguard.ServedInstall.Start): the launcher's
 	// pidGuard, which holds that run out of PID 1's reaper until its own wait has read its exit.

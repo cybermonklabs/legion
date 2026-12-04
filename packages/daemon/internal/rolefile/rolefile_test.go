@@ -165,7 +165,8 @@ func TestRemoveTreeAnswersAParentThatIsAFifo(t *testing.T) {
 }
 
 // RemoveTree removes a tree as os.RemoveAll does, and follows no link anywhere it walks: a link is
-// removed, and what it names is left as it was. Two rows tell the two apart. The parent-link row
+// removed, and what it names is left as it was; RemoveTreeAt does the same under a directory its
+// caller holds open. Two rows tell RemoveTree and os.RemoveAll apart. The parent-link row
 // does on any kernel: os.RemoveAll opens path's parent with a plain open (os/removeall_at.go),
 // which follows a link there, and deletes under what it names, where RemoveTree refuses the link.
 // The 0555 row does only on some kernels: there the walk opens a link to a directory under a
@@ -253,6 +254,30 @@ func TestRemoveTreeFollowsNoLink(t *testing.T) {
 		}
 		if _, err := os.Lstat(tree); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s is still there (%v)", tree, err)
+		}
+		survives(t, file)
+	})
+	t.Run("a tree and a link under a descriptor", func(t *testing.T) {
+		target, file := victim(t)
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "tree", "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, "tree", "a", "file"), []byte("x"))
+		link(t, target, filepath.Join(dir, "tree", "a", "link"))
+		link(t, target, filepath.Join(dir, "link"))
+		dirfd, err := OpenDirectory(unix.AT_FDCWD, dir, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(dirfd)
+		for _, name := range []string{"tree", "link"} {
+			if err := RemoveTreeAt(dirfd, dir, name); err != nil {
+				t.Fatalf("RemoveTreeAt(%s, %q) = %v, want it removed", dir, name, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s is still there (%v)", filepath.Join(dir, name), err)
+			}
 		}
 		survives(t, file)
 	})

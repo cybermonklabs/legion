@@ -10,17 +10,19 @@ body: |-
     stdin hand-off):
 
     - The pod launcher now builds the check's verified bytecode pair (`public-leak-check.sh
-      --build-bytecode`) whenever the check's `--help` names `--build-bytecode`, on a copy of the
-      served check in a directory only the launcher reaches, writes those same bytes into the
-      install before it lands, and passes each role the pair's cache tag and digest in
-      `LEGION_LEAK_CHECKER_BYTECODE_SHA256` (`leakguard.BytecodeCheckerVar`) beside
-      `LEGION_LEAK_CHECKER_MANIFEST_SHA256`. Each role's shim verifies the pair before starting the
-      agent (`leakguard.Installed`), and every guarded write verifies the pair and copies it into
-      the guard's private copy beside the four manifest files (`privateCopy`), so calls load
-      verified bytecode instead of compiling the module from source. A missing or altered pair
-      refuses the write. `CheckPod` refuses `LEGION_LEAK_CHECKER_BYTECODE_SHA256` in `pod.env` and
-      as a provider key, the tmux runtime refuses it in a launch spec, a pane variable and a
-      provider key, and the pod's launcher replaces any value a Kubernetes launch spec carries.
+      --build-bytecode`) whenever the check's `--help` names `--build-bytecode`, running the check
+      only from its own copy of the served check, unpacked under the role homes volume, which
+      role-init covers in every role's namespace (in the controller's single-role pod, its own
+      private directory), and never from the staging copy under the scratch every role writes; it
+      writes the pair it built into the install before it lands, and passes each role the pair's
+      cache tag and digest in `LEGION_LEAK_CHECKER_BYTECODE_SHA256` (`leakguard.BytecodeCheckerVar`)
+      beside `LEGION_LEAK_CHECKER_MANIFEST_SHA256`. Each role's shim verifies the pair before
+      starting the agent (`leakguard.Installed`), and every guarded write verifies the pair and
+      copies it into the guard's private copy beside the four manifest files (`privateCopy`), so
+      calls load verified bytecode instead of compiling the module from source. A missing or
+      altered pair refuses the write. `CheckPod` refuses `LEGION_LEAK_CHECKER_BYTECODE_SHA256` in
+      `pod.env` and as a provider key, the tmux runtime refuses it in a launch spec, a pane variable
+      and a provider key, and the pod's launcher replaces any value a Kubernetes launch spec carries.
     - Pre-push checks run `git ls-remote --symref <url> HEAD` and fetch the destination's
       default-branch tip when the clone lacks it (writing no ref, tag, `FETCH_HEAD` or config), so
       commits the destination already holds through a moved default branch are not scanned as new.
