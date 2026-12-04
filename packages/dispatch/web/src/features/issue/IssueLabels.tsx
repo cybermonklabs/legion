@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { secondaryButtonCompactShape } from "../../components/control-names";
 import { MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
@@ -290,7 +291,7 @@ export function IssueLabels({
           // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
           // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
           // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={`${secondaryButtonCompactShape} ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
               : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
