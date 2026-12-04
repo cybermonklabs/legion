@@ -865,10 +865,13 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// No other transaction can hold the room of a document this transaction creates, whose id
+		// QueueNewArtifact made, nor, for a document no issue owns and so its own owner, its owner
+		// lock: the lock-order recorder takes their takes, the document service's and the event
+		// append's, as classes of their own.
+		r = r.WithContext(advisorystore.CreatedRoom(r.Context(), artifact.ID))
+		documentCtx = advisorystore.CreatedRoom(documentCtx, artifact.ID)
 		if target.IssueKey == nil {
-			// A document no issue owns is its own owner, and no other transaction can hold the
-			// owner lock of one this transaction creates: the lock-order recorder takes its
-			// takes, the document service's and the event append's, as a class of their own.
 			created := store.ArtifactOwner(artifact.ID).LockKey()
 			r = r.WithContext(advisorystore.CreatedOwner(r.Context(), created))
 			documentCtx = advisorystore.CreatedOwner(documentCtx, created)

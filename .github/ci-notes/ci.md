@@ -3930,11 +3930,15 @@ dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh`
 (dispatch://INFRA-7303/spec#b-r-order): the Dispatch server's concurrent write tests, every
 top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test for each package,
 with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
-(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then the lock-order tests of
-that package over the records, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that
-must have written one. The order tests fail on a cycle of the graph that the registry's
-`KnownCycles` does not hold, on a listed cycle no record shows, and on an edge that runs against
-the published `Order`; a failed run uploads the records as `lock-order-records`. The script is
+(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then every test of that
+package, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that must have written a
+record. The order tests fail on a cycle of the graph that the registry's `KnownCycles` does not
+hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
+and on an edge that runs against the published `Order`; a failed run uploads the records as
+`lock-order-records`. The package's other tests are the registry's key, row, migration and timer
+tests (dispatch://INFRA-7303/spec#b-r-registry): the package is in an envoy-go leg too, but
+envoy-go is held back on a pull request, so this job is where a pull request that changes the
+server runs them. The script is
 the one list of the tests: a file it names that is gone or holds no test fails the step, so no
 list beside it can drift. The tests are the access package's, the API's, events', the store's and
 prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles

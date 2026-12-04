@@ -1,8 +1,10 @@
 # The dispatch_lock_order filter's gate: what job dispatch-lock-order reads. Its steps are the second
 # job of ci-job-dispatch-memory.yaml (.github/ci-notes/ci.md#two-jobs-that-call-one-file); its step
 # runs LOCK_ORDER_SCRIPT, whose LOCK_ORDER_TESTS are the Dispatch server's concurrent write tests,
-# run with the advisory-lock registry's recorder on, then the lock-order tests over the records
-# (dispatch://INFRA-7303/spec#b-r-order). Each go test of the script is a Run pinned to its line.
+# run with the advisory-lock registry's recorder on, then every test of the registry's package: the
+# lock-order tests over the records (dispatch://INFRA-7303/spec#b-r-order) and the registry's key,
+# row, migration and timer tests (#b-r-registry). Each go test of the script is a Run pinned to its
+# line.
 LOCK_ORDER_JOB = "dispatch-lock-order"
 LOCK_ORDER_STEP = "The concurrent write tests, and the lock order they recorded"
 LOCK_ORDER_SCRIPT = ".github/scripts/dispatch-lock-order.sh"
@@ -11,9 +13,7 @@ LOCK_ORDER_WRITE_TESTS = (
     'go test -json -count=1 -timeout 20m -v -run "$pattern" "./$pkg"')
 LOCK_ORDER_ORDER_TESTS = (
     'DISPATCH_LOCK_ORDER_PACKAGES="${binaries[*]}" gotestsum --jsonfile "$events/dispatch-lock-order.jsonl" '
-    '--format standard-verbose --raw-command -- go test -json -count=1 -v -run '
-    "'^(TestEveryKnownCycleStillOccurs|TestEveryRecordedEdgeFollowsThePublishedOrder|TestTheLockOrderHasNoCycle)$' "
-    "./internal/dispatch/store/advisorystore")
+    '--format standard-verbose --raw-command -- go test -json -count=1 -v ./internal/dispatch/store/advisorystore')
 GATE = gate("dispatch_lock_order", LOCK_ORDER_JOB, runs=[
     script_run(LOCK_ORDER_SCRIPT, LOCK_ORDER_WRITE_TESTS, f"run by {at(LOCK_ORDER_JOB, LOCK_ORDER_STEP)}", ENVOY,
                ["./internal/dispatch/access", "./internal/dispatch/api", "./internal/dispatch/events",

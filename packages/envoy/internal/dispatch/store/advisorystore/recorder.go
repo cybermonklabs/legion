@@ -132,24 +132,44 @@ func write(r Record) {
 
 type createdKey struct{}
 
+// createdTake names one row's take of one key, so that marking a key created marks no other row
+// that takes the same text as its key (a document's room and its conditional-edit queue both key
+// by the document's id).
+type createdTake struct {
+	row *Row
+	key string
+}
+
 // CreatedOwner returns ctx marking lockKey (an owner's LockKey, such as "issue:ACME-7") as the key of
 // an owner that the transaction run under ctx creates, which no other transaction can hold: the
 // recorder gives a take of it the created class. It is ctx itself when nothing records.
 func CreatedOwner(ctx context.Context, lockKey string) context.Context {
+	return created(ctx, ownerOf(lockKey), lockKey)
+}
+
+// CreatedRoom returns ctx marking the room of the document artifactID as the room of a document
+// that the transaction run under ctx creates, whose id it made itself (gen_random_uuid), so no
+// other transaction can hold its room's lock: the recorder gives a take of it the created class,
+// as CreatedOwner does for the document's owner lock. It is ctx itself when nothing records.
+func CreatedRoom(ctx context.Context, artifactID string) context.Context {
+	return created(ctx, &DocumentRoom, artifactID)
+}
+
+func created(ctx context.Context, row *Row, key string) context.Context {
 	if !recording() {
 		return ctx
 	}
-	created := map[string]bool{lockKey: true}
-	if parent, _ := ctx.Value(createdKey{}).(map[string]bool); parent != nil {
-		maps.Copy(created, parent)
+	marked := map[createdTake]bool{{row, key}: true}
+	if parent, _ := ctx.Value(createdKey{}).(map[createdTake]bool); parent != nil {
+		maps.Copy(marked, parent)
 	}
-	return context.WithValue(ctx, createdKey{}, created)
+	return context.WithValue(ctx, createdKey{}, marked)
 }
 
 // classOf is the class of row's take of key under ctx.
 func classOf(ctx context.Context, row *Row, key string) string {
 	if ctx != nil {
-		if created, _ := ctx.Value(createdKey{}).(map[string]bool); created[key] {
+		if marked, _ := ctx.Value(createdKey{}).(map[createdTake]bool); marked[createdTake{row, key}] {
 			return row.Name + createdSuffix
 		}
 	}

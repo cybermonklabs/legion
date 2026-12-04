@@ -178,6 +178,9 @@ const (
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
+	// PriorityMembersSQL calls the function that spells the lock's key, priority_members_lock
+	// (migration 20261203101732), as every writer of priority_members takes it.
+	PriorityMembersSQL = `select public.priority_members_lock()`
 )
 
 const (
@@ -395,6 +398,13 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	PriorityMembers = Row{
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of priority_members: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit) and each batch of the boot fill (store.FillPriorityMembers) takes it before it reads a source row.",
+		Why:           "A recompute reads the parents and the advances facts of a whole subtree, which any issue's reparent or any priority's fact can change, so every recompute must read after every writer committed before it.",
+		KeyCapturedAt: "3dbd603c",
+		Statements:    []Statement{{Exclusive, Transaction, PriorityMembersSQL}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -405,7 +415,7 @@ var Rows = []*Row{
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget,
+	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -416,4 +426,5 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock_legacy_registration": {&OwnerLockGate},
 	"owner_lock_fleet":               {&OwnerLockGate},
 	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":          {&PriorityMembers},
 }

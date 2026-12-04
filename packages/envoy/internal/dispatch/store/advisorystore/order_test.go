@@ -161,7 +161,7 @@ func TestTheOrderPlacesEveryRowOnce(t *testing.T) {
 	for _, row := range Rows {
 		want[row.Name] = true
 	}
-	for _, row := range []*Row{&OwnerIssue, &OwnerArtifact} {
+	for _, row := range []*Row{&OwnerIssue, &OwnerArtifact, &DocumentRoom} {
 		want[row.Name+createdSuffix] = true
 	}
 	seen := map[string]bool{}

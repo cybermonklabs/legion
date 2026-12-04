@@ -362,4 +362,11 @@ execute fixture_post_budget(1297568340, :'installation') \g /dev/null
 \echo '# captured at 7481eb71 (internal/dispatch/mergewindow/evaluator_state.go:76)'
 select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=' || :'installation', * from fixture_advisory_locks;
 rollback;
+-- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:76-79, the
+-- body of priority_members_lock, which store/priority_members_fill.go and the recompute call
+begin;
+select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
+\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
+select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif
