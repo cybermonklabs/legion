@@ -742,6 +742,9 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 }
 
 // proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
+// It also holds the base to the answers the change replaces, the negative control of c-document
+// and c-index-docs: the base's GET /api/v2 names the repository path as its docs and carries no
+// service-desc link, and the base answers GET /api/v2/openapi 404 NO_ROUTE.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
@@ -759,6 +762,10 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	if docs := openAPILiveJSON[openAPILiveIndex](t, baseIndex).Docs; docs != "skills/dispatch/SKILL.md" {
 		t.Errorf("base GET /api/v2 docs = %q, want skills/dispatch/SKILL.md", docs)
 	}
+	openAPILiveNoLink(t, baseIndex)
+	baseDocument := readOpenAPILive(t, client, http.MethodGet, old.url(liveOpenAPIPath), "", nil, "")
+	baseDocument.require(t, http.StatusNotFound, "NO_ROUTE")
+	openAPILiveNoLink(t, baseDocument)
 	v1 := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v1"), "", nil, "")
 	before := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v1"), "", nil, "")
 	for _, answer := range []serviceDescReply{v1, before} {
