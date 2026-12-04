@@ -1291,14 +1291,20 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// One relation is not the fork point's, and it is named where it stands: artifacts in the
-// comment read. Where a room holds the document, the read of its anchor block reads the stored
-// head and the document's count of deletes in one statement
+// Two relations are not the fork point's, and each is named where it stands: artifacts in the
+// comment read and artifact_versions in the block read. Where a room holds the document, the read
+// of its anchor block reads the stored head and the document's count of deletes in one statement
 // (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
 // the stored document is what the anchor is read from.
+//
+// The block read loads its artifact through the artifact column list (docs.ArtifactColumnsOf),
+// which reads a file's or an image's deleted mark from its newest version (model.ArtifactMarkOf),
+// so the statement holds a subquery of artifact_versions and its plan names that table. The read's
+// artifact here is a document, for which the case reads the row's own mark and never runs the
+// subquery, but the plan holds it all the same.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifacts", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
