@@ -865,7 +865,7 @@ gates nothing (`.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-reques
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs each job Bazel reaches from the queue's base, on
-the tree the change lands as, except the three jobs that run on a pull request alone (below), so a
+the tree the change lands as, except the two jobs that run on a pull request alone (below), so a
 slow test runs once, in the queue, and main stays green. The rule that sorts a job, read off its
 pull-request runs (attempt 1, every leg of the job that ran succeeded, a job's time from its first
 leg's start to its last leg's end; the numbers below are 2026-11-22's):
@@ -1049,15 +1049,15 @@ version the root package.json and bun.lock give.
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
 sixteen outputs the lane terms gate. The label turns that
-output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
+output on where `bazel/bazel-select.sh` selected its job. The sixteen are `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
 `test`. The label is for a pull request that needs one slow suite's result at its head, without
 running the others. The result it needs is that of a test that only that suite runs, or of a
 `ci_check` naming that job; the pull request's body names that need. Each term names its own
-label, so the label that turns a job on is written beside it and nowhere else, and the paths term
-stays: a lane label never runs a suite its filter did not select. Between 19:40 and 21:35Z on
+label, so the label that turns a job on is written beside it and nowhere else, and the selector's
+term stays: a lane label never runs a suite the selector did not select. Between 19:40 and 21:35Z on
 2026-11-26 the slow suites took 13,072 of the 24,967 pull-request runner-minutes, and on Legion's
 branches 819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
 
@@ -1589,8 +1589,9 @@ bytes the corrupted cases serve were staged before the fault; and the one case a
 binary a third party installed seeds mise's install directory from that staged payload
 rather than downloading one inside the fault.
 That is what keeps ci-ok green during the very outage this job proves survivable: this job
-is in ci-ok's `needs:`, and its filter selects ci.yaml, .bun-version, the worker image's
-Dockerfile, the manifest and the helper beside it, and the ten actions, so
+is in ci-ok's `needs:`, and its steps target (`//.github/ci/jobs:tool-fallback_steps`) holds
+.bun-version, the worker image's Dockerfile, the manifest and the helper beside it, and every
+file under .github/actions, while a change to ci.yaml runs every job, so
 a step of it that waited on a release host would turn every pull request touching one of
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
@@ -1784,6 +1785,12 @@ The job shares `ci-job-test.yaml` with the test job
 
 ## The harness pool
 
+No job queues a harness through this pool: each shell harness is a Bazel target (`harness_test`,
+`bazel/sh/defs.bzl`) of its job's unit, such as `test/test` or `envoy-go-checks/envoy-go-checks`,
+and Bazel runs a unit's reached targets beside each other. `.github/scripts/harness-pool.sh` stays,
+with its own harness `//.github/scripts:harness_pool_test`, a target of `test/test`. History: the
+rest of this section says how the pool ran a job's harnesses while the jobs queued them there.
+
 .github/scripts/harness-pool.sh runs a job's script harnesses beside each other. A job's steps
 run one after another, and a shell harness of fakes mostly waits - on a fake's answer, a poll, a
 deadline - so as steps they kept the runner's other cores idle: on green pull-request jobs of
@@ -1830,9 +1837,9 @@ a harness outlives the step that queued it and the job's timeout-minutes still b
 
 A harness belongs in the pool when nothing else in the job writes what it reads and it reads
 nothing of its parents. One that needs an earlier step is queued after it
-(each harness is now a Bazel target of `test/test` or `envoy-go-checks/envoy-go-checks`, so Bazel
-runs the reached targets in parallel and `harness-pool.sh` stays for its own harness test and any
-standalone caller).
+(release-push.test.sh after install-changie, disk_watch.test.sh after the user-namespace
+sysctl, and go-cache-working-set.test.sh after setup-go). In envoy-go-checks they are queued
+right after the Go cache restore and the helm install
 (the cluster test's nats.yaml render runs that helm, and a pooled harness takes the PATH of the
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
@@ -2122,7 +2129,7 @@ on #3513 and #5677, neither a flake.
 Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step keeps its 17, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#the-third-lane-references has the sum). No job's
+(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step has the sum). No job's
 `timeout-minutes` rose, and the new job carries 5.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -2488,7 +2495,7 @@ nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image,
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
 percentile as the one job it was), held back behind its `envoy_infra_go` output
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
-the tests the tag adds, one call per package: envoy-infra-build's "Unit test envoy-infra" step
+the tests the tag adds, one call per package: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
@@ -3461,14 +3468,14 @@ identities, the broker's and Dispatch's addresses, the project) from one reposit
 each part of each value in the log before any step read one, joined the tailnet, and traded the
 job's GitHub ID token at the broker for a grant to write results. Its reasons held for that form:
 a push run runs the pushed branch's workflow files and code, and the log of a run of this public
-repository is public, so every value had to be masked, and rule 27 held each place a value could
+repository is public, so every value had to be masked, and rule 19 held each place a value could
 reach. .github/scripts/check-workflow-secrets.py refuses a repository secret for the same reason,
 that a push of any branch runs that branch's files: each stored secret lives in an Environment
 that admits main alone, which a push run of a branch cannot read, so the push could not carry the
 secret at all. With Dispatch reading the run, the private input stays on Dispatch's side, where no
 branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those
 reasons no longer apply. The mask, the script that checked and masked the secret, and the steps
-that joined the tailnet and wrote the results are gone. Rule 27 (q) refuses in either file a read
+that joined the tailnet and wrote the results are gone. Rule 19 (q) refuses in either file a read
 of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
 results action, and check-workflow-secrets.py passes over both files with no exemption.
 

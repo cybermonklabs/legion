@@ -7,18 +7,16 @@ them (the alone rows, the plugin-pack tests, the store-form counts, the web fixt
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
 the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
 renamed, moved or added later would leave a list naming nothing, or would run in no unit, and stay
-green. ci_job_reads.py held its own copies of these lists to the tests by these rules
-(hold_plugin_pack_tests, hold_unit_alone_tests, hold_web_fixture_tests, race_impossible_tests_of),
-and generated each step's -skip from the same lists as the -run; this program holds the targets'
-lists, read from Bazel, to the same rules:
+green. This program holds the targets' lists, read from Bazel, to these rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
-   set of the module (go_build_tags.tag_sets), so a tagged part's names (the e2e rows) count. An
-   alternative written as a pattern (`TestTable.*`) must match one. So is each name a package's
-   test_groups.bzl lists (TEST_GROUPS): its last group, which the package's own `<dir>_test` runs
-   by skipping the others, is in no target's `-test.run` or `-test.skip`, so the args alone never
-   showed a name of it that no test declares (24 such names stood there before this held them).
+   set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
+   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. So is
+   each name a package's test_groups.bzl lists (TEST_GROUPS): its last group, which the package's
+   own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
+   the args alone never showed a name of it that no test declares (24 such names stood there
+   before this held them).
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    moved into the plugin-pack job.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -31,11 +29,11 @@ lists, read from Bazel, to the same rules:
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
 
-Two refusals of ci_job_reads.py have no port, since the targets cannot make the hole they guarded:
-a name an alone list holds that another package declares too (each package's own target skips
-only its own list now, not the module's), and a by-name file (TEXT_CHECK_TESTS, CLAIM_MODEL_TESTS,
-PG_STAT_STATEMENTS_TESTS) that lost its `//go:build !race` (its tests would then run twice, in the
-race unit and in their part, not nowhere).
+Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
+another package declares too (each package's own target skips only its own list, not the
+module's), and a by-name file (TEXT_CHECK_TESTS, CLAIM_MODEL_TESTS, PG_STAT_STATEMENTS_TESTS) that
+lost its `//go:build !race` (its tests would then run twice, in the race unit and in their part,
+not nowhere).
 
 Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -58,8 +56,8 @@ PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
 BAZEL_TEST_ACTION = "./.github/actions/bazel-test"
 
-# A test of a Go file, as ci_job_reads.py read one: `go help test`'s Test, Fuzz and Example
-# functions, a name that goes on with no lower-case letter, in column 0 of gofmt'd code.
+# A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
+# no lower-case letter, in column 0 of gofmt'd code.
 GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re.M)
 GO_BUILD_LINE = re.compile(r"^//go:build +(.+?) *$", re.M)
 GO_TOP_FUNC = re.compile(r"^func\b", re.M)
@@ -164,9 +162,9 @@ def module_of(directory: Path) -> Path:
 def declared_by_package(packages: set) -> dict:
     """{package: frozenset of declared test names} for each package of `packages` (rules 1 and 4).
 
-    Only the packages that hold a name list (a target's -test.run or -test.skip, or a
-    test_groups.bzl) are listed with `go list`, once per tag set of those files with
-    CGO_ENABLED=1, rather than every package of each module twice.
+    `packages` are the packages that hold a name list (a target's -test.run or -test.skip, or a
+    test_groups.bzl). Their test files are listed with `go list` under the tag sets those files
+    need (go_build_tags.compiled_files), with CGO_ENABLED=1.
     """
     by_module: dict = {}
     for package in sorted(packages):

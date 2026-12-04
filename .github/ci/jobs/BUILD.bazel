@@ -513,7 +513,7 @@ job_steps_test(
 )
 
 # dispatch-browser: .github/workflows/dispatch-browser.yaml. The suite scripts each leg's target
-# runs stay in these three lists: the merge job reads what every leg's script writes (its blob
+# runs stay in these two lists: the merge job reads what every leg's script writes (its blob
 # report, its row count), and a leg alone has no report its merge can hold to the lane, so a
 # change to one of them runs every leg of the job (D2's fourth case) rather than that leg alone.
 job_steps_test(

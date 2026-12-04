@@ -96,8 +96,8 @@ cost is those bytes, less than one of the two Bun tarballs: the bytes item goes 
 minutes to 4 and the sum to 13.
 The limit stays 22: R7 of dispatch://INFRA-4858's spec holds a job's ceiling where it stood unless a
 person approves a raise, so the headroom over the sum is nine minutes here, not ten.
-The action's two restores of this job's Bazel caches read the Actions cache, which the
-fault does not hold, and take seconds.
+The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
+passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
 and the twenty-nine installs whose control accepts a failure are timed as well, against

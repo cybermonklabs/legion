@@ -87,7 +87,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
-      # only: no step of this file saves a cache (rule 27 (c)).
+      # only: no step of this file saves a cache (rule 19 (c)).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

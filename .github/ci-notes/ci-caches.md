@@ -63,13 +63,13 @@ A dispatch-builds run has a group of its own, so it never replaces a waiting pus
 families it would not fill; it can run beside a push fill, and dispatch-builds-superseded deletes no
 main entry newer than the one it keeps, so neither run's deletes take the other's new entry.
 
-## Why three jobs alone may delete entries
+## Why the superseded jobs alone may delete entries
 
-Reading the tree and the caches is all ci-caches.yaml does but in three jobs: the cache scope needs
+Reading the tree and the caches is all ci-caches.yaml does but in four jobs: the cache scope needs
 no token scope of its own, and nothing in it reports a check or writes an artifact. The
-refill-superseded, envoy-infra-superseded and dispatch-builds-superseded jobs alone take
-`actions: write`, to delete the entries a fill replaced or this repository keeps no more, and build
-nothing.
+refill-superseded, envoy-infra-superseded, dispatch-builds-superseded and bazel-superseded jobs
+alone take `actions: write`, to delete the entries a fill replaced or this repository keeps no
+more, and build nothing.
 
 ## The Go families, their readers and their runners
 
@@ -183,8 +183,10 @@ entry every job that restores go-daemon downloads, and the step builds them in a
 
 What daemon-go builds is the test binary of every package, and the race build of the five packages
 daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
-packages of the `daemon-go/race` unit, which `ci-job-daemon-go.yaml` runs, so a package that joins or leaves the
-detector there is the side the fill's command follows. The test binaries are compiled and never run (`go test
+packages of the `daemon-go/race` unit (internal/intake, internal/launcher, internal/sessionproxy
+and internal/shimwire) and of the `daemon-go/race-daemon` unit (internal/daemon), both of which
+`ci-job-daemon-go.yaml` runs, so a package that joins or leaves the detector there is the side the fill's
+command follows. The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile
 leaves. The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion, which read
@@ -330,8 +332,9 @@ cache. The three jobs that had restored nothing read 211 to 216 s of that spread
 itself is the runner's, and nothing of the arm the job ran.
 
 Why a family of its own. No other family holds the build of these three packages. go-notices
-builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
-infra modules' commands"), but what it holds is the release commands' objects, not these. What
+builds envoy-infra's commands too (ci-caches.yaml's notices job runs
+`.github/scripts/go-release-notices.sh`, which cross-builds every envoy-infra command for each of
+its release targets), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
 14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
 that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
@@ -679,8 +682,12 @@ module-file hash), and runs only after a fill.
 What the envoy-infra job builds is what envoy-infra-build, envoy-infra-go and the release build
 build: the vet with both live-test tags, for linux and for darwin, the natslive binaries of the
 three packages envoy-infra-go's live step runs, and the test binaries of each leg's reader. On
-ubuntu-24.04-arm, the race build of envoy-infra-build's unit tests (through `scripts/race-unit.sh`
-in its compile mode), so the entry holds what that step links. On
+ubuntu-24.04-arm, the race build of the module's unit tests, by the host go through
+`scripts/race-unit.sh` in its compile mode. envoy-infra-build's race step ("Vet and race-test
+envoy-infra", `ci-job-envoy-infra-go.yaml`) is a Bazel run under `--config=race`: rules_go
+compiles its `go_test` targets into Bazel's own caches, not into the host go's build cache this
+entry holds, so of that job's steps only its two vet targets, which run the host go, read the
+entry. On
 ubuntu-24.04, release-envoy-infra.yaml's plain `go test ./...`. Compiled, not run: the live tests
 need nats-server, Postgres and container images, and the unit tests nothing a build cache keeps. The
 darwin vet is in the fill because, built cold, it is the step that brought the one envoy-infra-go

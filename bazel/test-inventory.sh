@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (I2 of dispatch://INFRA-6699's plan, run by ci.yaml's first job as its decision D15
-# says). A test file that no target holds would stop running with no failure, which the
-# issue's R2 forbids, so such a file fails this check with its path.
+# reason (I2 of dispatch://INFRA-6699's plan, run by the lint job's step "Check every test file
+# is in a Bazel test target", .github/workflows/ci-job-lint.yaml, for decision D15). A test file
+# that no target holds would stop running with no failure, which the issue's R2 forbids, so such
+# a file fails this check with its path.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata

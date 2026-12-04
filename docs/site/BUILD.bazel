@@ -28,13 +28,12 @@ bun_script_test(
 # harness against the job's Postgres, DATABASE_URL) and "Build the docs site" (`bun run
 # docs:build`, whose generator builds six Go commands with the host go, then the listing of the
 # notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
-# read what it writes there, as before Bazel. Its data are the files the docs job's path filter
-# named, each as a label: this directory (its own outputs
-# left out: dist, .astro, media/.work), the install, the web app's build inputs (not its target,
-# whose data would fetch Bazel's Bun and install: the step builds it with the job's own), the six
-# commands' go_srcs (each a whole Go closure the gate spelled as closures and parsed directories,
-# without compiling binaries Bazel never runs), and the files of other packages the generator and
-# the screenshot harness read.
+# read what it writes there. Its data are what those steps read, each as a label: this directory
+# (its own outputs left out: dist, .astro, media/.work), the install, the web app's build inputs
+# (not its target, whose data would fetch Bazel's Bun and install: the step builds it with the
+# job's own), the six commands' go_srcs (each command's whole Go closure, with no binary compiled,
+# since Bazel runs none), and the files of other packages the generator and the screenshot harness
+# read.
 step_test(
     name = "build",
     timeout = "eternal",

@@ -322,11 +322,11 @@ jobs:
   # the three release assets of the healthy install and the three ghcr copies of the faulted one,
   # whose primaries the fault refuses and the stand-in cuts to about a second: 6 × 124 s, 12.4
   # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
-  # start and stop, the stand-in and setup-bazel's two cache restores, seconds in the job above
-  # (1). That is 16, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so
-  # the limit is the next minute up, 17. Measured: in run 47006401693 the job above ran these
-  # cases with its own, and took 90 s whole. Each install step declares `timeout-minutes: 11`, for
-  # the reason the job above gives.
+  # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
+  # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
+  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Measured: in run
+  # 47006401693 the job above ran these cases with its own, and took 90 s whole. Each install step
+  # declares `timeout-minutes: 11`, for the reason the job above gives.
   tool-fallback-arm-bazel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17

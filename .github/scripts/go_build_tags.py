@@ -198,8 +198,11 @@ def tag_sets(module: Path, goos: str, goarch: str) -> list:
 
 
 def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> set:
-    """Every *_test.go file of `dirs` (package directories of `module`) that goos/goarch builds
-    under some tag set of those files, in one go-list pass per tag set."""
+    """The files, as resolved paths, that goos/goarch compiles in `dirs` (package directories of
+    `module`) under the tag sets that cover the *_test.go files of `dirs` (_cover): every file go
+    list lists of each package (LISTED), its test files among them. _cover lists `dirs` once per
+    set, and finds each set past the first by trying the choices of an uncovered file's own tags,
+    each with a go list of that file's directory alone, until one compiles it."""
     files = [path for directory in dirs for path in sorted(directory.glob("*_test.go"))
              if not path.name.startswith(("_", "."))]
     if not files:

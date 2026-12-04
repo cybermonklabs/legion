@@ -8,9 +8,11 @@
 # each reached test again (--nocache_test_results).
 #
 #   matrix
-#       Prints, as one JSON array, each job and runner label where a sub-job sets Bazel up: the
-#       units the workflows write (bazel/bazel-select.sh units, the reader the first job's answer
-#       uses) with each sub-job's runs-on, and ci.yaml's first job, `changes`, on its own runner.
+#       Prints, as one JSON array, each job and runner label where a sub-job sets Bazel up and
+#       restores its caches (a setup-bazel step with restore-cache: "false" restores none, so it
+#       gets no fill): the units the workflows write (bazel/bazel-select.sh units, the reader the
+#       first job's answer uses) with each sub-job's runs-on, and ci.yaml's first job, `changes`,
+#       on its own runner.
 #       Each entry carries the OS and the architecture that runner gives the restore's key
 #       (runner.os, runner.arch): Linux, and ARM64 for a label ending in -arm, X64 otherwise; the
 #       fill checks its runner agrees before it builds. A label of another shape stops it.

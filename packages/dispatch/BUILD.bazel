@@ -164,16 +164,18 @@ filegroup(
 )
 
 # The browser suite's legs (dispatch-browser.yaml), the plan's D9 targets: one a leg of each of
-# today's matrices and one a job of a single leg, each running that leg's step from this
+# the workflow's matrices and one a job of a single leg, each running that leg's step from this
 # directory of the checkout, outside the sandbox, in its job's container or on its runner with the
 # Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
 # what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and the web
-# sources), the web app's build inputs (:build_inputs), the Go server's go_binary targets, the
-# install, and the files of other packages the suite opens; a leg's suite script beside it. Every
-# lane's shard legs (full, pull-request and references) name this one list, so a change reaches
-# the three lanes' legs together and no lane's legs read a file another's do not. The unit passes
-# what the steps take from the job (--test_env): DISPATCH_E2E_PG_CONNECTIONS, which
-# the binaries job reads today and the legs take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP,
+# sources), the web app's build inputs (:build_inputs), the Go sources of the server's binaries
+# (//packages/envoy:dispatch_e2e_binaries, a go_srcs target, which compiles nothing), the
+# install, and the files of other packages the suite opens; a leg's suite script beside it. Both
+# lanes' shard legs (full and pull-request, whose legs run the reference rows too) name this one
+# list, so a change reaches both lanes' legs together and no lane's legs read a file the other's
+# do not. The unit passes what the steps take from the job (--test_env):
+# DISPATCH_E2E_PG_CONNECTIONS, which the binaries job's `connections` output sets and the legs
+# take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP,
 # which the suite scripts read the placed binaries and write their reports under; the file store's
 # address; DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_STALL_DIR for the docker-backed legs.
 filegroup(

@@ -1,8 +1,7 @@
 package textcheck
 
-// The credential-argument check reads every text file of the repository
-// but docs/plans and docs/superpowers, which its Bazel target (textcheck_repository_walk_test)
-// declares via //:tree in its data.
+// The credential-argument check walks the repository's text files, so its Bazel target,
+// textcheck_repository_walk_test, holds the whole tree (//:tree) in its data.
 
 import (
 	"bytes"

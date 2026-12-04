@@ -34,18 +34,9 @@
 #                              //.github/ci/jobs:envoy-go-build_steps.
 #   step-transitive-reads      files a step's script or install reads transitively beyond the
 #                              direct path walk of every-step-file-declared are inputs of its
-#                              target (a path ending in / stands for every file git tracks
-#                              under it): every file under .github/actions in tool-fallback_steps,
-#                              internal/dispatch/store/cmd/connections and go.work in
-#                              pg_connection_ceiling, scripts/daemon-contract-order.sh in
-#                              daemon-go_steps, packages/contracts/scripts/gen-api.ts and its
-#                              OpenAPI documents in proof-sdk-offline_steps, go.work and
-#                              internal/natschart's LICENSE (go-third-party-notices.sh) in
-#                              lint_go_notices_steps, go.work in lint_release_paths_steps,
-#                              docs/site:build and packages/dispatch:e2e_data, and what
-#                              build-dispatch-build.sh reads of HEAD's tree (bun.lock, the
-#                              contracts' gen-go.ts, the web app, the dispatch command, go.work,
-#                              text's testdata) in dispatch-two-builds-same_steps.
+#                              target: each row of STEP_TRANSITIVE_READS below names a target, a
+#                              file or a directory ending in / (every file git tracks under it),
+#                              and why the target reads it.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
@@ -72,15 +63,14 @@
 #                              whole); bazel-diff's answer (fixture F1) for a change to
 #                              the go line of go.work names every Go test target.
 #   go-name-lists              the Go test name lists of the targets are current
-#                              (.github/scripts/go_name_lists.py, which ports ci_job_reads.py's
-#                              holds of its own copies): each name a part's -test.run or a
-#                              target's -test.skip holds is a test its package declares; each test
-#                              a -test.skip takes is run by another target of its package by its
-#                              -test.run; each test of the plugin-pack file is in the plugin-pack
-#                              part; and each test only a plain build runs (a `//go:build !race`
-#                              file's, or one whose body reads raceEnabled) of a package a race
-#                              unit runs is run by a plain unit, the units read from the workflows
-#                              as CUTOVER.md writes them.
+#                              (.github/scripts/go_name_lists.py): each name a part's -test.run or
+#                              a target's -test.skip holds is a test its package declares; each
+#                              test a -test.skip takes is run by another target of its package by
+#                              its -test.run; each test of the plugin-pack file is in the
+#                              plugin-pack part; and each test only a plain build runs (a
+#                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
+#                              package a race unit runs is run by a plain unit, the units read
+#                              through `bazel/bazel-select.sh units`.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The F1 fixtures are
 # bazel-diff's answer for one scratch change each, under bazel/testdata/f1/: go-sum.txt
@@ -743,7 +733,8 @@ def step_directories_declared():
             problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
 
 # Transitive reads a step's script or install performs that every-step-file-declared's direct path
-# walk does not reach: (target, path, why). Each path must be a source file of deps(target).
+# walk does not reach: (target, path, why). A path is a file, which must be a source file of
+# deps(target), or a directory ending in /, every file of which git tracks must be one.
 STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:tool-fallback_steps",

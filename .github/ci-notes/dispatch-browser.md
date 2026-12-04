@@ -1413,10 +1413,7 @@ On the pull-request and full lanes, where the alone and multiprocess jobs run on
 alone: this is one Chromium install and two rows of about 90 s, and it holds a check of the
 pull request it is on (check k2 of the embedding bar's issue, the bar's embedding count) rather
 than a clock reading or a second server shape. A lane that skipped it would leave the claim
-unread until the merge queue. Not on `references`, which its `if:` holds it off: that lane
-runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and
-e2e/search-tiers.e2e.ts is none of them, and this job's check stays the pull-request lane's,
-which runs it.
+unread until the merge queue.
 
 Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
 shard and alone legs, and this job's own conclusion is what the calling job (ci.yaml's
@@ -1751,8 +1748,10 @@ apart. A run's artifact list holds every attempt's artifacts and this pattern ma
 them all; two attempts of one leg hold the same inner paths, so merging them into one
 directory let one attempt overwrite the other in an order nothing fixes.
 The pattern starts with the caller's id, the workflow's `job` input, as the shard and alone
-jobs' upload names do: a references run beside a pull-request run in one workflow run must not
-join the other's legs.
+jobs' upload names do, so the legs of dispatch-browser and of dispatch-browser-pr in one run of
+ci.yaml never join. The shard legs' reference rows upload as `<job>-references-blob-shard-…`,
+which `<job>-blob-*` does not match: merge joins the legs of the lane's own rows alone, and
+merge-references reads the reference rows' legs through `<job>-references-blob-*`.
 
 When exactly one artifact matches, the action extracts it into `path` itself, with no
 directory named for it: v8.0.1's src/download-artifact.ts, at the pinned 3e5f45b2, writes
@@ -1866,7 +1865,7 @@ the calling job's own result decides it posts the failing ci-ok at once, and on 
 it posts nothing, the verdict being `.github/workflows/ci.yaml#ci-ok` job's own check run
 (.github/actions/ci-ok-report says how). It reports under the caller's id, the workflow's `job`
 input, so dispatch-browser and dispatch-browser-pr each report for themselves. This is the job
-that posts for that call: it needs every other job of this workflow, and the step is its last,
+that posts for that call: it needs every job of this workflow but merge-references, and the step is its last,
 which is the shape `.github/scripts/ci_workflow_rules.py#check_ci_ok` (rule 16 of
 check-workflow-files.sh) holds a called workflow to. The nightly workflow passes no
 `ci-ok-changes`, and the step skips; and the reference rows' merge job, `merge-references`, has no

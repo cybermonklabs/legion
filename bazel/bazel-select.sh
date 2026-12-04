@@ -82,8 +82,12 @@
 #       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
 #       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
 #       it that runs the unit, with its command and its flags as words. It is the one reader of
-#       the units for the other readers too: .github/scripts/ci-bazel-jobs.test.sh holds the jobs
-#       to them, and bazel/cache-fill.sh builds each job's units where they run.
+#       the units for the other readers too, each of which runs this verb:
+#       .github/scripts/ci-bazel-jobs.test.sh holds the jobs to them,
+#       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
+#       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
+#       each unit's steps give its targets, and bazel/cache-fill.sh builds each job's units where
+#       they run.
 #
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under

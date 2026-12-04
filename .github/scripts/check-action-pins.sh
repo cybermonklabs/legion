@@ -111,7 +111,7 @@ setup_go_steps = 0
 SETUP_GO = "actions/setup-go"
 GO_DEV = "https://go.dev/dl"
 # The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
-# says: compared exactly, as rule 27 (p) compares it.
+# says: compared exactly, as rule 19 (p) compares it.
 MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
 MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
 # Set when the tree holds that call, so a pass names it instead of saying every action is pinned.
