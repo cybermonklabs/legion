@@ -90,7 +90,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	uri, monitor := startHubOn(t, config)
 	replica := func(server, name string) {
 		conn := connectWhenUp(t, server, rig.serviceSeed, natsgo.Name(name))
-		_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, func(m *natsgo.Msg) { rig.answer(m, t.Errorf) })
+		_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", calloutQueue, rig.answering(t, 0))
 		require.NoError(t, err)
 		require.NoError(t, conn.Flush())
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,13 +136,48 @@ func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) 
 func (r *calloutRig) serve(t *testing.T, uri string, answerDelay time.Duration) {
 	t.Helper()
 	conn := connectWhenUp(t, uri, r.serviceSeed)
-	_, err := conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
+	_, err := conn.Subscribe("$SYS.REQ.USER.AUTH", r.answering(t, answerDelay))
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+}
+
+// answering is the auth service's handler for t: it answers each request (answer) after
+// answerDelay, and t's cleanup waits until no answer is held before the service's connection
+// closes. Call it after connectWhenUp, so that cleanup runs before that connection's Close. A row
+// that fails before the service answered, such as a client the server refused at its timeout,
+// would otherwise end while the handler holds an answer, and the handler's report after the test
+// has completed panics the test binary, which ends every test of it; nats.go's Close does not wait
+// for a running handler. A request that arrives once the cleanup has begun is not answered.
+func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.MsgHandler {
+	var mu sync.Mutex
+	held, ending := 0, false
+	t.Cleanup(func() {
+		mu.Lock()
+		ending = true
+		mu.Unlock()
+		testwait.Until(t, "the auth service to give the answers it holds", func() (int, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return held, held == 0
+		})
+	})
+	return func(m *natsgo.Msg) {
+		mu.Lock()
+		if ending {
+			mu.Unlock()
+			return
+		}
+		held++
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			held--
+			mu.Unlock()
+		}()
 		// A span of time that is the test's subject: the auth service's late answer against nats-server's own auth timeout.
 		time.Sleep(answerDelay)
 		r.answer(m, t.Errorf)
-	})
-	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	}
 }
 
 // answer is the auth service's answer to one request: the request is sealed to the callout's xkey
