@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "current.go",
         "evaluate.go",
+        "githubaccess.go",
         "groups.go",
         "load.go",
         "metrics.go",
@@ -42,6 +43,7 @@ go_test(
         "federation_test.go",
         "github_installations_test.go",
         "github_login_test.go",
+        "githubaccess_test.go",
         "groups_test.go",
         "judge_digest_rollout_test.go",
         "judge_tags_test.go",

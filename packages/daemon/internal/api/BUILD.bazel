@@ -80,6 +80,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
@@ -92,6 +93,7 @@ go_library(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
@@ -111,6 +113,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "//packages/envoy/steprecord",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -125,6 +128,8 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 go_test(
     name = "api_test",
     srcs = [
+        "acceptance_refusals_test.go",
+        "acceptance_status_test.go",
         "accepted_parent_test.go",
         "agentactions_pause_test.go",
         "agentactions_test.go",
@@ -314,6 +319,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",

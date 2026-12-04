@@ -144,8 +144,10 @@ Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targ
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
 `packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
-so each resolves the same version of every module it shares with another; the TypeScript packages
-and the documentation site are Bun workspaces of the root `package.json`.
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
 
 ```sh
 bun install                                                  # every workspace

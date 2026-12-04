@@ -2315,6 +2315,46 @@ each caller's result as GitHub would make it: a failed caller fails ci-ok and na
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
 passes.
 
+## The gorilla/websocket hold
+
+The root go.work is the one list of Go modules (packages/daemon, packages/envoy,
+packages/envoy/infra and tools), so every go command of the repository selects versions in one
+resolution, and Bazel's go_deps reads the same go.work (its `go_deps.from_file` line in
+MODULE.bazel): go and Bazel build with the same version of each module. One module is held below
+what the requirements select. github.com/gorilla/websocket stays at
+v1.5.4-0.20240701034025-d67f41855da4, the version the
+pinned ygo fork requires (packages/envoy/go.mod, the comment above its ygo replace). The daemon's
+k8s.io/client-go requires v1.5.4-0.20250319132907-e064f32e3674, which the version selection would
+take, and with it ygo's closing handshake ends on a reset (the fork's RELEASE_NOTES.md).
+
+`replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4`
+holds it, written where each kind of build reads it:
+
+- The root go.work, for every build in the workspace: CI's Go jobs, the issue pods' checks, the
+  daemon's release builds, the release builds of envoy-listener and agent-secrets
+  (.github/workflows/release-envoy-listener.yaml runs them in packages/envoy, under the root
+  go.work), and the worker image's go and go-notices stages (packages/daemon/docker/worker.Dockerfile
+  copies go.work). go_deps applies a go.work's replace after its version selection, so Bazel's
+  targets build the held version too.
+- packages/envoy/go.mod, for the builds with no workspace: the server image
+  (packages/envoy/docker/Dockerfile copies packages/envoy and no go.work) and the GOWORK=off builds
+  of .github/scripts/build-envoy-command.sh.
+- packages/envoy/infra/go.mod, for the heldport wrapper image's build in module mode.
+- packages/daemon/go.mod, for a build of the daemon with no workspace, though no shipped one runs so.
+
+A requirement alone would not hold it: `go work sync` writes the version the workspace selects
+into each module's go.mod, which a build with no workspace then selects. A replace is not synced.
+In every one of those modes `go list -m github.com/gorilla/websocket` prints the held version
+after its `=>`. The daemon itself links no package of gorilla/websocket (`go list -deps -test ./...`
+in packages/daemon names none), so the hold moves what packages/envoy and packages/envoy/infra
+link, not the daemon.
+
+The hold ends with a fix of ygo's closing handshake for the newer gorilla, cut in
+cybermonklabs/ygo: then the four replace lines go, and the selection takes the newer version again.
+An envoy test that fails at the held version is fixed in envoy or in the fork, never by a second
+resolution: a go.work of a module's own would give go a version selection that Bazel's one go_deps
+cannot follow.
+
 ## What envoy-go-race-impossible runs in its plain run
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible

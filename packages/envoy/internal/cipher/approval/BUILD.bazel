@@ -18,6 +18,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",

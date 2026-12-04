@@ -166,6 +166,7 @@ go_test(
         "quoted_blank_tab_fill_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",
         "readback_test.go",

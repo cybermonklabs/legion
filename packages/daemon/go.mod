@@ -253,3 +253,8 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../envoy
+
+// github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
+// of this module with no workspace; its k8s.io/client-go requires a later one.
+// .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
