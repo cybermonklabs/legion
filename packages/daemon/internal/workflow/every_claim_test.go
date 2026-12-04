@@ -25,7 +25,8 @@ import (
 // leaves out the claim the production check's own close reaches, which names that check's role,
 // leaves it out by name and by role: the leave hands it the claim of the worker on the role's step
 // (Engine.workerClaim), here `…-implementer`. The test proves which rows are queued and what each
-// reads back as, the claim the executor acts on.
+// reads back as (ClaimOf). That the executor acts on that claim, the daemon's
+// TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves of a tree_close.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

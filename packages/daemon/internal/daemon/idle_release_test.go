@@ -74,11 +74,21 @@ type releaseRuntime struct {
 	lacks map[claim.Role]string
 }
 
-func (r *releaseRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
+func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	pod, lacks := r.lacks[role]
-	return pod, lacks
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {

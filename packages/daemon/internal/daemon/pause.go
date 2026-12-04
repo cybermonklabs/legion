@@ -697,16 +697,15 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the one the row names (record.SuperviseRequest.Claim), and for a row that names
-// none its role's own token (record.SuperviseRequest.ClaimOf), of the row's issue, or, on a row
-// keyed by the project, of the issue its payload names (record.SuperviseRequest.Issue,
-// pause.StopKey): a claim of another project's issue. Each line the executor writes names the
+// The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
+// role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
+// project is the issue its payload names (pause.StopKey). Each line the executor writes names the
 // claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")
 	}
-	issue := cmp.Or(payload.Issue, row.Issue)
+	issue := payload.ClaimIssue(row.Issue)
 	held, err := r.trees.PauseByID(ctx, payload.Pause)
 	if err != nil {
 		return err
