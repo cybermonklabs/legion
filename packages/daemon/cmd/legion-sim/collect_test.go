@@ -10,7 +10,9 @@ import (
 // `legion-sim collect --resume` carries on the collection its --out holds. A directory of
 // another window is refused before any read, by each field of the collection's own marker that
 // differs, so an operator who resumes with a command they have changed is told which change
-// refuses it rather than collecting a window of two configurations.
+// refuses it rather than collecting a window of two configurations. The collector's own commit
+// is no such field: a collection of several days outlives the collector that started it, and a
+// resume by another commit of it carries the directory on.
 func TestLegionSimCollectResumeRefusesADirectoryOfAnotherWindow(t *testing.T) {
 	// The run reads a GitHub token from the environment, which this test sets, so it does not
 	// run beside the other tests of this package.
@@ -48,12 +50,15 @@ func TestLegionSimCollectResumeRefusesADirectoryOfAnotherWindow(t *testing.T) {
 	}
 	for _, says := range []string{
 		"to (2001-03-05T13:00:00Z in the directory, 2001-03-05T14:00:00Z now)",
-		"collector ( in the directory, abc1234 now)",
 		"logs ([daemon.jsonl] in the directory, [" + logs + "] now)",
 	} {
 		if !strings.Contains(out2, says) {
 			t.Errorf("`legion-sim collect --resume` said\n%s\nwant %q among the differences it names", out2, says)
 		}
+	}
+	if strings.Contains(out2, "collector (") {
+		t.Errorf("`legion-sim collect --resume` said\n%s\nand the collector of the run that stopped is no field a "+
+			"resume is refused by", out2)
 	}
 }
 

@@ -3,6 +3,7 @@ package collect
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"net/url"
 	"os"
@@ -266,6 +267,66 @@ func TestAResumeRefusesAFinishedDirectoryAndAMarkerThatDiffers(t *testing.T) {
 					err, row.says)
 			}
 		})
+	}
+}
+
+// A collection of several days outlives the collector that started it: the fix that lets it
+// resume is a commit of the collector's own repository, and the resume runs from that commit. The
+// collector is the one field of the marker a resume may differ in, and the manifest, the marker
+// and the collection's standard error name each commit that wrote part of the directory, in
+// order, so the window says what read it.
+func TestAResumeByAnotherCollectorNamesEachCommitThatWroteTheDirectory(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	// The manifest away: the directory reads as the collection that did not finish, which a
+	// resume carries on.
+	if err := os.Remove(filepath.Join(out, raw.RawManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	newer := strings.Repeat("c", 40)
+	cfg := fixture.cfg
+	cfg.Resume = true
+	cfg.Collector = newer
+	var stderr bytes.Buffer
+	cfg.Stderr = &stderr
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resume by another collector: %v", err)
+	}
+
+	wrote := []string{fixture.cfg.Collector, newer}
+	content, err := os.ReadFile(filepath.Join(out, raw.RawManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest raw.RawManifest
+	if err := json.Unmarshal(content, &manifest); err != nil {
+		t.Fatalf("read %s: %v", raw.RawManifestFile, err)
+	}
+	if !slices.Equal(manifest.Collectors, wrote) {
+		t.Errorf("%s names the collectors %v, want %v in that order", raw.RawManifestFile, manifest.Collectors, wrote)
+	}
+	if manifest.Collector != newer {
+		t.Errorf("%s names the collector %s, want %s, the one that finished the collection", raw.RawManifestFile,
+			manifest.Collector, newer)
+	}
+	held, marked, err := readMarker(out)
+	if err != nil || !marked {
+		t.Fatalf("read %s: %v", CollectMarkerFile, err)
+	}
+	if !slices.Equal(held.Collectors, wrote) {
+		t.Errorf("%s names the collectors %v, want %v in that order, so a third collector that resumes the directory "+
+			"names all three", CollectMarkerFile, held.Collectors, wrote)
+	}
+	for _, commit := range wrote {
+		if !strings.Contains(stderr.String(), commit) {
+			t.Errorf("the resume said\n%s\nwant %s among the commits it names as having written the directory",
+				stderr.String(), commit)
+		}
 	}
 }
 

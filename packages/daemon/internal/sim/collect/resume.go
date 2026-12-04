@@ -34,6 +34,19 @@ const CollectMarkerFile = "collect.json"
 // nowhere and the window's reader does not read it — and a collection that finishes removes it.
 const CollectWalkFile = "collect-walk.jsonl"
 
+// CollectGitDir holds the file a collection writes each finished block of a repository's git file
+// into, as it finishes it (CollectGitDir/<owner>__<repo>.jsonl), and which a resume writes into
+// the git file before it carries on from the pull request after those blocks: the git phase of a
+// busy repository is a merge for each head against the base commits it meets, hours of them, and
+// a collection that stopped in one would otherwise make every one of those merges again.
+// CollectGitPairsDir holds the same of a repository's pair verdicts, the lines of each batch of
+// pairs it merged. Neither is an input of the window — the manifest names them nowhere and the
+// window's reader does not read them — and a collection that finishes removes both.
+const (
+	CollectGitDir      = "collect-git"
+	CollectGitPairsDir = "collect-git-pairs"
+)
+
 // partSuffix ends the name a file of the raw directory is written under until it is whole, in
 // the directory it belongs to; it is renamed to its own name as it is closed. So a file under
 // its own name is a whole file, and a resumed collection reuses it; a file under a part name is
@@ -54,14 +67,19 @@ const resumeCutWindow = time.Minute
 // what a resume holds the directory to: what decides which inputs the collection reads and what
 // the window is of, and no token.
 type marker struct {
-	Project          string          `json:"project"`
-	From             time.Time       `json:"from"`
-	To               time.Time       `json:"to"`
-	Before           window.Duration `json:"before"`
-	After            window.Duration `json:"after"`
-	Parts            []raw.RawPart   `json:"parts"`
-	Collector        string          `json:"collector"`
-	SkipRepositories []string        `json:"skipRepositories"`
+	Project string          `json:"project"`
+	From    time.Time       `json:"from"`
+	To      time.Time       `json:"to"`
+	Before  window.Duration `json:"before"`
+	After   window.Duration `json:"after"`
+	Parts   []raw.RawPart   `json:"parts"`
+	// Collector is the commit the collection that last wrote the directory ran from, and
+	// Collectors every commit that wrote part of it, in order, where more than one did: the
+	// collector is the one field of the marker a resume may differ in, since a collection of
+	// several days outlives the collector that started it.
+	Collector        string   `json:"collector"`
+	Collectors       []string `json:"collectors,omitempty"`
+	SkipRepositories []string `json:"skipRepositories"`
 	// Clones is each repository a clone was given for, by name alone: the paths are the
 	// operator's to move, and a collection reads the same window under either.
 	Clones       []string `json:"clones"`
@@ -92,6 +110,9 @@ func markerOf(cfg Config) marker {
 
 // differences is each field of the marker the directory holds that is not this collection's,
 // with both values, so a resume of a directory of another window names what it refuses it by.
+// The collector is no such field: a collection of several days outlives the collector that
+// started it, and a resume by another commit of it carries the directory on and records both
+// (collectorsOf).
 func (m marker) differences(held marker) []string {
 	var differ []string
 	named := func(field string, a, b any) {
@@ -105,7 +126,6 @@ func (m marker) differences(held marker) []string {
 	named("before", time.Duration(held.Before), time.Duration(m.Before))
 	named("after", time.Duration(held.After), time.Duration(m.After))
 	named("parts", held.Parts, m.Parts)
-	named("collector", held.Collector, m.Collector)
 	named("skipRepositories", held.SkipRepositories, m.SkipRepositories)
 	named("clones", held.Clones, m.Clones)
 	named("logs", held.Logs, m.Logs)
@@ -136,7 +156,7 @@ func (c *collection) openOut() error {
 			return err
 		}
 	}
-	content, err := json.MarshalIndent(markerOf(c.cfg), "", "  ")
+	content, err := json.MarshalIndent(c.marker(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("collect: encode %s: %w", CollectMarkerFile, err)
 	}
@@ -146,12 +166,36 @@ func (c *collection) openOut() error {
 	return nil
 }
 
+// marker is what this collection records of its configuration at its start: the configuration
+// itself, and each collector commit that wrote part of the directory where more than one did,
+// so a resume of it after this one names them all.
+func (c *collection) marker() marker {
+	held := markerOf(c.cfg)
+	if len(c.collectors) > 1 {
+		held.Collectors = slices.Clone(c.collectors)
+	}
+	return held
+}
+
+// collectorsOf is each collector commit that wrote part of the directory the marker is of, in
+// order: the commits it lists where it lists them, else the one commit it names.
+func collectorsOf(held marker) []string {
+	if len(held.Collectors) > 0 {
+		return slices.Clone(held.Collectors)
+	}
+	if held.Collector != "" {
+		return []string{held.Collector}
+	}
+	return nil
+}
+
 // readEarlier is what the collection before this one left in the output directory, which this
 // one resumes: it refuses a directory of a collection that finished, and one whose marker is
 // another collection's, naming each field that differs. A directory with no marker at all is an
 // unfinished collection of an older collector, which is said on standard error, and its files
 // are judged whole by their lines and their times (scanEarlier). The answers of its walk of the
-// base branches, which are no files of the directory, are read with them (readWalk).
+// base branches, which are no files of the directory, are read with them (readWalk), and the
+// collector commits that wrote it are carried on with this collection's own.
 func (c *collection) readEarlier() error {
 	switch _, err := os.Stat(filepath.Join(c.out, raw.RawManifestFile)); {
 	case err == nil:
@@ -169,6 +213,10 @@ func (c *collection) readEarlier() error {
 			return fmt.Errorf("collect: the output directory %s holds the collection of another window, by its %s: %s. "+
 				"Resume the directory of this window, or collect it into an empty one",
 				c.out, CollectMarkerFile, strings.Join(differ, "; "))
+		}
+		c.collectors = collectorsOf(held)
+		if len(c.collectors) == 0 || c.collectors[len(c.collectors)-1] != c.cfg.Collector {
+			c.collectors = append(c.collectors, c.cfg.Collector)
 		}
 	}
 	left, err := scanEarlier(c.out, marked)
@@ -190,6 +238,10 @@ func (c *collection) readEarlier() error {
 			"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
 			"a line boundary\n",
 			c.out, CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes), resumeCutWindow)
+	}
+	if len(c.collectors) > 1 {
+		fmt.Fprintf(c.stderr(), "collect: the collectors %s wrote the directory, in that order, and this collection "+
+			"carries it on; the manifest it writes names them all\n", strings.Join(c.collectors, ", "))
 	}
 	if answers := keptAnswers(walked); answers > 0 {
 		fmt.Fprintf(c.stderr(), "collect: it holds %d answers of its walk of the base branches too, which are no files "+
@@ -217,10 +269,12 @@ func readMarker(dir string) (marker, bool, error) {
 // scanEarlier is every input file the directory holds and those of them a resume takes as whole.
 // A collection of this collector wrote each file under a name of its own and renamed it once it
 // was whole (putLines), so under a marker every file present is whole, and a part name a stop
-// left is removed. A directory of an older collector, which has no marker, has each file read:
-// one is whole where every line of it parses as the JSON its kind holds and it was written more
-// than resumeCutWindow before the directory's newest file. A file the layout names nowhere is
-// refused: the collection would leave a directory holding a file its manifest does not name.
+// left is removed, its whole blocks kept first where it is a part of a repository's git file or
+// of its pair verdicts (keepPartBlocks). A directory of an older collector, which has no marker,
+// has each file read: one is whole where every line of it parses as the JSON its kind holds and
+// it was written more than resumeCutWindow before the directory's newest file. A file the layout
+// names nowhere is refused: the collection would leave a directory holding a file its manifest
+// does not name.
 func scanEarlier(dir string, marked bool) (*earlier, error) {
 	left := &earlier{present: map[string]bool{}, takes: map[string]bool{}}
 	times := map[string]time.Time{}
@@ -230,12 +284,17 @@ func scanEarlier(dir string, marked bool) (*earlier, error) {
 			return err
 		}
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
-		if name == CollectMarkerFile || name == CollectWalkFile {
+		if name == CollectMarkerFile || name == CollectWalkFile ||
+			strings.HasPrefix(name, CollectGitDir+"/") || strings.HasPrefix(name, CollectGitPairsDir+"/") {
 			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
 		}
 		if strings.HasSuffix(name, partSuffix) {
-			// A file a stop cut before it was whole: it is no input of the directory.
+			// A file a stop cut before it was whole: it is no input of the directory, and what
+			// of it a resume carries on from is kept before it goes.
+			if err := keepPartBlocks(dir, name); err != nil {
+				return err
+			}
 			return os.Remove(path)
 		}
 		if _, known := kindOf(name); !known {
@@ -573,16 +632,206 @@ func (c *collection) replayWalk(r *repoReads) {
 	}
 }
 
-// dropWalk removes the walk's file: the collection has finished, its merges file holds what the
-// walk read, and no resume of the directory follows.
-func (c *collection) dropWalk() error {
+// dropRecords removes the collector's own records of the collection: the walk's file, the blocks
+// of each repository's git file and the lines of its pair verdicts. The collection has finished,
+// its own files hold what those records carry, and no resume of the directory follows.
+func (c *collection) dropRecords() error {
 	if c.out == "" {
 		return nil
 	}
 	if err := os.Remove(filepath.Join(c.out, CollectWalkFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("collect: remove %s: %w", CollectWalkFile, err)
 	}
+	for _, dir := range []string{CollectGitDir, CollectGitPairsDir} {
+		if err := os.RemoveAll(filepath.Join(c.out, dir)); err != nil {
+			return fmt.Errorf("collect: remove %s: %w", dir, err)
+		}
+	}
 	return nil
+}
+
+// keepRecord appends the bytes of one finished block to the record name, which a resume of the
+// directory carries the repository on from. Each block is one write of its own into a file
+// opened and closed around it, as an answer of the walk is (keepWalk), so a collection a stop
+// kills loses no block it finished and the block such a stop can cut is the last one. A
+// collection with no output directory (GitWants) keeps nothing.
+func (c *collection) keepRecord(name string, block []byte) error {
+	if c.out == "" || len(block) == 0 {
+		return nil
+	}
+	file := filepath.Join(c.out, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
+	}
+	handle, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	_, err = handle.Write(block)
+	if closed := handle.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	return nil
+}
+
+// readRecord is what the record name holds, where this collection resumes a directory that holds
+// one: a collection that is no resume writes into an empty directory, which holds no record of a
+// collection before it.
+func (c *collection) readRecord(name string) ([]byte, bool, error) {
+	if c.out == "" || !c.cfg.Resume {
+		return nil, false, nil
+	}
+	content, err := os.ReadFile(filepath.Join(c.out, filepath.FromSlash(name)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	return content, true, nil
+}
+
+// cutRecord leaves the record name holding keep alone: the blocks this collection took from it,
+// which the blocks it appends follow. What it cuts away is a block a stop cut, or a record of
+// blocks that are no prefix of the file this collection writes.
+func (c *collection) cutRecord(name string, keep []byte) error {
+	file := filepath.Join(c.out, filepath.FromSlash(name))
+	if err := os.WriteFile(file, keep, 0o644); err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	return nil
+}
+
+// keepPartBlocks writes the blocks of a part of a repository's git file, or the lines of a part
+// of its pair verdicts, that are whole into the record a resume carries that repository on from,
+// where the directory holds no record of it already: a collector wrote each of those files
+// through a buffer of a megabyte, so a stop cut one wherever that buffer stood, and what stands
+// before the cut is reading and merging this collection need not do again. A part of any other
+// file carries nothing a record holds.
+func keepPartBlocks(dir, part string) error {
+	name, held := wholeName(part)
+	if !held {
+		return nil
+	}
+	record, lines, held := recordOf(name)
+	if !held {
+		return nil
+	}
+	file := filepath.Join(dir, filepath.FromSlash(record))
+	switch _, err := os.Stat(file); {
+	case err == nil:
+		// The collection that wrote the part kept each block it finished in the record itself,
+		// which is the one this collection carries on from.
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("collect: read %s of the collection before this one: %w", record, err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(part)))
+	if err != nil {
+		return fmt.Errorf("collect: read %s of the collection before this one: %w", part, err)
+	}
+	blocks := content[:lines(content)]
+	if len(blocks) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
+	}
+	if err := os.WriteFile(file, blocks, 0o644); err != nil {
+		return fmt.Errorf("collect: write %s: %w", record, err)
+	}
+	return nil
+}
+
+// wholeName is the name of the file a part name is a write of (open), and whether it is one.
+func wholeName(part string) (string, bool) {
+	name, held := strings.CutSuffix(part, partSuffix)
+	if !held {
+		return "", false
+	}
+	at := strings.LastIndexByte(name, '.')
+	if at < 0 {
+		return "", false
+	}
+	return name[:at], true
+}
+
+// recordOf is the record a resume carries the file name on from, where the file is a
+// repository's git file or its pair verdicts, and how much of such a file is whole.
+func recordOf(name string) (string, func([]byte) int, bool) {
+	dir, repo, found := strings.Cut(name, "/")
+	switch {
+	case !found:
+		return "", nil, false
+	case dir == raw.RawGitDir:
+		return rawPath(CollectGitDir, repo), wholeGitBlocks, true
+	case dir == raw.RawGitPairsDir:
+		return rawPath(CollectGitPairsDir, repo), wholePairLines, true
+	}
+	return "", nil, false
+}
+
+// gitBlocks is the blocks of a repository's git file that are whole, as a record or a part of the
+// file holds them: the lines up to the end of the last `done` line, which ends a block, and how
+// many bytes they take. A line that does not end, or that parses as no git line, ends them: a
+// stop cuts a part wherever the buffer it was written through stood, and a record after the last
+// block it kept whole.
+func gitBlocks(content []byte) ([]byte, []raw.GitLine) {
+	var lines, whole []raw.GitLine
+	end := 0
+	for at := 0; at < len(content); {
+		stop := bytes.IndexByte(content[at:], '\n')
+		if stop < 0 {
+			break
+		}
+		read, err := raw.ParseGitLine(content[at : at+stop])
+		if err != nil {
+			break
+		}
+		at += stop + 1
+		lines = append(lines, read)
+		if read.Kind == raw.GitDoneLine {
+			end, whole = at, lines
+		}
+	}
+	return content[:end], whole
+}
+
+// wholeGitBlocks is how many bytes of a repository's git file hold blocks that are whole.
+func wholeGitBlocks(content []byte) int {
+	blocks, _ := gitBlocks(content)
+	return len(blocks)
+}
+
+// pairLines is the pair verdicts of a repository that are whole, as a record or a part of its
+// pairs file holds them: each line up to the first that does not end or parses as no pair
+// verdict, and the bytes they take.
+func pairLines(content []byte) ([]byte, []raw.PairVerdictLine) {
+	var lines []raw.PairVerdictLine
+	end := 0
+	for at := 0; at < len(content); {
+		stop := bytes.IndexByte(content[at:], '\n')
+		if stop < 0 {
+			break
+		}
+		read, err := raw.ParsePairLine(content[at : at+stop])
+		if err != nil {
+			break
+		}
+		at += stop + 1
+		lines = append(lines, read)
+		end = at
+	}
+	return content[:end], lines
+}
+
+// wholePairLines is how many bytes of a repository's pair verdicts are whole lines.
+func wholePairLines(content []byte) int {
+	whole, _ := pairLines(content)
+	return len(whole)
 }
 
 // unreadCount is how many inputs the collection has named that it could not read, which a read

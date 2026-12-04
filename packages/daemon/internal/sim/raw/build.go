@@ -93,6 +93,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		Issues:          make(map[string]*window.Issue, len(trace.issues)),
 		RawFiles:        maps.Clone(manifest.Files),
 		Collector:       manifest.Collector,
+		Collectors:      slices.Clone(manifest.Collectors),
 	}
 	if removalReasonsSum != "" {
 		if w.RawFiles == nil {

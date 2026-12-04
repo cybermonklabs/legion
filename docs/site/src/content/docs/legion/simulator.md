@@ -246,12 +246,21 @@ Without `--resume` a collection refuses a directory that holds anything, because
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
 
+A repository's git phase is the longest stretch of a collection of a busy one: one `git merge-tree` for each head against each base commit it meets, and one for each pair of pull requests whose stretches and paths meet, hours of them for a repository of a few hundred pull requests.
+The collection writes each block of that work into a record of its own as it finishes it, and a resume writes those blocks into the files and carries on after them, so a stop costs at most the block it cut.
+`collect-git/<owner>__<repo>.jsonl` holds the lines of each finished block of the repository's git file: the commits' block, which ends at its `done` line, and then each pull request's, which ends at the `done` line naming that pull request.
+`collect-git-pairs/<owner>__<repo>.jsonl` holds the lines of each batch of pair verdicts already merged.
+A resume writes the blocks each record holds into the git file and the pairs file first, with the paths, the counts and the verdicts they carry, and reads and merges only what follows them.
+A file of a repository that a collector before this one left under a part name is taken the same way, up to the last `done` line that ends, and then removed: such a file was written through a buffer of a megabyte, so the stop cut it wherever that buffer stood.
+
 `collect.json`, which a collection writes at its start, holds the configuration it reads the window under and no token: the span, the reach and the run-out, the parts, the project, the collector's commit, the repositories skipped, the repositories a clone was given for, and the paths of the gathered lines.
 A resume whose own configuration differs is refused, naming each field that differs, so a window is never collected half under one configuration and half under another.
+The collector's commit is the one field a resume may differ in: a collection of several days outlives the collector that started it, and the fix that lets it carry on is a commit of the collector's own repository.
+Such a resume says on its standard error which commits wrote the directory, and `collect.json` and `raw.json` name them all, in order, in `collectors`, which `build` carries into the window beside `collector`.
 A directory whose collection finished, which holds `raw.json`, is refused too, with `--resume` as without it.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
-It is no input of the window — `raw.json` names it nowhere and `build` does not read it — and the collection removes it as it finishes.
+It, the git record and the pairs record are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all three as it finishes.
 
 ### 7. Build the window file
 

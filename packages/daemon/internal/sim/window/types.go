@@ -70,8 +70,13 @@ type Window struct {
 	// RawFiles is the sha256 of every input the window was built from: each file of the raw
 	// directory by its slash-separated path in it, and each input beside it by the name of the
 	// flag that gave it (raw.RemovalReasonsInput).
-	RawFiles  map[string]string `json:"rawFiles,omitempty"`
-	Collector string            `json:"collector,omitempty"`
+	RawFiles map[string]string `json:"rawFiles,omitempty"`
+	// Collector is the commit the collection that finished the raw directory ran from, and
+	// Collectors every commit that wrote part of it, in order, where a resume by another
+	// collector carried it on; a directory one collector wrote whole names that one in Collector
+	// alone, and a window file written before Collectors was recorded holds none.
+	Collector  string   `json:"collector,omitempty"`
+	Collectors []string `json:"collectors,omitempty"`
 	// Validation holds ground-truth data (such as GraphQL removal reasons) read only by
 	// validation/forecast reporting, never by a simulation run.
 	Validation *Validation `json:"validation,omitempty"`

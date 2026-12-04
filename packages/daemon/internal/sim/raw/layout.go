@@ -45,21 +45,25 @@ const (
 
 // RawManifest is the top-level configuration and file integrity manifest stored in <raw>/raw.json.
 type RawManifest struct {
-	Format           int              `json:"format"`
-	Project          string           `json:"project"`
-	From             time.Time        `json:"from"`
-	To               time.Time        `json:"to"`
-	Before           window.Duration  `json:"before,omitempty"`
-	After            window.Duration  `json:"after,omitempty"`
-	Parts            []RawPart        `json:"parts"`
-	Caps             []window.CapAt   `json:"caps,omitempty"`
-	P0Bounds         []window.BoundAt `json:"p0Bounds,omitempty"`
-	TickInterval     window.Duration  `json:"tickInterval"`
-	GateSteps        []string         `json:"gateSteps,omitempty"`
-	DefaultAssignee  string           `json:"defaultAssignee,omitempty"`
-	Collector        string           `json:"collector,omitempty"`
-	Lines            []string         `json:"lines,omitempty"`
-	MissingAncestors []string         `json:"missingAncestors,omitempty"`
+	Format          int              `json:"format"`
+	Project         string           `json:"project"`
+	From            time.Time        `json:"from"`
+	To              time.Time        `json:"to"`
+	Before          window.Duration  `json:"before,omitempty"`
+	After           window.Duration  `json:"after,omitempty"`
+	Parts           []RawPart        `json:"parts"`
+	Caps            []window.CapAt   `json:"caps,omitempty"`
+	P0Bounds        []window.BoundAt `json:"p0Bounds,omitempty"`
+	TickInterval    window.Duration  `json:"tickInterval"`
+	GateSteps       []string         `json:"gateSteps,omitempty"`
+	DefaultAssignee string           `json:"defaultAssignee,omitempty"`
+	// Collector is the commit the collection that finished the directory ran from, and Collectors
+	// every commit that wrote part of it, in order, where a resume by another collector carried
+	// it on; a directory one collector wrote whole names that one in Collector alone.
+	Collector        string   `json:"collector,omitempty"`
+	Collectors       []string `json:"collectors,omitempty"`
+	Lines            []string `json:"lines,omitempty"`
+	MissingAncestors []string `json:"missingAncestors,omitempty"`
 	// Skipped is each repository the collector read nothing of (`--skip-repository`), with the
 	// issues that name it; Unread is each other input it could not read, with why. The window lists
 	// both among the inputs it lacks.

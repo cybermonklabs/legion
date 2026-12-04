@@ -196,7 +196,7 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 	if err := c.writeManifest(); err != nil {
 		return Collected{}, err
 	}
-	if err := c.dropWalk(); err != nil {
+	if err := c.dropRecords(); err != nil {
 		return Collected{}, err
 	}
 	return c.collected(), nil
@@ -244,12 +244,15 @@ type collection struct {
 	// one command at a time, so neither map is read under the lock. walked is each answer of
 	// the walk of a base branch that collection kept (CollectWalkFile), by repository, which a
 	// resume replays before it walks that repository's branches and then holds no more.
-	earlier  *earlier
-	walked   map[string][]walkAnswer
-	verdicts map[commitPair]mergeVerdict
-	counts   Collected
-	mu       sync.Mutex
-	files    map[string]string
+	// collectors is each collector commit that wrote part of the output directory, in order,
+	// which a resume of a directory another collector wrote carries on with this one's own.
+	earlier    *earlier
+	walked     map[string][]walkAnswer
+	verdicts   map[commitPair]mergeVerdict
+	collectors []string
+	counts     Collected
+	mu         sync.Mutex
+	files      map[string]string
 }
 
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
@@ -268,6 +271,9 @@ func newCollection(cfg Config) (*collection, error) {
 		renames:  map[string]string{},
 		verdicts: map[commitPair]mergeVerdict{},
 		files:    map[string]string{},
+		// A directory this collection writes from nothing was written by this collector alone; a
+		// resume reads the commits that wrote the one it carries on (readEarlier).
+		collectors: []string{cfg.Collector},
 	}
 	if err := c.openOut(); err != nil {
 		return nil, err
@@ -497,11 +503,12 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 }
 
 // writeManifest writes raw.json, the raw directory's manifest: the window's span and reach, the
-// settings and parts the caller gave, the issues whose ancestors Dispatch does not have, the
-// repositories the collection read nothing of, each repository whose rename it followed, the
-// other inputs it could not read, and the sha256 of every file it wrote. A resume that left a
-// file of the collection before it unread writes no manifest: the directory would hold an input
-// the manifest does not name, which no window reads.
+// settings and parts the caller gave, each collector commit that wrote part of the directory
+// where more than one did, the issues whose ancestors Dispatch does not have, the repositories
+// the collection read nothing of, each repository whose rename it followed, the other inputs it
+// could not read, and the sha256 of every file it wrote. A resume that left a file of the
+// collection before it unread writes no manifest: the directory would hold an input the manifest
+// does not name, which no window reads.
 func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
@@ -528,6 +535,9 @@ func (c *collection) writeManifest() error {
 		Renamed:          c.renamed,
 		Unread:           c.unread,
 		Files:            maps.Clone(c.files),
+	}
+	if len(c.collectors) > 1 {
+		manifest.Collectors = slices.Clone(c.collectors)
 	}
 	content, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
