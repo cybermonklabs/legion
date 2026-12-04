@@ -6,11 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// validateOutboxPayload takes a supervise row that names a claim of the issue it acts on (the
-// claim SuperviseRequest.Claim, on SuperviseRequest.ClaimIssue: its payload's Issue on a pause_stop
-// row keyed by the project, else the row's own key), a start's, a close's and a pause's stop alike,
-// and refuses one that names a claim of another issue: a row of issue A that acted on a claim of
-// issue B would find B's claim, or create one whose token names B.
+// validateOutboxPayload refuses a supervise row whose named claim is of an issue other than the one
+// it acts on (SuperviseRequest.ClaimIssue), a start's, a close's and a pause's stop alike, for a row
+// keyed by its claim's issue and a project-keyed pause_stop whose payload names the issue.
 func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	tok := func(issue, agent string) claim.Token {
@@ -37,8 +35,6 @@ func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 		{name: "a start naming a claim of another issue", key: "LEGION-208", row: row("start", tok("LEGION-999", "implementer-2"))},
 		{name: "an issue close naming a claim of its own issue", key: "LEGION-208", row: row("issue_close", tok("LEGION-208", "implementer-2")), ok: true},
 		{name: "a suspend naming a claim of another issue", key: "LEGION-208", row: row("suspend", tok("LEGION-999", "implementer-2"))},
-		// A pause_stop of a claim of another project's issue is keyed by the project (pause.StopKey)
-		// and names that issue in its payload, so the claim is read on INFRA-5, not the key LEGION.
 		{name: "a project-keyed pause_stop naming a claim of its payload's issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-5", "implementer-2")), ok: true},
 		{name: "a project-keyed pause_stop naming a claim of another issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-6", "implementer-2"))},
 	} {

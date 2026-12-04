@@ -86,7 +86,7 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 // before any path acts. The fault is one per case: a start would make a claim under the daemon's
 // project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
 // tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
-// cleanup (the read is hoisted above that reservation).
+// cleanup, where supervise reads the claim before reservedTreeClose reserves it.
 func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,7 +130,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)
 				}
 				if started {
-					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: the read is hoisted above reservedTreeClose")
+					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: supervise reads the claim before reservedTreeClose reserves it")
 				}
 			}
 		})

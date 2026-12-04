@@ -554,12 +554,11 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	}
 }
 
-// A live claim whose token is not its role's own — such as a second agent of one role (from B7),
-// whose token differs from claim.NewToken of its role — gets a `pause_stop` row that names it
-// (StopRow over record.SuperviseClaimNamed): here `…-checker` on the tester's step, beside the
-// tester's own `…-tester`. A claim that is its role's own names no claim key. This checks the row's
-// shape; the daemon's TestAPauseStopSuspendsTheClaimItsRowNames runs pauseStop on such a row. The
-// control is StopRow without Claim, which leaves the keyed row naming none.
+// A live claim whose token is not its role's own — `…-checker` on the tester's step, beside the
+// tester's own `…-tester` — gets a `pause_stop` row that names it (StopRow over
+// record.SuperviseClaimNamed), where a claim that is its role's own names no claim key. This checks
+// the row's shape; the daemon's TestAPauseStopEndsTheStopOfTheClaimItsRowNames runs pauseStop on
+// such a row. The control is StopRow without Claim, which leaves the keyed row naming none.
 func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
