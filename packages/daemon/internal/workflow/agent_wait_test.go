@@ -939,3 +939,99 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 		})
 	}
 }
+
+// A review-App review that reaches a task while a step of it that is not the reviewer's waits for
+// its agent decides nothing, in the wait and in the reviewer's next round after it, and the pull
+// request records it as the newest deciding review it has had (record.PullRequest.ReviewSeen), as
+// it records one that reaches a task in any phase of no review round. Tasks a, `implementer:k`,
+// and b, `implementer reviewer:r tester:k`, run, and z, a tester's, needs both: a holds agent k at
+// its step, and b stands at its review, at entry 1, with its pull request #44 at head-b. b's review
+// is approved: b's tester's step waits for k, and b's reviewer's row still stands at entry 1.
+// The reviewer's own approval of entry 1 and head-b, submitted before that move and delivered
+// late, reaches #44 in the wait: b's step still waits, the reviewer's row holds no decision and no
+// refusal, and #44 has seen the review (its id and its time). Then a passes and frees k, b's
+// tester's step starts, its fail sends b back to its first step, and its implementer's pass starts
+// b's reviewer's step for round 2, raising entry 2. The daemon's read of the pull request's
+// reviews lists each review newer than ReviewSeen, so it would bring the review again, and here
+// it arrives again as a read brings it: the reviewer's row still holds no decision, and #44 has
+// seen the review it had. Two rows: the review's footer names entry 1, which the time and entry
+// rule of earlierRound drops in round 2 whether or not #44 has seen the review, and its footer
+// names no entry, which that rule does not drop: only ReviewSeen keeps it out of round 2.
+//
+// The fault it catches is a review of the round before that the wait drops and records nothing
+// of, so that a footer that names no entry decides round 2 (its control: `if false {` in place of
+// `if seen {` in review in internal/workflow/review.go, under which #44 has not seen the review
+// in the wait, in both rows, and, were that not asserted, the row of a footer that names no entry
+// holds the approval in round 2).
+func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaitsForItsAgent(t *testing.T) {
+	t.Parallel()
+	raised := stepClock.Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "a footer that names the entry", body: reviewBodyOfEntry("ship it", "ses-reviewer", "head-b", 1)},
+		{name: "a footer that names no entry", body: reviewBody("ship it", "head-b")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1, State: "approved", CommitID: "head-b",
+				Author: testReviewApp, Body: tc.body, SubmittedAt: raised.Add(time.Minute)}
+			pool := migratedPool(t)
+			engine, _ := waitEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "a", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "b", steps: []string{"implementer", "reviewer:r", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
+				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "b")
+			reviewer := agentClaim(t, root.Key, "r")
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2, Entry: 1,
+				EntryTask: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #44.", EntryRaisedAt: raised,
+				HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+			seedClaimSession(t, pool, reviewer, "ses-reviewer")
+			assertRow := func(when string, entry int64) {
+				t.Helper()
+				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
+				switch {
+				case row.Entry != entry:
+					t.Fatalf("b's reviewer's row %s stands at entry %d, want %d", when, row.Entry, entry)
+				case row.Decision != nil:
+					t.Fatalf("b's reviewer's row %s holds %+v, want no decision and no refusal: a review of the round before decides nothing of this round",
+						when, *row.Decision)
+				}
+			}
+			assertSeen := func(when string) {
+				t.Helper()
+				got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen
+				if got.ID != review.ID || !got.SubmittedAt.Equal(review.SubmittedAt) {
+					t.Fatalf("b's pull request %s has seen %+v, want the review %d of %s: a review of the round before is recorded as the newest deciding review, so that no round after the wait takes it",
+						when, got, review.ID, review.SubmittedAt)
+				}
+			}
+
+			taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
+
+			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
+			assertRow("during the wait", 1)
+			assertSeen("during the wait")
+
+			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+			assertWaits(t, tasks, "b", stepPlace(3), record.StepWaitNone)
+			taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "")
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
+			assertRow("in round 2", 2)
+
+			listed := review
+			listed.ReadFromList = true
+			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-listed-in-round-2", listed))
+			assertRow("after the read of the reviews in round 2", 2)
+			assertSeen("after the read of the reviews in round 2")
+		})
+	}
+}

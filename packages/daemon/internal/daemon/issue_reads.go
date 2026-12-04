@@ -194,9 +194,11 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	implementer := record.PhaseRowOf(rows, claim.RoleImplementer)
+	var implementer record.PhaseRow
 	if recorded.planned {
 		implementer, _ = record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place.Position)
+	} else {
+		implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
 	}
 	commit := implementer.HandoffCommit
 	if commit == "" {

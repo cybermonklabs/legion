@@ -1057,14 +1057,21 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// delivered before it, or an outsider's review, cannot make the decision look old.
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
-	// A deciding review of an earlier round than the one the reviewer's row stands at decides
-	// nothing, and nothing of it is written: no refusal, no order (earlierRound). A review-App
-	// review that reaches the task while its step waits for its agent (s.walk.Wait) is one.
+	// A deciding review of a round that is over decides nothing, and no refusal and no decision of
+	// it is written (earlierRound): one of an earlier round than the one the reviewer's row stands
+	// at, and a review-App review that reaches the task while a step of it waits for its agent
+	// (s.walk.Wait), which is of the round the row still stands at, the one before the wait. The
+	// wait's review is recorded as the newest the pull request has had (seeReview), so that no
+	// round after the wait takes it; the other is judged again at each delivery.
 	if decides {
-		if why := earlierRound(fact, reviewer, byApp, s.walk.Wait); why != "" {
+		if why, seen := earlierRound(fact, reviewer, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of an earlier round decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
 				"entry", reviewer.Entry, "entry_raised_at", reviewer.EntryRaisedAt)
+			if seen {
+				_, err := e.seeReview(ctx, tx, pr, fact)
+				return intake.Result{}, err
+			}
 			return intake.Result{}, nil
 		}
 	}
@@ -1124,15 +1131,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// has had across rounds, so a review submitted before one already processed - redelivered, or
 	// from an earlier round - records nothing. A review without an id is ordered by when it
 	// arrives.
-	if fact.ID != 0 {
-		order := fact.Order()
-		if !order.After(pr.ReviewSeen) {
-			return intake.Result{}, nil
-		}
-		pr.ReviewSeen = order
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
-		}
+	if fresh, err := e.seeReview(ctx, tx, pr, fact); err != nil || !fresh {
+		return intake.Result{}, err
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
@@ -1205,49 +1205,82 @@ func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseR
 	return ""
 }
 
-// earlierRound is why review, a deciding review, is of an earlier round than the one reviewer's
-// row stands at, and "" when it is not: the review App submitted it (byApp) while the step of its
-// task waits for its agent (wait, record.StepWaitAgent); or it was submitted more than answerSkew
-// before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on that time
-// alone; by the review App, only when its footer also names an entry, and not the row's
-// (LegionEntry). Such a review reaches the daemon after the round it decided ended - delivered
-// late, or replayed from a message the intake gave up on, however late - and taking it would
-// decide, or record a refusal in, a round nobody reviewed it for. review drops it before it writes
-// anything.
+// earlierRound is why review, a deciding review, is of a round that is over, and "" when it is not:
+// of an earlier round than the one reviewer's row stands at, which is a review submitted more than
+// answerSkew before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on
+// that time alone; by the review App, only when its footer also names an entry, and not the row's
+// (LegionEntry) - or of the round the row still stands at, the one before the wait, which is a
+// review the review App submitted (byApp) while a step of its task waits for its agent (wait,
+// record.StepWaitAgent). Such a review reaches the daemon after the round it decided ended -
+// delivered late, or replayed from a message the intake gave up on, however late - and taking it
+// would decide, or record a refusal in, a round nobody reviewed it for. review drops it before it
+// writes a refusal or a decision. seen says whether review then records it as the newest deciding
+// review the pull request has had (seeReview): the wait's drop does, and the other does not.
 //
-// A step that waits for its agent has been sent no task of its next round: the start that left it
-// waiting raised no entry (Engine.start), so the row still stands at the entry of the round before,
-// and neither the time nor the footer's entry tells a late review of that round from one of the
-// round to come, of which none can exist yet. The start after the wait keeps the row as it stands
-// (stepRunRow), so a refusal or a decision written during the wait would stand in the round that
-// start raises. A person's review decides as at any other time: a person may decide the round
-// while the step waits for its agent, and that start keeps the decision.
+// Where the step that waits for its agent is the reviewer's own, it has been sent no task of its
+// next round: the start that left it waiting raised no entry (Engine.start), so the row still
+// stands at the entry of the round before, and neither the time nor the footer's entry tells a
+// late review of that round from one of the round to come, of which none can exist yet. The start
+// after the wait keeps the row as it stands (stepRunRow), so a refusal or a decision written
+// during the wait would stand in the round that start raises. A later step's wait leaves the row
+// at the entry of the last round the reviewer ran, which has ended too. A person's review decides
+// as at any other time: a person may decide the round while the step waits for its agent, and the
+// start after the wait keeps the decision.
+//
+// A review the time and entry rule drops is judged again at each delivery, by what its footer and
+// the clock say, and dropped again, so its drop records nothing. The wait's drop is recorded,
+// because the judgement of that review changes when the wait ends: the time rule drops no review
+// whose footer names no entry, and the daemon's read of the pull request's reviews applies each
+// review newer than ReviewSeen, so a review the wait dropped and left unrecorded would reach the
+// reviewer's next round and decide it at the head it names. Recorded, it is no newer than
+// ReviewSeen at each later delivery, and review drops it there, as it drops each review it has
+// seen.
 //
 // The times are GitHub's clock (the submission) and the daemon's (the raise), which answerSkew
 // already bounds for the reviewer's answer to its completion (reviewersAnswer), so a review
 // submitted within answerSkew of the raise is taken. A review with no submission time, and a row
 // with no raise time, are never of an earlier round by this rule. A review-App review whose footer
-// names no entry, or names the row's, decides as before whatever its time, save while its task's
-// step waits for its agent; and one that names an earlier entry but was submitted after the raise
-// decides too: that is the reviewer's review of the round that stands after a carried hand-over's
+// names no entry, or names the row's, is never of an earlier round by this rule, whatever its
+// time, so review goes on to judge it (RefusesRound), save while a step of its task waits for its
+// agent, which drops it here; and one that names an earlier entry but was submitted after the raise
+// goes on too: that is the reviewer's review of the round that stands after a carried hand-over's
 // promotion raised the entry in the middle of it. A late review of an earlier round whose GitHub
 // time runs ahead of the daemon's clock is taken by the same rule, and decides only when its
 // footer names the pull request's current head (refusesRound).
-func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byApp bool, wait record.StepWait) string {
+func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byApp bool, wait record.StepWait) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
-		return fmt.Sprintf("its task's step waits for its agent, so no task of the step's next round has been sent, and the reviewer's row stands at entry %d of the round before", reviewer.Entry)
+		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's row stood at entry %d, the round the review is of", reviewer.Entry), true
 	}
 	if review.SubmittedAt.IsZero() || reviewer.EntryRaisedAt.IsZero() || !review.SubmittedAt.Before(reviewer.EntryRaisedAt.Add(-answerSkew)) {
-		return ""
+		return "", false
 	}
 	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt)
+		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt), false
 	}
 	if named := review.LegionEntry(); named != 0 && named != reviewer.Entry {
 		return fmt.Sprintf("its footer names entry %d and it was submitted at %s, before entry %d was raised at %s",
-			named, review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt)
+			named, review.SubmittedAt, reviewer.Entry, reviewer.EntryRaisedAt), false
 	}
-	return ""
+	return "", false
+}
+
+// seeReview records review as the newest deciding review pr has had (record.PullRequest.ReviewSeen)
+// and says whether it was newer than the one pr held: not, with nothing written, for a review
+// submitted before one already processed, which records nothing. A review with no id has no order
+// to record, and is always new.
+func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) (bool, error) {
+	if review.ID == 0 {
+		return true, nil
+	}
+	order := review.Order()
+	if !order.After(pr.ReviewSeen) {
+		return false, nil
+	}
+	pr.ReviewSeen = order
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
