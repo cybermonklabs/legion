@@ -4704,12 +4704,17 @@ class GoPackage:
 
 
 # The go_test_reads parse of the Go test files is pure Python and takes no go command and no
-# filter, only the files and their text. The read check runs it after the go commands, where no go
-# command's thread is working, one directory per task across a pool of forked workers that share
-# the GoRepository the parent builds (go_jobs() of them, the runner's cores), so its CPU time is
-# shared by the cores; with CI_FILTERS_JOBS=1 or one directory it reads the directories in this
-# process. The workers inherit the repository through the fork and read no go.mod, so a run writes
-# the same inputs (engine_inputs) however the parse runs.
+# filter, only the files and their text. The generation starts it (start_parse) before any
+# go-command thread runs and submits the files once the table has loaded, so it runs beside the
+# go commands rather than after them; the read check joins it (go_test_reads) where it needs the
+# reads, and the fast path, which leaves the check to the ci-filters job, drains it. It runs in a
+# process forked from a thread-free parent (BackgroundParse), which builds the GoRepository and
+# reads the directories one per task across a pool of parse_jobs() workers it forks, itself
+# thread-free, or, with CI_FILTERS_JOBS=1 or one directory, one after another; the order they
+# finish in is no part of the answer, which the read check reads by path. The go.mod the parse
+# opens are opened in that process, not the parent, so the parent's inputs (engine_inputs) are the
+# same whether the generation uses the parse or not; the parse records them and the read check
+# adds them to the parent's list only where it uses the reads (BackgroundParse.result).
 _PARSE_REPOSITORY = None  # the repository the forked workers read, set before they fork
 _PARSE_SCANNED: set | None = None  # the files the forked workers return the reads of, set before they fork
 
@@ -4753,8 +4758,8 @@ def parse_directories(files: list, scanned: set) -> list:
 
 
 def build_repository(files: list) -> GoRepository:
-    """The GoRepository of the files, built in this process, which reads every go.mod; the forked
-    workers inherit it and read none."""
+    """The GoRepository of the files, built in whatever process runs the parse, which reads every
+    go.mod; the workers it forks inherit it and read none."""
     present = set(files)  # the files and the directories of the repository
     for path in files:
         directory = os.path.dirname(path)
@@ -4764,19 +4769,23 @@ def build_repository(files: list) -> GoRepository:
     return GoRepository(files, present)
 
 
-def go_test_reads(files: list, scanned: set) -> dict:
-    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
-    with the other Go files of its directory under the same package clause, test files or not,
-    whose consts, vars and functions it may build a path from, and the packages of the repository
-    they import (GoRepository). A directory none of whose Go files holds what a path out of it is
-    built from (GO_UP), or calls a function a package of the repository roots, holds no read. The
-    directories are read one per task across a pool of go_jobs() forked workers that share the
-    repository through the fork, or, with CI_FILTERS_JOBS=1 or one directory, in this process; the
-    order they finish in is no part of the answer, which the read check reads by path."""
+def parse_jobs() -> int:
+    """How many workers the Go test parse forks: CI_FILTERS_JOBS, as go_jobs() reads it, or one
+    fewer than the machine's processors, at least one, so a core is left to the go commands. The go
+    commands' own two thread pools keep go_jobs() threads each, which this does not touch: on a
+    4-core runner each go pool holds 4 threads and the parse forks 3 workers."""
+    override = os.environ.get("CI_FILTERS_JOBS")
+    return int(override) if override else max(1, (os.cpu_count() or 1) - 1)
+
+
+def _parse_reads(files: list, scanned: set) -> dict:
+    """The reads of the scanned Go files, built in this process: the GoRepository, then the
+    directories read one per task across a pool of parse_jobs() workers that share the repository
+    through the fork, or, with CI_FILTERS_JOBS=1 or one directory, one after another here."""
     global _PARSE_REPOSITORY, _PARSE_SCANNED
     repository = build_repository(files)
     directories = parse_directories(files, scanned)
-    workers = min(go_jobs(), len(directories))
+    workers = min(parse_jobs(), len(directories))
     if workers <= 1:
         found = {}
         for directory in directories:
@@ -4792,6 +4801,149 @@ def go_test_reads(files: list, scanned: set) -> dict:
     for part in parts:
         found.update(part)
     return found
+
+
+def scanned_go_files(data, files: list) -> set:
+    """The Go files the read check parses: every _test.go, and every Go file that holds a //ci:
+    line (one the table read into a directive)."""
+    directive = {d.path for d in getattr(data, "DIRECTIVES", ())}
+    return {path for path in files if path.endswith(".go")
+            and (path.endswith("_test.go") or path in directive)}
+
+
+def go_test_reads(files: list, scanned: set) -> dict:
+    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
+    with the other Go files of its directory under the same package clause, test files or not,
+    whose consts, vars and functions it may build a path from, and the packages of the repository
+    they import (GoRepository). A directory none of whose Go files holds what a path out of it is
+    built from (GO_UP), or calls a function a package of the repository roots, holds no read. Where
+    the generation started the parse (start_parse), this joins it and takes its reads, adding the
+    go.mod it opened to this run's inputs; otherwise it runs the parse in this process."""
+    if _PARSE is not None:
+        return _PARSE.result()
+    return _parse_reads(files, scanned)
+
+
+class ParseError(Exception):
+    """The background Go test parse did not finish or raised in its process; the message names the
+    worker, so the step fails by name rather than hanging for it."""
+
+
+# The bound on the background parse: it takes a few seconds, so a worker still unfinished after
+# this is one that never ends, and the read check fails the step naming it rather than waiting on.
+PARSE_TIMEOUT = 300
+
+
+class BackgroundParse:
+    """The Go test parse, run in a process the generation forks before any go-command thread
+    starts (start_parse), so the parse runs beside the go commands and its own pool forks a
+    thread-free parent. main() submits the files once the table has loaded; the read check joins it
+    (result) where it uses the reads, and the fast path drains it (drain). The parse records the
+    files it opens and hands them back, and result adds them to this run's inputs (OPENED), so the
+    go.mod only the parse reads land in the inputs exactly where the generation uses the parse."""
+
+    def __init__(self) -> None:
+        ctx = multiprocessing.get_context("fork")
+        # A pipe, not a queue: no background feeder thread and no semaphore, so the fork stays
+        # thread-free and interpreter exit leaves no resource for its tracker to warn about.
+        self._parent, self._child = ctx.Pipe()
+        # Not a daemon: a daemonic process may fork no pool of its own. stop_parse ends it on every
+        # way out, so none is left for interpreter exit to join.
+        self._process = ctx.Process(target=self._worker, args=(self._child,),
+                                    name="ci-filters-parse", daemon=False)
+        self._process.start()
+        self._child.close()  # the parent writes and reads its own end only
+        self._done = False
+        self._reads: dict = {}
+
+    @staticmethod
+    def _worker(conn) -> None:
+        opened: list = []
+        sys.addaudithook(lambda event, args: opened.append(args[0])
+                         if event == "open" and isinstance(args[0], str) else None)
+        files, scanned = conn.recv()
+        try:
+            reads = _parse_reads(files, set(scanned))
+        except BaseException as exc:  # reported to the parent, which fails the step by name
+            conn.send(("error", f"{type(exc).__name__}: {exc}"))
+        else:
+            conn.send(("reads", reads, opened))
+        conn.close()
+
+    def submit(self, files: list, scanned: set) -> None:
+        """Hand the parse the files to read; main() calls it once the table has loaded, before the
+        walk's go commands, so the parse runs beside them."""
+        self._parent.send((list(files), list(scanned)))
+
+    def _collect(self, take_opens: bool) -> dict:
+        if not self._done:
+            if not self._parent.poll(PARSE_TIMEOUT):
+                self._process.terminate()
+                raise ParseError(f"the Go test parse worker (pid {self._process.pid}) did not "
+                                 f"finish within {PARSE_TIMEOUT} s and was ended")
+            message = self._parent.recv()
+            self._done = True
+            if message[0] == "error":
+                self._reap()
+                raise ParseError(f"the Go test parse failed in its worker: {message[1]}")
+            self._reads, opened = message[1], message[2]
+            if take_opens:
+                OPENED.extend(opened)
+            self._reap()
+        return self._reads
+
+    def result(self) -> dict:
+        """Join the parse and take its reads, adding the files it opened to this run's inputs; the
+        read check calls it where the generation uses the parse (the slow path, and the check
+        mode)."""
+        return self._collect(take_opens=True)
+
+    def drain(self) -> None:
+        """Read the parse's result and discard it, so its pool ends and nothing is left for
+        interpreter exit; the fast path calls it, where the generation leaves the check to the
+        ci-filters job and adds none of the parse's opens to its inputs."""
+        self._collect(take_opens=False)
+
+    def _reap(self) -> None:
+        self._process.join(PARSE_TIMEOUT)
+        if self._process.is_alive():
+            self._process.terminate()
+            self._process.join(PARSE_TIMEOUT)
+
+    def close(self) -> None:
+        """End the parse on every way out (stop_parse): a run that never joined it (a fault before
+        the read check among them) ends its process here, so no pool is left for interpreter exit."""
+        if self._process is None:
+            return
+        if not self._done:
+            self._process.terminate()
+        self._reap()
+        self._parent.close()
+        self._process = None
+
+
+# The background parse of the generation, armed by start_parse before any go-command thread runs;
+# None where nothing armed it, so go_test_reads runs the parse in this process instead.
+_PARSE: "BackgroundParse | None" = None
+
+
+def start_parse() -> None:
+    """Arm the background Go test parse: check-ci-filters.sh calls it after this module's import
+    and before the go-command threads start (ci_ts_listing.start, start_early), in every mode, so
+    the parse's process forks from a thread-free parent and runs beside the go commands. main()
+    submits the files once the table has loaded; the read check joins it, or the fast path drains
+    it. stop_parse ends it on every way out."""
+    global _PARSE
+    if _PARSE is None:
+        _PARSE = BackgroundParse()
+
+
+def stop_parse() -> None:
+    """End the background parse the way stop_early ends the go pool: on every way out after
+    start_parse, so a run that ended before the read check joined the parse leaves no pool for
+    interpreter exit."""
+    if _PARSE is not None:
+        _PARSE.close()
 
 
 def go_module_roots(files: list) -> list:
@@ -4873,8 +5025,12 @@ def check_declared_reads(data, session: Session, expander: Expander, files: list
     for d in getattr(data, "DIRECTIVES", ()):
         lines[d.path].append(d)
     inside: dict = {}  # a file -> its reads inside its module and outside its package no line of it names
-    scanned = {path for path in files if path.endswith(".go") and (path.endswith("_test.go") or path in lines)}
-    reads = go_test_reads(files, scanned)
+    scanned = scanned_go_files(data, files)
+    try:
+        reads = go_test_reads(files, scanned)
+    except ParseError as exc:
+        problems.append(error(None, str(exc)))
+        return
     for path in files:
         module = module_of(path, roots) if path in reads else None
         if module is None:
@@ -5591,6 +5747,54 @@ def generate_runs_read_check(filters: dict, quantifier: str) -> bool:
     return False
 
 
+def ci_filters_certain_globs(data, files: list) -> list:
+    """The globs the ci-filters gate declares that the computed ci_filters filter is certain to
+    hold as written, on any tree: the wildcard reads of that gate (verbatim_globs), which
+    compute_filters puts first among the filter's positives exactly as the gate declares them
+    (its `globs`), so go list and the //ci: lines move nothing about them. A plain-path read is not
+    one of these: it reaches the filter compressed from the files it names (compute_filters'
+    `compressed`), so a file added or removed beside it could change the pattern. The Read is kept,
+    for its `but`."""
+    gate = next((g for g in data.GATES if g.filter == CI_FILTERS_FILTER and not g.step), None)
+    if gate is None:
+        return []
+    verbatim = verbatim_globs(gate, own_workspace_modules(files))
+    return [r for r in gate.reads if r.glob in verbatim]
+
+
+def generate_early_fast_path(data, files: list) -> bool:
+    """Whether the generate mode can leave the read check to the ci-filters job before the parse
+    is handed any file (the fast path, decided before the go commands). True when the change
+    creates no file, or every created file matches a glob the ci_filters filter is certain to hold
+    (ci_filters_certain_globs) that no `!` pattern of that filter can cut into: the file is not a
+    Go test file - the only glob-form `!` pattern a computed filter can hold is the test-file
+    exclusion negation_patterns writes (`!<dir>/**/*_test.go` and `!**/*_test.go`), and its other
+    `!` patterns, negation_patterns' per-path ones and compute_filters' own-workspace-module ones,
+    each name one file the filter's reads leave out, while a created file a certain glob matches is
+    read as the files already under it are; no EXCLUDED filter's `!` patterns are this filter's -
+    and the glob's own `but` does not leave the file out. Created files unknown (None) is no early
+    decision: the slow path falls open on it as now (generate_runs_read_check). Prints the
+    fast-path line, saying it was decided before the go commands, and returns True, or returns
+    False and prints nothing."""
+    created = generate_created_files()
+    if created is None:
+        return False
+    certain = ci_filters_certain_globs(data, files)
+    for path in created:
+        if path.endswith(TEST_SUFFIX) or not any(
+                glob_regex(r.glob).fullmatch(path)
+                and not any(glob_regex(b).fullmatch(path) for b in r.but) for r in certain):
+            return False
+    if created:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the {len(created)} "
+              f"created file(s) all match a pattern the {CI_FILTERS_FILTER} filter is certain to "
+              f"hold, decided before the go commands")
+    else:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the change creates "
+              f"no file, decided before the go commands")
+    return True
+
+
 def check() -> int:
     # The mode check-ci-filters.sh was called in: `check`, every refusal; `write`, the same run with
     # rule 8's refusal replaced by its remedy, writing each PUSH_WORKFLOWS workflow's on.push.paths;
@@ -5616,6 +5820,19 @@ def check() -> int:
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
+    # In the generate mode, decide the fast path before the parse is handed any file wherever a
+    # sound early decision exists (generate_early_fast_path): the change creates no file, or every
+    # created file matches a pattern the ci_filters filter is certain to hold. Then the parse is
+    # never submitted and its process is ended at once (stop_parse), so it uses no CPU, and the
+    # read check is left to the ci-filters job below. Every other case keeps the present path: hand
+    # the parse the files now the table has loaded, so it reads them beside the walk's go commands
+    # below, and decide at the end (generate_runs_read_check); the read check joins the parse where
+    # it uses the reads (go_test_reads).
+    early_fast = mode == "generate" and generate_early_fast_path(data, files)
+    if early_fast:
+        stop_parse()
+    elif _PARSE is not None:
+        _PARSE.submit(files, scanned_go_files(data, files))
     session = EARLY or Session()
     # The listed blocks need the workspace's node_modules and Bun, which the changes job installs
     # and the ci-filters job does not: only the generation lists them. No rule of the check reads
@@ -5669,8 +5886,20 @@ def check() -> int:
     # its problem as it did before this mode skipped it (generate_runs_read_check). check_dead_patterns
     # (rule 9) stays here always, since a file a //ci:reads line or a gate read names may be deleted
     # outside that filter, where only the generate mode's own run sees the pattern go dead.
-    if mode != "generate" or generate_runs_read_check(filters, quantifier):
+    if early_fast:
+        # The fast path was decided before the go commands (generate_early_fast_path): the read
+        # check is left to the ci-filters job and the parse was never submitted, so none of the
+        # parse's reads reach the inputs and there is nothing to drain.
+        pass
+    elif mode != "generate" or generate_runs_read_check(filters, quantifier):
         check_declared_reads(data, session, expander, files, unreduced, problems)
+    elif _PARSE is not None:
+        # The generate mode leaves the read check to the ci-filters job (the fast path): it uses
+        # none of the parse's reads, so it drains it, adding none of its opens to the inputs.
+        try:
+            _PARSE.drain()
+        except ParseError as exc:
+            problems.append(error(None, str(exc)))
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
         problems = list(dict.fromkeys(problems))

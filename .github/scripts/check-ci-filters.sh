@@ -949,6 +949,12 @@ with contextlib.ExitStack() as stop:
         import ci_filter_coverage
         ci_filter_coverage.OPENED = opened
         ci_filter_coverage.TREE_FILES = list(before) if isinstance(before, dict) else None
+        # Fork the Go test parse before the go-command threads below start (ci_ts_listing.start,
+        # start_early), so its process forks from a thread-free parent; main() submits the files to
+        # it once the table has loaded. stop_parse ends it on every way out, before the second
+        # reading of the tree, as stop_early ends the go pool.
+        ci_filter_coverage.start_parse()
+        stop.callback(ci_filter_coverage.stop_parse)
         if mode == "generate":
             import ci_ts_listing
             ci_ts_listing.COMPILER = "tsgo"
