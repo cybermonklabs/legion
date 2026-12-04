@@ -868,6 +868,22 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+/** Every map the app holds (`issueMapQuery`, `api/issue-map.ts`), which an event refreshes where
+ *  it says nothing of the trees whose maps draw it: a reparent, whose event names the chain the
+ *  issue ended under and not the one it left, and an event of a server that writes no `changed`
+ *  or no `ancestors`. */
+const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
+
+/**
+ * The maps one event of issue `key` can move: the map of each issue above it, which draws the
+ * issue or an issue under it as a card and counts and dates its whole subtree (spec R3), and the
+ * issue's own, whose cards are its children and grandchildren. `ancestors` is the event's, parent
+ * first; an event that names none takes `EVERY_ISSUE_MAP` instead.
+ */
+function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
+  return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
+}
+
 /**
  * What an `issue.created`, `issue.updated` or `issue.closed` of `key` refreshes beyond what every
  * event of the issue does.
@@ -889,20 +905,24 @@ function issueWriteTargets(
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
 
-  // Issue details. Components, the repository and the parent chain are resolved on read and
-  // inherited downward, so moving one changes every descendant's detail, which gets no event of
-  // its own: every loaded detail refreshes. Otherwise every write moves the issue's `updated_at`,
-  // the newest of which each ancestor's Children tab shows as its child's activity (`active_at`
-  // of the whole subtree), and a status rolls up into every ancestor's progress and child counts:
-  // every ancestor's detail refreshes. A new issue has no descendants.
+  // Issue details, and the maps the write shows in (`issueMapTargets`). Components, the
+  // repository and the parent chain are resolved on read and inherited downward, so moving one
+  // changes every descendant's detail, which gets no event of its own: every loaded detail
+  // refreshes, and with it every map, since a reparent names the chain the issue ended under and
+  // not the one it left. Otherwise every write moves the issue's `updated_at`, the newest of
+  // which each ancestor's Children tab shows as its child's activity (`active_at` of the whole
+  // subtree), and a status rolls up into every ancestor's progress and child counts: every
+  // ancestor's detail and map refreshes, and the issue's own map with them. A new issue has no
+  // descendants.
   if (changes === undefined || ancestors === undefined) {
-    targets.push({ queryKey: ["issue"] });
+    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
   } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
-    targets.push({ queryKey: ["issue"] });
+    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
     }
+    targets.push(...issueMapTargets(ancestors, key));
   }
 
   const titleOrStatus = moved("title") || moved("status");
@@ -1537,12 +1557,22 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A claim changes who holds the issue, and its holder is a collaborator from then on: the
     // detail, the log, the project lists that render the claim, and the collaborators and the
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
+    // A card of the map names who holds its claim, and a claim moves the issue's `updated_at`,
+    // which is the activity each card above it shows (spec R3 and R10), so a claim and a release
+    // refresh the maps above the issue and its own, from the `ancestors` they carry as every
+    // other issue event does; one from a server that writes none refreshes every map.
     // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
     // line to the issue's log. They still refresh the issue's project list, as every issue event
     // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,
     // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
     // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
     // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    if (event.type === "issue.claimed" || event.type === "issue.released") {
+      const ancestors = payloadStrings(event, "ancestors");
+      targets.push(
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+      );
+    }
     return targets;
   }
   if (event.type === "issue.pull_request_closed") {

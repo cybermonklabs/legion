@@ -135,6 +135,8 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  found?: number;
+  limit?: number;
 }
 
 export class ApiError extends Error {
@@ -164,6 +166,11 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** How many issues a walk read before it stopped, and the bound it stopped at: what a
+   *  `422 MAP_TOO_LARGE` names of the issue tree it would not walk (`isMapTooLarge`), which the
+   *  map says in its place. Undefined on every other refusal. */
+  readonly found: number | undefined;
+  readonly limit: number | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
@@ -177,6 +184,8 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.found = payload.found;
+    this.limit = payload.limit;
   }
 }
 
@@ -516,6 +525,14 @@ export function isReferencesTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "REFERENCES_TIMEOUT";
 }
 
+// A map read whose walk of the issue tree passed the server's 10,000-issue bound (`422
+// MAP_TOO_LARGE`): the walk costs the database the whole of that bound, and the tree is as large
+// on the next read, so the refusal is read once and the map says what it found (`found`) and the
+// bound (`limit`) in its place. It gets no automatic retry (`isRetryableQueryError`).
+export function isMapTooLarge(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
+}
+
 // A search whose keyword or meaning statement ran past the server's 15 s bound (`503
 // SEARCH_TIMEOUT`): a search that reaches the bound costs the database the whole of it, so sending
 // it again on its own only multiplies that cost and finds nothing more. It gets no automatic retry
@@ -591,10 +608,10 @@ export function isAgentListRefilling(error: unknown): boolean {
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// bound, an issue tree too large to walk, or a GitHub read of a repository without the App
+// installed is definitive or too costly to send again at once; any other failure (dropped
+// connection, a read past its deadline, 5xx, a document holding content this build cannot read
+// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -605,6 +622,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
+    !isMapTooLarge(error) &&
     !isGitHubTokenUnavailable(error)
   );
 }
@@ -1410,6 +1428,14 @@ export class DispatchApiClient {
 
   getIssue(key: string) {
     return this.read("/api/v1/issues/{key}", { key });
+  }
+
+  /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes
+   *  with the arrows lifted from the blocked-by links of the whole subtree, and the outside
+   *  issues those cards wait on. A tree whose walk passes its bound is refused with
+   *  `422 MAP_TOO_LARGE` (`isMapTooLarge`). */
+  getIssueMap(key: string) {
+    return this.read("/api/v1/issues/{key}/map", { key });
   }
 
   /** What a reference to the issue or one of its documents shows: title, status and each
