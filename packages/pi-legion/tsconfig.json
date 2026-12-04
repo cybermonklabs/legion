@@ -35,6 +35,7 @@
     "extensions/infra-6536-prefix-causes-omp.test.ts",
     "extensions/infra-6536-resume-prefix-omp.test.ts",
     "test/*.ts",
+    "preload/*.ts",
     "../pi-shared/src/omp-host.d.ts",
     "../pi-shared/src/text-modules.d.ts",
     "scripts/skill-scenarios/*.ts",

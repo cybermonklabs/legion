@@ -441,21 +441,24 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
-		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:      cfg.LeakCheck,
-		Contracts:             sandboxContracts(),
-		BootTimeout:           cfg.WorkerBootTimeout,
-		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:           busyBackoffFirst,
-		TerminationGrace:      cfg.WorkerStopTimeout,
-		ProbeInterval:         cfg.ProbeInterval,
-		SlowCommandTimeout:    cfg.SlowCommandTimeout,
-		AgentSecrets:          agentSecrets,
-		RepositoryCache:       cache,
-		VolumeTrim:            volumeTrim,
-		Log:                   log,
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
+		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
+		// settings at an act share the runtime settles by whether the file sets one.
+		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:       cfg.LeakCheck,
+		Contracts:              sandboxContracts(),
+		BootTimeout:            cfg.WorkerBootTimeout,
+		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:            busyBackoffFirst,
+		TerminationGrace:       cfg.WorkerStopTimeout,
+		ProbeInterval:          cfg.ProbeInterval,
+		SlowCommandTimeout:     cfg.SlowCommandTimeout,
+		AgentSecrets:           agentSecrets,
+		RepositoryCache:        cache,
+		VolumeTrim:             volumeTrim,
+		Log:                    log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
@@ -481,11 +484,15 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 }
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
-// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class.
+// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
+// the runtime class and guest memory to the loader's defaults.
 func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
-		settled.MicroVM = &sandbox.MicroVM{ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, KeepVolume: m.KeepVolume}
+		settled.MicroVM = &sandbox.MicroVM{
+			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
+			KeepVolume: m.KeepVolume,
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}

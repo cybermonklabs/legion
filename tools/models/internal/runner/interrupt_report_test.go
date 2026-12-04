@@ -22,10 +22,12 @@ func TestInterruptedTLCRunEndsNoPropertyWithPass(t *testing.T) {
 	defer cancel()
 	verified := false
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		switch c.Args[1] {
-		case "run":
+		switch {
+		case isTranspile(c):
+			return checker.Output{Text: transpiled}
+		case c.Args[1] == "run":
 			return checker.Output{Text: simOK}
-		case "verify":
+		case isTLC(c):
 			verified = true
 			cancel()
 			return checker.Output{Code: -1, Problem: "interrupted"}

@@ -217,12 +217,17 @@ type AirlockRelease struct {
 }
 
 // AirlockName is one name the airlock holds back: what the command's environment variable of that
-// name holds, the placeholder of each slot that value is built from, and the hosts its kind binds,
-// which the command keeps off its NO_PROXY so they reach the proxy.
+// name holds, the placeholder of each slot that value is built from, the hosts its kind binds,
+// which the command keeps off its NO_PROXY so they reach the proxy, and the variables its kind
+// declares, which the command puts the name's placeholder in.
 type AirlockName struct {
 	Value string            // what the command's NAME holds
 	Slots map[string]string // slot -> placeholder
 	Hosts []string          // the hosts of the name's kind, which the command keeps off its NO_PROXY
+	// Variables is a copy of the variables the name's kind declares, in the kind's order: an empty
+	// list that is not nil for a kind that declares none, an inline rule included, so the wire
+	// writes [] where a broker from before the field writes nothing.
+	Variables []string
 }
 
 // airlockSplit is one airlock name's value taken apart, which one walk of that value answers
@@ -256,10 +261,9 @@ func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values
 //
 //   - a stored secret and a google-login access token are one string, so they are the value
 //     slot's placeholder alone;
-//   - a GitHub profile whose github.value is token (gitHubValue, githubname.ValueToken), of a
-//     github-app or a github-installations source (policy.ServesGitHubTokens), is released as the
-//     one account's bare token, which is one string too, so it is the value slot's placeholder
-//     alone;
+//   - a GitHub profile whose github.value is token releases one account's bare token, and an
+//     app profile releases the App's JSON Web Token. Each is one string, so the session is
+//     given the value slot's placeholder alone;
 //   - a stored AWS key pair, whose way is sign (the aws kind), is the stored object re-emitted
 //     with each of its three credential fields replaced;
 //   - the installations object of a GitHub profile of either source, and an azure-login's minted
@@ -275,7 +279,7 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 	var split airlockSplit
 	var err error
 	switch {
-	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
+	case policy.ServesGitHubTokens(secretType) && (gitHubValue == githubname.ValueToken || gitHubValue == githubname.ValueApp):
 		return valueSplit(value), nil
 	case policy.ServesGitHubTokens(secretType):
 		split, err = githubAppSplit(value)
@@ -459,9 +463,9 @@ func marshalObject(doc map[string]json.RawMessage) (string, error) {
 
 // airlockRelease mints each airlock name's placeholders, writes proxy as those names' delivery,
 // and answers what the session is told: where the proxy is, the certificate to trust it by, the
-// password its connections open with, and each name's released value, slots and hosts. rules are
-// the airlock's rules of the policy set the release was checked under, whose kinds give each
-// name its hosts and its placeholder prefix.
+// password its connections open with, and each name's released value, slots, hosts and variables.
+// rules are the airlock's rules of the policy set the release was checked under, whose kinds give
+// each name its hosts, its variables and its placeholder prefix.
 func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *time.Time, splits map[string]airlockSplit, rules proxyrules.Rules) (*AirlockRelease, error) {
 	want := map[string][]string{}
 	prefixes := map[string]string{}
@@ -488,7 +492,12 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		if err != nil {
 			return nil, fmt.Errorf("release %s behind the airlock: %w", name, err)
 		}
-		released.Names[name] = AirlockName{Value: value, Slots: slots, Hosts: rules.HostsOf(name)}
+		entry := AirlockName{Value: value, Slots: slots, Variables: []string{}}
+		if kind := rules.KindOf(rules.Lookup(name)); kind != nil {
+			entry.Hosts = kind.Hosts
+			entry.Variables = append(entry.Variables, kind.Variables...)
+		}
+		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
 	// Which names went out as a placeholder rather than as their value, recorded where the
@@ -850,6 +859,9 @@ type AirlockSecret struct {
 	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
+	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
+	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	GitHubValue string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -930,7 +942,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if !recheck.IsZero() && (expires.IsZero() || expires.After(recheck)) {
 			expires = recheck
 		}
-		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Azure: released.split.azure}
+		value := AirlockSecret{
+			Slots: released.split.values, Expires: expires, Type: released.secretType,
+			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

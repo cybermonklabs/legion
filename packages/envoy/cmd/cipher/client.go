@@ -573,6 +573,10 @@ type AirlockName struct {
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
 	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the command puts the
+	// name's placeholder in: empty for a kind that declares none, and nil where the member is
+	// absent, which is a capability's name and a broker from before the field.
+	Variables []string `json:"variables,omitzero"`
 }
 
 // releaseCall is what this client says of one release to the broker, which logs it with the

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -265,11 +266,15 @@ func TestTheLauncherCommandRefusesAFlagWithoutTheOneItNeeds(t *testing.T) {
 }
 
 // `legion launcher role-init` is the launcher's own, hidden from its usage, and refuses to run
-// anywhere but as the init of a role's new namespaces: run by hand it would otherwise mount a
-// role's private view over the caller's own. Its help is read on stdout, where cobra prints it
-// (newRoot), and on stderr. Every refusal, its usage's included, is a failure before the shim
+// anywhere but as the first process of a role's new namespaces: run by hand it would otherwise
+// mount a role's private view over the caller's own. Its help is read on stdout, where cobra prints
+// it (newRoot), and on stderr. Every refusal, its usage's included, is a failure before the shim
 // started, so it exits launcher.RoleInitSetupFailedExit, the one status the launcher reports as a
-// setup failure, never the 2 a panic exits with.
+// setup failure, never the 2 a panic exits with. Run by hand in a gVisor pod's form it is no init
+// of a PID namespace; with --microvm, a microVM pod's, it has no PID namespace of its own to be
+// the init of, and this test process's user namespace maps no single uid as the launcher's clone
+// does (0 0 4294967295 on a CI runner, 1000 0 1 in a role of an issue pod), so it refuses naming
+// the launcher.
 func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -288,6 +293,11 @@ func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
 	if code != launcher.RoleInitSetupFailedExit || !strings.Contains(stderr.String(), "role-init: not the init of a PID namespace of its own") {
 		t.Fatalf("role-init outside a role's namespaces: exit %d, %q; want a refusal with exit %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
+	}
+	stderr.Reset()
+	code = run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--role", "a", "--generation", "1", "--microvm", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
+	if code != launcher.RoleInitSetupFailedExit || !strings.Contains(stderr.String(), "role-init: runs only under the launcher") {
+		t.Fatalf("role-init --microvm outside a role's namespaces: exit %d, %q; want a refusal naming the launcher with exit %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
 	}
 }
 
@@ -325,11 +335,13 @@ func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 // one sweep of the pod's cache trimmer makes its removals through. It takes every directory it
 // covers — the roles directory, the directory the container mounts the home's volumes under and
 // the home, which the trimmer passes it as role-init is given them — and it refuses to run
-// anywhere but as the init of a PID namespace of its own: run by hand it holds no descriptor of
-// the volume, and a flag it does not know would end it with its usage and exit 2 instead of the
-// refusal below. Its help is read on stdout, where cobra prints it (newRoot), and on stderr. The
-// command line the launcher itself writes, with all four directories of the cover, is the case
-// after this one.
+// anywhere but where the trimmer starts it: run by hand it holds no descriptor of the volume, and
+// a flag it does not know would end it with its usage and exit 2 instead of the refusal below. It
+// is no init of a PID namespace of its own in a gVisor pod's form, and with --microvm this test
+// process's user namespace maps no single uid as the launcher's clone does, which it refuses
+// naming the launcher. Its help is read on stdout, where cobra prints it (newRoot), and on stderr.
+// The command line the launcher itself writes, with all four directories of the cover, is the
+// case after this one.
 func TestVolumeTrimDeleteIsHiddenAndTakesEveryDirectoryItCovers(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -337,53 +349,121 @@ func TestVolumeTrimDeleteIsHiddenAndTakesEveryDirectoryItCovers(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout.String(), "Usage:") || strings.Contains(stdout.String()+stderr.String(), "volume-trim-delete") {
 		t.Fatalf("launcher --help: exit %d, stdout %q, stderr %q; want its usage on stdout without the hidden volume-trim-delete", code, stdout.String(), stderr.String())
 	}
-	stderr.Reset()
-	code = run(context.Background(), []string{
+	covered := []string{
 		"legion", "launcher", "volume-trim-delete",
 		"--roles-dir", "/var/run/legion/roles", "--home-mounts", "/var/run/legion/home", "--home", "/home/legion",
-	}, &stdout, &stderr)
+	}
+	stderr.Reset()
+	code = run(context.Background(), covered, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "volume-trim-delete: not the init of a PID namespace of its own") {
 		t.Fatalf("volume-trim-delete outside its own namespaces: exit %d, %q; want exit 1 and that refusal, with every directory it covers taken as a flag", code, stderr.String())
+	}
+	stderr.Reset()
+	code = run(context.Background(), append(covered, "--microvm"), &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "volume-trim-delete: runs only under the launcher") {
+		t.Fatalf("volume-trim-delete --microvm outside its own namespaces: exit %d, %q; want exit 1 and a refusal naming the launcher", code, stderr.String())
 	}
 }
 
 // The command line the launcher runs its deleter with is read by `legion launcher
-// volume-trim-delete` whole: every flag the trimmer writes for the pod's cover
-// (launcher.VolumeTrimDeleteArgv, which answers what trimDeleteLaunch builds) is one cobra reads
-// for that command, so the words after `launcher volume-trim-delete` reach the refusal of a
-// process that is not the init of a PID namespace of its own, exit 1. A flag the command does not
-// register would end it with its usage and exit 2, and every sweep of the pod would then delete
-// nothing. The launcher package reads the same command line back with RoleCoverFlags on a
-// flag.FlagSet (TestTheDeletersCommandLineNamesEveryDirectoryItCovers); this case reads it
-// through the command itself.
+// volume-trim-delete` whole: every flag the trimmer writes for the pod's cover and, in a microVM
+// pod, --microvm (launcher.VolumeTrimDeleteArgv, which answers what trimDeleteLaunch builds) is
+// one cobra reads for that command, so the words after `launcher volume-trim-delete` reach the
+// refusal of a process run by hand, exit 1: a gVisor pod's deleter is not the init of a PID
+// namespace of its own, and a microVM pod's refuses naming the launcher, which it does only once
+// it has read --microvm. A flag the command does not register would end it with its usage and exit
+// 2, and every sweep of the pod would then delete nothing. The launcher package reads the same
+// command line back with RoleCoverFlags on a flag.FlagSet
+// (TestTheDeletersCommandLineNamesEveryDirectoryItCovers); this case reads it through the command
+// itself.
 func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testing.T) {
 	t.Parallel()
 	cover := launcher.RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 	}
-	argv, err := launcher.VolumeTrimDeleteArgv(cover)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		microVM bool
+		refusal string
+	}{
+		{"a gVisor pod", false, "volume-trim-delete: not the init of a PID namespace of its own"},
+		{"a microVM pod", true, "volume-trim-delete: runs only under the launcher"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argv, err := launcher.VolumeTrimDeleteArgv(cover, tc.microVM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.VolumeTrimDeleteSubcommand {
+				t.Fatalf("the launcher runs its deleter as %q, want this binary's launcher %s", argv, launcher.VolumeTrimDeleteSubcommand)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), append([]string{"legion", "launcher", launcher.VolumeTrimDeleteSubcommand}, argv[3:]...), &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.refusal) {
+				t.Fatalf("legion launcher volume-trim-delete %q, the launcher's own command line: exit %d, %q; want exit 1 and the refusal %q, every flag read", argv[3:], code, stderr.String(), tc.refusal)
+			}
+		})
 	}
-	if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.VolumeTrimDeleteSubcommand {
-		t.Fatalf("the launcher runs its deleter as %q, want this binary's launcher %s", argv, launcher.VolumeTrimDeleteSubcommand)
-	}
-	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), append([]string{"legion", "launcher", launcher.VolumeTrimDeleteSubcommand}, argv[3:]...), &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "volume-trim-delete: not the init of a PID namespace of its own") {
-		t.Fatalf("legion launcher volume-trim-delete %q, the launcher's own command line: exit %d, %q; want exit 1 and the refusal of a process that is not the init of a PID namespace of its own, every flag read", argv[3:], code, stderr.String())
+}
+
+// The command line the launcher runs a generation's role-init with (launcher.RoleInitArgv, which
+// answers what roleInitLaunch builds) is read by `legion launcher role-init` back to the very
+// configuration it was written from, in a microVM pod, with --microvm, as in a gVisor pod, without
+// it: the cover, the role, the generation, the status descriptor, the shim's argv after `--` and
+// the sandbox. A flag the writer drops or the command does not register would start every role of
+// the pod in the other sandbox's namespaces, or end it with role-init's usage. The command is the
+// one `legion launcher role-init` runs, handed a stand-in for launcher.RoleInit that records what
+// it is given and sets nothing up (newRoleInitCommandRunning).
+func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
+	t.Parallel()
+	for _, microVM := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a gVisor pod", true: "a microVM pod"}[microVM], func(t *testing.T) {
+			written := launcher.RoleInitConfig{
+				RoleCover: launcher.RoleCover{
+					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
+					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+				},
+				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
+				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
+			}
+			argv, err := launcher.RoleInitArgv(written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.RoleInitSubcommand {
+				t.Fatalf("the launcher runs role-init as %q, want this binary's launcher %s", argv, launcher.RoleInitSubcommand)
+			}
+			var read *launcher.RoleInitConfig
+			var stdout, stderr bytes.Buffer
+			cmd := newRoleInitCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.RoleInitConfig) error {
+				read = &cfg
+				return nil
+			})
+			cmd.SetArgs(argv[3:])
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			if err := cmd.ExecuteContext(context.Background()); err != nil || read == nil {
+				t.Fatalf("legion launcher role-init %q, the launcher's own command line: %v, %q; want it read whole and handed on", argv[3:], err, stderr.String())
+			}
+			got := *read
+			got.Stdout, got.Stderr = nil, nil
+			if !reflect.DeepEqual(got, written) {
+				t.Errorf("legion launcher role-init %q read back as %+v, want the configuration it was written from, %+v", argv[3:], got, written)
+			}
+		})
 	}
 }
 
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
-// builds): the cover, the all-head scope, the workspace and the budget all reach the refusal of a
-// process that is not
-// the init of a PID namespace of its own, exit 1, where a flag the command did not register would
-// end it with its usage. `legion launcher --help` does not offer it. The control is a workspace
-// given as a relative path and a budget of none, each refused by name before that check, so the
-// flags are read and not merely parsed past.
+// builds): the cover, in a microVM pod --microvm, the all-head scope, the workspace and the budget
+// all reach the refusal of a process run by hand, exit 1: a gVisor pod's read is not the init of a
+// PID namespace of its own, and a microVM pod's refuses naming the launcher, which it does only once
+// it has read --microvm. A flag the command did not register would end it with its usage. `legion
+// launcher --help` does not offer it. The control is a workspace given as a relative path and a
+// budget of none, each refused by name before that check, so the flags are read and not merely
+// parsed past.
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -394,29 +474,39 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 	}
-	argv, err := launcher.WorkspaceReadArgv(cover, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
-		t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
-	}
-	for _, tc := range []struct {
-		name, says string
-		args       []string
+	for _, mode := range []struct {
+		name    string
+		microVM bool
+		refusal string
 	}{
-		{"the launcher's own command line", "workspace-read: not the init of a PID namespace of its own", argv[3:]},
-		{"a relative workspace", `workspace-read: the workspace "acme-4" is no absolute path`,
-			append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "acme-4", "--budget-ms", "1000")},
-		{"no budget", "workspace-read: the budget 0s is no budget",
-			append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "/legion/workspaces/acme/widgets/acme-4")},
+		{"a gVisor pod", false, "workspace-read: not the init of a PID namespace of its own"},
+		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
-		stdout.Reset()
-		stderr.Reset()
-		code := run(context.Background(), append([]string{"legion", "launcher", launcher.WorkspaceReadSubcommand}, tc.args...), &stdout, &stderr)
-		if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
-			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and no answer", tc.name, tc.args, code, stdout.String(), stderr.String(), tc.says)
-		}
+		t.Run(mode.name, func(t *testing.T) {
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
+				t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
+			}
+			for _, tc := range []struct {
+				name, says string
+				args       []string
+			}{
+				{"the launcher's own command line", mode.refusal, argv[3:]},
+				{"a relative workspace", `workspace-read: the workspace "acme-4" is no absolute path`,
+					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "acme-4", "--budget-ms", "1000")},
+				{"no budget", "workspace-read: the budget 0s is no budget",
+					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "/legion/workspaces/acme/widgets/acme-4")},
+			} {
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), append([]string{"legion", "launcher", launcher.WorkspaceReadSubcommand}, tc.args...), &stdout, &stderr)
+				if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+					t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and no answer", tc.name, tc.args, code, stdout.String(), stderr.String(), tc.says)
+				}
+			}
+		})
 	}
 }
 

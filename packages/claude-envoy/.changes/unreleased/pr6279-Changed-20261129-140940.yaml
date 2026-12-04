@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The bundled envoy-client sends a review straight to Dispatch when the session's token holds `approve`.
+time: 2026-11-29T14:09:40Z
+custom:
+    Issue: pr6279
