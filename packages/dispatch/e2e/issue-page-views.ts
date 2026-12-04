@@ -501,7 +501,7 @@ export interface ControlTarget {
    *  Send and its kind chips, which A1 and A2 find by that and by their words. */
   readonly composer: boolean;
   /** Each corner of the 44 px square centred on it, 1 px inside, at which `elementFromPoint`
-   *  answered neither the control nor a node inside it. */
+   *  answered neither the control nor a node inside it, with what it answered there. */
   readonly missed: readonly string[];
 }
 
@@ -582,12 +582,19 @@ export function controlTargets(
               ["bottom left", x - 21, y + 21],
               ["bottom right", x + 21, y + 21],
             ];
-            const missed = corners
-              .filter(([, cx, cy]) => {
-                const hit = document.elementFromPoint(cx, cy);
-                return hit === null || !(hit === control || control.contains(hit));
-              })
-              .map(([corner]) => corner);
+            const missed = corners.flatMap(([corner, cx, cy]) => {
+              const hit = document.elementFromPoint(cx, cy);
+              if (hit !== null && (hit === control || control.contains(hit))) return [];
+              if (hit === null) return [`${corner} (nothing)`];
+              const row = hit.closest<HTMLElement>("[data-node-row], [data-thread-row]");
+              const name = (hit.getAttribute("aria-label") ?? hit.textContent ?? "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 40);
+              return [
+                `${corner} (${hit.tagName.toLowerCase()} "${name}" in ${row?.dataset.nodeId ?? row?.dataset.threadRow ?? "no row"}, ${Math.round(cy - box.top)} px from the control's top)`,
+              ];
+            });
             const role = control.getAttribute("role") ?? control.tagName.toLowerCase();
             found.push({
               composer: control.closest("[data-issue-composer]") !== null,
