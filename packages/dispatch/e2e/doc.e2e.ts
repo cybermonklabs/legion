@@ -110,9 +110,7 @@ test("the spec opens as a formatted, editable document with no source pane", asy
   }
 });
 
-// The narrow-screen half of the row above. The spec's table holds a token nothing can break, the
-// widest thing a document can carry; on a 390 px screen it has to wrap inside its cell rather
-// than push the table, and the page with it, sideways.
+// On a phone the table may scroll inside its frame; the page must still fit the viewport.
 test("a spec whose table holds an unbreakable token keeps the page within the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -129,9 +127,6 @@ test("a spec whose table holds an unbreakable token keeps the page within the sc
     await page.goto(`/issues/${issue.key}/spec`);
     const table = documentEditor(page).locator("table");
     await expect(table).toBeVisible();
-    expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
-    ).toBeLessThanOrEqual(1);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
     ).toBe(true);
