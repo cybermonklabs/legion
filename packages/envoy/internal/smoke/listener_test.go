@@ -39,7 +39,10 @@ func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 }
 
 func TestSmoke(t *testing.T) {
-	_, baseURL := startSmokeStack(t)
+	t.Parallel()
+	image := smokeImage(t)
+	net, _ := startSmokeNATS(t)
+	baseURL := startSmokeListener(t, net, image)
 
 	t.Run("healthz", func(t *testing.T) {
 		resp, err := http.Get(baseURL + "/healthz")
@@ -153,11 +156,10 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
-// startSmokeStack starts a NATS container on the server the hub runs and the listener image
-// ENVOY_SMOKE_IMAGE names beside it, on a Docker network of their own, and returns the NATS
-// container and the listener's base URL once its /healthz says healthy. An unset
-// ENVOY_SMOKE_IMAGE fails the test with the build command: this test never builds the image.
-func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
+// smokeImage returns the already-built listener image ENVOY_SMOKE_IMAGE names. Unset, it fails the
+// test with the build command: this test never builds the image. A test calls it before it starts
+// any container, so a run with no image fails before it needs Docker.
+func smokeImage(t *testing.T) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
@@ -172,7 +174,14 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 			"image that had since changed. In CI the build is a step of its own; see the " +
 			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
 	}
+	return image
+}
 
+// startSmokeNATS starts a NATS container on the server the hub runs, on a Docker network of its
+// own, and returns the network and the container. The listener half (startSmokeListener) comes
+// apart from it so that a test can prepare the stream before the listener's start reads it.
+func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, *tcnats.NATSContainer) {
+	t.Helper()
 	ctx := context.Background()
 
 	// Shared Docker network for container-to-container communication.
@@ -192,6 +201,15 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
+	return net, natsC
+}
+
+// startSmokeListener starts image, the listener image smokeImage returned, on net beside the NATS
+// container startSmokeNATS started there, and returns the listener's base URL once its /healthz
+// says healthy.
+func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) string {
+	t.Helper()
+	ctx := context.Background()
 
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),
@@ -243,7 +261,7 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if err != nil {
 		t.Fatalf("get mapped port: %v", err)
 	}
-	return natsC, fmt.Sprintf("http://%s:%s", host, port.Port())
+	return fmt.Sprintf("http://%s:%s", host, port.Port())
 }
 
 const smokeAPIToken = "smoke-api-token"
