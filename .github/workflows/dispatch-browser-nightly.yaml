@@ -1,23 +1,24 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
+# Three jobs on a schedule: the full browser lane, its report, and the re-record of the stubbed
+# layer's recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
 # pull-request lane on a pull request, the rows a pull request is held to, and its
 # dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
 # the two stub ones and the two-process job - in the merge queue, so the merge group runs it on
 # the tree a change lands as. This run covers a day with no such event, and is what runs the full
-# lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
-# re-record job's own head, below, says what it guards and why it is here rather than in a file
-# of its own.
+# lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step of the
+# lane). The report job merges the lane's blob reports and reads them, as ci.yaml's report job of
+# the same name does (.github/actions/dispatch-browser-report). The re-record job's own head,
+# below, says what it guards and why it is here rather than in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
 # modified the cron syntax in the workflow file." Nothing else is told: this call passes no
-# `ci-ok-changes`, so the merge job's report step does not run and the run posts no check, files
-# no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader for nightly results,
-# and this workflow deliberately builds no second one: a reader written here is the thing R22
-# would then have to replace.
+# `ci-ok-changes`, so the report step each job of the lane ends with does not run and the run
+# posts no check, files no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader
+# for nightly results, and this workflow deliberately builds no second one: a reader written here
+# is the thing R22 would then have to replace.
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
@@ -58,16 +59,17 @@ jobs:
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
   # "Supported keywords for jobs that call a reusable workflow"), so what dispatch-browser.yaml's
   # jobs need is declared here. `contents: read` is the `actions/checkout` step every one of its
-  # jobs starts with, and the pinned tools its setup steps download; `actions: read` is the
-  # merge job's "Reading one, the rows" step, which reads this run's own attempt's jobs by running
-  # `.github/scripts/dispatch-browser-run-reads.sh jobs` (and its "Reading three" step reads that
-  # same file). No `checks: write`, which the ci-ok report would need: this call passes no
-  # `ci-ok-changes`, so that step does not run and this workflow posts no check.
+  # jobs starts with, and the pinned tools its setup steps download; `actions: read` is each shard
+  # and alone leg's reads of this run: its own check lists the run's artifacts, and its comparison
+  # of the shard legs' row ids reads this attempt's jobs and artifacts and downloads the shard
+  # legs' row lists (.github/scripts/dispatch-browser-leg-check.sh). No `checks: write`, which
+  # the ci-ok report would need: this call passes no `ci-ok-changes`, so the report step of each
+  # job skips and this workflow posts no check.
   #
   # The job carries the id of ci.yaml's full-lane caller and passes it as `job`, so its jobs are
   # named `dispatch-browser / <job>` and its artifacts carry the names that caller's do:
   # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
-  # name `dispatch-browser-report-1`.
+  # name `dispatch-browser-report-1`, which the report job below uploads.
   dispatch-browser:
     permissions:
       contents: read
@@ -76,6 +78,38 @@ jobs:
     with:
       lane: full
       job: dispatch-browser
+  # The lane's report, as ci.yaml's dispatch-browser-report makes it, and for the reasons
+  # .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite gives: it runs after the lane
+  # whatever the lane concluded, unless the run was cancelled or the lane skipped; it reads this
+  # run's jobs itself (`actions: read`), then runs the report action, under `!cancelled()` so a
+  # refused read skips none of the action's steps. It posts no check, so no `checks: write`. The
+  # attempt term ci.yaml's jobs carry is a merge-group rule, and no merge group runs this file.
+  dispatch-browser-report:
+    needs: dispatch-browser
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    # .github/ci-notes/dispatch-browser.md#the-report-jobs-measured-steps-and-their-budget: 240 + 40 = 280 s -> 5 min.
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        # 3 x (30 + 30) + 10 + 20 = 210 s, + 1 x 1.15 = 211.15 s -> 4 min.
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
   # The guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3). A recording is a
   # snapshot of a server that keeps moving: this re-records every stubbed row against the real
   # harness and fails when a route no longer answers as its recording holds.

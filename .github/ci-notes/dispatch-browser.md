@@ -21,8 +21,12 @@ the full lane, under the job id dispatch-browser. Each caller passes its own id 
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
-the reports from the shard and alone legs and publishes the run's flake rate.
+`chromium-bus` project, and the two-process, fake-embedder and visual jobs. Each shard and alone
+leg checks its own blob report and row lists and compares the shard legs' row ids before it ends,
+and every job ends with the ci-ok report step. No job of this file joins the legs' reports: each
+caller's report job runs .github/actions/dispatch-browser-report, which merges them and publishes
+the run's readings, its flake rate among them, and which no verdict waits for
+([its section](#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them)).
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
@@ -64,6 +68,14 @@ step and names it (`The action '<step name>' has timed out after <N> minutes.`),
 budget cancels the job. So the `if: always()` and `if: failure()` upload steps still run and the
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
 A job budget is the backstop above the sum of its step budgets, so it never fires first.
+A bound takes no 15 per cent. A step whose time is a limit its own script sets, such as
+.github/scripts/gh-read.sh's ladder - three attempts, each bounded by `timeout 30` and followed
+after an exit 1 by a rate_limit read of its own `timeout 30`, with waits of 10 s and 20 s between
+them, 3 x (30 + 30) + 10 + 20 = 210 s - counts that bound as it is, and only the step's measured
+work beside it takes the 15 per cent. The budgets of the legs' own check and comparison, and the
+figures their jobs count for the rows upload and the report step, are first figures: each section
+says what it was read from, and the full-lane run of the pull request that added those steps
+measures them and replaces them.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -79,17 +91,18 @@ runs under the calling job's `permissions:`, and a caller that declares none han
 default GITHUB_TOKEN permissions rather than its own workflow's block (GitHub's
 reusable-workflow reference, "Supported keywords for jobs that call a reusable workflow").
 ci.yaml's dispatch-browser and dispatch-browser-pr jobs each declare what these jobs need:
-`contents: read` for every job's checkout, and the merge job's `actions: read` (it reads the
-run's jobs through the API) and `checks: write` (the ci-ok report it ends with, which only
-those two calls turn on). ci.yaml's dispatch-references job and dispatch-browser-nightly.yaml's
-dispatch-browser job each declare the first two: neither call passes `ci-ok-changes`, so the
-report step skips there and no check is posted.
+`contents: read` for every job's checkout, `actions: read` for each shard and alone leg's reads of
+this run (its own check lists the run's artifacts; its comparison reads this attempt's jobs and
+the artifacts, and downloads the shard legs' row lists) and `checks: write` for the ci-ok report
+every job ends with, which only those two calls turn on. ci.yaml's dispatch-references job and
+dispatch-browser-nightly.yaml's dispatch-browser job each declare the first two: neither call
+passes `ci-ok-changes`, so each job's report step skips there and no check is posted.
 
 ## The third lane, references
 
 `references` runs the `chromium` project over every row of the eleven spec files the
 reference framework's Verification document names and the nine of the reading list's walk,
-with main's parse-count walk beside them, on the shard machines and the merge job alone,
+with main's parse-count walk beside them, on the binaries, dashboard and shard jobs alone,
 so a pull request that changes the reference framework gets those rows from CI at its head
 rather than from a run by hand. It runs only where its run does not run the full lane, whose
 `chromium` project already holds every one of those rows, and it gates nothing:
@@ -100,7 +113,7 @@ says why. The lane's spec files are written in one place, the `references)` arm 
 Its caller, ci.yaml's dispatch-references job, can share a workflow run with
 dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
 every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each merge job reads only its own caller's legs.
+and each leg's comparison, and each caller's report job, reads only its own caller's legs.
 
 ## Why GOPROXY falls through to direct
 
@@ -149,7 +162,9 @@ on purpose and is not that arithmetic. Every run of that sample restored the Go 
 run that misses it builds five commands cold, which the planner measured at 3m37s for
 ./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
-its own retry arithmetic rather than its measured maximum.
+its own retry arithmetic rather than its measured maximum. The ci-ok report step this job ends
+with ([its section](#the-report-step-on-every-job-of-this-workflow)) adds its measured 1 s to
+that sample's 84 s, which leaves the cold build's margin as it was.
 
 ## Why the binaries job restores go-browser-binaries
 
@@ -233,8 +248,10 @@ The shard census below gives a sizing reference for the producer. It
 records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
 45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
 host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
-Using 218 s in place of 7 s gives 357 s. The job limit rounds that estimate up to 6 minutes;
-measure the producer itself before using either estimate as its usual run time.
+Using 218 s in place of 7 s, and the ci-ok report step this job ends with at its measured 1 s
+([its section](#the-report-step-on-every-job-of-this-workflow)), gives 358 s. The job limit
+rounds that estimate up to 6 minutes; measure the producer itself before using either estimate
+as its usual run time.
 
 ## What a job that runs rows downloads in place of a dashboard build
 
@@ -465,7 +482,21 @@ CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own
 for the request and 60 s for the shell, so a store that stops answering fails it by the request
 that hung, not by the step's end. Including dashboard placement, the steps without a budget sum
 to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
-and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allows 40 minutes.
+and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allowed 40 minutes.
+
+THE LEG'S OWN CHECKS AND ITS REPORT STEP, AFTER THAT. The leg now ends with its rows upload, its
+own check, the comparison of the shard legs' row ids and the ci-ok report step. The two checks
+carry budgets of their own, 4 and 15 minutes
+([the own check's section](#each-legs-own-check-and-its-budget),
+[the comparison's](#the-comparison-of-the-shard-legs-row-ids-and-its-budget)), and the job counts
+each at it. The rows upload and the report step carry none, and are counted at the measured
+maxima of their nearest kin, the upload of the merged report (3 s) and the ci-ok report step
+(1 s) of the job that made the report before this change
+([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). So
+2,346 + 240 + 900 + 3 + 1 = 3,490 s, or 58 min 10 s, and the job allows 59 minutes. Its `env:`
+passes that number as JOB_TIMEOUT_MINUTES, which gh-read.sh's waits in the two checks and in the
+report step stay within (check-workflow-files.sh holds the two equal). These four figures are
+first figures, to be replaced by the full-lane run's measurements.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -486,7 +517,8 @@ to Playwright as the `--shard` denominator
 count the same way, and the split by row time (packages/dispatch/e2e/shard-reporter.ts) reads it
 from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
 disagree with it. A denominator other than the jobs that run would leave the rows the placement
-gives the missing legs on no leg, and the merge job's reading one would name each of them
+gives the missing legs on no leg, and each leg's comparison of the shard legs' row ids would fail
+naming each of them
 (packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
 reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
 than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
@@ -496,7 +528,8 @@ Why six and not four, measured on 2026-11-27 with the row placement at both coun
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
 denominator and the step's name). Eight pairs of dispatched runs of
 .github/workflows/dispatch-browser-nightly.yaml, both arms of a pair started in one minute, timed
-from the run's creation to the end of `dispatch-browser / merge`, every runner wait of the lane
+from the run's creation to the end of the lane's last job, then the one named `merge`, which
+joined the legs' reports, every runner wait of the lane
 counted:
 
 - Four legs: 1,001 to 1,095 s, mean 1,040 s. Six legs: 782 to 926 s, mean 842 s.
@@ -818,9 +851,10 @@ never returns, a worker that stops reporting - whose log has stopped gaining row
 cancels the step and names it (`The action '<step name>' has timed out after 18 minutes.`). The
 leg's blob report is never written, since Playwright writes it when the
 run ends: the always-run upload finds no file (run 44985914477's cut shard 4 logged `No files
-were found with the provided path: /__w/_temp/leg-report`), and the merge job says so by name -
-reading one's `no blob report arrived from: shard-4` and reading three's `... uploaded no blob
-report, so the merged report holds none of its rows` - and fails on the leg's result.
+were found with the provided path: /__w/_temp/leg-report`). The cut fails the leg, its own check
+names what it lacks - `leg shard-4 is missing its blob report artifact …` - and the report job's
+readings name it too: reading one's `no blob report arrived from: shard-4` and reading three's
+`... uploaded no blob report, so the merged report holds none of its rows`.
 
 What the guard does not establish. 529 s is a p90, not a bound on a healthy leg: the same factors
 on the 72 legs' maximum, 555 s, grown by 1.055 to 584 s, give 1,140 s, past the 1,080 s cap. So a
@@ -857,8 +891,9 @@ when the step that waits for the store passed, since without it there is nothing
 
 ## Why the shard job's blob upload is always, and takes one directory
 
-This leg's half of the run's report. Always, not on failure alone: the merge job reads
-every leg's blob, and a leg whose blob is missing fails it by name.
+This leg's half of the run's report. Always, not on failure alone: the leg's own check reads the
+blob back from the run's artifacts and fails the leg by name where it is missing, and the report
+job merges every leg's.
 
 One directory, not the two-line path this upload carried before the container: only the
 first line of a multi-line path is translated into the container's own filesystem - a
@@ -867,7 +902,8 @@ container's `/__w/_temp` - and upload-artifact reported `there will be 1 file up
 for a four-line path whose four files all existed (runs 42407623876 and 42409479235).
 The browser step writes blob-report/ and rows/ into one directory instead, so the
 artifact holds the same two entries under the same names, which is what
-.github/scripts/dispatch-browser-latest-blobs.sh and the merge job read.
+.github/scripts/dispatch-browser-latest-blobs.sh and the report action read. Its rows/ directory
+is also an artifact of its own ([the rows artifact's section](#the-shard-legs-rows-artifact)).
 
 ## What the shard job collects after a run
 
@@ -910,10 +946,131 @@ one that did not.
 The traces of the rows that failed, which the "What the run left behind" step does not collect: they are
 under the checkout, so this path needs no translation and stays as it was. Always, for
 the reason that step gives - `if: failure()` would upload nothing of a row that failed
-and passed on its retry, the trace the merge job's flake reading exists to explain among
+and passed on its retry, the trace the report's flake reading exists to explain among
 it. The trace it carries is of the attempt that failed: the config's
 `trace: 'retain-on-first-failure'` records the first attempt and keeps it when that
 attempt failed. A green run's upload is small.
+
+## The gh and yq the shard and alone containers mount
+
+The shard and alone jobs run in the browser image (.github/ci-images.yaml), which carries neither
+gh nor yq. Their own check and their comparison read the run through gh, the comparison reads the
+shard matrix with yq, and the ci-ok report step at each job's end runs gh and, through
+.github/scripts/ci-ok-classes.sh, yq. So each job's `container.volumes` mounts the runner's own
+two, read-only: `/usr/bin/gh:/usr/local/bin/gh:ro` and `/usr/bin/yq:/usr/local/bin/yq:ro`.
+GitHub's runner image installs gh from the cli/cli `.deb`, which puts it at /usr/bin/gh, and
+mikefarah's yq at /usr/bin/yq after a checksum check; both are static Go binaries, so they run in
+the noble-based browser image, whose PATH holds /usr/local/bin. Every host job of ci.yaml runs
+these same two, ci-ok-report.sh and ci-ok-classes.sh among them, so the legs run the tools the
+report step is already proven with. The image, its row in .github/ci-images.yaml and the two
+`container:` digests do not change, so nothing is rebuilt or pinned for them
+(dispatch://INFRA-7837/comment/1156b415-808d-4cd9-be48-a0a7b32ba15c).
+
+The cost: the versions are the runner image's and not a pin, as for every host job. Docker mounts
+an empty directory at a host path that does not exist, so a runner image without one of them
+would hand the leg a directory in its place, and the error would not say which tool is missing.
+So .github/scripts/dispatch-browser-leg-check.sh runs `gh --version` and `yq --version` before
+any other call, prints the first line of each, and fails naming the tool that does not run.
+
+## The shard leg's rows artifact
+
+The shard leg's count and its two row lists, uploaded as
+`${{ inputs.job }}-rows-shard-${{ matrix.shard }}-${{ github.run_attempt }}` from the one
+directory `${{ runner.temp }}/leg-report/rows` that the suite script and the shard reporter write:
+`shard-<n>.txt`, `shard-<n>.selection.jsonl` and `shard-<n>.ran.jsonl`
+(packages/dispatch/e2e/shard-reporter.ts, .github/scripts/dispatch-browser-shard-suite.sh). A
+small artifact of its own, beside the blob report and not in place of it, so each leg's comparison
+downloads six legs' lists and no blob; the blob artifact keeps blob-report/ and rows/, which the
+report action's readings read.
+
+Always, as the blob upload is: the leg's own check fails a shard leg whose run lists no rows
+artifact of this attempt, naming it. One `path:` line, for the reason the blob upload gives: only
+the first line of a multi-line path is translated into the container. `if-no-files-found` keeps
+its default, `warn`: a leg whose browser step wrote no lists uploads nothing, its log says so, and
+its own check fails it, naming the artifact it lacks. The name carries the run attempt, so a
+re-run leg uploads under its own attempt, which is what the comparison's rule for an upload reads.
+The job counts the upload at 3 s, the measured maximum of the upload of the merged report, a
+first figure.
+
+## Each leg's own check, and its budget
+
+`.github/scripts/dispatch-browser-leg-check.sh own <leg> <job>`, in every shard and alone leg
+after its uploads: it reads the run's artifacts back and fails when the list lacks this leg's
+blob report artifact of this attempt or, for a shard leg, its rows artifact; when the leg's count
+file holds no whole number; when its blob report cannot be read; and when the rows that blob
+holds differ from the count. It reads this leg's blob alone and joins no other leg's; the
+script's head says each fault and how the blob's rows are counted. `if: always()` and nothing
+else, so every leg of both jobs runs it whatever the steps before it did, and no
+`continue-on-error` stands on it or on the job, so a fault fails the leg
+(.github/scripts/dispatch-browser-layout.test.sh holds both, its case L5). Its `run:` is one POSIX
+line, as every `run:` of these container jobs is
+([the shell rule](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)). GH_TOKEN is
+the run's token for the read; STEP_TIMEOUT_MINUTES is its own `timeout-minutes`, which
+check-workflow-files.sh holds equal, so gh-read.sh's wait for a spent API budget stays within the
+step, as JOB_TIMEOUT_MINUTES keeps it within the job.
+
+Its budget is a bound and its work. The artifacts read goes through gh-read.sh's ladder, 210 s at
+most, as [the report jobs' section](#the-report-jobs-measured-steps-and-their-budget) derives it,
+and a bound takes no 15 per cent. Its work is the two version reads, the jq over the list and one
+`bunx playwright merge-reports` over a directory that holds the leg's one blob: 15 s, the whole of
+the leg-check harness's case O1 (.github/scripts/dispatch-browser-leg-check.test.sh) in the
+issue's pod on 2026-12-04, where merge-reports alone took 0.76 to 0.83 s over three runs on a
+blob of three rows. 15 x 1.15 = 17.25 s, and 210 + 17.25 = 227.25 s, at the next whole minute
+above, is the 4 minutes the step carries. A leg's real blob holds some 270 rows and their traces,
+so this is a first figure, to be replaced by the full-lane run's measurement. The read is one gh
+call a page, of 100 artifacts, on its first attempt.
+
+## The comparison of the shard legs' row ids, and its budget
+
+`.github/scripts/dispatch-browser-leg-check.sh rows <job>`, in every shard and alone leg after its
+own check: it holds every owed shard leg's row lists against each other through
+packages/dispatch/e2e/tools/leg-rows.ts, so a row of the selection that no leg ran, that two ran,
+that one leg ran twice or that is outside the selection fails the leg that compared, by name. The
+legs owed are the shard job's matrix, read with the mounted yq from the workflow in the leg's own
+checkout, less the legs this attempt's jobs list as skipped; a matrix leg the list does not hold
+fails the step as a failed read of the jobs, so it never compares a subset.
+
+THE RULE FOR AN UPLOAD. The step reads this attempt's jobs first and the run's artifacts after. An
+owed leg has uploaded when the list holds its rows artifact named with this run attempt, which
+only this attempt's run of that leg can make, whatever the jobs read said of its job; or one of an
+earlier attempt created at or after the started_at of the leg's job in this attempt's list, where
+that job has started (in_progress or completed). A leg carried forward from an earlier attempt
+keeps that attempt's started_at on the attempt endpoint (run 42468236584: shard (1) at attempt 6
+carries attempt 1's, 2026-11-08T09:41:30Z), so its older artifact counts; a leg this attempt runs
+again has a new started_at, so its older artifact does not; and a leg that has not started has not
+uploaded in this attempt, whatever its started_at holds. Of a leg's usable artifacts the highest
+attempt is taken, and of two of one attempt the highest id. A leg that has not uploaded and whose
+job is completed will not upload in this attempt, so no leg could compare: the step fails naming
+it, its conclusion and the artifact it lacks. Where every leg that has not uploaded is still open,
+the step prints one notice naming each and the artifact it waits for, compares nothing and exits
+0. So the comparison runs in each leg that finds every list uploaded: at least the last leg to
+upload, and any other that sees the last upload at once. That is why every shard and alone leg
+runs the step under `if: always()` and nothing else: a comparison held to one leg, such as
+shard (6), would compare nowhere on a run where that leg finished first. A leg that ends without
+its lists between the two reads is read as open, and its own check fails it.
+
+THE DOWNLOADS, AT ONCE. Each owed leg's rows artifact is downloaded by its exact name with
+.github/scripts/dispatch-browser-fetch-artifact.sh, all of them at once, each fetch in the
+background into a directory and a log of its own. The step waits for every one, prints each log
+in leg order, names each download that failed and fails before leg-rows.ts runs. At once, so that
+the step's bound is one download's and not the sum of six: six one after another would be
+6 x 447 = 2,682 s, which would put this step at 52 minutes and the shard job at 96.
+
+Its budget is two bounds, one bound and its work. The jobs read and the artifacts read each go
+through gh-read.sh's ladder: 2 x 210 = 420 s. One download's bound is the fetch script's own: its
+list read of the run's artifacts is one curl with `--max-time 30` and `--retry 3`, four tries of
+30 s with curl's waits of 1, 2 and 4 s between them, 4 x 30 + 1 + 2 + 4 = 127 s; then up to eight
+attempts, each two connections (the API's, and the storage address it redirects to), each bounded
+by `--connect-timeout 10` and by `--speed-time 10` below the 1 MiB a second of `--speed-limit`,
+which a rows artifact, far under 1 MiB, can stay above for less than a second:
+8 x 2 x (10 + 10) = 320 s. So one download is 127 + 320 = 447 s at most, and six at once take the
+longest one's. Bounds take no 15 per cent. The work is leg-rows.ts over six legs' lists, the
+copies and the jq and yq reads, counted at 2 s (leg-rows.ts read six lists of 1,617 rows in 0.03 s
+in the issue's pod on 2026-12-04): 2 x 1.15 = 2.3 s. 420 + 447 + 2.3 = 869.3 s, at the next whole
+minute above, is the 15 minutes the step carries; a first figure, to be replaced by the full-lane
+run's measurement. Its calls: the jobs read, one gh call a page of 30; the artifacts read, one a
+page of 100; and for each owed leg two curl requests, the list of the artifacts of its name and
+the download, which redirects once.
 
 ## The alone job, and what it keeps the same as the shard job
 
@@ -1007,10 +1164,16 @@ two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pu
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
 budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
-137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
+137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total was 1,068 s,
 or 17 min 48 s, rounded up to 18 minutes.
 The browser step's own budget is unchanged, and it still
 fires first.
+
+The leg now ends with its own check, the comparison of the shard legs' row ids and the ci-ok
+report step, as the shard leg does; an alone leg is not sharded and uploads no rows artifact. The
+two checks carry their own 4 and 15 minutes, and the report step is counted at its measured 1 s,
+as the shard job's section says: 1,068 + 240 + 900 + 1 = 2,209 s, or 36 min 49 s, rounded up to
+37 minutes, which the job's `env:` passes as JOB_TIMEOUT_MINUTES. First figures, as there.
 
 ## The bus leg, chromium-bus
 
@@ -1040,7 +1203,7 @@ whole of what the bus project asks. Its rows read no clock. Like the three clock
 downloads the binaries and the dashboard, builds the contracts, and starts one stack's Postgres
 without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
 holds the shard job's lanes to naming no bus project, and the shard split places none of its
-rows. The merge job reads the leg as it reads every alone leg, `alone (chromium-bus)` becoming
+rows. The report job reads the leg as it reads every alone leg, `alone (chromium-bus)` becoming
 `alone-chromium-bus`, so no reading of it changes.
 
 Where its bus comes from. Each stack of a bus run starts one natsd of its own before its
@@ -1153,9 +1316,10 @@ webkit-alone's 141 s there, so the pooled maximum the rule reads is still 141 s.
 
 ## Why the alone job's blob upload is always
 
-This leg's half of the run's report. Always, not on failure alone: the merge job reads
-every leg's blob, and a leg whose blob is missing fails it by name. One directory, as
-the shard job's upload of this name is and for the reason it gives.
+This leg's half of the run's report. Always, not on failure alone: the leg's own check reads the
+blob back from the run's artifacts and fails the leg by name where it is missing, and the report
+job merges every leg's. One directory, as the shard job's upload of this name is and for the
+reason it gives. An alone leg is not sharded, writes no row lists and uploads no rows artifact.
 
 ## What the alone job collects after a run
 
@@ -1238,7 +1402,8 @@ The two dashboard downloads have separate two-minute limits. B's distinct `bun r
 remains local to this job. Counting B's build at the previous dashboard build's 45 s and
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
 The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
-21 min 1 s, rounded up to 22 minutes.
+21 min 1 s, rounded up to 22 minutes. The ci-ok report step this job ends with adds its measured
+1 s ([its section](#the-report-step-on-every-job-of-this-workflow)): 21 min 2 s, still 22 minutes.
 The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
 `bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
@@ -1372,10 +1537,11 @@ runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh n
 e2e/search-tiers.e2e.ts is none of them, and this job's check stays the pull-request lane's,
 which runs it.
 
-Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
+Its rows upload no blob report, as the multiprocess job's do not: the report action joins the
 shard and alone legs, and this job's own conclusion is what the calling job (ci.yaml's
-dispatch-browser or dispatch-browser-pr) reads. It is in the merge job's `needs` and in that job's name filter, where it gets a
-null leg and is passed over by reading one, exactly as multiprocess is.
+dispatch-browser or dispatch-browser-pr) reads, and what its own report step posts on a merge
+group it decides. It is in the name filter of dispatch-browser-run-reads.sh's jobs read, where it
+gets a null leg and is passed over by reading one, exactly as multiprocess is.
 
 No budget measured on this file's own runs yet, so the embedder job's two step budgets are derived from the
 multiprocess job's measured steps, which are the same steps on the same machine: its install
@@ -1388,6 +1554,8 @@ added that job's two steps for it at that job's figures: the pull at 120 s and t
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
 -> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
+The ci-ok report step this job ends with adds its measured 1 s
+([its section](#the-report-step-on-every-job-of-this-workflow)): 18 min 17 s, still 19 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1432,11 +1600,11 @@ is exported on the command line rather than set in an `env:`, which keeps it to 
 shape as the shard job's browser step.
 The browser step's body, those exports included, is .github/scripts/dispatch-browser-visual-suite.sh.
 
-It writes no blob report. The merge job's row accounting reads legs out of the job names with
-a capture that knows `shard (N)` and `alone (P)` alone, and it fails the run when the merged
-report holds rows no leg printed; the multiprocess job writes none for the same reason. This
-job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
-red visual job fail the workflow.
+It writes no blob report. The report's row accounting, reading one, reads legs out of the job
+names with a capture that knows `shard (N)` and `alone (P)` alone, and it names a merged report
+that holds rows no leg printed; the multiprocess job writes none for the same reason. A red
+visual job fails the call's result by its own, which ci-ok judges, and its own report step posts
+it on a merge group it decides.
 
 The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these runs of this job, in seconds. Later runs do not
 make this list stale: it names what the numbers were derived from, and a run that outran a
@@ -1498,7 +1666,9 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
+and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The ci-ok report step
+this job ends with adds its measured 1 s ([its section](#the-report-step-on-every-job-of-this-workflow)):
+898 s, or 14 min 58 s. The job allows 15 minutes.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1605,72 +1775,86 @@ archive. That path is the one e2e/visual-run.sh prints on a failed run, and the 
 its header sends a reader to who takes a baseline from this artifact.
 Delete it as unused and `test-results` moves to the top of the archive, off that path.
 
-## What the merge job reports, and why it is never skipped
+## What the report action and its jobs report, and why no verdict waits for them
 
-What the legs together ran. It joins every shard's and every alone leg's blob report into one
-report, publishes four readings of it - the rows, the flake rate, the legs that did not
-succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not seven.
+What the legs together ran. .github/actions/dispatch-browser-report joins every shard's and every
+alone leg's blob report of one call into one report, uploads it as `<job>-report-<attempt>`, and
+publishes four readings of it - the rows, the flake rate, the legs that did not succeed and the
+row durations. Each caller's report job runs it: ci.yaml's dispatch-browser-report,
+dispatch-browser-pr-report and dispatch-references-report, and dispatch-browser-nightly.yaml's
+dispatch-browser-report, each needing its call and passing the call's id as the action's input
+(.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite says why each is written as it is).
+Its first step after the checkout, "Read this run's jobs", writes the jobs list that readings one
+and three read; the action sets Bun up and installs the workspace before its download.
 
-This job must never be skipped: .github/scripts/ci-ok.sh fails a selected job whose result is
-`skipped`, and a shard leg that failed would otherwise skip it and take ci-ok with it. It
-reads the upstream results itself instead, in its last check before the ci-ok report.
+No verdict waits for it. Each check that once stood in a job of this workflow that needed every
+other now stands in the legs, so a download, a merge or a reading that fails blocks nothing and
+no leg waits for another to end before it fails:
 
-`!cancelled()` is what says that and no more. It is false only when the whole run is
-cancelled, so a leg that failed, or that hit one of its own budgets, still gets this job.
-`always()` reaches further and costs: it is not cancelled when the run is, so a pull-request
-run that ci.yaml superseded (`cancel-in-progress`) would hold this job in the queue and then
-run it, the superseded run would stay in progress, the next run of that group would queue
-behind it, and the old head would collect a red ci-ok. ci.yaml writes `!cancelled()` on its
-own jobs for the same reason. The step-level `if: always()` inside this job are a different
-thing and stay: a step's condition is about the steps before it, not about the run.
+- a failed row fails the leg that ran it, by its browser step's own exit;
+- each shard and alone leg checks its own blob report and row lists
+  ([its section](#each-legs-own-check-and-its-budget));
+- each shard and alone leg compares the shard legs' row ids
+  ([its section](#the-comparison-of-the-shard-legs-row-ids-and-its-budget));
+- every job of this file ends with the ci-ok report step, so a job that fails posts on a merge
+  group it decides ([its section](#the-report-step-on-every-job-of-this-workflow)).
 
-## Why the merge job needs the binaries and dashboard jobs
+A job of the call that fails or is cancelled fails the call's result, which ci-ok judges.
+[The section on the old verdict](#where-each-failure-the-verdict-step-held-fails-now) says where
+each of its failures went.
 
-Every job of this workflow, the binaries and dashboard jobs among them: a build that failed
-leaves the jobs that run rows skipped and no blob report anywhere, and without those two in this
-list the run would be reported as legs that uploaded nothing rather than as the build that never
-handed them anything. The verdict step, "Fail when a leg failed or the merged report holds a
-failed row", names both as it names the rest.
+The report job runs under `!cancelled()` and not `always()`. `!cancelled()` is false only when
+the whole run is cancelled, so a leg that failed, or that hit one of its own budgets, still gets
+its report. `always()` reaches further and costs: it is not cancelled when the run is, so a
+pull-request run that ci.yaml superseded (`cancel-in-progress`) would hold the report job in the
+queue and then run it, the superseded run would stay in progress, and the next run of that group
+would queue behind it. ci.yaml writes `!cancelled()` on its own jobs for the same reason. So the
+report is best effort under a cancelled run: a run cancelled before its report job ran has no
+merged report, and its legs' blob reports stay on the run as artifacts. Inside the action each
+step carries a condition of its own, never the bare default, which runs on `success()` alone:
+the setup, the install and the download `!cancelled()`; the report of a refused download, the
+selection and the merge `!cancelled()` beside the conclusion of the step they follow; the upload
+and the four readings `always()`. So a refused jobs read before the action, or a failed step
+inside it, skips no step that has something to read. A composite step takes no
+`timeout-minutes`, so the report job's limit bounds every one of them.
 
-## Why the merge job runs on arm64
+## Why the report jobs run on arm64
 
 arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-gives (INFRA-4222). This job
-runs JavaScript actions, `bunx playwright merge-reports` and two scripts over gh and jq, with
-the runner image's own node, python3, gh and jq. The one toolchain it installs is Bun, from
-the aarch64 row of .github/actions/setup-bun that ci.yaml's tool-fallback-arm job proves.
-Playwright's report merge starts no browser. At busy
-hours the x64 pool held this 35-second job for about 35 minutes (run 44126172228 on
-2026-11-17), and it holds every browser run's verdict, after the legs and before ci-ok.
+gives (INFRA-4222). A report job runs JavaScript actions, `bunx playwright merge-reports` and
+scripts over gh and jq, with the runner image's own node, python3, gh and jq. The one toolchain
+it installs is Bun, from the aarch64 row of .github/actions/setup-bun that ci.yaml's
+tool-fallback-arm job proves. Playwright's report merge starts no browser. At busy hours the x64
+pool held the 35-second job that made this report before for about 35 minutes (run 44126172228 on
+2026-11-17); a report no verdict waits for holds no verdict, but it still holds the run's end.
 
-## The merge job's measured steps and its budget
+## The report jobs' measured steps and their budget
 
-The budget is measured. Over the 32 concluded `dispatch-browser / merge` jobs of the last
-43 completed ci.yaml runs, read from the jobs API on 2026-11-08, the job's maximum is
-34 s: job 128737694112 of run 42481906495, 12:57:25Z to 12:57:59Z. The 37 s this comment
-carried before was measured on another branch and is replaced by that sample.
+The figures are those of the job of this workflow that made the report before this change, its
+`merge` job, whose steps the report job runs but for its verdict and its ci-ok report. Over the
+32 concluded jobs of that name of the last 43 completed ci.yaml runs, read from the jobs API on
+2026-11-08, the job's maximum was 34 s: job 128737694112 of run 42481906495, 12:57:25Z to
+12:57:59Z.
 
-Each step's own maximum over that sample, summed, is 40 s: Set up job 2 s, checkout 9 s,
+Each step's own maximum over that sample, summed, was 40 s: Set up job 2 s, checkout 9 s,
 setup-bun 3 s, `bun install` 7 s, Download every leg's blob report 2 s, Take the newest
 attempt 0 s, Merge the legs' blob reports 3 s, Upload the merged report 3 s, Reading one
 4 s, Reading two 1 s, Reading three 1 s, the verdict step 1 s, the ci-ok report 1 s, Post
-setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
+setup-bun 1 s, Post checkout 1 s, Complete job 1 s. Reading one then read the run's jobs itself
+and ran packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (0.02 to 0.08 s on
+the development box over three runs, on 1.1 MB of lists at four legs; about 2.1 MB at six), so
+its 4 s holds both.
 
-One step carries a budget of its own: "Reading one, the rows", which calls
-.github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds that wait rather than measuring it - three attempts, each bounded by
+One step carries a budget of its own: "Read this run's jobs", a step of the report job and not of
+the action, which runs .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's
+ladder. The ladder bounds that wait rather than measuring it - three attempts, each bounded by
 `timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
 The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
 exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
-takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
-has a measured maximum of 4 s; it now also runs
-packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
-full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
-six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
-three runs;
-counted at a whole second, (4 + 1) x 1.15 = 5.75 s, and 210 + 5.75 = 215.75 s, at the next
-whole minute above, is the 4 min that step carries. The rule's two-minute floor does not bind.
+takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work, the
+jq filter over the answer, is counted at a whole second: 1 x 1.15 = 1.15 s, and
+210 + 1.15 = 211.15 s, at the next whole minute above, is the 4 minutes that step carries. The
+rule's two-minute floor does not bind.
 
 A spent API budget is not in that bound: when the rate_limit route shows the core budget this
 read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that falls at least
@@ -1682,19 +1866,20 @@ reads the jobs again. A secondary rate limit is not waited for on this read: Git
 wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
 ladder's failed attempts.
 
-So by the rule in this file's head the job's budget is the sum of its step budgets, that
-one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
-one's 4 s is 36 s, and 1 s for "Report a refused blob download as a refused read", which
-runs one `echo` and has no measurement of its own - 1 s is what this job's other
-one-command steps measure. 240 + 37 = 277 s, which is 4 min 37 s, so 5 min. The job's
-budget is above the step's, so the step's own budget fires first and names the step,
-which is the reason this file's head gives for putting budgets on steps.
+So by the rule in this file's head the job's budget is the sum of its step budgets, that one
+step's 240 s, plus the measured maximum of every step without one: the 40 s above, less the
+verdict step's 1 s and the ci-ok report's 1 s, which a report job does not run, and plus 1 s for
+"Report a refused blob download as a refused read" and 1 s for "Reading four, the row
+durations", neither of which that sample lists; 1 s is what the other one-command steps measure.
+240 + 40 = 280 s, which is 4 min 40 s, so 5 min, and the job's `env:` passes it as
+JOB_TIMEOUT_MINUTES. The job's budget is above the step's, so the step's own budget fires first
+and names the step. These are first figures, to be replaced by the report jobs' measurements on
+the full-lane run of the pull request that added them.
 
 What that sample does not hold: no browser step failed in any of those runs, so no blob
 report in them carries a failed row's trace, and the download, the merge and reading
-three's per-leg merge all grow with those. A job cancelled at this budget posts no ci-ok,
-so the run is red and read again from the jobs API; it cannot pass a verdict it never
-reached.
+three's per-leg merge all grow with those. A report job cancelled at its budget blocks nothing,
+and a re-run of it reads the blobs again.
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 
@@ -1727,9 +1912,9 @@ the caller's own, so the one artifact it matched is that caller's.
 
 A download `actions/download-artifact` could not complete is a failed read of the run's
 artifacts and not a failed browser row, and the download step's own message says only
-that the download failed: three merge jobs of pull request #2983 were first investigated
-as test failures because of it (jobs 128735037875, 128729862923 and 128724678335, each
-carrying `##[error]Unable to download artifact(s): Unable to download and extract
+that the download failed: three runs of this download for pull request #2983 were first
+investigated as test failures because of it (jobs 128735037875, 128729862923 and 128724678335,
+each carrying `##[error]Unable to download artifact(s): Unable to download and extract
 artifact: Artifact download failed after 5 retries.`, read 2026-11-08). This step says
 which of the two it was and exits 0, the "Download every leg's blob report" step having already failed the
 job. The script reads GITHUB_RUN_ATTEMPT, which Actions sets, so this step needs no
@@ -1739,8 +1924,11 @@ not anywhere this job can read.
 
 This step is kept rather than deleted in favour of reading one's refused-download
 branch (the download concluded `failure`), which names the refused download too, because
-a run whose jobs read is refused as well exits reading one at its own refusal and never
-reaches that branch, and then this step is the only line that names the refused download.
+a run whose jobs read is refused as well stops reading one at its missing jobs list, before it
+reaches that branch, and then this step is the only line that names the refused download. Its
+condition names the download's conclusion beside `!cancelled()`, as each step of the action
+names the step it follows
+([the action's section](#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them)).
 
 ## Why only the newest attempt of each leg is merged
 
@@ -1782,6 +1970,11 @@ Reading one. Each reading is written to the step summary, for a person, and prin
 `::notice::` line, for a script reading the log: the two readers want the same figures in
 different places.
 
+## Why reading two reads the merged report alone
+
+Reading two. Read from the merged JSON report with jq, and nowhere else: a flake is a row that
+failed and passed on its retry, which only the report of the whole run holds.
+
 ## Why a leg that exits red with no failed row is named apart
 
 Reading three. A leg that ended red with no failed row in the report died outside the
@@ -1790,8 +1983,8 @@ fault from a failing row, so it is named apart.
 
 ## What reading four measures, and which rows it reads
 
-Reading four. What a row of each layer costs, which nothing published before: the merge
-job printed rows and the flake rate and no duration statistic at all, so
+Reading four. What a row of each layer costs, which nothing published before: the report of
+that time printed rows and the flake rate and no duration statistic at all, so
 dispatch://INFRA-1407's k1 and dispatch://INFRA-983's R13 had no repeatable command to
 read. The two classes are the `stub` and `stub-phone` projects' rows and every other
 row, which is what "the project or tag the configuration gives them" names after that
@@ -1802,31 +1995,48 @@ e2e/playwright.config.ts is: a failed row's duration is the time it took to fail
 reach its timeout, which says nothing about what the row costs, and a skipped row's is
 not a run at all. A retried row contributes each attempt it passed, which is one.
 
-## What the verdict step fails on
+## Where each failure the verdict step held fails now
 
-The verdict, which the four readings ("Reading one, the rows", "Reading two, the flake rate", "Reading three, the leg exits with no failed row" and "Reading four, the row durations") do not give: they report, and this fails. Two
-of the job's four failures are here - an upstream job that neither succeeded nor was
-skipped, the binaries job among them, and a failed row in the merged report - and the
-other two are in reading one, where they are found: a missing blob, and a row of the
-selection that no shard leg ran or that two ran.
+The job that made the report before this change ended with a verdict step, which failed it on
+four things the four readings only reported. Each now fails where it is found, and no job waits
+to join the legs' reports first:
 
-The dashboard job's result is read apart from the other five, and only `success` admits a run:
-that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
-there is a producer that did not run, and it leaves every one of those jobs skipped too - which
-the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
-that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
-alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
-and that is still a pass.
+- an upstream job that neither succeeded nor was skipped, the binaries and dashboard jobs among
+  them: such a job fails the call's result, which ci-ok judges, and on a merge group whose result
+  it decides its own report step posts the failing ci-ok at once;
+- a failed row: the leg that ran it fails on it, its browser step's status being the suite
+  command's (.github/scripts/dispatch-browser-layout.test.sh's case L8 holds every browser leg
+  of this file to that);
+- a leg that owed a blob report and uploaded none: its own check fails it, naming the artifact;
+- a row of the selection that no shard leg ran, that two ran or that one ran twice: the
+  comparison of the shard legs' row ids fails each leg that compared.
 
-## When the merge job posts ci-ok
+The verdict read the dashboard job's result apart, and admitted only `success`: that job carries
+no `if:` and every job that runs rows serves what it built, so a `skipped` there was a producer
+that did not run, which left every one of those jobs skipped too. The dashboard job has no
+`needs:` either, so it runs in every call that runs: it is skipped only where the whole call is,
+and a failed build fails the call's result as any other job's failure does.
+
+## The report step on every job of this workflow
 
 ci.yaml's dispatch-browser and dispatch-browser-pr calls only: on a merge-group run whose group
-the calling job's own result decides it posts the failing ci-ok at once, and on every other run
-it posts nothing, the verdict being `.github/workflows/ci.yaml#ci-ok` job's own check run
-(.github/actions/ci-ok-report says how). It reports under the caller's id, the workflow's `job`
-input, so dispatch-browser and dispatch-browser-pr each report for themselves. This is the job
-that posts for that call: it needs every other job of this workflow, and the step is its last,
-which is the shape .github/scripts/ci_filter_coverage.py's check_ci_ok holds a called workflow
-to. The nightly workflow passes no `ci-ok-changes`, and the step skips; nor does ci.yaml's
-dispatch-references job, which is outside ci-ok on purpose (CI_OK_EXEMPT), and which
-check_ci_ok refuses to let report.
+the job's own result decides, the step posts the failing ci-ok at once, and on every other run it
+posts nothing, the verdict being `.github/workflows/ci.yaml#ci-ok` job's own check run
+(.github/actions/ci-ok-report says how). Every job of this file ends with it - binaries,
+dashboard, shard, alone, multiprocess, embedder and visual - so the first job of a call that
+fails takes the group out of the queue, and no job waits for the others before it posts. It
+reports under the caller's id, the workflow's `job` input, so dispatch-browser and
+dispatch-browser-pr each report for themselves. Its condition, `always() && inputs.ci-ok-changes
+!= ''`, lets a failed, timed-out or cancelled job reach it, and only where the caller passes
+`ci-ok-changes`: the nightly workflow passes none, and the step skips; nor does ci.yaml's
+dispatch-references job, which is outside ci-ok on purpose (CI_OK_EXEMPT), and which check_ci_ok
+refuses to let report. The step is each job's last, which is the shape
+.github/scripts/ci_filter_coverage.py's check_ci_ok holds a called workflow to.
+
+Each job's budget counts the step at 1 s, the measured maximum of the ci-ok report step of the
+job that made the report before this change
+([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)): a first figure,
+to be replaced by the full-lane run's measurements. On a merge group the job's result decides,
+the step reads the run's jobs and posts through gh-read.sh, whose wait stays within the job's
+JOB_TIMEOUT_MINUTES where the job sets it. In the shard and alone jobs it runs the gh and yq
+their containers mount ([that section](#the-gh-and-yq-the-shard-and-alone-containers-mount)).

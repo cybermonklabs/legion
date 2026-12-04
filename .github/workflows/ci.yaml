@@ -52,7 +52,10 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
+      "dispatch-browser-pr-report",
+      "dispatch-browser-report",
       "dispatch-references",
+      "dispatch-references-report",
       "pr-title",
       "private-names"
     ]
@@ -639,6 +642,84 @@ jobs:
     with:
       lane: references
       job: dispatch-references
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-browser-report:
+    needs: dispatch-browser
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-browser-pr-report:
+    needs: dispatch-browser-pr
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser-pr
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+
+  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  dispatch-references-report:
+    needs: dispatch-references
+    if: ${{ !cancelled() && needs.dispatch-references.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this run's jobs
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4
+        run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-references
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-references
 
   claude-envoy:
     needs: changes

@@ -65,6 +65,14 @@
 # leg-rows.ts over that directory and every owed leg; its status is the step's. It downloads no
 # blob report.
 #
+# The downloads run at once, each fetch in the background with its output in a log of its own,
+# and the step waits for every one before it reads any list. The step's budget then holds one
+# artifact's bound, the fetch's list read and its eight attempts, and not the sum of six such
+# bounds: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
+# gives the arithmetic. After the wait it prints each fetch's log in leg order, so the step's log
+# reads as six downloads one after another, and names each download that failed; any failed
+# download fails the step before leg-rows.ts runs.
+#
 # Before any read it runs `gh --version` and `yq --version` and prints the first line of each:
 # the legs run in a container that has the runner's gh and yq only through the job's
 # container.volumes, and a tool that does not run there fails the step at once, naming the tool,
@@ -272,15 +280,31 @@ case "$mode" in
     done
     lists="$scratch/lists"
     mkdir "$lists"
-    failed=0
+    # Every download at once, each into a directory and a log of its own; the header says why.
+    mkdir "$scratch/fetched" "$scratch/logs"
+    pids=()
     for entry in "${used[@]}"; do
-      read -r n name _ _ <<<"$entry"
-      fetched="$scratch/fetched/$name"
-      if ! "$script_dir/dispatch-browser-fetch-artifact.sh" "$fetched" "$name"; then
+      read -r _ name _ _ <<<"$entry"
+      "$script_dir/dispatch-browser-fetch-artifact.sh" "$scratch/fetched/$name" "$name" \
+        > "$scratch/logs/$name" 2>&1 &
+      pids+=("$!")
+    done
+    fetch_status=()
+    for pid in "${pids[@]}"; do
+      code=0
+      wait "$pid" || code=$?
+      fetch_status+=("$code")
+    done
+    failed=0
+    for i in "${!used[@]}"; do
+      read -r n name _ _ <<<"${used[$i]}"
+      cat "$scratch/logs/$name"
+      if [ "${fetch_status[$i]}" -ne 0 ]; then
         echo "::error::failed to download rows artifact $name"
         failed=$((failed + 1))
         continue
       fi
+      fetched="$scratch/fetched/$name"
       for list in "shard-$n.selection.jsonl" "shard-$n.ran.jsonl"; do
         if [ -e "$fetched/$list" ] || [ -L "$fetched/$list" ]; then cp -R "$fetched/$list" "$lists/"; fi
       done

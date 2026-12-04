@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
-# its own run, run when actions/download-artifact's first read of it did not complete within its
-# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
+# A read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from its own
+# run. Two artifacts are read this way a second time, when actions/download-artifact's first read
+# of it did not complete within its step's limit: the binaries the shard and alone jobs run, and
 # the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# which the shard, alone, two-process, embedder and visual jobs serve. And the shard legs' rows
+# artifacts are read this way alone, by each shard and alone leg's comparison of the shard legs'
+# row ids, which runs this script once per owed leg, all at once.
 #
 # Who runs it, and what it takes:
 #
@@ -13,10 +15,11 @@
 # places where the job reads them. It must be absent or empty, so that no file another attempt
 # left there mixes with the artifact's own: one that holds anything is refused before any
 # request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
-# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
-# of the job that calls the workflow. Each caller reads its own artifact, even when several
-# callers share a run. The name goes into the artifact list's query and into a file name, so
-# only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
+# `${{ inputs.job }}-binaries`, `${{ inputs.job }}-dashboard` or
+# `${{ inputs.job }}-rows-shard-<n>-<attempt>`, `${{ inputs.job }}` being the id of the job that
+# calls the workflow. Each caller reads its own artifact, even when several callers share a run.
+# The name goes into the artifact list's query and into a file name, so only a name of ASCII
+# letters, digits, `_` and `-` that does not start with `-` is read.
 # GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
 # argument: an argument is on the process's command line, which every process of the runner can
 # read in /proc, so the token reaches curl through a header file this script writes with mode
@@ -44,14 +47,18 @@
 #
 # The step's `timeout-minutes` bounds the whole read; DISPATCH_BROWSER_FETCH_ATTEMPTS (8) attempts
 # of at most DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The
+# whole bound of one read, its list read and its attempts with their connections, is derived in
+# .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget. The
 # three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
 # them at a stand-in server's scale; the workflow sets none of them.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
-# attempt that did not complete" of the shard and alone jobs, and at the step "Download the
+# attempt that did not complete" of the shard and alone jobs, at the step "Download the
 # dashboard again, after a first attempt that did not complete" of each job that serves the
-# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
+# dashboard, and, through .github/scripts/dispatch-browser-leg-check.sh, at the step "Compare the
+# shard legs' row ids" of the shard and alone jobs; its tests
+# (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
