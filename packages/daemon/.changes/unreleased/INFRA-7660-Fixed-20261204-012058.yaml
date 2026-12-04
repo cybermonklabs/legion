@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A worker's process that the daemon took for dead while the worker's session was being
+    compacted, and then read as running again, could later really die in the middle of a turn.
+    The daemon recorded that real death as one that cut off no turn, so the relaunched worker was
+    not told its turn was interrupted. Now a turn that starts, or a turn's end, clears the
+    compaction that the false death dropped, so a death in a turn is recorded as a cut turn. A
+    death before any turn starts is still recorded as no turn.
+time: 2026-12-04T01:20:58Z
+custom:
+    Issue: INFRA-7660

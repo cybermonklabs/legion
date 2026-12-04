@@ -2120,13 +2120,15 @@ type Machine struct {
 	// then ends it (askTurnOver).
 	compacting *compacting
 	// lostCompaction is the compaction a gone verdict dropped with the process it ran over
-	// (compactionLostProcess), kept for the let-go of that process alone and cleared by letGo,
-	// nil for none. The verdict drops the compaction before the death or the displacement
-	// records what the process ended, and a relaunch the wake pacing parks lets the process go
-	// a wake's turn later with the claim still in the working the compaction took it to, so
-	// recordEnd reads this, as it reads compacting, to tell that working from a turn's
-	// (endState). Nothing else reads it: for the rest of the daemon the compaction is gone. It
-	// is memory only, as compacting is.
+	// (compactionLostProcess), kept for the let-go of that process alone, nil for none. letGo and
+	// build clear it, and so does a turn starting over the claim (turnStarted,
+	// turnStartedWhileBusy) or ending and taking it out of working (turnEnded); a running verdict
+	// leaves it in place (reportedProcess). The verdict drops the compaction before the death or
+	// the displacement records what the process ended, and a relaunch the wake pacing parks lets
+	// the process go a wake's turn later with the claim still in the working the compaction took
+	// it to, so recordEnd reads this, as it reads compacting, to tell that working from a turn's
+	// (endState). Nothing else reads it: for the rest of the daemon the compaction is gone. It is
+	// memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -6037,7 +6039,8 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		// loses it here, before anything else is decided (compactionLostProcess): the relaunch
 		// below can be one the wake pacing parks, which writes nothing of the claim and so
 		// leaves its end nothing else to read. The record of what that process's end cut off
-		// still reads the compaction, until the let-go (Machine.lostCompaction, recordEnd).
+		// still reads the compaction, until a turn starts or ends over the claim or the let-go
+		// clears it (Machine.lostCompaction, recordEnd).
 		m.compactionLostProcess()
 		// A gone process cannot start a turn, so any wait for an outstanding prompt's turn ends
 		// here too (TimerTurn), before the verdict splits: a relaunch the lifecycle recheck
@@ -6105,6 +6108,12 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // process is gone" while its live process ran a turn of its own. A runtime that could not answer
 // says nothing either way, so an uncertain verdict leaves what the last answer found standing
 // until one comes (judge's uncertain verdict, probe).
+//
+// A verdict that found the process running leaves the compaction a gone verdict dropped in place
+// (Machine.lostCompaction): that compaction's end found no compaction and gave the claim nothing
+// back (ownsCompaction, ErrCompactProcessGone), so the claim can still be stored working for it
+// with no turn, and a turn starting over the claim or ending clears it (turnStarted,
+// turnStartedWhileBusy, turnEnded), as letGo and build do.
 //
 // Such a verdict clears what was charged for that process's death with it (Claim.DeathCharged),
 // the judgement of that death the record of the launch carries (EndedWork.Died), the turn that

@@ -2408,7 +2408,12 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 //
 // The decision and its bookkeeping are beginTurn's, which the agent_start of a turn recorded from
 // the agent's word makes too (turnStartedWhileBusy).
+//
+// The start first clears the compaction a gone verdict dropped (Machine.lostCompaction): the
+// claim now works for a turn, so an end that cuts that working off records a turn cut off
+// (endState).
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
+	m.lostCompaction = nil
 	m.claim.State = StateWorking
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
 }
@@ -2561,7 +2566,12 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 //
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
+//
+// Every start here first clears the compaction a gone verdict dropped (Machine.lostCompaction):
+// the working that compaction explained is a turn's now, so an end that cuts it off records a
+// turn cut off (endState).
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
+	m.lostCompaction = nil
 	if m.busyTurn {
 		m.busyTurn = false
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
@@ -2655,7 +2665,10 @@ func (m *Machine) busyTurnBegun(delivery string) {
 //
 // The question a restart armed goes with the turn (askFirst), and so does the record a busy
 // answer made of the turn (busyTurn): the turn it stood for is over, however its end came — its
-// agent_end, or the agent's answer to the sweep that it is in no prompt (askTurnOver).
+// agent_end, or the agent's answer to the sweep that it is in no prompt (askTurnOver). So does
+// the compaction a gone verdict dropped (Machine.lostCompaction), where no compaction is in
+// flight: this end takes the claim out of working, which leaves that compaction no working to
+// explain (endState).
 //
 // A suspension held for the turn runs here, now that the turn is over (holdSuspension). Its stop
 // cuts off no turn, so what the let-go records reads the claim as idle, the state this end gives
@@ -2694,6 +2707,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
+	m.lostCompaction = nil
 	if m.held != nil && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {

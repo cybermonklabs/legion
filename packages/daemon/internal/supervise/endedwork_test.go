@@ -1053,17 +1053,18 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 // no turn. The pacing parks its relaunch, whose turn the lifecycle recheck refuses, and the
 // compaction's end finds no compaction and answers ErrCompactProcessGone, so the claim stands
 // working over the process with no turn running. A read then finds the process running, which
-// ends the death (reportedProcess). Where a turn starts after the read, the process's real death
-// cuts it off: the record says so (endState) and the relaunched process is told the turn it was in
-// was interrupted. Where none starts, the record names no turn and the process is told it was in
-// none.
+// ends the death (reportedProcess). Where a turn starts after the read, its start clears the
+// dropped compaction (turnStartedWhileBusy), so the process's real death cuts that turn off: the
+// record says so (endState) and the relaunched process is told the turn it was in was
+// interrupted. Where none starts, the dropped compaction still stands for the working, so the
+// record names no turn and the process is told it was in none.
 //
-// The negative controls: reportedProcess leaving Machine.lostCompaction standing at the running
-// verdict, as on main, fails the first row, endState reading the turn as the idle the dropped
+// The negative controls: taking the three clears out of turnStarted, turnStartedWhileBusy and
+// turnEnded, as on main, fails the first row, endState reading the turn as the idle the dropped
 // compaction took the claim from, so the death is recorded as no turn and the relaunched process
-// is told it was in none; and a clear of lostCompaction in reportedProcess's running branch fails
-// the second row, the working the compaction left read as a turn, so the death is recorded as a
-// cut turn though no turn ran.
+// is told it was in none (saysNoTurn); and a clear of Machine.lostCompaction in reportedProcess's
+// running branch in their place fails the second row, the working the compaction left read as a
+// turn, so the death is recorded as a cut turn though no turn ran.
 func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
 	for _, tc := range []struct {
 		name string
