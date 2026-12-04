@@ -2986,7 +2986,7 @@ Each helper waits so for every caller, a request writer, a background pass and a
 
 - A repository's deploys, the session groups and the change log's lock, in `delivery`; the priority order's rank allocation, in `prioritystore`.
 
-- The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), and the search items lock of the worker and the fill (`lockSearchItems`), in `store`.
+- The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), the search items lock of the worker and the fill (`lockSearchItems`), and the `priority_members` boot fill's lock (`lockPriorityMembers`), in `store`.
 
 - An item's block state row (`ItemIndexing.queueStateLock`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
 
