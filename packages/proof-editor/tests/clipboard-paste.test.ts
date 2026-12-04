@@ -340,26 +340,15 @@ test("a name the DOM refuses in a pasted table cell drops that attribute, or tha
   });
 });
 
-/** What turns markup into DOM, or DOM into markup: the clipboard's HTML reaches the editor's
- *  parser only as parse5's tree rebuilt element by element, never through one of these. */
-const MARKUP_SINKS = [
-  "innerHTML",
-  "outerHTML",
-  "insertAdjacentHTML",
-  "parseFromString",
-  "setHTMLUnsafe",
-  "parseHTMLUnsafe",
-  "createContextualFragment",
-];
+test("a pasted table cell is rebuilt in an inert document with no window", async () => {
+  await withDomWindow(() => {
+    const cell = inertCell("<strong>hello</strong> world");
 
-test("the clipboard HTML path turns no markup into DOM", () => {
-  for (const file of ["clipboard-html.ts", "clipboard-paste.ts"]) {
-    const source = readFileSync(join(packageDir, "src", file), "utf8");
-    expect(
-      MARKUP_SINKS.filter((sink) => source.includes(sink)),
-      `src/${file}`
-    ).toEqual([]);
-  }
+    expect(cell.ownerDocument).not.toBe(document);
+    expect(cell.ownerDocument.defaultView).toBeNull();
+    expect(elementsUnder(cell)).toEqual([["strong"]]);
+    expect(cell.textContent).toBe("hello world");
+  });
 });
 
 /** A clipboard event carrying VS Code's own type beside its plain text. */
