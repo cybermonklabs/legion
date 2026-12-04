@@ -60,10 +60,23 @@
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
+import {
+  initProseMirrorDoc,
+  updateYFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { publishUndrawnBlocks, type UndrawnNode } from "./undrawn-blocks";
+
+export type { UndrawnNode } from "./undrawn-blocks";
+// The blocks a running build has not drawn are read through `undrawnOf`, which this module
+// publishes for its view below; it is re-exported here so that a reader of the build finds it
+// where the build is, and it is declared in a module of its own because the block-id plugin
+// reads it and this module reads that plugin's attribute name (`noImportCycles`).
+export { undrawnOf } from "./undrawn-blocks";
 
 /** What `ySyncPlugin` adopts, and what `initProseMirrorDoc` answers: each Yjs type of the
  *  document against the ProseMirror node, or run of nodes, built from it. y-prosemirror names
@@ -628,16 +641,30 @@ export async function buildTheDocumentInBatches({
     }
   };
 
-  /** The live path - the fragment's observer and the write wrapper - taken down once, in the
-   *  task the binding goes up in, or when the build gives up on a destroyed view. */
+  /** The live path - the fragment's observer, the write wrapper and the reader of the blocks the
+   *  batches have not drawn - taken down once, in the task the binding goes up in, or when the
+   *  build gives up on a destroyed view. */
   let watching = true;
   const stopWatching = (): void => {
     if (!watching) return;
     watching = false;
     fragment.unobserveDeep(applyTheirChange);
+    publishUndrawnBlocks(view, null);
     view.dispatch = dispatch;
   };
 
+  // The blocks the batches have not drawn, for the plugins whose rule turns on the rest of the
+  // document while the build runs (`undrawnOf`): a window whose `toArray()` answers the
+  // fragment's blocks past the frontier, which is what `yXmlFragmentToProsemirrorJSON` reads its
+  // fragment through, as `windowOnto` gives `initProseMirrorDoc` one. The frontier and the
+  // fragment are both read at the call, since a batch and another person's change move them.
+  publishUndrawnBlocks(
+    view,
+    () =>
+      yXmlFragmentToProsemirrorJSON(
+        windowOnto(fragment, fragment.slice(built) as Block[])
+      ) as UndrawnNode
+  );
   fragment.observeDeep(applyTheirChange);
   try {
     let take = FIRST_BATCH_BLOCKS;

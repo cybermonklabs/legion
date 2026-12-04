@@ -13,18 +13,22 @@
 // hands back, and the hold it may put there in that hand-back's place - is
 // `progressive-build-host.test.ts`'s.
 import { describe, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import { NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
+import {
+  prosemirrorToYXmlFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import * as Y from "yjs";
 
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
-import { pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
   type Batch,
   BLOCKS,
@@ -207,6 +211,48 @@ function everyBlock(fragment: Y.XmlFragment): string[] {
     );
 }
 
+/** A node of the ProseMirror JSON `yXmlFragmentToProsemirrorJSON` answers for a fragment. */
+interface WrittenNode {
+  attrs?: Record<string, unknown>;
+  content?: WrittenNode[];
+  marks?: { attrs?: Record<string, unknown>; type: string }[];
+  text?: string;
+  type: string;
+}
+
+/** One top-level block of the Yjs document: its `blockId`, the text it holds, and the record
+ *  marks on that text, each by its type and its `id`. */
+interface WrittenBlock {
+  readonly blockId: string;
+  readonly marks: string[];
+  readonly text: string;
+}
+
+/** Every top-level block of the Yjs document as the next client to open it reads one: through
+ *  y-prosemirror's own public reader of a fragment (`yXmlFragmentToProsemirrorJSON`, which
+ *  packages/envoy/internal/dispatch/pmdoc/gen/decode.ts reads a document with), so what a row
+ *  reads is what the document holds and not what the editor happens to show. The ids and the
+ *  marks of the blocks the build has not drawn yet are in the answer too: they stand in the Yjs
+ *  document from the first batch. */
+function writtenBlocks(fragment: Y.XmlFragment): WrittenBlock[] {
+  const read = yXmlFragmentToProsemirrorJSON(fragment) as WrittenNode;
+  const identities = (node: WrittenNode, found: string[]): string[] => {
+    for (const mark of node.marks ?? []) {
+      const identity = `${mark.type}#${String(mark.attrs?.id ?? "")}`;
+      if (!found.includes(identity)) found.push(identity);
+    }
+    for (const child of node.content ?? []) identities(child, found);
+    return found;
+  };
+  const text = (node: WrittenNode): string =>
+    (node.text ?? "") + (node.content ?? []).map(text).join("");
+  return (read.content ?? []).map((block) => ({
+    blockId: typeof block.attrs?.blockId === "string" ? block.attrs.blockId : "",
+    marks: identities(block, []),
+    text: text(block),
+  }));
+}
+
 /** What the build left behind, for a row to read. */
 interface Built {
   readonly batches: Batch[];
@@ -242,6 +288,10 @@ interface Hooks {
   /** In the task between the last batch and the binding's adoption - the build's own
    *  `await endOfTask()` before it adopts. A socket message lands there like any other. */
   readonly inTheGap?: (what: MidBuild) => void;
+  /** The Yjs document as the build finds it, before any batch: a row whose document holds
+   *  something no markdown spells - one id on two blocks, as a peer's split leaves one - writes
+   *  it onto the fragment here. */
+  readonly seed?: (fragment: Y.XmlFragment) => void;
 }
 
 /**
@@ -258,6 +308,7 @@ async function build(
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
   prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
+  hooks.seed?.(fragment);
   const documentBefore = everyBlock(fragment);
   return withDomWindow(async (window) => {
     const root = window.document.body.appendChild(
@@ -338,6 +389,82 @@ async function build(
 /** Every look that found the editor holding part of the document and not all of it. */
 function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
+}
+
+/** A document of twelve paragraphs: four more than the first batch's eight
+ *  (`FIRST_BATCH_BLOCKS`, src/progressive-build.ts), so a row held after that batch has blocks
+ *  the build has not drawn. */
+const UNDRAWN_DOCUMENT_BLOCKS = 12;
+
+/** The paragraph those rows take an id from: the tenth, which the first batch does not draw. */
+const UNDRAWN_PARAGRAPH = 9;
+
+/** The two ways the same blocks reach the editor. The clipboard's HTML is the reader's own
+ *  paste, whose ids the block-id plugin also decides on the HTML; the local insert, which no
+ *  clipboard prop sees, is the form that rests on the plugin's read of the undrawn blocks
+ *  alone. */
+const PASTE_FORMS = ["the clipboard's HTML", "a local insert"] as const;
+
+/** The id the Yjs document's top-level block `index` carries. */
+function idOfBlock(fragment: Y.XmlFragment, index: number): string {
+  const block = fragment.get(index);
+  const id = block instanceof Y.XmlElement ? block.getAttribute("blockId") : undefined;
+  if (typeof id !== "string" || id === "") throw new Error(`the block ${index} carries no id`);
+  return id;
+}
+
+/** Puts `nodes` into the editor over what the row selected, as `form` says: the clipboard's
+ *  HTML of a closed slice of them, which `data-pm-slice="0 0 []"` has the paste insert as blocks
+ *  rather than as the text of one, or a local insert of the nodes themselves. */
+function putTheBlocks(
+  view: EditorView,
+  nodes: readonly ProseMirrorNode[],
+  form: (typeof PASTE_FORMS)[number]
+): void {
+  const { from, to } = view.state.selection;
+  if (form === "a local insert") {
+    const tr = view.state.tr;
+    view.dispatch(
+      from === to
+        ? tr.insert(from, Fragment.from(nodes.slice()))
+        : tr.replaceWith(from, to, Fragment.from(nodes.slice()))
+    );
+    return;
+  }
+  const { dom, text } = view.serializeForClipboard(new Slice(Fragment.from(nodes.slice()), 0, 0));
+  withHTMLElementGlobal(() => pasteHtml(view, dom.innerHTML, text));
+}
+
+/** The text of every block of `written` holding `id`: a row reads it to hold an id to the one
+ *  block that keeps it. */
+function holdersOf(written: readonly WrittenBlock[], id: string): string[] {
+  return written.filter((block) => block.blockId === id).map((block) => block.text);
+}
+
+/**
+ * Builds the twelve-paragraph document with the build held after its first batch, runs `act`
+ * there with the id of the tenth paragraph - a block the build has not drawn - and answers that
+ * id and the Yjs document's blocks read at once, in the held task, before any other batch lands.
+ * A row whose document holds one id on two blocks writes that with `seed`.
+ */
+async function whileTheBuildIsHeld(
+  act: (view: EditorView, undrawn: string) => void,
+  seed?: (fragment: Y.XmlFragment) => void
+): Promise<{ undrawn: string; written: WrittenBlock[] }> {
+  let undrawn = "";
+  let written: WrittenBlock[] = [];
+  await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+    heldAfterTheFirstBatch: ({ fragment, view }) => {
+      if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
+        throw new Error("the build had drawn the whole document when the row acted");
+      }
+      undrawn = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+      act(view, undrawn);
+      written = writtenBlocks(fragment);
+    },
+    seed,
+  });
+  return { undrawn, written };
 }
 
 describe("a document built in batches", () => {
@@ -428,6 +555,122 @@ describe("a document built in batches", () => {
     expect(built.documentAfter).toEqual(built.documentBefore);
     expect(built.blocks).toBe(BLOCKS);
     expect(partway(built).length).toBeGreaterThan(0);
+  });
+
+  // What a reader's copy of a block means while the build runs: the blocks the batches have not
+  // drawn stand in the Yjs document and not in the editor, so a block pasted under the id of one
+  // of them is a second holder of that id for the server, which the browser is the one to repair
+  // ("A browser repairs the repeats of its own edits before it sends them", the spec's R1). The
+  // block-id plugin reads those blocks through `undrawnOf` (src/progressive-build.ts) for the ids
+  // the transaction wrote, and counts an id one of them holds as held outside the edit, so every
+  // copy of it in the edit takes a fresh id. Each row reads the Yjs document at once, in the held
+  // task, which is what the server would be sent.
+  test("a block pasted while the build runs takes a fresh id where a block not drawn yet holds its id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+        const { schema } = view.state;
+        caretIn(view, 0, paragraph(0).length);
+        putTheBlocks(
+          view,
+          [
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+            schema.nodes.paragraph.create(null, schema.text("more words")),
+          ],
+          form
+        );
+      });
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      expect(written[1]?.blockId, `${form}: the pasted block holds no id`).not.toBe("");
+      expect(
+        written[1]?.blockId,
+        `${form}: the pasted block holds the undrawn block's id`
+      ).not.toBe(undrawn);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("two copies pasted while the build runs each take a fresh id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+        const { schema } = view.state;
+        caretIn(view, 0, paragraph(0).length);
+        putTheBlocks(
+          view,
+          [
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+            schema.nodes.paragraph.create({ blockId: id }, schema.text("more words")),
+          ],
+          form
+        );
+      });
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 2);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      const copies = written.slice(1, 3).map((block) => block.blockId);
+      expect(
+        copies.filter((id) => id !== "" && id !== undrawn).length,
+        `${form}: the copies holding a fresh id`
+      ).toBe(2);
+      expect(new Set(copies).size, `${form}: the two copies hold one id`).toBe(2);
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("a paste over a block that repeats an undrawn block's id gives the copy a fresh id", async () => {
+    for (const form of PASTE_FORMS) {
+      const { undrawn, written } = await whileTheBuildIsHeld(
+        (view, id) => {
+          const { schema } = view.state;
+          const second = startOf(view.state.doc, 1);
+          view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, second)));
+          putTheBlocks(
+            view,
+            [
+              schema.nodes.paragraph.create({ blockId: id }, schema.text("copy words")),
+              schema.nodes.paragraph.create(null, schema.text("more words")),
+            ],
+            form
+          );
+        },
+        (fragment) => {
+          // One id on two blocks, as a peer's split leaves one: the second paragraph, which the
+          // first batch draws, and the tenth, which it does not.
+          const repeated = idOfBlock(fragment, UNDRAWN_PARAGRAPH);
+          (fragment.get(1) as Y.XmlElement).setAttribute("blockId", repeated);
+        }
+      );
+
+      expect(written.length, form).toBe(UNDRAWN_DOCUMENT_BLOCKS + 1);
+      expect(
+        written.slice(1, 3).map((block) => block.text),
+        form
+      ).toEqual(["copy words", "more words"]);
+      expect(written[1]?.blockId, `${form}: the copy holds no id`).not.toBe("");
+      expect(written[1]?.blockId, `${form}: the copy holds the undrawn block's id`).not.toBe(
+        undrawn
+      );
+      expect(holdersOf(written, undrawn), form).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+    }
+  });
+
+  test("an id set on a drawn block that an undrawn block holds is set fresh", async () => {
+    const { undrawn, written } = await whileTheBuildIsHeld((view, id) => {
+      view.dispatch(view.state.tr.setNodeAttribute(startOf(view.state.doc, 1), "blockId", id));
+    });
+
+    expect(written.length).toBe(UNDRAWN_DOCUMENT_BLOCKS);
+    expect(written[1]?.text).toBe(paragraph(1));
+    expect(written[1]?.blockId, "the block the id was set on holds none").not.toBe("");
+    expect(written[1]?.blockId, "the id was left where it was set").not.toBe(undrawn);
+    expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
   });
 });
 

@@ -11,25 +11,38 @@
  * The attribute is named `blockId`, not `id`: Milkdown's heading already has an
  * `id` attribute (its anchor slug, regenerated from the heading text).
  *
- * Minting happens in two places. The browser editor stamps blocks created by
- * local transactions in an `appendTransaction` plugin, and when a local edit leaves
- * one id on two blocks (a paste, a drop or an insert of a copy) the block that held
- * the id before the edit keeps it and the other gets a new one; remote (y-prosemirror)
- * transactions are left alone, since the peer that created the block stamped it,
- * and a document loaded from the server carries whatever ids the server gave it.
+ * One rule decides a duplicated id, here and in the document service: after an edit each id
+ * names one block; the block that held the id before the edit keeps it, and each block that the
+ * edit made - a copy, a paste, the later half of a split, a block an insert wrote - gets a new
+ * one. Where the edit does not show which block held the id, the first holder in document order
+ * keeps it, which is what a load of a whole tree does here and what the server's settlement does
+ * there.
+ *
+ * Minting happens in two places. The browser editor stamps the blocks local transactions make,
+ * in an `appendTransaction` plugin that reads what the transaction changed and nothing else;
+ * remote (y-prosemirror) transactions are left alone, since the peer that created the block
+ * stamped it, and a document loaded from the server carries whatever ids the server gave it.
  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
+ *
+ * While the progressive build runs, the blocks it has not drawn yet stand in the Yjs document
+ * and not in the editor, so the plugin reads their ids too (`undrawnOf`, `../../undrawn-blocks`,
+ * which the build publishes): an id one of those blocks holds is held outside the edit, and
+ * every copy of it the edit made takes a new id, which is how a browser repairs the repeats of
+ * its own edits before it sends them.
  */
 import type { Ctx } from '@milkdown/kit/ctx';
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
-import type { Node as ProseMirrorNode, DOMOutputSpec, TagParseRule } from '@milkdown/kit/prose/model';
+import type { Fragment, Node as ProseMirrorNode, DOMOutputSpec, TagParseRule } from '@milkdown/kit/prose/model';
 import type { Transaction } from '@milkdown/kit/prose/state';
-import { AttrStep, Mapping } from '@milkdown/kit/prose/transform';
+import { AttrStep, Mapping, ReplaceAroundStep, ReplaceStep } from '@milkdown/kit/prose/transform';
 import type { Step } from '@milkdown/kit/prose/transform';
 import type { NodeSchema } from '@milkdown/kit/transformer';
 import { $prose } from '@milkdown/kit/utils';
 import type { $NodeSchema } from '@milkdown/kit/utils';
 import { withDomAttributes } from './dom-attributes';
 import { uuidV4 } from './uuid';
+import { undrawnOf } from '../../undrawn-blocks';
+import type { UndrawnNode } from '../../undrawn-blocks';
 import {
   blockquoteSchema,
   bulletListSchema,
@@ -51,6 +64,7 @@ import {
 import { codeBlockSchemaExt } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
 import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
 import { ySyncPluginKey } from 'y-prosemirror';
+import type { EditorView } from '@milkdown/kit/prose/view';
 
 export const BLOCK_ID_ATTR = 'blockId';
 export const BLOCK_ID_DOM_ATTR = 'data-block-id';
@@ -264,11 +278,18 @@ function changedSpans(
  * value that gave its map away is `spent`, and a second transaction applied from the same
  * state - a branch the editor almost never takes - rebuilds the counts rather than read a map
  * another document now describes.
+ *
+ * `undrawn` holds the ids of the blocks the progressive build has not drawn yet, read once for
+ * the first edit that writes an id and kept until a remote transaction comes. A batch of the
+ * build and another person's change both arrive as one (`isRemote`), and they are the only
+ * writes that move those blocks: a reader's own edit goes into the drawn run, which the build
+ * writes to the Yjs document in the same dispatch, leaving the undrawn ones as they were.
  */
 interface BlockIdCounts {
   counts: Map<string, number>;
   read: number;
   spent: boolean;
+  undrawn: ReadonlySet<string> | null;
 }
 
 function adjustCount(counts: Map<string, number>, node: ProseMirrorNode, by: number): void {
@@ -297,18 +318,24 @@ interface MissingBlock {
 const OUTSIDE = -1;
 
 /**
- * Blocks of the changed spans with no id, or with an id `counts` shows on another block too.
- * Of the blocks sharing one id, the one `keeper` names keeps it; an id whose count reaches
- * past the spans is held by a block the edit did not touch, so every copy in the spans gets a
- * new one; otherwise the id stays with its first block in document order, which is where a
- * split leaves it (the first half keeps the attrs both halves were copied from). A block
- * outside every span is never stamped: the edit did not put its id on two blocks.
+ * Blocks of the changed spans with no id, and the copies the edit made of an id another block
+ * holds: after an edit each id names one block, and a block the edit made takes a new id.
+ *
+ * Of the blocks sharing one id, the one `keeper` names keeps it. An id held outside the spans
+ * is held by a block the edit did not touch, so every copy of it inside them gets a new one:
+ * either `counts` shows it on more blocks than the spans hold, or `undrawn` says a block the
+ * progressive build has not drawn yet holds it - one that stands in the Yjs document and not in
+ * the editor, which the counts of a document the build is still filling cannot show. Otherwise
+ * the id stays with its first block in document order, which is where a split leaves it (the
+ * first half keeps the attrs both halves were copied from). A block outside every span is never
+ * stamped: the edit did not put its id on two blocks.
  */
 function blocksNeedingIds(
   doc: ProseMirrorNode,
   spans: readonly Span[],
   counts: ReadonlyMap<string, number>,
   keeper: (id: string) => number | undefined,
+  undrawn: (id: string) => boolean,
   visits: VisitCount,
 ): MissingBlock[] {
   const blocks: { pos: number; node: ProseMirrorNode; id: string | null }[] = [];
@@ -321,8 +348,10 @@ function blocksNeedingIds(
   });
   const kept = new Map<string, number>();
   for (const { pos, id } of blocks) {
-    if (id === null || (counts.get(id) ?? 0) < 2 || kept.has(id)) continue;
-    if ((counts.get(id) ?? 0) > (here.get(id) ?? 0)) {
+    if (id === null || kept.has(id)) continue;
+    const outside = undrawn(id);
+    if ((counts.get(id) ?? 0) < 2 && !outside) continue;
+    if (outside || (counts.get(id) ?? 0) > (here.get(id) ?? 0)) {
       kept.set(id, OUTSIDE);
       continue;
     }
@@ -403,6 +432,61 @@ function isRemote(tr: Transaction): boolean {
 }
 
 /**
+ * The block ids `transactions` wrote: the id of each block their steps inserted - a paste, a
+ * drop, a split, an insert of a copy - and each id an attribute step set, `setNodeMarkup`'s
+ * among them, since its step carries the node with its new attributes. A step's own slice is
+ * read and never the document, so typing, a delete and a move write no id and this costs them
+ * nothing.
+ */
+function idsWritten(transactions: readonly Transaction[]): Set<string> {
+  const written = new Set<string>();
+  const inserted = (fragment: Fragment): void => {
+    fragment.forEach((node) => {
+      if (isIdentifiedBlock(node)) {
+        const id = blockIdOf(node);
+        if (id !== null) written.add(id);
+      }
+      inserted(node.content);
+    });
+  };
+  for (const tr of transactions) {
+    for (const step of tr.steps) {
+      if (step instanceof AttrStep) {
+        const value = step.value;
+        if (step.attr === BLOCK_ID_ATTR && typeof value === 'string' && value !== '') {
+          written.add(value);
+        }
+      } else if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+        inserted(step.slice.content);
+      }
+    }
+  }
+  return written;
+}
+
+/**
+ * The ids of the blocks the progressive build of `view` has not drawn yet, or no id at all
+ * where no build is running, which is every editor but one being built.
+ *
+ * Those blocks stand in the Yjs document and not in the editor (`undrawnOf`,
+ * `../../undrawn-blocks`), so the counts of the document the editor holds do not show them,
+ * and a copy of one of their ids would otherwise be left as the only holder the editor can see.
+ * A state with no view - a headless parse - reads none of them.
+ */
+function undrawnIds(view: EditorView | null): Set<string> {
+  const ids = new Set<string>();
+  const reader = view === null ? undefined : undrawnOf(view);
+  if (reader === undefined) return ids;
+  const walk = (node: UndrawnNode): void => {
+    const id = node.attrs?.[BLOCK_ID_ATTR];
+    if (typeof id === 'string' && id !== '') ids.add(id);
+    for (const child of node.content ?? []) walk(child);
+  };
+  walk(reader());
+  return ids;
+}
+
+/**
  * Stamps ids on blocks created by local transactions. Remote transactions and the
  * initial document load are left to their origin (the peer or the server).
  *
@@ -414,6 +498,13 @@ function isRemote(tr: Transaction): boolean {
  * the old holder keeps (`holderAfter`). A block outside them is left as it is, a peer's
  * block with no id included: no local edit created it, and the server stamps it.
  *
+ * While the progressive build runs, a block the batches have not drawn is in the Yjs document
+ * and not in the editor, so an id a copy brings is read against those blocks too
+ * (`undrawnIds`), for the ids the transaction wrote and no others: typing writes no id and
+ * reads none of them. The plugin keeps what it read there until the next batch or the next
+ * change of another person's, each of which arrives as a remote transaction. It takes the view
+ * from its own `view()` hook, since `appendTransaction` is given none.
+ *
  * The pass reports what it costs: `read` is the number of nodes it visited, its state's
  * walks for this batch included. Nodes visited, not blocks found: a walk that reads less is
  * the point. The count reaches a stamping pass's transaction as the meta `{ stamped, read }`
@@ -421,26 +512,43 @@ function isRemote(tr: Transaction): boolean {
  * `setBlockIdVisitCounter`.
  */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
+  let editorView: EditorView | null = null;
   return new Plugin<BlockIdCounts>({
     key: blockIdsPluginKey,
     state: {
       init(_config, state) {
         const visits: VisitCount = { read: 0 };
-        return { counts: countEveryBlock(state.doc, visits), read: visits.read, spent: false };
+        return {
+          counts: countEveryBlock(state.doc, visits),
+          read: visits.read,
+          spent: false,
+          undrawn: null,
+        };
       },
       apply(tr, value) {
         if (!tr.docChanged) return value;
         const visits: VisitCount = { read: 0 };
+        // A batch of the progressive build and another person's change both come as remote
+        // transactions, and they are what moves the blocks the build has not drawn.
+        const undrawn = isRemote(tr) ? null : value.undrawn;
         if (value.spent) {
           const counts = countEveryBlock(tr.doc, visits);
-          return { counts, read: value.read + visits.read, spent: false };
+          return { counts, read: value.read + visits.read, spent: false, undrawn };
         }
         const spans = changedSpans(tr.before, tr.doc, [tr]);
         forEachInSpans(tr.before, spans.before, visits, (node) => adjustCount(value.counts, node, -1));
         forEachInSpans(tr.doc, spans.after, visits, (node) => adjustCount(value.counts, node, 1));
         value.spent = true;
-        return { counts: value.counts, read: value.read + visits.read, spent: false };
+        return { counts: value.counts, read: value.read + visits.read, spent: false, undrawn };
       },
+    },
+    view(view) {
+      editorView = view;
+      return {
+        destroy() {
+          editorView = null;
+        },
+      };
     },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;
@@ -453,9 +561,21 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         visitCounter?.(visits.read);
         return null;
       }
+      const written = idsWritten(transactions);
+      if (written.size > 0 && after.undrawn === null) after.undrawn = undrawnIds(editorView);
+      const undrawn = after.undrawn;
+      const heldUndrawn = (id: string): boolean =>
+        written.has(id) && undrawn !== null && undrawn.has(id);
       const spans = changedSpans(oldState.doc, newState.doc, transactions);
       const keeper = holderAfter(oldState.doc, spans.before, transactions, visits);
-      const missing = blocksNeedingIds(newState.doc, spans.after, after.counts, keeper, visits);
+      const missing = blocksNeedingIds(
+        newState.doc,
+        spans.after,
+        after.counts,
+        keeper,
+        heldUndrawn,
+        visits,
+      );
       visitCounter?.(visits.read);
       if (missing.length === 0) return null;
       let tr = newState.tr;
