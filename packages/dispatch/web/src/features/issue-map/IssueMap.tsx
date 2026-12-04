@@ -19,7 +19,7 @@ import { issueMapQuery } from "../../api/issue-map";
 import {
   borderDefault,
   borderStrong,
-  card as cardSurface,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -288,30 +288,36 @@ function ArrowLayer({
           <path d="M0,0 L6,3 L0,6 z" fill="currentColor" />
         </marker>
       </defs>
-      {routed.map((arrow) => (
-        <path
-          d={arrow.d}
-          data-from={arrow.from}
-          data-map-arrow=""
-          data-map-marked={arrow.from === marked || arrow.to === marked ? "" : undefined}
-          data-to={arrow.to}
-          fill="none"
-          key={`${arrow.from}->${arrow.to}`}
-          markerEnd={`url(#${markerId})`}
-          stroke="currentColor"
-          strokeWidth={arrow.from === marked || arrow.to === marked ? 2.5 : 1.5}
-        />
-      ))}
+      {routed.map((arrow) => {
+        const joined = arrow.from === marked || arrow.to === marked;
+        return (
+          <path
+            d={arrow.d}
+            data-from={arrow.from}
+            data-map-arrow=""
+            data-map-marked={joined ? "" : undefined}
+            data-to={arrow.to}
+            fill="none"
+            key={`${arrow.from}->${arrow.to}`}
+            markerEnd={`url(#${markerId})`}
+            stroke="currentColor"
+            strokeWidth={joined ? 2.5 : 1.5}
+          />
+        );
+      })}
     </svg>
   );
 }
 
 const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
 
+/** One ground and one border colour, never two of either: two utilities of one property leave
+ *  the stylesheet's own order to decide which colour a card wears. A card the reader marks keeps
+ *  its colours and takes a shadow, so the mark is no colour a reader must tell from another. */
 function cardClassName(state: CardState, marked: boolean): string {
-  const ground = state === "bright" ? cardSurface : surfaceMutedBg;
-  const edge = marked ? `${borderStrong} shadow-md` : state === "bright" ? borderStrong : "";
-  return `${CARD_CLASS} ${ground} ${borderDefault} ${edge}`;
+  const ground = state === "bright" ? surfaceBg : surfaceMutedBg;
+  const edge = marked || state === "bright" ? borderStrong : borderDefault;
+  return `${CARD_CLASS} ${ground} ${edge}${marked ? " shadow-md" : ""}`;
 }
 
 /** One card: a link to the issue's own page, carrying everything the map says of it (spec R3),
@@ -427,11 +433,6 @@ function Lane({
   );
 }
 
-/** What the map says in place of a tree it does not draw (spec R12). */
-function MapLine({ words }: { words: string }): ReactNode {
-  return <p className={`text-sm ${textSecondaryOnCanvas}`}>{words}</p>;
-}
-
 function MapRegion({ children }: { children: ReactNode }): ReactNode {
   return (
     <section aria-label="Map" className="mb-3" data-testid="issue-map">
@@ -478,7 +479,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     }
     return (
       <MapRegion>
-        <MapLine words={tooLargeToReadLine(refusal.limit)} />
+        <p className={`text-sm ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
       </MapRegion>
     );
   }
@@ -486,7 +487,9 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   if (answer.too_many !== undefined) {
     return (
       <MapRegion>
-        <MapLine words={tooManyToDrawLine(answer.too_many.cards)} />
+        <p className={`text-sm ${textSecondaryOnCanvas}`}>
+          {tooManyToDrawLine(answer.too_many.cards)}
+        </p>
       </MapRegion>
     );
   }
