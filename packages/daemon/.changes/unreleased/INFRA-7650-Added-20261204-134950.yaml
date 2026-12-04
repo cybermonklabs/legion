@@ -1,0 +1,5 @@
+kind: Added
+body: 'Mark each controller pod and each P0 issue pod (own or inherited priority) with the pod-template label `legion.dev/gateway-class: high`, kept in step in place across launches, priority changes and daemon restarts with no pod replacement.'
+time: 2026-12-04T13:49:50.457411846Z
+custom:
+    Issue: INFRA-7650
