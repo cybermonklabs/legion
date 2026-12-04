@@ -5036,13 +5036,23 @@ func (i Issue) Standing() pods.Standing {
 // other issue's.
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
 
-// HoldsStart says whether the outbox's start row start is the work of the place the issue stands
-// at now: PhaseHolds on the phase the start names, with its run left out (generation 0), since the
-// outbox fences the row to the issue's run before it asks (daemon's supervise). The supervisor
-// judges the same start again under the machine's lock (supervise.StartWork) by PhaseHolds on its
-// phase and its run.
+// HoldsStart checks the start's task and phase. Its caller checks the generation separately.
 func (i Issue) HoldsStart(start SuperviseRequest) bool {
-	return PhaseHolds(&i, start.Phase, 0)
+	return TaskPhaseHolds(&i, start.Phase, 0, start.PlanTask)
+}
+
+// TaskPhaseHolds checks the named task's running step on a plan of several tasks. A task
+// that has left its phase, is held, or has no running step no longer holds the work.
+// For a start without a task or a plan of one task, keep the issue-wide phase check.
+func TaskPhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, task string) bool {
+	if issue == nil || task == "" || !issue.ClaimsByTask {
+		return PhaseHolds(issue, queuedFor, generation)
+	}
+	if issue.Phase == phase.Held || (generation != 0 && generation != issue.Generation) {
+		return false
+	}
+	step, ok := issue.RunningTaskStep(task)
+	return ok && !step.Held && step.Phase == queuedFor
 }
 
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work

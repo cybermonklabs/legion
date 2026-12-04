@@ -276,6 +276,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnWithheld,
 		Reason: "the running steps of each task of the issue, read from its run's plan rows: no contract entry of the state names a key for them, so no surface carries them"},
+	{Field: "ClaimsByTask", Column: ColumnWithheld,
+		Reason: "whether the saved plan has several tasks, used by the daemon to judge a queued start against its own task, not served in state"},
 	{Field: "ViewTask", Column: ColumnWithheld,
 		Reason: "the task of the plan a copy of the issue is read for inside the workflow, which stands that copy in its task's phase and hold: it has no column, the store refuses to write a copy that names one, and every issue a surface reads is the issue itself, which names none"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},

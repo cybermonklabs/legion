@@ -53,6 +53,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.pausedCancel"}: {calls: 1, tests: []string{
 		"TestPausedCancelReadsEachTasksStepsAgent"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.startPhaseRow"}: {calls: 1, tests: []string{
+		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
 	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1, tests: []string{
 		"TestOpenPhaseWorkerReadsEachTasksStepsAgent"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
@@ -82,6 +84,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
+	{file: "internal/record/record.go", fn: "TaskPhaseHolds"}: {calls: 1, tests: []string{
+		"TestTheOutboxFencesEachTaskAgainstItsOwnPhase"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
@@ -347,7 +351,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 			return ""
 		}
 		switch name := read.Sel.Name; name {
-		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep":
+		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep", "RunningTaskStep":
 			return "running"
 		default:
 			if isGoneReader(modulePath+"/internal/record", name) {

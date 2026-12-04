@@ -1,0 +1,65 @@
+package store
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const claimStartPlanTaskVersion = 20261204140411
+
+func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, claimStartPlanTaskVersion-1)
+	const columns = `select column_name::text from information_schema.columns where table_name = 'claims' order by column_name`
+	before := rowsAsText(t, st, columns)
+	if slices.Contains(before, "start_plan_task") {
+		t.Fatal("the database before this migration already has start_plan_task")
+	}
+	const token = "legion-legion-legion-209-tester"
+	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, deaths, prompt_failures, prompt_retires, uncertain_streak, start_phase, start_generation)
+		values ($1, 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, '', '', 'launching', 0, 0, 0, 0, 0, 'testing', 2)`, token); err != nil {
+		t.Fatalf("write a parked launch with the earlier schema: %v", err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the earlier database: %v", err)
+	}
+	assertStart := func(want supervise.StartWork) supervise.Claim {
+		t.Helper()
+		c, found, err := st.ReadClaim(ctx, token)
+		if err != nil || !found || c.Start != want || c.Pending != nil {
+			t.Fatalf("restored claim: found %t, start %+v, pending %+v, err %v; want start %+v with no delivery", found, c.Start, c.Pending, err, want)
+		}
+		return c
+	}
+	legacy := supervise.StartWork{Phase: phase.Testing, Generation: 2}
+	c := assertStart(legacy)
+	c.Start.PlanTask = "b"
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatalf("save the task of the parked launch: %v", err)
+	}
+	assertStart(c.Start)
+
+	block := wayBackOf(t, claimStartPlanTaskVersion, "the release that keeps the task of a claim's unfinished start")
+	if _, err := st.Pool().Exec(ctx, block); err != nil {
+		t.Fatalf("run the claim start task way back: %v", err)
+	}
+	if got := rowsAsText(t, st, columns); !slices.Equal(got, before) {
+		t.Fatalf("claims columns after the way back = %v, want %v", got, before)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204140411`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("version rows after the way back = %v, want zero", got)
+	}
+	if got := rowsAsText(t, st, `select start_phase || ' ' || start_generation::text from claims`); !slices.Equal(got, []string{"testing 2"}) {
+		t.Fatalf("parked start after the way back = %v, want its phase and generation", got)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward: %v", err)
+	}
+	assertStart(legacy)
+}

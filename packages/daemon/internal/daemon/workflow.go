@@ -1689,14 +1689,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var issue *record.Issue
+	var holds bool
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil {
 			return err
 		}
-		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
+		holds = record.TaskPhaseHolds(issue, d.Phase, d.Generation, d.PlanTask)
+		if !holds && d.Phase == phase.Retro && d.Generation > 0 {
 			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
 		}
 		return err
@@ -1706,7 +1707,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+	return holds, nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one

@@ -3407,10 +3407,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		}
-		// A start names the phase it was queued for, and one of a phase the issue has left is not
-		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
-		// the run as well (supervise.StartWork, the machine's own judge below).
+		// A start holds while its task still runs at that phase, or for a role-level
+		// start while the issue stands there. The machine checks again under its lock.
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
@@ -3732,12 +3730,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// Whether the row waited for the issue's admission slot before the lane took it is
 		// settled by then (workflow.StartOrOwe); by here it is a start like any other.
 		//
-		// The phase and run this row was queued for travel with the request that brings the claim
-		// back (supervise.StartWork): the fences above read the issue in a transaction of their
-		// own, which the workflow's move of the issue does not wait on, so the machine judges the
-		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft).
+		// The machine checks the same phase and task under its lock, and again if the
+		// launch waits. Only multi-task launches need to keep the plan task.
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation}
+		if issue.ClaimsByTask {
+			work.PlanTask = payload.PlanTask
+		}
 		var brought error
 		switch state {
 		case supervise.StateQueued:

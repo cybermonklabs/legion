@@ -23,8 +23,8 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase and the run its
-// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// StartWork is the work a workflow start brings its claim back for: the phase, run and optional
+// task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
 // rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
 // The start's runner judges it on its own read of the issue, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
@@ -37,6 +37,7 @@ import (
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
+	PlanTask   string
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -49,7 +50,7 @@ var ErrStartLeft = errors.New("the issue has left the phase or the run this star
 // it is or names none, and the read's error where the record could not be read. It runs under the
 // machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}

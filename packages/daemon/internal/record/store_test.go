@@ -3038,6 +3038,12 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		var hasStartPlanTask bool
+		must(t, tx.QueryRow(ctx, `select exists (select 1 from information_schema.columns
+			where table_schema = 'public' and table_name = 'claims' and column_name = 'start_plan_task')`).Scan(&hasStartPlanTask))
+		if !hasStartPlanTask {
+			t.Fatal("claims.start_plan_task is missing")
+		}
 		for table, expected := range want {
 			rows, err := tx.Query(ctx, `select column_name from information_schema.columns where table_schema = 'public' and table_name = $1`, table)
 			must(t, err)
