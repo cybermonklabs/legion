@@ -1,12 +1,12 @@
 kind: Fixed
 body: |-
-  `dispatch results` prints each format character (among them the bidirectional marks,
-  embeddings, overrides and isolates, the zero-width characters, U+FEFF and the tag characters)
-  and each lone surrogate in a check's words, a reading or any other field it prints as
-  `\uXXXX`, and a character past the basic plane as `\u{X…}`, as it prints a control character,
-  so no stored text reorders how the rest of its line shows, flips the direction a character
-  shows in, or holds a control, format or separator character a reader cannot see. The sentence for an issue with no Verification document escapes
-  the issue key the same way.
+  `dispatch results` prints each format character (among them the bidirectional marks, embeddings,
+  overrides and isolates, the zero-width characters, U+FEFF and the tag characters) and each lone
+  surrogate in a check's words, a reading or any other field it prints as `\uXXXX`, and such a
+  character past the basic plane, a tag character, as `\u{X…}`, as it prints a control character, so
+  no stored text reorders how the rest of its line shows, flips the direction a character shows in,
+  or holds a control, format or separator character a reader cannot see. The sentence for an issue
+  with no Verification document escapes the issue key the same way.
 time: 2026-12-01T08:08:38Z
 custom:
     Issue: INFRA-1253
