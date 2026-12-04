@@ -31,6 +31,8 @@ type FixtureSession = NonNullable<AgentRef["session"]> & {
     options: { excludeFromContext: boolean }
   ): Promise<unknown>;
   followUp(prompt: string, images: undefined, options: { synthetic: boolean }): Promise<void>;
+  getEnabledToolNames(): string[];
+  getMountedXdevToolNames(): string[];
   setActiveToolPresentation(tools: string[], mounted: string[]): Promise<void>;
   setVibeModeState(state: { enabled: true } | undefined): void;
   subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
@@ -82,6 +84,29 @@ export default function liveConversation(pi: PiApi): void {
       session(ctx.sessionManager.getSessionId()).setVibeModeState(
         mode === "on" ? { enabled: true } : undefined
       );
+    },
+  });
+  let modeTools: { live: FixtureSession; enabled: string[]; mounted: string[] } | undefined;
+  pi.registerCommand("conversation-mode-tools", {
+    description: "Pause or restore tools around the fixture's native mode prompts",
+    handler: async (args, ctx) => {
+      const live = session(ctx.sessionManager.getSessionId());
+      const action = args.trim();
+      if (action === "off" && modeTools === undefined) {
+        const saved = {
+          live,
+          enabled: live.getEnabledToolNames(),
+          mounted: live.getMountedXdevToolNames(),
+        };
+        // Prewalk asks the model to continue after each tool turn until it hands off.
+        await live.setActiveToolPresentation([], []);
+        modeTools = saved;
+      } else if (action === "restore" && modeTools?.live === live) {
+        await live.setActiveToolPresentation(modeTools.enabled, modeTools.mounted);
+        modeTools = undefined;
+      } else {
+        throw new Error("Expected off, then restore, in the same fixture session");
+      }
     },
   });
   pi.registerCommand("conversation-python", {

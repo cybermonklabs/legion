@@ -1182,24 +1182,29 @@ export async function scenarios(
   ]);
 
   await arm("Oh My Pi native Prewalk and Vibe");
-  await attempt(prewalkOperation, async () => {
-    try {
-      await piPrompt("/prewalk anthropic/claude-fable-5-1");
-      await piPrompt(piModePrompts.prewalk);
-    } finally {
-      await piPrompt("/prewalk off");
-    }
-  });
-  await attempt(vibeFirstOperation, async () => {
-    await piPrompt("/conversation-vibe on");
-    await piPrompt(piModePrompts.vibeFirst);
-  });
-  await attempt(vibeSecondOperation, () => piPrompt(piModePrompts.vibeSecond));
-  await attempt(modesOffOperation, async () => {
-    await piPrompt("/conversation-vibe off");
-    await piPrompt(piModePrompts.disabled);
-    await idle(rig.pi);
-  });
+  await piPrompt("/conversation-mode-tools off");
+  try {
+    await attempt(prewalkOperation, async () => {
+      try {
+        await piPrompt("/prewalk anthropic/claude-fable-5-1");
+        await piPrompt(piModePrompts.prewalk);
+      } finally {
+        await piPrompt("/prewalk off");
+      }
+    });
+    await attempt(vibeFirstOperation, async () => {
+      await piPrompt("/conversation-vibe on");
+      await piPrompt(piModePrompts.vibeFirst);
+    });
+    await attempt(vibeSecondOperation, () => piPrompt(piModePrompts.vibeSecond));
+    await attempt(modesOffOperation, async () => {
+      await piPrompt("/conversation-vibe off");
+      await piPrompt(piModePrompts.disabled);
+      await idle(rig.pi);
+    });
+  } finally {
+    await piPrompt("/conversation-mode-tools restore");
+  }
   const modeLog = new Journal(join(rig.pi.home, "cwd", piModeLog));
   const modesOffReply = "CONVERSATION-MODES-OFF-ACK";
   await check([

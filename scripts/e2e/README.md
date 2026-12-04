@@ -4639,6 +4639,8 @@ Kinds with unknown producers keep the generic plug-in heading.
 
 The native mode cases use `/prewalk anthropic/claude-fable-5-1` and the pinned host's `AgentSession.setVibeModeState`, not `pi.sendMessage`.
 Keep the session on a different primary model, such as the default Haiku, because Prewalk skips a target that matches the primary model and effort.
+The fixture disables tools for these prompts so Prewalk cannot continue through repeated tool calls.
+It restores the previous tool roster and mount positions before the next case.
 A separate observer counts one Prewalk plan and two equal-text Vibe notes from native `message_end` events.
 Chromium compares each mode row with its neighboring user rows in that native order, not with the physical append order of the display metadata.
 On head, each admission has its own display-only journal ID and one exact public row with the same wire ID live and after reload.
