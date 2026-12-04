@@ -58,7 +58,8 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 When the head's checks have settled and no run of the name answers:
 
-1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
+1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run while it conflicts, and the forward merge cures it once the conflict is confirmed (the conflict read, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message), as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` says.
+   A clean conflict read means the `DIRTY` read was stale, and it starts no merge.
 
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
    The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
