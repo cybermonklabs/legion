@@ -230,7 +230,7 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 					w.Header()[name] = values
 				}
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				_, _ = fmt.Fprint(w, tc.body)
 			})
 			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
 			if held || err == nil {
