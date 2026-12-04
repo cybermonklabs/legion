@@ -35,6 +35,18 @@ function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
 }
 
+/** The drill-down's "Lead time (merge→prod)": the minutes, else why there are none. A pull
+ *  request the server says is not lead-timed reads deployed but counts no lead time
+ *  (`leadTimeMinutes`). */
+function leadTimeText(pr: DeliveryPR): string {
+  const leadTime = leadTimeMinutes(pr);
+  if (leadTime !== undefined) return `${Math.round(leadTime)} min`;
+  if (pr.deployed_at !== null && pr.lead_timed === false) {
+    return "not measured: merged before the first recorded deploy";
+  }
+  return "not yet deployed";
+}
+
 function jobDurationMs(job: DeliveryRunJobDetail): number | null {
   if (job.started_at === null || job.completed_at === null) return null;
   return new Date(job.completed_at).getTime() - new Date(job.started_at).getTime();
@@ -51,7 +63,6 @@ function PRDetail({
   sessionGroups: readonly DeliverySessionGroup[];
   sessionTitles: Readonly<Record<string, string>>;
 }): ReactNode {
-  const leadTime = leadTimeMinutes(pr);
   let componentText = PLACEHOLDER_LABELS[NO_ISSUE];
   if (pr.issue !== null) {
     componentText =
@@ -118,7 +129,7 @@ function PRDetail({
         <dt className={textMutedOnSurface}>Deployed</dt>
         <dd>{fmt(pr.deployed_at)}</dd>
         <dt className={textMutedOnSurface}>Lead time (merge→prod)</dt>
-        <dd>{leadTime === undefined ? "not yet deployed" : `${Math.round(leadTime)} min`}</dd>
+        <dd>{leadTimeText(pr)}</dd>
       </dl>
       {pr.partial ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
