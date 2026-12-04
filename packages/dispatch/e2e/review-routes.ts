@@ -316,7 +316,80 @@ function answerBox(page: Page): Locator {
   return inboxPane(page).getByRole("textbox", { exact: true, name: "Your answer" });
 }
 
-/** The Inbox's states: the four R2 names. */
+/** The question of alice's ask block in the seeded spec (`e2e/workspace.ts`'s workflow issue, the
+ *  seed's `issue`), a person's ask, which the Inbox lists for her to answer and its reading
+ *  column draws inside that document: the card of the seeded issue, whose Recipients list a
+ *  watcher of that issue joins (`ReviewWrites.issueWatcher`). */
+const SIGN_IN_QUESTION = "Which sign-in path?";
+
+/** Picks `row` of the Inbox list as the pointer does, by a click on its age, as `selectRow`
+ *  (`e2e/inbox-pane.ts`) picks one by its id, which `ReviewSeed` does not hold. */
+async function pickRow(row: Locator): Promise<void> {
+  await row.locator("time").first().click();
+  await expect(row).toHaveAttribute("data-inbox-selected", "true");
+}
+
+/** Picks the row of the ask whose words hold `words`, and waits for the reading column to draw
+ *  that ask's card, found by the ask's id the row carries: the card of an ask block stands in
+ *  its document under the question rather than around it. */
+async function paneCardOf(page: Page, words: string): Promise<Locator> {
+  const row = inboxList(page).locator("[data-inbox-row]").filter({ hasText: words });
+  await pickRow(row);
+  const askId = await row.getAttribute("data-inbox-row");
+  const card = inboxPane(page).locator(`article[data-ask-card="${askId}"]`);
+  await expect(card).toBeVisible();
+  return card;
+}
+
+/** The reading column's "Decline to answer" on the card it shows (`DeclineControl.tsx`). */
+function paneDeclineButton(page: Page): Locator {
+  return declineButton(inboxPane(page));
+}
+
+/** The first session follower's "Unfollow" in the Recipients list of the card the reading
+ *  column shows (`AskRecipients.tsx`). */
+function paneUnfollowButton(page: Page): Locator {
+  return inboxPane(page)
+    .getByRole("list", { exact: true, name: "Followers" })
+    .getByRole("button", { exact: true, name: "Unfollow" })
+    .first();
+}
+
+/** The first subscriber's "Unsubscribe" under "Via issue subscription" in the Recipients list of
+ *  the card the reading column shows (`AskRecipients.tsx`). */
+function paneUnsubscribeButton(page: Page): Locator {
+  return inboxPane(page)
+    .getByRole("list", { exact: true, name: "Via issue subscription" })
+    .getByRole("button", { exact: true, name: "Unsubscribe" })
+    .first();
+}
+
+/** The reading column's answer field of the ask card it shows (`AskBody.tsx`, `MentionField.tsx`). */
+const PANE_ANSWER_FIELD =
+  '[data-testid="inbox-pane"] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+
+/** The note field of the decline dialog the reading column's card draws in place
+ *  (`DeclineControl.tsx`, `MentionField.tsx`). */
+const PANE_DECLINE_NOTE_FIELD =
+  '[data-testid="inbox-pane"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+
+/** The reply box of the thread the reading column draws for a Reply row (`ThreadBody.tsx`,
+ *  `MentionComposer.tsx`'s inline box, named "Reply"). */
+const PANE_THREAD_REPLY_FIELD =
+  '[data-testid="inbox-pane"] [data-inbox-thread] textarea[aria-label="Reply"][data-picker-field~="references"]';
+
+/** The composer of the thread the reading column draws for an Agent row, a message the reader
+ *  sent a session (`ThreadBody.tsx`'s `AgentThreadBody`, `AgentMessageComposer.tsx`). */
+const PANE_AGENT_THREAD_FIELD =
+  '[data-testid="inbox-pane"] [data-inbox-agent-composer] textarea[data-picker-field~="references"]';
+
+/** The Inbox page's own bar (`InboxBar.tsx`); the drawer draws another, `project-issues`'s. */
+function inboxBar(page: Page): Locator {
+  return page.locator("#main-content [data-inbox-bar]");
+}
+
+/** The Inbox page's states: the four R2 names, then the bar's, the reading column's ask card's
+ *  and its fields' (W2), and the palette and shortcut list as the Inbox draws them (W2, table 2). */
 const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -413,11 +486,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     // The row is picked by its words, as `selectRow` (`e2e/inbox-pane.ts`) picks one by its id: a
     // click on its age. Enter then puts the focus in the column's answer box.
     open: async (page) => {
-      const row = inboxList(page)
-        .locator("[data-inbox-row]")
-        .filter({ hasText: ROTATION_QUESTION });
-      await row.locator("time").first().click();
-      await expect(row).toHaveAttribute("data-inbox-selected", "true");
+      await paneCardOf(page, ROTATION_QUESTION);
       await page.keyboard.press("Enter");
       await expect(answerBox(page)).toBeFocused();
       await page.keyboard.type(ANSWER_DRAFT);
@@ -425,6 +494,216 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) => answerBox(page).and(page.locator(":focus")),
     opens: [],
+  },
+
+  // --- The bar (`InboxBar.tsx`) ---
+  {
+    // The bar's one Filter disclosure, which draws the filter fields in place under it.
+    covers: ["#main-content [data-inbox-bar] button[data-inbox-filter]"],
+    name: "filter-open",
+    open: async (page) => {
+      await inboxBar(page).locator("button[data-inbox-filter]").click();
+    },
+    opened: (page) => inboxBar(page).locator("[data-inbox-filter-fields]"),
+    opens: [],
+  },
+  {
+    // Every field of the open Filter row (Type, Urgency, Priority, Project, State, Assignee) is
+    // the same `MultiSelect` (`InboxBar.tsx`, `AssigneeFilter.tsx`).
+    covers: [
+      '#main-content [data-inbox-bar] [data-inbox-filter-fields] button[aria-haspopup="listbox"]',
+    ],
+    name: "filter-picker-open",
+    open: async (page) => {
+      await inboxBar(page).locator("button[data-inbox-filter]").click();
+      await openMultiSelect(
+        page,
+        inboxBar(page).locator('[data-inbox-filter-fields] button[aria-haspopup="listbox"]').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "inbox/filter-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The bar's one View menu button (`ViewMenu.tsx`).
+    covers: ["#main-content [data-inbox-bar] button[data-inbox-view]"],
+    name: "view-menu-open",
+    open: async (page) => {
+      await inboxBar(page).locator("button[data-inbox-view]").click();
+    },
+    opened: (page) => inboxBar(page).getByRole("menu", { exact: true, name: "View" }),
+    opens: ["features/inbox/ViewMenu.tsx"],
+  },
+
+  // --- The reading column's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
+  {
+    // Every ask card's "Reaches N" in the reading column is the one `AskRecipients` toggle.
+    covers: ['[data-testid="inbox-pane"] section[aria-label="Recipients"] > button[aria-expanded]'],
+    name: "recipients-open",
+    // On the card the column shows at settle.
+    open: async (page) => {
+      await recipientsToggle(inboxPane(page)).first().click();
+    },
+    opened: (page) =>
+      inboxPane(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // Every session ask card's asker toggle in the reading column is `AskCard.tsx`'s
+    // `askerControl`.
+    covers: ['[data-testid="inbox-pane"] [data-ask-card-row] button[aria-expanded]'],
+    name: "askers-open",
+    // A person's ask draws no asker toggle, so the card is the rotation question's, a session's.
+    open: async (page) => {
+      const card = await paneCardOf(page, ROTATION_QUESTION);
+      await card.locator("[data-ask-card-row] button[aria-expanded]").first().click();
+    },
+    opened: (page) =>
+      inboxPane(page)
+        .getByRole("button", { name: /^Copy session ID/ })
+        .first(),
+    opens: [],
+  },
+  {
+    // Every open ask card's "Decline to answer" in the reading column, which opens the one
+    // decline dialog every ask card draws (`DeclineControl.tsx`); the Recipients list's Unfollow
+    // and Unsubscribe, which open `UnsubscribeDialog`, aside.
+    covers: [
+      '[data-testid="inbox-pane"] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
+    ],
+    name: "decline-open",
+    // On the card the column shows at settle; the dialog is left open with nothing submitted.
+    open: async (page) => {
+      await pressTrigger(paneDeclineButton(page));
+    },
+    opened: (page) =>
+      inboxPane(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: paneDeclineButton,
+  },
+  {
+    // Every session follower's "Unfollow" in a Recipients list of the reading column, which
+    // opens the one `UnsubscribeDialog` (`AskRecipients.tsx`).
+    covers: [
+      '[data-testid="inbox-pane"] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
+    ],
+    name: "unfollow-open",
+    // A person's ask has no session follower, so the card is the rotation question's, which its
+    // asker, the reviewer, follows. The dialog is left open with nothing confirmed.
+    open: async (page) => {
+      const card = await paneCardOf(page, ROTATION_QUESTION);
+      await recipientsToggle(card).click();
+      await pressTrigger(paneUnfollowButton(page));
+    },
+    opened: (page) => inboxPane(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    trigger: paneUnfollowButton,
+  },
+  {
+    // Every subscriber's "Unsubscribe" in a Recipients list of the reading column, which opens
+    // the one `UnsubscribeDialog` (`AskRecipients.tsx`).
+    covers: [
+      '[data-testid="inbox-pane"] section[aria-label="Recipients"] ul[aria-label^="Via "][aria-label$=" subscription"] button[aria-haspopup="dialog"]',
+    ],
+    name: "unsubscribe-open",
+    // The watcher `prepare` writes hears the seeded issue, so the card of that issue's ask lists
+    // it under "Via issue subscription". The dialog is left open with nothing confirmed.
+    open: async (page) => {
+      const card = await paneCardOf(page, SIGN_IN_QUESTION);
+      await recipientsToggle(card).click();
+      await pressTrigger(paneUnsubscribeButton(page));
+    },
+    opened: (page) => inboxPane(page).getByRole("dialog", { exact: true, name: "Unsubscribe" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    prepare: (writes, seed) => writes.issueWatcher(seed),
+    trigger: paneUnsubscribeButton,
+  },
+
+  // --- The reading column's reference pickers (W2, "The reference picker") ---
+  {
+    // Every ask card's answer field in the reading column (`AskBody.tsx`, `MentionField.tsx`).
+    covers: [PANE_ANSWER_FIELD],
+    focusInWitness: true,
+    name: "answer-ref-picker-open",
+    // On the card the column shows at settle.
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(PANE_ANSWER_FIELD).first());
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PANE_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The decline dialog's note field in the reading column (`DeclineControl.tsx`,
+    // `MentionField.tsx`).
+    covers: [PANE_DECLINE_NOTE_FIELD],
+    focusInWitness: true,
+    name: "decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(paneDeclineButton(page));
+      await openRefPickerByTyping(page.locator(PANE_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PANE_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // Every Reply row's thread reply box in the reading column (`ThreadBody.tsx`,
+    // `MentionComposer.tsx`).
+    covers: [PANE_THREAD_REPLY_FIELD],
+    focusInWitness: true,
+    name: "thread-reply-ref-picker-open",
+    // The corpus's first Reply row.
+    open: async (page) => {
+      await pickRow(inboxList(page).locator('[data-inbox-row^="reply:"]').first());
+      await openRefPickerByTyping(page.locator(PANE_THREAD_REPLY_FIELD).first());
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PANE_THREAD_REPLY_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // Every Agent row's thread composer in the reading column, the message box of the session the
+    // reader wrote to (`ThreadBody.tsx`'s `AgentThreadBody`, `AgentMessageComposer.tsx`): another
+    // component than a Reply row's inline reply box, so a state of its own.
+    covers: [PANE_AGENT_THREAD_FIELD],
+    focusInWitness: true,
+    name: "agent-thread-reply-ref-picker-open",
+    // The corpus's first Agent row, a message alice sent a session, which answered it.
+    open: async (page) => {
+      await pickRow(inboxList(page).locator('[data-inbox-row^="agent:"]').first());
+      await openRefPickerByTyping(page.locator(PANE_AGENT_THREAD_FIELD).first());
+    },
+    opened: (page) => focusedWhileReferencesShow(page, PANE_AGENT_THREAD_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+
+  // --- The palette and the shortcut list as the Inbox draws them (W2, table 2) ---
+  {
+    covers: [
+      // The rail's Search button on `inbox` (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
   },
 ];
 
@@ -2335,6 +2614,255 @@ const answersStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
+/** The Agents page's list (`AgentsPage.tsx`): its filter bar, its selection header, its rows and
+ *  its broadcast composer all stand in it. */
+const AGENTS_REGION = 'section[aria-label="Agents"]';
+
+/** The Agents page's "Filter · N" (`AgentsPage.tsx`'s `AgentFilterBar`, `PanelTrigger`). */
+function agentsFilterButton(page: Page): Locator {
+  return page.locator(
+    `${AGENTS_REGION} [data-control="control-row"] button[data-control="panel-trigger"]`
+  );
+}
+
+/** Opens the Agents page's Filter panel from its trigger and waits for the Filter dialog. */
+async function openAgentsFilterPanel(page: Page): Promise<Locator> {
+  await pressTrigger(agentsFilterButton(page));
+  const dialog = page.getByRole("dialog", { exact: true, name: "Filter" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** The group heading `agents/group-folded` folded on each page, by its test id. */
+const foldedAgentGroups = new WeakMap<Page, string>();
+
+/** The heading of the group `agents/group-folded` folded on `page`, while it reads folded. */
+function foldedAgentGroupToggle(page: Page): Locator {
+  const testId = foldedAgentGroups.get(page);
+  if (testId === undefined)
+    throw new Error("agents/group-folded: no group was folded on this page");
+  return page.locator(`${AGENTS_REGION} button[data-testid="${testId}"][aria-expanded="false"]`);
+}
+
+/** The session whose card an `agents` state opened on each page. */
+const openedAgentCards = new WeakMap<Page, string>();
+
+/** The card an `agents` state opened on `page`. */
+function openedAgentCard(page: Page): Locator {
+  const session = openedAgentCards.get(page);
+  if (session === undefined) throw new Error("agents: no agent card was opened on this page");
+  return page.locator(`${AGENTS_REGION} [data-agent-row="${session}"]`);
+}
+
+/** The composer's field of an open agent card (`AgentMessageComposer.tsx`, `MentionComposer.tsx`). */
+const CARD_COMPOSER_FIELD = `${AGENTS_REGION} [data-agent-row] [data-agent-composer] textarea[data-picker-field~="references"]`;
+
+/** The broadcast composer's field (`AgentsPage.tsx`'s `BroadcastComposer`, `MentionField.tsx`). */
+const BROADCAST_FIELD = `${AGENTS_REGION} section[aria-label="Broadcast"] textarea[data-picker-field~="references"]`;
+
+/** Opens the first drawn agent's card by its name toggle (`AgentsPage.tsx`'s `AgentRow`) and
+ *  waits for its composer. The list is windowed, so the row is one the window drew and did not
+ *  keep hidden (`shownAgentRows` in `e2e/agents.ts`). */
+async function openAgentCard(page: Page): Promise<Locator> {
+  const row = page.locator(`${AGENTS_REGION} [data-agent-row]:not([hidden])`).first();
+  await expect(row).toBeVisible();
+  openedAgentCards.set(page, (await row.getAttribute("data-agent-row")) ?? "");
+  const card = openedAgentCard(page);
+  const toggle = card.locator("button[data-agent-toggle]");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(card.locator("[data-agent-composer] textarea").first()).toBeVisible();
+  return card;
+}
+
+/** Selects every matching agent with the list's select-all checkbox and waits for the
+ *  broadcast composer it draws. */
+async function selectAllAgents(page: Page): Promise<Locator> {
+  await page
+    .locator(AGENTS_REGION)
+    .getByRole("checkbox", { exact: true, name: "Select all matching agents" })
+    .check();
+  const broadcast = page.getByRole("region", { exact: true, name: "Broadcast" });
+  await expect(broadcast).toBeVisible();
+  return broadcast;
+}
+
+/** The Agents page's states: its Filter panel, its group folds, an agent's card with its Issue
+ *  list and its composer's picker, the broadcast composer with its Delivery mode and its picker,
+ *  and the palette and shortcut list as this page draws them (W2). */
+const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The filter bar's one "Filter · N" (`AgentFilterBar`, `PanelTrigger`).
+    covers: [`${AGENTS_REGION} [data-control="control-row"] button[data-control="panel-trigger"]`],
+    name: "filter-open",
+    open: async (page) => {
+      await openAgentsFilterPanel(page);
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: agentsFilterButton,
+  },
+  {
+    // Each of the Filter panel's three lists (Group, Machine, Role) is the same `MultiSelect`
+    // (`AgentFilterBar`).
+    covers: [
+      '[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"][aria-label^="Filter by "]',
+    ],
+    name: "filter-picker-open",
+    open: async (page) => {
+      const dialog = await openAgentsFilterPanel(page);
+      await openMultiSelect(page, dialog.locator('button[aria-haspopup="listbox"]').first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "agents/filter-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // Every group's heading is the one `GroupHeading` toggle (`AgentsPage.tsx`).
+    covers: [`${AGENTS_REGION} button[data-testid^="agents-group-toggle-"]`],
+    name: "group-folded",
+    // The first open group, read by its heading's test id and by the group its rows carry
+    // (`data-agent-section`); a press folds it, and its rows leave the list.
+    open: async (page) => {
+      const toggle = page
+        .locator(
+          `${AGENTS_REGION} button[data-testid^="agents-group-toggle-"][aria-expanded="true"]`
+        )
+        .first();
+      await expect(toggle).toBeVisible();
+      const testId = (await toggle.getAttribute("data-testid")) ?? "";
+      const group = testId.replace(/^agents-group-toggle-/u, "");
+      const rows = page.locator(
+        `${AGENTS_REGION} [data-agent-row][data-agent-section="${group}"]:not([hidden])`
+      );
+      await expect(
+        rows.first(),
+        `the group ${group} draws its rows before it is folded`
+      ).toBeVisible();
+      foldedAgentGroups.set(page, testId);
+      await page.locator(`${AGENTS_REGION} button[data-testid="${testId}"]`).click();
+      await expect(foldedAgentGroupToggle(page)).toBeVisible();
+      await expect(rows).toHaveCount(0);
+    },
+    opened: foldedAgentGroupToggle,
+    opens: [],
+  },
+  {
+    // Every agent's name toggle is the one `AgentRow` toggle, which opens its card's details.
+    covers: [`${AGENTS_REGION} [data-agent-row] button[data-agent-toggle]`],
+    name: "agent-card-open",
+    open: async (page) => {
+      await openAgentCard(page);
+    },
+    opened: (page) => openedAgentCard(page).locator("[data-agent-composer]"),
+    opens: [],
+  },
+  {
+    // Every open card's Issue list is the one `MultiSelect` `AgentMessageComposer` draws.
+    covers: [
+      `${AGENTS_REGION} [data-agent-row] [data-agent-composer] button[data-agent-issue-picker]`,
+    ],
+    name: "issue-picker-open",
+    open: async (page) => {
+      const card = await openAgentCard(page);
+      await openMultiSelect(page, card.locator("button[data-agent-issue-picker]"));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "agents/issue-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened with the select-all checkbox (`SelectionHeader`), a checkbox that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+    },
+    name: "all-agents-selected",
+    // The checkbox keeps the focus in the selection header, and the region that shows the state
+    // open is drawn apart, under the list, so the walk starts from the start of the page (W2,
+    // "The witness rule").
+    open: async (page) => {
+      await selectAllAgents(page);
+    },
+    opened: (page) => page.getByRole("region", { exact: true, name: "Broadcast" }),
+    opens: [],
+  },
+  {
+    // The broadcast composer's one Delivery mode list, a single-choice `MultiSelect`.
+    covers: [`${AGENTS_REGION} section[aria-label="Broadcast"] button[aria-haspopup="listbox"]`],
+    name: "delivery-mode-open",
+    open: async (page) => {
+      const broadcast = await selectAllAgents(page);
+      await openMultiSelect(page, broadcast.locator('button[aria-haspopup="listbox"]'));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "agents/delivery-mode-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+
+  // --- The reference pickers (W2, "The reference picker") ---
+  {
+    // Every open card's composer field (`AgentMessageComposer.tsx`, `MentionComposer.tsx`).
+    covers: [CARD_COMPOSER_FIELD],
+    focusInWitness: true,
+    name: "card-composer-ref-picker-open",
+    open: async (page) => {
+      const card = await openAgentCard(page);
+      await openRefPickerByTyping(
+        card.locator('[data-agent-composer] textarea[data-picker-field~="references"]').first()
+      );
+    },
+    opened: (page) => focusedWhileReferencesShow(page, CARD_COMPOSER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The broadcast composer's one field (`BroadcastComposer`, `MentionField.tsx`).
+    covers: [BROADCAST_FIELD],
+    focusInWitness: true,
+    name: "broadcast-ref-picker-open",
+    open: async (page) => {
+      await selectAllAgents(page);
+      await openRefPickerByTyping(page.locator(BROADCAST_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, BROADCAST_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+
+  // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
+  {
+    covers: [
+      // The rail's Search button on `agents` (`app.tsx`, `RailButton`), pressed since `/` here
+      // focuses the page's own search field.
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    // From a focus outside the page's search field, which would take the key as typed text. The
+    // list differs from the generic one `answers/shortcuts-open` hosts by its Agents section, the
+    // page's own keys (`features/agents/keyboard.ts`), which the witness holds.
+    open: async (page) => {
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      await page.keyboard.press("?");
+    },
+    opened: (page) =>
+      page
+        .getByRole("dialog", { exact: true, name: "Keyboard shortcuts" })
+        .filter({ has: page.getByRole("region", { exact: true, name: "Agents" }) }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+];
+
 /** The Priority page's description editor (`PriorityPage.tsx`, `PriorityDescription.tsx`). */
 const PRIORITY_DESCRIPTION_FIELD =
   'section[aria-label="Description"] [data-picker-field~="references"]';
@@ -3110,7 +3638,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // Exact: the page draws `<section aria-label="Agents empty state">` inside the region when
     // the registry holds nobody, and a substring match would then find two.
     ready: (page) => [page.getByRole("region", { exact: true, name: "Agents" })],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: agentsStates,
   },
   {
     kind: "reviewed",
