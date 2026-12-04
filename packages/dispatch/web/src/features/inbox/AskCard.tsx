@@ -246,10 +246,12 @@ export function AskCard({
           count={referencedByCount}
           expanded={referencesOpen}
           onToggle={() => setReferencesOpen((open) => !open)}
+          palette={palette}
         />
         {referencesOpen ? (
           <ReferencedBy
             className="mt-2"
+            palette={palette}
             reference={buildDispatchReference(reference)}
             toggle={{ id: referencesPanelId }}
           />

@@ -7,9 +7,11 @@ import type { ComponentProps, ReactNode } from "react";
 import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { PostPreview } from "./PostBody";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
 
@@ -510,6 +512,29 @@ test("the hover text is the whole text as plain words, never its source, and a p
     );
     rerender({ lines: 1, markdown: body.markdown, tree: body.latest });
     await waitFor(() => expect(preview()).not.toHaveAttribute("title"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A deleted post's preview (`PostPreview`) draws `DeletedBody`'s line in place of the body: where
+// its host hands no colour, the line keeps today's muted grey, beside the host's layout class.
+test("a deleted post's preview keeps today's colour where no colour is given", () => {
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <PostPreview
+        className="min-w-0 flex-1"
+        deleted={{ at: "2026-10-20T11:00:00Z", by: { id: "alice", kind: "user" } }}
+        lines={1}
+        markdown=""
+        surface="margin-thread-preview"
+      />
+    </QueryClientProvider>
+  );
+  try {
+    expect(view.container.querySelector("[data-post-deleted]")?.className).toBe(
+      `italic ${textMutedOnSurface} min-w-0 flex-1`
+    );
   } finally {
     view.unmount();
   }
