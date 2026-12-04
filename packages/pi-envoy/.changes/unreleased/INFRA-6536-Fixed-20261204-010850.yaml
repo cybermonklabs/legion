@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A launch with Dispatch and Envoy's inbound messages both off now shows each Envoy card whose
+  delivery time the session file records as the launch before showed it, with its `delivered:`
+  line and any `waited:` or `clocks:` line (dispatch://INFRA-6536). Such a launch showed every
+  card without those lines, so its first request no longer repeated the last request before it
+  from the first card on, and the provider wrote every message after that card to its cache
+  again. Such a launch still gives no new card a delivery time.
+time: 2026-12-04T01:08:50Z
+custom:
+  Issue: INFRA-6536

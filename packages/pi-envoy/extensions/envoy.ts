@@ -5593,8 +5593,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // Every card in a request says when this session got it, beside when it was sent
   // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp for
-  // the present time; a session annotates its cards where Dispatch or Envoy's inbound messages are
-  // on at load. A session carries the dispatch-first skill at the head of every request, after
+  // the present time. A card whose delivery the session records keeps those lines at every launch,
+  // and a card takes a new delivery only where Dispatch or Envoy's inbound messages are on at
+  // load. A session carries the dispatch-first skill at the head of every request, after
   // any compaction summary: the text its branch records it sent since its latest compaction,
   // whether Dispatch is on or off at this launch, so the bytes repeat across a relaunch onto
   // another plugin build. Where the branch records none, a session with Dispatch on at load carries
@@ -5621,10 +5622,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // another session while the read waits, and an answers message this request sent, like the
     // branch it reads again after the read, belongs to this one alone.
     const id = context.sessionManager.getSessionId();
-    const aged =
-      atStart.dispatch.enabled || inbound
-        ? cardAges.annotate(event.messages, () => context.sessionManager.getBranch?.() ?? [], id)
-        : undefined;
+    const aged = cardAges.annotate(
+      event.messages,
+      () => context.sessionManager.getBranch?.() ?? [],
+      id,
+      { newCards: atStart.dispatch.enabled || inbound }
+    );
     // The handler awaits nothing between this read of the branch and the skill's record, so the
     // host cannot move to another session between the two.
     const withSkill = withDispatchFirst(aged ?? event.messages, {

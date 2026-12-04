@@ -11,6 +11,8 @@ import {
   call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  describeDifference,
+  firstRequestDifference,
   isSummarization,
   messageStream,
   newestMessage,
@@ -20,6 +22,7 @@ import {
   sendRelayFrame,
   serveStandin,
   spawnRpc,
+  textsOf,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -68,6 +71,12 @@ afterEach(async () => {
 /** A Messages request's conversation, as one string to find texts and their order in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
+}
+
+/** The text in `request`'s messages that holds `summary`, a card's, as the session sent it. */
+function cardTextIn(request: Request, summary: string): string | undefined {
+  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  return messages.flatMap(textsOf).find((piece) => piece.includes(summary));
 }
 
 function text(reply: string): Block {
@@ -231,9 +240,15 @@ async function startSession(
     readonly config?: readonly string[];
     readonly holdStartup?: boolean;
     readonly holdSetup?: boolean;
+    /** The `Date` header of every answer the stand-in listener gives, read at each answer. Unset,
+     *  the server writes the present time. */
+    readonly listenerDate?: () => string;
   } = {}
 ): Promise<CardSession> {
-  const { config = [], holdStartup = false, holdSetup = false } = options;
+  const { config = [], holdStartup = false, holdSetup = false, listenerDate } = options;
+  /** What every answer of the stand-in listener carries beside its body. */
+  const listenerAnswer = (): ResponseInit | undefined =>
+    listenerDate === undefined ? undefined : { headers: { date: listenerDate() } };
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
 
@@ -329,13 +344,16 @@ async function startSession(
       // Every registration the listener accepts is answered the consumer it gave the session,
       // and one it can give none is refused (INFRA-771): a session receives only what its own
       // consumer holds, and the plugin fails a registration answered no delivery.
-      return Response.json({
-        ...interest,
-        topics: [],
-        ...deliveryFor(url.pathname, body, id),
-      });
+      return Response.json(
+        {
+          ...interest,
+          topics: [],
+          ...deliveryFor(url.pathname, body, id),
+        },
+        listenerAnswer()
+      );
     }
-    return Response.json({ ...interest, topics: [] });
+    return Response.json({ ...interest, topics: [] }, listenerAnswer());
   });
   // A request still held at the end (an aborted one, a held registration or open-asks read) is
   // answered, so the server stops at once.
@@ -981,3 +999,55 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
   woken.reply([text("Read the startup cards.")]);
   await probe(session, woken.index + 1);
 });
+
+// A card's `delivered:` line gains a `clocks:` line when the Envoy listener's replies show this
+// machine's clock 15 minutes or more off the listener's (src/card-age.ts, `MATERIAL_WAIT_MS`). The
+// session reads the listener's clock from the `Date` header of each listener reply
+// (src/server-clock.ts, `ServerClock`). Here the stand-in listener's replies carry no time until the
+// card's first request has gone out. Then a listener call shows this machine's clock an hour ahead.
+// The next request must repeat the first up to its last message, the card included: otherwise the
+// provider writes every message from the card on to its cache again. A card the session first
+// shows after that call carries the `clocks:` line, which shows that the call measured the hour.
+test.skipIf(skip)(
+  "INFRA-6536 L5: a card shown before the listener's clock was known reads the same after a listener reply shows this machine's clock an hour ahead",
+  async () => {
+    let listenerBehind = false;
+    const session = await startSession({
+      listenerDate: () =>
+        listenerBehind ? new Date(Date.now() - 3_600_000).toUTCString() : "no time",
+    });
+    const card = await session.card("l5");
+    const first = await session.nextTurn("the turn the card's wake started");
+    const shown = cardTextIn(first.request, card);
+    expect(shown).toContain("\n  delivered: ");
+    expect(shown).not.toContain("clocks:");
+
+    // The model's tool call is a listener call, and its reply carries the listener's clock an
+    // hour behind this machine's.
+    listenerBehind = true;
+    first.reply([call("envoy_role_get", { role: "card-delivery" })]);
+    const second = await session.nextTurn("the request after the listener call");
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(first.request.body, second.request.body)
+      ),
+      card: cardTextIn(second.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    second.reply([text("Read the card.")]);
+    await session.settled();
+
+    const later = await session.card("l5-later");
+    const third = await session.nextTurn("the turn the later card started");
+    expect(cardTextIn(third.request, later)).toContain(
+      "this machine's clock runs 1 h 0 min ahead of the Envoy listener's"
+    );
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(second.request.body, third.request.body)
+      ),
+      card: cardTextIn(third.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    third.reply([text("Read the later card.")]);
+    await session.settled();
+  }
+);

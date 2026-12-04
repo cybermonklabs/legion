@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An Envoy card keeps the text of the first request that showed it (dispatch://INFRA-6536). A card
+  shown before any listener reply carried the listener's time has no `clocks:` line. Before, a
+  later reply that showed this machine's clock 15 minutes or more off the listener's gave the card
+  that line in the next request, and could change its `waited:` line. That request then no longer
+  repeated the one before it from the card on, and the provider wrote every message after the
+  card to its cache again. A process that resumes the session shows the card the same way. A card
+  first shown after the listener's time is known still says how the clocks stand.
+time: 2026-12-04T01:08:49Z
+custom:
+  Issue: INFRA-6536
