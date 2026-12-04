@@ -489,10 +489,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		"the role controller":     {"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role with a capital":   {"holders": []issueRoleHolder{{Role: "Checker", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role of 33 characters": {"holders": []issueRoleHolder{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
-		"a role named twice": {"holders": []issueRoleHolder{
-			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
-		}, "actor": daemonSessionOf("ACME")},
-		"an empty session": {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
+		"an empty session":        {"holders": []issueRoleHolder{{Role: "tester", Session: "  "}}, "actor": daemonSessionOf("ACME")},
 		"a session named twice": {"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-a"},
 		}, "actor": daemonSessionOf("ACME")},

@@ -43,18 +43,18 @@ var issueRouteXidWindows = []routeXidWindowCase{
 		ready: readyDesignGates, window: storetest.XidWindowOf(3,
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
-	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders),
-	// so the window opens at the delete of the pair the publication no longer names. The read of
-	// the stored set the route answers with runs after the insert, in the same transaction, so it
-	// is inside the window too, and so is the append of issue.role_holders_changed, which the
-	// change of the set writes. The read of the set before the write runs before the delete, so
-	// it is outside the window.
+	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
+	// change, so the write reaches both tables and appends issue.role_holders_changed. The route
+	// does every read — the issue, the by-session set it replaces and the v1 set the event names —
+	// before its first write, so the window opens at the clear of the two tables and holds no read:
+	// the clear of issue_role_session_holders and issue_role_holders and the mark of the project in
+	// one statement, the insert of the new set and its fold in one statement, the append of
+	// issue.role_holders_changed and the COMMIT.
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
-		ready: readyRoleHolders, window: storetest.XidWindowOf(5,
-			"the delete of the pairs the publication no longer names, the insert of the ones not stored yet, "+
-				"the read of the stored set it answers with, the batch appending issue.role_holders_changed "+
-				"and the COMMIT ending them"),
+		ready: readyRoleHolders, window: storetest.XidWindowOf(4,
+			"the clear of both role-holder tables and the mark of the project, the insert of the new set and "+
+				"its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"),
 	},
 	{
 		name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)",
