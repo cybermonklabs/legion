@@ -2,12 +2,13 @@ package errortext
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 )
 
 // OwnErrorSite identifies a Dispatch-authored message by its containing file,
@@ -182,8 +183,8 @@ func siteCode(pass *analysis.Pass, s site) string {
 	case *ast.SelectorExpr:
 		return expr.Sel.Name
 	case *ast.BasicLit:
-		if value := pass.TypesInfo.Types[expr].Value; value != nil && value.Kind() == constant.String {
-			return constant.StringVal(value)
+		if value, ok := astread.StringValue(pass, expr); ok {
+			return value
 		}
 	}
 	return ""

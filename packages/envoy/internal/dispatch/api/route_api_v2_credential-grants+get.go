@@ -32,6 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       brokerListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
 		OAuthScopes: v2PersonScope,
+		BrokerRelay: true,
 		Refusals:    listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
 	}
 })

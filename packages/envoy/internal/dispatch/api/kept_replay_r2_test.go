@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,8 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keptReplayRig is one route behind the keyed layer, mounted under the version and the route name
-// a replay reads (withMount), with a database a kept answer is seeded in.
+// keptReplayRig is one route behind the keyed layer, mounted under the version a replay reads
+// (withMount) and the BrokerRelay fact the route table states for it, with a database a kept
+// answer is seeded in.
 type keptReplayRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -39,7 +41,7 @@ type keptReplayRig struct {
 func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target string) *keptReplayRig {
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	route := v1Route(served, routeDecl{Method: method, Pattern: pattern}, nil)
+	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, BrokerRelay: relaysTheBroker(served, method, pattern)}, nil)
 	mux := http.NewServeMux()
 	name := method + " " + pattern
 	mux.HandleFunc(name, routeContext(withMount(&mount{version: version, name: name}, nil,
@@ -47,6 +49,14 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 			t.Errorf("%s ran its handler: the repeat was not answered from its key", name)
 		}))))
 	return &keptReplayRig{handler: mux, database: database, method: method, pattern: pattern, target: target}
+}
+
+// relaysTheBroker reports whether the route table of served mounts method and pattern as a route
+// that relays the secrets broker (routeDecl.BrokerRelay).
+func relaysTheBroker(served *server, method, pattern string) bool {
+	return slices.ContainsFunc(served.routes(), func(route apiRoute) bool {
+		return route.Method == method && route.Pattern == pattern && route.BrokerRelay
+	})
 }
 
 // keep writes the row of a key whose first request answered status with body, as an earlier build
@@ -141,7 +151,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 		}{
 			{
 				name: "a declared code", key: "v1-declared", stored: string(declared.body), status: http.StatusForbidden,
-				code: "DECIDE_ON_BROKER_PAGE", message: brokerFixedMessage(brokerDecideOnBrokerPageRefusal.Code),
+				code: "DECIDE_ON_BROKER_PAGE", message: brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code],
 				members: []string{"answer_id", "approve_url"},
 			},
 			{
@@ -193,7 +203,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 			{
 				name: "a declared code", key: "v2-declared", status: http.StatusForbidden,
 				stored: `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide on the broker's page: ` + canary + `","answer_id":"a1"}`,
-				code:   "DECIDE_ON_BROKER_PAGE", message: brokerFixedMessage(brokerDecideOnBrokerPageRefusal.Code),
+				code:   "DECIDE_ON_BROKER_PAGE", message: brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code],
 			},
 			{
 				name: "an undeclared code", key: "v2-undeclared", status: http.StatusBadGateway,

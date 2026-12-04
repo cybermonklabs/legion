@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -67,17 +66,11 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			response := row.callback(t, rig)
-			var answer struct {
-				Code  string `json:"code"`
-				Error string `json:"error"`
+			answer := requireCodedRefusal(t, "callback", response, row.status, row.code)
+			if sessionCookie(response) != nil {
+				t.Errorf("callback answered %d %s, want no session", response.Code, response.Body)
 			}
-			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-				t.Fatalf("callback answered %d with non-JSON body %q: %v", response.Code, response.Body, err)
-			}
-			if response.Code != row.status || answer.Code != row.code || sessionCookie(response) != nil {
-				t.Errorf("callback answered %d %s, want %d %s and no session", response.Code, response.Body, row.status, row.code)
-			}
-			if body := response.Body.String(); answer.Error == "" || strings.Contains(body, canary) ||
+			if body := response.Body.String(); strings.Contains(body, canary) ||
 				strings.Contains(body, "issuer_only_denial_") || (row.upstream != "" && strings.Contains(body, row.upstream)) {
 				t.Errorf("callback did not replace the issuer's message: %q", answer.Error)
 			}

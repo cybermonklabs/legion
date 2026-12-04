@@ -38,6 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "credential-grants", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeGrantCall)},
 		OAuthScopes: v2SettlesScope,
+		BrokerRelay: true,
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a credential grant id"},
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeGrantCall),

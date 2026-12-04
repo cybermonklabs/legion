@@ -272,7 +272,7 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
 // its marks map under their keys, in the order of the keys. A rebuild from the latest saved
 // version puts back what that version holds, an element this build may not create yet among it,
-// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
+// and an upload's rebuild (rebuildWrite) puts back the tree and the margin its fork holds. held
 // and margin nil are encodeDocumentTree.
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()

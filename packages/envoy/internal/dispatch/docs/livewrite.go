@@ -87,7 +87,7 @@ type liveWrite struct {
 	forkSeq    uint64
 	forkHold   *roomHold
 	cold       bool
-	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
+	// rebuilt says the transaction replaced the document's stored history (rebuildWrite,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
 	// transaction reads still holds the replaced history until it commits, so a fork built again
 	// (rebuildFork) starts from an empty document, not from the store.
@@ -700,7 +700,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 }
 
 // reseatRebuilt seats write on the history its transaction has just stored in place of the one
-// its fork was read from (rebuildUpload, RebuildTx): seed, that history's one update, decoded under
+// its fork was read from (rebuildWrite, RebuildTx): seed, that history's one update, decoded under
 // a client of its own, since every client of the replaced history is retired. It sets every fork
 // field coldFork sets, as a cold fork of the seed would: no room behind it, so no read point, no
 // replica's mark or rendering, and no in-flight credit. The fork hold stays what the transaction's

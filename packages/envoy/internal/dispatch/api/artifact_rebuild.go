@@ -28,7 +28,7 @@ type rebuildArtifactInput struct {
 //
 // One rebuild needs no person: an upload of a whole document, or an edit, whose live state would
 // pass the decode cap rebuilds the document's history from the write itself, under any credential
-// that may upload or edit (docs.Service.ReplaceText and ApplyOps, rebuildUpload and rebuildEdit).
+// that may upload or edit (docs.Service.ReplaceText and ApplyOps, rebuildWrite).
 // Without it, a document rewritten many times refuses its next version because of the items its
 // earlier versions deleted, whatever its size. That rebuild deletes no word the write keeps, keeps
 // every saved version, block id, anchor and margin record, and is refused in the cases

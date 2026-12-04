@@ -442,6 +442,9 @@ type routeRow struct {
 	// The gates refuse before the handler and the keyed layer.
 	CreatesCredential       bool
 	CreatesCredentialStates []string
+	// BrokerRelay marks a route whose handler relays a refusal of the secrets broker, so a kept
+	// refusal of the broker's is replayed under the broker's rule (routeDecl.BrokerRelay).
+	BrokerRelay bool
 	// Scope is the write class of a mutating route (writeScope), which the project check decides
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
@@ -579,6 +582,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		BrokerRelay: declaration.BrokerRelay,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

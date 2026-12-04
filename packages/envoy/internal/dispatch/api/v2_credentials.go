@@ -336,10 +336,18 @@ const (
 	brokerRecordMissingMessage = "the secrets broker holds no record with this id"
 )
 
-// brokerFixedMessage is the fixed message of code, a code a brokerCall declares, and "" for any
-// other.
-func brokerFixedMessage(code apicode.Code) string {
-	return brokerFixedMessages[code]
+// brokerFixedCode is the code of brokerFixedMessages that answers status under name, with its
+// fixed message, and false where none does.
+func brokerFixedCode(status int, name string) (apicode.Code, string, bool) {
+	// The zero code, which names none, is declared rather than written as a literal: only
+	// apicode writes a code's value (the errorbody rule).
+	var none apicode.Code
+	for code, message := range brokerFixedMessages {
+		if code.Name() == name && code.Status() == status {
+			return code, message, true
+		}
+	}
+	return none, "", false
 }
 
 // brokerUndeclaredMessage is the message of an answer of the broker under a code that no call
@@ -371,13 +379,11 @@ func brokerMessageOnWire(status int, name string) (string, bool) {
 	}
 	for _, call := range brokerCalls {
 		if code, declared := call.code(status, name); declared {
-			return brokerFixedMessage(code), true
+			return brokerFixedMessages[code], true
 		}
 	}
-	for code, message := range brokerFixedMessages {
-		if code.Name() == name && code.Status() == status {
-			return message, true
-		}
+	if _, message, fixed := brokerFixedCode(status, name); fixed {
+		return message, true
 	}
 	return "", false
 }
@@ -405,42 +411,6 @@ func (kept brokerKeptMembers) refusal(name, message string) brokerRefusalV2 {
 	return brokerRefusalV2{Code: name, Error: message, AnswerID: kept.AnswerID, ApproveURL: kept.ApproveURL}
 }
 
-// brokerRelayRoutes is every route whose handler relays a refusal of the secrets broker
-// (relayBrokerResponse, relayBrokerRefusalV2), "<method> <pattern>" as the route is mounted
-// (routeName): the /api/v1 routes of the credential pages and the /api/v2 routes that succeed
-// them (TestEveryBrokerRelayRouteIsListed holds the list to the routes). A kept refusal of the
-// broker's on one of them is replayed under the broker's rule, not byte for byte
-// (replayedBrokerRefusal): whatever code it holds, an earlier build may have kept the broker's own
-// words under it. A kept refusal the route wrote itself is no broker's, and keeps its bytes.
-var brokerRelayRoutes = map[string]bool{
-	"GET /api/v1/credential-grants":                   true,
-	"POST /api/v1/credential-grants/{id}/revoke":      true,
-	"GET /api/v1/credential-requests":                 true,
-	"POST /api/v1/credential-requests/machine-lookup": true,
-	"POST /api/v1/credential-requests/{id}/approve":   true,
-	"POST /api/v1/credential-requests/{id}/deny":      true,
-	"POST /api/v1/credential-requests/{id}/dismiss":   true,
-	"GET /api/v1/machine-logins":                      true,
-	"POST /api/v1/machine-logins/{id}/revoke":         true,
-	"GET /api/v1/signins":                             true,
-	"POST /api/v1/signins/{id}/revoke":                true,
-	"GET /api/v2/credential-grants":                   true,
-	"DELETE /api/v2/credential-grants/{id}":           true,
-	"GET /api/v2/credential-requests":                 true,
-	"PUT /api/v2/credential-requests/{id}/state":      true,
-	"POST /api/v2/machine-login-lookups":              true,
-	"GET /api/v2/machine-logins":                      true,
-	"DELETE /api/v2/machine-logins/{id}":              true,
-	"GET /api/v2/me/signins":                          true,
-	"DELETE /api/v2/me/signins/{id}":                  true,
-}
-
-// isBrokerRelayRoute reports whether route, a route's full name as routeName gives it, is one of
-// brokerRelayRoutes.
-func isBrokerRelayRoute(route string) bool {
-	return brokerRelayRoutes[route]
-}
-
 // brokerUndeclaredAnswer reads the status and the code a stored AGENT_SECRETS_REFUSAL_UNDECLARED
 // message names (brokerUndeclaredMessage) before any text that follows them.
 var brokerUndeclaredAnswer = regexp.MustCompile(`^the secrets broker answered ([0-9]{3}) ([A-Z][A-Z0-9_]*)`)
@@ -465,7 +435,7 @@ func replayedUndeclaredMessage(text string) string {
 }
 
 // replayedBrokerRefusal is stored, a refusal kept at status on a route that relays the secrets
-// broker (isBrokerRelayRoute) and answered again to a repeat of its key, as version's route answers
+// broker (routeDecl.BrokerRelay) and answered again to a repeat of its key, as version's route answers
 // such a refusal now, where the broker wrote it: its stored status and, where it names a code of a
 // code's shape, its stored code, with the fixed message of that code (brokerFixedMessages) or the
 // status and code alone (brokerUndeclaredMessage), answer_id and approve_url where the stored body
@@ -483,10 +453,7 @@ func replayedUndeclaredMessage(text string) string {
 // where the broker may answer any code, it is a code Dispatch answers itself at the stored status
 // that the broker does not answer there too (brokerMessageOnWire).
 func replayedBrokerRefusal(version apiVersion, status int, stored []byte) (body []byte, fromBroker bool) {
-	var parsed struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}
+	var parsed apirefusal.ErrorBody
 	// A body that is no JSON object, or one whose code is no string, leaves the code empty.
 	_ = json.Unmarshal(stored, &parsed)
 	answer := &errorAnswer{header: http.Header{}}
@@ -523,18 +490,13 @@ func answersItself(version apiVersion, status int, name string) bool {
 // status under name with, where it is one a call declares (brokerFixedMessages) or the 502 of an
 // undeclared refusal, whose stored message is text.
 func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code, string, bool) {
-	// The zero code, which names none, is declared rather than written as a literal: only
-	// apicode writes a code's value (the errorbody rule).
-	var none apicode.Code
-	for code, message := range brokerFixedMessages {
-		if code.Name() == name && code.Status() == status {
-			return code, message, true
+	code, message, declared := brokerFixedCode(status, name)
+	if !declared {
+		if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
+			return undeclared, replayedUndeclaredMessage(text), true
 		}
 	}
-	if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
-		return undeclared, replayedUndeclaredMessage(text), true
-	}
-	return none, "", false
+	return code, message, declared
 }
 
 // brokerRefusals are the refusals of a credential route, which relays to the secrets broker
@@ -667,7 +629,7 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 	}
 	kept := keptBrokerMembers(brokerErr.Body)
 	code, declared := call.code(brokerErr.Status, brokerErr.Code)
-	message := brokerFixedMessage(code)
+	message := brokerFixedMessages[code]
 	if !declared {
 		code = apicode.AgentSecretsRefusalUndeclared
 		message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)

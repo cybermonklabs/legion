@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-// An edit's rebuild (rebuildEdit) refuses wherever a room of the document may be open, as an
+// An edit's rebuild (rebuildWrite) refuses wherever a room of the document may be open, as an
 // upload's does (TestAnUploadsRebuildRefusesWhereARoomMayBeOpen), in the edit's own words: the
 // refusal says "edit" and names the step that cause calls for for an edit, and the stored history
 // stays as it was. With no room anywhere it stores the seed as the document's whole history and the
 // replaced history's clients as retired, and drops the write's record of the text it inserted,
-// which names the replaced history's client and clocks. Each attempt calls rebuildEdit on a small
+// which names the replaced history's client and clocks. Each attempt calls rebuildWrite on a small
 // document inside a joined write; it does not weigh the live state against the cap, its caller
 // does.
 func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
@@ -65,10 +65,10 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	}
 }
 
-// attemptEditRebuild calls rebuildEdit on artifactID's document inside a joined write of service,
-// after a cold read of it, and runs meanwhile between that read and the rebuild. The write carries
-// a record of inserted text, as an edit's batch leaves one (recordInsertedText); kept is what it
-// carries once the rebuild has returned.
+// attemptEditRebuild calls rebuildWrite, for an edit, on artifactID's document inside a joined
+// write of service, after a cold read of it, and runs meanwhile between that read and the
+// rebuild. The write carries a record of inserted text, as an edit's batch leaves one
+// (recordInsertedText); kept is what it carries once the rebuild has returned.
 func attemptEditRebuild(service *Service, artifactID string, meanwhile func()) (kept *lossCheck, err error) {
 	err = joinedWrite(service, func(ctx context.Context) error {
 		op, err := service.openLiveOperation(ctx, artifactID)
@@ -82,7 +82,8 @@ func attemptEditRebuild(service *Service, artifactID string, meanwhile func()) (
 			return err
 		}
 		op.write.loss = &lossCheck{client: op.write.clientID}
-		_, _, err = service.rebuildEdit(ctx, &op, valid.Node())
+		op.capRebuild = capRebuildEdit
+		_, _, err = service.rebuildWrite(ctx, &op, valid.Node())
 		kept = op.write.loss
 		return err
 	})

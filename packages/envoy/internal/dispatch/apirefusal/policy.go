@@ -60,12 +60,11 @@ type RoutePolicy struct {
 	Report func(Violation)
 }
 
-// policyKey, handlerScopeKey and storeMissingKey are the request-context keys of the route's
-// policy, the mark of the handler's scope and the slot that records a missing store.
+// policyKey and handlerScopeKey are the request-context keys of the route's policy and of the
+// mark of the handler's scope, whose value is the slot that records a missing store.
 type (
 	policyKey       struct{}
 	handlerScopeKey struct{}
-	storeMissingKey struct{}
 )
 
 // WithRoutePolicy is ctx with policy as the policy of the request it belongs to. A nil policy
@@ -77,27 +76,29 @@ func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
 // a request that carries it is a handler write (ScopeHandler).
 func WithHandlerScope(ctx context.Context) context.Context {
-	return context.WithValue(ctx, handlerScopeKey{}, true)
+	ctx, _ = WithHandlerScopeSlot(ctx)
+	return ctx
+}
+
+// WithHandlerScopeSlot is WithHandlerScope with the slot NoteStoreMissing sets, which it returns
+// too: a layer reads it once the handler it wraps has returned, to learn that a store read inside
+// the handler met no store and wrote nothing. The slot is a plain bool: the handler's goroutine
+// sets it and the layer's goroutine, the same one, reads it after the handler returns.
+func WithHandlerScopeSlot(ctx context.Context) (context.Context, *bool) {
+	slot := new(bool)
+	return context.WithValue(ctx, handlerScopeKey{}, slot), slot
 }
 
 // InHandlerScope reports whether ctx is the handler's (WithHandlerScope).
 func InHandlerScope(ctx context.Context) bool {
-	inHandler, _ := ctx.Value(handlerScopeKey{}).(bool)
-	return inHandler
+	slot, _ := ctx.Value(handlerScopeKey{}).(*bool)
+	return slot != nil
 }
 
-// WithStoreMissingSlot is ctx with a slot that NoteStoreMissing sets, and the slot: a layer reads
-// it once the handler it wraps has returned, to learn that a store read inside the handler met no
-// store and wrote nothing. The slot is a plain bool: the handler's goroutine sets it and the
-// layer's goroutine, the same one, reads it after the handler returns.
-func WithStoreMissingSlot(ctx context.Context) (context.Context, *bool) {
-	slot := new(bool)
-	return context.WithValue(ctx, storeMissingKey{}, slot), slot
-}
-
-// NoteStoreMissing sets the slot of ctx (WithStoreMissingSlot), and reports whether ctx has one.
+// NoteStoreMissing sets the slot of the handler scope ctx is in (WithHandlerScopeSlot), and
+// reports whether ctx is in one.
 func NoteStoreMissing(ctx context.Context) bool {
-	slot, _ := ctx.Value(storeMissingKey{}).(*bool)
+	slot, _ := ctx.Value(handlerScopeKey{}).(*bool)
 	if slot == nil {
 		return false
 	}

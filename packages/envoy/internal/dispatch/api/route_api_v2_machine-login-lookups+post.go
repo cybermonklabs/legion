@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:              requestBody{Kind: bodyJSON, Type: wire.MachineLookupRequest{}},
 		Shape:             routeShape{Status: http.StatusOK, Response: wire.RecordResponse{}, Refusals: brokerRefusalAnswers(brokerLookupCall)},
 		OAuthScopes:       v2SettlesScope,
+		BrokerRelay:       true,
 		CreatesCredential: true,
 		Scope:             scopeDeployment,
 		Refusals:          brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerLookupCall),

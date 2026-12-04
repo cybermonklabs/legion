@@ -179,18 +179,25 @@ func Render(version Version, code apicode.Code, message string) (int, []byte) {
 // body's top-level code string, read once and ignored when the body holds none.
 func Relay(w http.ResponseWriter, r *http.Request, status int, body []byte) {
 	if r != nil {
-		var relayed struct {
-			Code string `json:"code"`
-		}
-		// A body with no code string, or none that decodes, is noted as no refusal.
-		if json.Unmarshal(body, &relayed) == nil && relayed.Code != "" {
-			accesslog.NoteRefusal(r.Context(), relayed.Code)
-		}
+		NoteBodyCode(r, body)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		slog.Warn("dispatch: write json failed", LogFields(err)...)
+	}
+}
+
+// NoteBodyCode names on r's access-log line the code body carries, for an answer sent from bytes
+// another writer made: a body relayed from a peer process (Relay) or a kept refusal replayed from
+// its idempotency key. The code is the top-level code string of body; a body with no code string,
+// or none that decodes, is noted as no refusal.
+func NoteBodyCode(r *http.Request, body []byte) {
+	var stored struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &stored) == nil && stored.Code != "" {
+		accesslog.NoteRefusal(r.Context(), stored.Code)
 	}
 }
 

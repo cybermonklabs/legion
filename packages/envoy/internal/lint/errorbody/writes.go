@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -110,7 +111,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 	for _, call := range callsInBody {
 		switch {
 		case calls(pass, call, apirefusalPackage, "Relay"):
-			if !(pkg == apiPackage && name == "runTestHookEverywhere" && receiverName(function, pass) == "server") {
+			if !(pkg == apiPackage && name == "runTestHookEverywhere" && receiverName(function) == "server") {
 				report.Reportf(pass, call.Pos(), "apirefusal.Relay is only for api.runTestHookEverywhere")
 			}
 		case calls(pass, call, apicodePackage, "Relayed"):
@@ -154,10 +155,15 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 				writes = append(writes, write{call: call, writer: origin(method.X), body: body, raw: true})
 			}
 		case "Set", "Add":
-			if len(call.Args) != 2 || !strings.EqualFold(constantString(pass, call.Args[0]), "Content-Type") {
+			if len(call.Args) != 2 {
 				continue
 			}
-			mediaType, _, _ := strings.Cut(constantString(pass, call.Args[1]), ";")
+			header, _ := astread.StringValue(pass, call.Args[0])
+			if !strings.EqualFold(header, "Content-Type") {
+				continue
+			}
+			value, _ := astread.StringValue(pass, call.Args[1])
+			mediaType, _, _ := strings.Cut(value, ";")
 			hdr, ok := origin(method.X).(*ast.CallExpr)
 			if !ok || !strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
 				continue
@@ -240,18 +246,14 @@ func sameWriter(pass *analysis.Pass, a, b ast.Expr) bool {
 	return false
 }
 
-func receiverName(f *ast.FuncDecl, pass *analysis.Pass) string {
-	if f == nil || f.Recv == nil {
+// receiverName is the name of the base type of f's method receiver, and "" for no declaration and
+// for a function (astread.Receiver).
+func receiverName(f *ast.FuncDecl) string {
+	if f == nil {
 		return ""
 	}
-	t := types.Unalias(pass.TypesInfo.TypeOf(f.Recv.List[0].Type))
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = types.Unalias(ptr.Elem())
-	}
-	if named, ok := t.(*types.Named); ok {
-		return named.Obj().Name()
-	}
-	return ""
+	name, _, _ := astread.Receiver(f)
+	return name
 }
 
 func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) string {
@@ -262,7 +264,7 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 	switch pass.Pkg.Path() {
 	case apiPackage:
 		owners := byteTransports[file]
-		if reason := owners[receiverName(f, pass)]; reason != "" {
+		if reason := owners[receiverName(f)]; reason != "" {
 			return reason
 		}
 		return owners[f.Name.Name]

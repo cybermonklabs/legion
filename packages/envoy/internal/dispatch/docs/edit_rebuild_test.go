@@ -20,11 +20,6 @@ const (
 	editKept          = "Kept paragraph."
 	editBefore        = "Editable paragraph."
 	editAfter         = "Revised paragraph."
-
-	wantCloseThenEdit   = "Close it in every browser, then edit again after two minutes"
-	wantEditAfterAnswer = "Edit again after two minutes"
-	wantEditAfterDeploy = "Edit again once the deploy has ended, in a few minutes"
-	wantReadThenEdit    = "Read the document again, then edit again"
 )
 
 // An edit past the decode cap rebuilds only after every process can say no room is held. The
@@ -71,7 +66,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	leave := silentMember(t, service)
 	_, err = applyEditPastDecodeCap(service, artifactID, precondition)
 	leave()
-	rebuildRefused(t, service, artifactID, "the edit beside a process that does not answer", err, roomUnanswered, wantEditAfterAnswer, history)
+	rebuildRefused(t, service, artifactID, "the edit beside a process that does not answer", err, roomUnanswered, editAfterAnswer, history)
 
 	edit, err := applyEditPastDecodeCap(service, artifactID, precondition)
 	if err != nil || !edit.Changed || edit.Applied != 1 {
@@ -119,19 +114,19 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	}
 
 	gone := liveProcess(t, service, service.buildCommit)
-	refused("a live process that is no member", roomUnanswered, wantEditAfterAnswer)
+	refused("a live process that is no member", roomUnanswered, editAfterAnswer)
 	gone()
 	gone = liveProcess(t, service, service.buildCommit+"-next")
-	refused("a live process of another build", roomOtherBuild, wantEditAfterDeploy)
+	refused("a live process of another build", roomOtherBuild, editAfterDeploy)
 	gone()
 	leave := silentMember(t, service)
-	refused("a member this process cannot hear", roomUnanswered, wantEditAfterAnswer)
+	refused("a member this process cannot hear", roomUnanswered, editAfterAnswer)
 	leave()
 
 	// A rebuild that starts before the fork read refuses the read itself. Start it after the
 	// read to reach the edit rebuild's refusal instead.
 	service.afterForkRead = onFirst(artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
-	refused("another rebuild of the document", roomRebuilding, wantReadThenEdit)
+	refused("another rebuild of the document", roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)
 
 	// A room can start loading here after the cold read. It holds the room even before it can
@@ -139,7 +134,7 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	var let func()
 	var loaded <-chan error
 	service.afterForkRead = onFirst(artifactID, func() { let, loaded = holdRoomLoad(t, service, artifactID) })
-	refused("a room loading here after the cold read", roomOpenHere, wantCloseThenEdit)
+	refused("a room loading here after the cold read", roomOpenHere, closeThenEdit)
 	service.afterForkRead = nil
 	let()
 	if err := testwait.Receive(t, "the room's load to return once its hook was let go", loaded); err != nil {
@@ -166,7 +161,7 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
 	_, err := applyEditPastDecodeCap(pair.taskA, pair.artifactID, nil)
-	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, wantCloseThenEdit, history)
+	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, closeThenEdit, history)
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -188,7 +183,7 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	started := time.Now()
 	_, err := applyEditPastDecodeCap(service, artifactID, nil)
 	waited := time.Since(started)
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, wantEditAfterAnswer, history)
+	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
 	if waited < roomQueryWait {
 		t.Fatalf("the rebuild answered after %v, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}

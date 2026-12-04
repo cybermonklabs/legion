@@ -214,16 +214,11 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		var err error
-		switch op.capRebuild {
-		case capRebuildUpload:
-			update, version, err = s.rebuildUpload(ctx, op, rendered.tree)
-		case capRebuildEdit:
-			update, version, err = s.rebuildEdit(ctx, op, rendered.tree)
-		default:
+		if op.capRebuild == capRebuildNone {
 			return refusal
 		}
-		if err != nil {
+		var err error
+		if update, version, err = s.rebuildWrite(ctx, op, rendered.tree); err != nil {
 			return err
 		}
 	} else {
@@ -330,7 +325,7 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 
 // applyLiveEdit is applyLive for an edit's batch (ApplyOps, applyOpsUnconditional), which may
 // rebuild the document's stored history, with no person, when its live state would pass the decode
-// cap (liveOperation.capRebuild, rebuildEdit).
+// cap (liveOperation.capRebuild, rebuildWrite).
 func (s *Service) applyLiveEdit(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	return s.applyLiveOperation(ctx, artifactID, actor, nil, capRebuildEdit, mutate)
 }
@@ -845,7 +840,7 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // token of the version the caller believes it is replacing and is checked under the write's own
 // locks; a replacement that names none is taken unchecked (see below). A replacement whose live
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
-// fresh history of the document while no room of it is open (rebuildUpload).
+// fresh history of the document while no room of it is open (rebuildWrite).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
@@ -1946,7 +1941,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 // and writes the plan inside that transaction, so no live writer can enter the
 // check-to-apply window. An edit whose live state would pass the decode cap, because of the items
 // the document's earlier versions deleted, is stored as a fresh history of the document while no
-// room of it may be open (applyLiveEdit, rebuildEdit), and is refused otherwise, as the decode
+// room of it may be open (applyLiveEdit, rebuildWrite), and is refused otherwise, as the decode
 // cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal (isEditRefusal).
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	tx, joined := txFromContext(ctx)

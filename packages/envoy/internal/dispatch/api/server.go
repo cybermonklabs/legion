@@ -2815,11 +2815,7 @@ func apiRefusalVersion(v apiVersion) apirefusal.Version {
 // version (drainingWriter.begin). status is the call's status for a code that takes one, and 0 for
 // every other.
 func writeVersionedError(w http.ResponseWriter, r *http.Request, version apiVersion, code apicode.Code, status int, message string) {
-	if status != 0 {
-		apirefusal.WriteAt(w, r, apiRefusalVersion(version), code, status, message)
-		return
-	}
-	apirefusal.Write(w, r, apiRefusalVersion(version), code, message)
+	apirefusal.WriteAt(w, r, apiRefusalVersion(version), code, status, message)
 }
 
 // codePair is the name and status code answers with under version, and whether that version

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,19 +19,18 @@ func writeDatabaseUnavailable(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerStoreMissing is the layer just outside the mark of a route's handler scope
-// (apirefusal.WithHandlerScope), which routeHandler wraps around route.Handler: it runs handler
-// with that mark and with a slot for the store the handler did not find
-// (apirefusal.WithStoreMissingSlot). A handler that returns errDatabaseUnavailable to
-// writeHandlerError writes nothing there and notes the missing store on the slot, and once the
-// handler has returned having written nothing, this layer answers in its stead
-// (writeDatabaseUnavailable) for the request it was given, which carries no handler mark, so the
-// answer is a layer's write.
+// (apirefusal.WithHandlerScopeSlot), which routeHandler wraps around route.Handler: it runs
+// handler with that mark, which carries the slot for the store the handler did not find. A handler
+// that returns errDatabaseUnavailable to writeHandlerError writes nothing there and notes the
+// missing store on the slot, and once the handler has returned having written nothing, this layer
+// answers in its stead (writeDatabaseUnavailable) for the request it was given, which carries no
+// handler mark, so the answer is a layer's write.
 //
 // It sits inside the keyed layer, so a keyed write that met the missing store is answered 503
 // through that layer, which releases the key it claimed on a 5xx as it does for any answer.
 func answerStoreMissing(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, missing := apirefusal.WithStoreMissingSlot(apirefusal.WithHandlerScope(r.Context()))
+		ctx, missing := apirefusal.WithHandlerScopeSlot(r.Context())
 		answered := &answeredWriter{ResponseWriter: w}
 		handler(answered, r.WithContext(ctx))
 		if *missing && !answered.wrote {
@@ -55,6 +55,16 @@ func (w *answeredWriter) WriteHeader(status int) {
 func (w *answeredWriter) Write(body []byte) (int, error) {
 	w.wrote = true
 	return w.ResponseWriter.Write(body)
+}
+
+// ReadFrom keeps the server's own copy for a body written as it goes (a document version's bytes
+// by io.Copy), so a download still streams as it did, with no 32 KiB buffer of its own.
+func (w *answeredWriter) ReadFrom(body io.Reader) (int64, error) {
+	w.wrote = true
+	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return from.ReadFrom(body)
+	}
+	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
 // Unwrap is the writer this one wraps (http.ResponseController's convention).

@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -20,18 +19,9 @@ func TestARealServerLogsTheRefusalCode(t *testing.T) {
 	// answered serves one request and returns its answer with the one request line it wrote.
 	answered := func(t *testing.T, serve func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, map[string]any) {
 		t.Helper()
-		requestLines := func() []map[string]any {
-			var lines []map[string]any
-			for _, line := range logtest.JSONLines(t, rig.logged.String()) {
-				if line["msg"] == accesslog.Message {
-					lines = append(lines, line)
-				}
-			}
-			return lines
-		}
-		before := len(requestLines())
+		before := len(logtest.JSONLines(t, rig.logged.String()))
 		response := serve()
-		lines := requestLines()[before:]
+		lines := rig.requestLines(t, before)
 		if len(lines) != 1 {
 			t.Fatalf("the request wrote %d dispatch: request lines, want one: %v", len(lines), lines)
 		}

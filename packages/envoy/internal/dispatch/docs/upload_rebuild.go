@@ -19,26 +19,14 @@ import (
 // reads only the close's code (DocumentSchemaCloseCode).
 const documentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
-// rebuildUpload stores op, an upload whose live state refuseUndecodable refused, as a fresh history
-// of the document in place of an append (rebuildWrite).
-func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
-	return s.rebuildWrite(ctx, op, tree, capRebuildUpload)
-}
-
-// rebuildEdit stores op, an edit whose live state refuseUndecodable refused, as a fresh history of
-// the document in place of an append (rebuildWrite).
-func (s *Service) rebuildEdit(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
-	return s.rebuildWrite(ctx, op, tree, capRebuildEdit)
-}
-
-// rebuildWrite stores op, an upload or an edit (kind) whose live state refuseUndecodable refused,
-// as a fresh history of the document in place of an append: one seed update that holds what the
-// write left in the fork - tree, the fork's tree with every block id and anchor mark, and the
-// fork's margin records - and none of the items the document's earlier versions deleted. Those
-// deleted items are what take the live state past the decode cap. Each version an upload writes
-// deletes the items of the tree before it and adds the items of its own, and the live state keeps
-// both, so a document rewritten often enough refuses its next version whatever its size: a 12 KB
-// document of 4,096 paragraphs does at its 127th version
+// rebuildWrite stores op, an upload or an edit (op.capRebuild) whose live state
+// refuseUndecodable refused, as a fresh history of the document in place of an append: one seed
+// update that holds what the write left in the fork - tree, the fork's tree with every block id
+// and anchor mark, and the fork's margin records - and none of the items the document's earlier
+// versions deleted. Those deleted items are what take the live state past the decode cap. Each
+// version an upload writes deletes the items of the tree before it and adds the items of its own,
+// and the live state keeps both, so a document rewritten often enough refuses its next version
+// whatever its size: a 12 KB document of 4,096 paragraphs does at its 127th version
 // (TestAnUploadPastTheDecodeCapRebuildsTheDocument). An edit of such a document is refused for the
 // same items (TestAnEditPastTheDecodeCapRebuildsTheDocument). The seed holds one version's items,
 // which fit wherever that version's text does, and RebuildTx refuses a seed that does not as too
@@ -77,20 +65,20 @@ func (s *Service) rebuildEdit(ctx context.Context, op *liveOperation, tree *pmdo
 // every run lost. It goes with the history it described: no room held the document when the
 // rebuild was taken, in this process or in another that answered, so no concurrent change is
 // there for the check to find.
-func (s *Service) rebuildWrite(ctx context.Context, op *liveOperation, tree *pmdoc.Node, kind capRebuildKind) ([]byte, persistence.Version, error) {
+func (s *Service) rebuildWrite(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, capRebuildRefused(kind, roomOpenHere)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomOpenHere)
 	}
 	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, capRebuildRefused(kind, roomRebuilding)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, capRebuildRefused(kind, cause)
+		return nil, 0, capRebuildRefused(op.capRebuild, cause)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
@@ -123,7 +111,7 @@ func (s *Service) rebuildWrite(ctx context.Context, op *liveOperation, tree *pmd
 	}
 	op.fork = fork
 	op.write.loss = nil
-	s.log().Info("dispatch: an "+kind.words().noun+" past the decode cap rebuilt its document's history",
+	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil

@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -152,7 +153,8 @@ func IsRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	var code, message bool
 	for _, element := range lit.Elts {
 		kv := element.(*ast.KeyValueExpr)
-		switch constantString(pass, kv.Key) {
+		key, _ := astread.StringValue(pass, kv.Key)
+		switch key {
 		case "code":
 			code = true
 		case "error":
@@ -160,14 +162,6 @@ func IsRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 		}
 	}
 	return code && message
-}
-
-func constantString(pass *analysis.Pass, expr ast.Expr) string {
-	v := pass.TypesInfo.Types[expr].Value
-	if v == nil || v.Kind() != constant.String {
-		return ""
-	}
-	return constant.StringVal(v)
 }
 
 func refusalStatus(pass *analysis.Pass, expr ast.Expr) bool {

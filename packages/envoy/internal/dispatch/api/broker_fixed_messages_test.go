@@ -2,12 +2,11 @@ package api
 
 // broker_fixed_messages_test.go holds the fixed messages /api/v1 and /api/v2 answer a refusal of
 // the secrets broker with (brokerFixedMessages, decision D1 and R2 of dispatch://INFRA-7638) to
-// the codes the broker's calls declare, and the list of routes that relay such a refusal
-// (brokerRelayRoutes) to the routes themselves.
+// the codes the broker's calls declare, and the routes that relay such a refusal
+// (routeDecl.BrokerRelay) to the routes themselves.
 
 import (
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -35,7 +34,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	for _, code := range slices.SortedFunc(maps.Keys(declared), func(a, b apicode.Code) int {
 		return strings.Compare(a.String(), b.String())
 	}) {
-		if message := brokerFixedMessage(code); message == "" {
+		if message := brokerFixedMessages[code]; message == "" {
 			t.Errorf("the broker code %s has no fixed message in brokerFixedMessages", code)
 		} else if strings.Contains(message, "broker returned") {
 			t.Errorf("the fixed message of %s reads like an error's text: %q", code, message)
@@ -57,7 +56,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	})
 }
 
-// brokerRelayRoutes holds exactly the routes whose handler relays a refusal of the secrets broker:
+// BrokerRelay is set on exactly the routes whose handler relays a refusal of the secrets broker:
 // the /api/v2 rows that declare the broker's own refusals, and the /api/v1 routes they succeed. A
 // kept refusal of one of them is replayed under the broker's rule (replayedBrokerRefusal), so a
 // route left out would replay the broker's own words.
@@ -80,10 +79,13 @@ func TestEveryBrokerRelayRouteIsListed(t *testing.T) {
 			relaying[route.Method+" "+route.Pattern] = true
 		}
 	}
-	if listed, found := slices.Sorted(maps.Keys(brokerRelayRoutes)), slices.Sorted(maps.Keys(relaying)); !slices.Equal(listed, found) {
-		t.Fatalf("brokerRelayRoutes lists %q, and the routes that relay the broker are %q", listed, found)
+	flagged := make(map[string]bool)
+	for _, route := range mounted {
+		if route.BrokerRelay {
+			flagged[route.Method+" "+route.Pattern] = true
+		}
 	}
-	if isBrokerRelayRoute(http.MethodPost + " /api/v1/issues") {
-		t.Error("POST /api/v1/issues reads as a broker relay")
+	if marked, found := slices.Sorted(maps.Keys(flagged)), slices.Sorted(maps.Keys(relaying)); !slices.Equal(marked, found) {
+		t.Fatalf("BrokerRelay is set on %q, and the routes that relay the broker are %q", marked, found)
 	}
 }

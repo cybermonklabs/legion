@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -233,6 +234,51 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 		}}
 		if got := takeRoutePolicyViolations(route); !slices.Equal(got, want) {
 			t.Errorf("the probe recorded %+v, want %+v", got, want)
+		}
+	})
+}
+
+// readFromRecorder is a response writer with a ReadFrom of its own, as net/http's has, that counts
+// the bodies it is handed through it.
+type readFromRecorder struct {
+	*httptest.ResponseRecorder
+	reads int
+}
+
+func (w *readFromRecorder) ReadFrom(body io.Reader) (int64, error) {
+	w.reads++
+	return io.Copy(writeOnly{w.ResponseRecorder}, body)
+}
+
+// A body an artifact download copies with io.Copy into the writer answerStoreMissing gives the
+// handler is handed on to the writer below it where that has a ReadFrom, so the download still
+// streams with no buffer of its own, and the layer notes that the handler answered.
+func TestAnAnsweredWriterKeepsReadFrom(t *testing.T) {
+	t.Parallel()
+	t.Run("a writer below that reads from a body is handed it", func(t *testing.T) {
+		t.Parallel()
+		below := &readFromRecorder{ResponseRecorder: httptest.NewRecorder()}
+		answered := &answeredWriter{ResponseWriter: below}
+		// A LimitedReader has no WriteTo, so io.Copy asks the writer for its ReadFrom.
+		copied, err := io.Copy(answered, io.LimitReader(strings.NewReader("document"), 8))
+		if err != nil || copied != 8 {
+			t.Fatalf("io.Copy into the answered writer = %d, %v, want 8 bytes", copied, err)
+		}
+		if below.reads != 1 || below.Body.String() != "document" || !answered.wrote {
+			t.Errorf("the writer below was handed %d bodies and holds %q, and the layer noted wrote = %t; want one body, %q and true",
+				below.reads, below.Body.String(), answered.wrote, "document")
+		}
+	})
+	t.Run("a writer below that has none is written to", func(t *testing.T) {
+		t.Parallel()
+		below := httptest.NewRecorder()
+		answered := &answeredWriter{ResponseWriter: below}
+		copied, err := io.Copy(answered, io.LimitReader(strings.NewReader("document"), 8))
+		if err != nil || copied != 8 {
+			t.Fatalf("io.Copy into the answered writer = %d, %v, want 8 bytes", copied, err)
+		}
+		if below.Body.String() != "document" || !answered.wrote {
+			t.Errorf("the writer below holds %q and the layer noted wrote = %t; want %q and true", below.Body.String(), answered.wrote, "document")
 		}
 	})
 }

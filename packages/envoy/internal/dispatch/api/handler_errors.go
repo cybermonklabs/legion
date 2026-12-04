@@ -141,11 +141,11 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 // it is met in. A handler that meets it writes nothing: it notes the missing store on its request
 // (apirefusal.NoteStoreMissing) and the layer outside its scope answers 503 DATABASE_UNAVAILABLE
 // (answerStoreMissing), a write no route declares. A layer that meets it, such as the issue
-// upload's closed-issue check, or a caller that has no handler scope or no slot for the note (a
-// handler a test calls directly), writes that answer itself.
+// upload's closed-issue check, or a caller that has no handler scope (a handler a test calls
+// directly), writes that answer itself.
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errDatabaseUnavailable) {
-		if r != nil && apirefusal.InHandlerScope(r.Context()) && apirefusal.NoteStoreMissing(r.Context()) {
+		if r != nil && apirefusal.NoteStoreMissing(r.Context()) {
 			return
 		}
 		writeDatabaseUnavailable(w, r)

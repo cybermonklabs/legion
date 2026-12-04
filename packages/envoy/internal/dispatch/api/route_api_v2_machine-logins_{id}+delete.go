@@ -27,6 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "machine-logins", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent, Refusals: brokerRefusalAnswers(brokerRevokeMachineLoginCall)},
 		OAuthScopes: v2SettlesScope,
+		BrokerRelay: true,
 		Scope:       scopeDeployment,
 		IDs:         &idRoute{Reason: "a machine login id"},
 		Refusals:    brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),

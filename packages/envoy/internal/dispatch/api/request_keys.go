@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -191,6 +190,9 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, recovery json.RawM
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
+	// brokerRelay is the route's BrokerRelay: its handler relays a refusal of the secrets broker,
+	// so a kept refusal of the broker's is replayed under the broker's rule (replayedBody).
+	brokerRelay bool
 	// refuse answers err, a refusal the keyed layer decides itself, in the route's own shape, with
 	// recovery the point the key held when the layer decided it. A KEY_IN_FLIGHT answered before
 	// the repeat's body is judged (answerDrainedRepeat's Expect: 100-continue and drain-error
@@ -422,7 +424,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := keyedRoute{
+		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
+		brokerRelay: mounted.BrokerRelay,
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -1352,7 +1357,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // order and no stored value reaches the client. held is keyAnswered, so its status is set. A kept
 // 2xx answer is replayed byte for byte. A kept refusal (any other status) is replayed byte for
 // byte too, but where the code it carries is one whose message an earlier build wrote from
-// another system's words: on a route that relays the secrets broker (isBrokerRelayRoute), a
+// another system's words: on a route that relays the secrets broker (keyedRoute.brokerRelay), a
 // refusal the broker wrote, under the broker's rule (replayedBrokerRefusal), and on any other
 // route, or for a refusal of a broker route that Dispatch wrote itself (404 FEATURE_OFF for a
 // Dispatch with no broker), a refusal whose code is one of upstreamRefusalMessages with that
@@ -1371,7 +1376,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		maps.Copy(w.Header(), held.headers)
-		body := replayedBody(r, *held.status, held.response)
+		body := replayedBody(r, route, *held.status, held.response)
 		if !bytes.Equal(body, held.response) {
 			w.Header().Del("Content-Length")
 			w.Header().Set("Content-Type", "application/json")
@@ -1396,18 +1401,13 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 
 // noteStoredRefusal names on the repeat's access-log line the code a kept refusal carries, since a
 // replay of stored bytes writes no refusal through apirefusal: the top-level code string of the
-// stored body. A kept 2xx answer is no refusal and names nothing, and neither does a body that
-// holds no code string.
+// stored body (apirefusal.NoteBodyCode). A kept 2xx answer is no refusal and names nothing, and
+// neither does a body that holds no code string.
 func noteStoredRefusal(r *http.Request, status int, body []byte) {
 	if status/100 == 2 {
 		return
 	}
-	var stored struct {
-		Code string `json:"code"`
-	}
-	if json.Unmarshal(body, &stored) == nil && stored.Code != "" {
-		accesslog.NoteRefusal(r.Context(), stored.Code)
-	}
+	apirefusal.NoteBodyCode(r, body)
 }
 
 // replayedBody is the body a repeat is answered with for a kept answer of status, stored its
@@ -1423,12 +1423,12 @@ func noteStoredRefusal(r *http.Request, status int, body []byte) {
 // EXTERNAL_LINK_TAKEN, REQUEST_TOO_LARGE, NUL_CHARACTER, NOT_FOUND, FEATURE_OFF,
 // CHECK_NOT_THIS_JOBS and the rest) keeps its bytes, as the architect's rule has it: its words are
 // Dispatch's own.
-func replayedBody(r *http.Request, status int, stored []byte) []byte {
+func replayedBody(r *http.Request, route keyedRoute, status int, stored []byte) []byte {
 	if status/100 == 2 {
 		return stored
 	}
 	version := requestAPIVersion(r)
-	if isBrokerRelayRoute(routeName(r.Context())) {
+	if route.brokerRelay {
 		if body, fromBroker := replayedBrokerRefusal(version, status, stored); fromBroker {
 			return body
 		}
@@ -1461,10 +1461,7 @@ var upstreamRefusalMessages = map[apicode.Code]string{
 // them. The refusal is written by the writer of a live answer into a held answer, so its bytes are
 // the bytes that code is answered with now.
 func replayedUpstreamRefusal(version apiVersion, status int, stored []byte) []byte {
-	var parsed struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}
+	var parsed apirefusal.ErrorBody
 	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
 		return stored
 	}
@@ -1488,10 +1485,7 @@ func upstreamRefusalCode(version apiVersion, name string) (apicode.Code, bool) {
 	// apicode writes a code's value (the errorbody rule).
 	var none apicode.Code
 	for code := range upstreamRefusalMessages {
-		if version == apiV2 && code.InV2() && code.Name() == name {
-			return code, true
-		}
-		if version == apiV1 && code.InV1() && code.V1Name() == name {
+		if codeName, _, answers := codePair(version, code); answers && codeName == name {
 			return code, true
 		}
 	}

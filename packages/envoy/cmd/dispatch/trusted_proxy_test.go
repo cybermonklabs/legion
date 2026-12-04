@@ -74,17 +74,6 @@ func TestTheTrustedProxyRangesSettingRefusals(t *testing.T) {
 func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
 	through, broker := rig.through, rig.broker
-	// requestLines are the dispatch: request lines the log holds past before lines.
-	requestLines := func(t *testing.T, before int) []map[string]any {
-		t.Helper()
-		var lines []map[string]any
-		for _, line := range logtest.JSONLines(t, rig.logged.String())[before:] {
-			if line["msg"] == accesslog.Message {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
 
 	for _, row := range []struct{ name, forwarded, want string }{
 		{"an IPv4 client", "203.0.113.7, 10.0.0.9", "203.0.113.7"},
@@ -96,7 +85,7 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 			if response := through("Bearer agent-token", row.forwarded); !answersSharedToken(response) {
 				t.Fatalf("GET /api/v1/whoami with the shared token through the proxy (X-Forwarded-For %q) answered %d %s, want 200 naming it", row.forwarded, response.Code, response.Body.String())
 			}
-			lines := requestLines(t, before)
+			lines := rig.requestLines(t, before)
 			if len(lines) != 1 || lines[0]["address"] != row.want {
 				t.Errorf("a request through the proxy with X-Forwarded-For %q logged %v, want one dispatch: request line whose address is %s, second from the right", row.forwarded, lines, row.want)
 			}
@@ -129,7 +118,7 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 			if got := broker.Count() - asked; got != 0 {
 				t.Errorf("%d refused requests asked the broker %d times, want none", refusals, got)
 			}
-			lines := requestLines(t, before)
+			lines := rig.requestLines(t, before)
 			if len(lines) != refusals {
 				t.Fatalf("%d refused requests wrote %d dispatch: request lines, want one each", refusals, len(lines))
 			}
@@ -187,4 +176,16 @@ func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *
 	response := httptest.NewRecorder()
 	rig.handler.ServeHTTP(response, request)
 	return response
+}
+
+// requestLines are the dispatch: request lines the log holds past its first before lines.
+func (rig *trustedProxyRig) requestLines(t *testing.T, before int) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, rig.logged.String())[before:] {
+		if line["msg"] == accesslog.Message {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
