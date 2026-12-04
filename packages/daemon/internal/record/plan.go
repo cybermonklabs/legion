@@ -580,7 +580,7 @@ func ClaimsByTask(stored *StoredPlan) bool { return stored != nil && len(stored.
 // owner, whose agent is the owner of the issue's acceptance, and a step the plan's write gave no
 // name (NameAgents).
 func PlanAgentClaim(project, key string, stored *StoredPlan, task string, role claim.Role) (claim.Token, bool, error) {
-	if !ClaimsByTask(stored) || task == "" || !claim.IsIssueKey(key) {
+	if !ClaimsByTask(stored) || task == "" {
 		return "", false, nil
 	}
 	steps := stored.Steps[task]
@@ -588,8 +588,22 @@ func PlanAgentClaim(project, key string, stored *StoredPlan, task string, role c
 	if at < 0 {
 		return "", false, nil
 	}
-	name := steps[at].AgentName()
-	if name == "" {
+	return planAgentToken(project, key, true, steps[at].AgentName())
+}
+
+// StepAgentClaim is the claim of the agent the plan names for step, a running or stopped step of
+// the issue keyed key (RunningStep), where claims go by task (ClaimsByTask, step.ClaimsByTask):
+// the same rule PlanAgentClaim reads on a StoredPlan, over the plan step RunningColumn or
+// StoppedColumn read with the step instead of reading the plan again. ok is false where the role's
+// phases row is read instead: a plan of one task, a run with no plan rows, a place no plan step
+// works (a merge, a retro with no implementation step), a step of the key owner, a step the plan's
+// write gave no name, and an issue whose key names no claim.
+func StepAgentClaim(project, key string, step RunningStep) (claim.Token, bool, error) {
+	return planAgentToken(project, key, step.ClaimsByTask, step.Agent)
+}
+
+func planAgentToken(project, key string, byTask bool, name claim.Agent) (claim.Token, bool, error) {
+	if !byTask || name == "" || !claim.IsIssueKey(key) {
 		return "", false, nil
 	}
 	token, err := claim.AgentToken(project, key, name)

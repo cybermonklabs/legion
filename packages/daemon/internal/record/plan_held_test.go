@@ -375,7 +375,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	})
 
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
-		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent}
+		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent, ClaimsByTask: true}
 	}
 	x := stepOf("x", 1, claim.RoleImplementer, phase.Implementing, "k")
 	y := stepOf("y", 1, claim.RoleImplementer, phase.Implementing, "k")

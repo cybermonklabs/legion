@@ -1110,13 +1110,17 @@ func (i Issue) WorkingPhase() phase.Phase {
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
+// ClaimsByTask is true where this step is worked by a plan step of a plan of several tasks
+// (ClaimsByTask, pods.RunningRow.ByTask), so StepAgentClaim builds its worker's claim from Agent
+// instead of reading the role's phases row.
 type RunningStep struct {
-	Task  string
-	Place TaskPlace
-	Role  claim.Role
-	Phase phase.Phase
-	Agent claim.Agent
-	Held  bool
+	Task         string
+	Place        TaskPlace
+	Role         claim.Role
+	Phase        phase.Phase
+	Agent        claim.Agent
+	Held         bool
+	ClaimsByTask bool
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
@@ -1185,6 +1189,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "", step.Phase)
+	step.ClaimsByTask = row.ByTask && row.Role != ""
 	return step
 }
 

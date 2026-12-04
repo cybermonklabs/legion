@@ -272,7 +272,8 @@ func StepRoleSQL(key, generation string) string {
 // name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where
 // no step works the place: a merge, and the retro of a task with no step of the type
 // implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
-// reads the steps from them.
+// reads the steps from them. ByTask says the plan of this run holds more than one task
+// (record.ClaimsByTask), so a step of it reads its own agent's claim rather than the role's row.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Held     bool   `json:"held"`
@@ -282,6 +283,7 @@ type RunningRow struct {
 	Key      string `json:"key"`
 	Agent    string `json:"agent"`
 	At       int    `json:"at"`
+	ByTask   bool   `json:"by_task,omitempty"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -319,7 +321,8 @@ func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
+		`'at', coalesce(a.position, 0), 'by_task', exists (select 1 from plan_tasks pt where pt.issue = t.issue and pt.generation = t.generation and pt.task <> t.task)) order by ` +
+		order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
