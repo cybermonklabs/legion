@@ -1,7 +1,7 @@
 # The packages each leg of a Go job runs. A job that runs in legs runs one copy of itself per leg,
 # at the same time, each over the packages its leg lists here, with the same flags (-race, -skip,
-# -timeout) in every leg; a job of the job's old name then passes only when every leg passed, so
-# its check-run name and ci-ok's reading of it stay as they were.
+# -timeout) in every leg; ci-ok reads every leg through the result of the ci.yaml job that calls
+# the legs' file (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Each package of a module is in exactly one place here: one leg of one job, or `elsewhere`, a
 # job that runs it outside these legs. A package too long for one leg is in several legs of one
@@ -84,6 +84,7 @@ packages/daemon:
       - internal/ghroute/ghroutetest
       - internal/ghconfig
       - internal/dispatch
+      - internal/issuelock
       - internal/prompts
       - internal/termsafe
       - internal/bootprobe
@@ -146,6 +147,7 @@ packages/daemon:
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs
@@ -340,6 +342,7 @@ packages/envoy:
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
+      - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
@@ -363,7 +366,7 @@ packages/envoy:
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
-      - internal/dispatch/docs/crafted
+      - internal/dispatch/docs/docspeer
       - internal/dispatch/docs/docstest
       - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
@@ -371,6 +374,7 @@ packages/envoy:
       - internal/dispatch/graphcensus/censustest
       - internal/dispatch/graphstore/graphstoretest
       - internal/dispatch/pmdoc/pmdoctest
+      - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
@@ -534,7 +538,6 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
-      - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,

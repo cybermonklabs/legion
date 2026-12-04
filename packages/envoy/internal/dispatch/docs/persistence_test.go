@@ -23,6 +23,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -231,13 +232,13 @@ func runHeapPeerChild() int {
 			const connectTimeout = 2 * time.Minute
 			wsURL := socketURL(serverURL, artifactID)
 			ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-			connected, dialErr := docstest.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+			connected, dialErr := docspeer.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 			cancel()
 			if dialErr != nil {
 				_ = writeReply(heapPeerReply{Error: dialErr.Error()})
 				return fail("dial: %v", dialErr)
 			}
-			peer = connected
+			peer = &docstest.Peer{Peer: connected}
 			granted, authErr := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), connectTimeout)
 			if authErr != nil {
 				_ = writeReply(heapPeerReply{Error: fmt.Sprintf("authenticate: %v", authErr)})
