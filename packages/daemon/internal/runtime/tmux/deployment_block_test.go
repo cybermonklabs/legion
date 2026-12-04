@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // runtimeTmuxBlockExtract is the copy of the deployment guide's `runtime.tmux` table committed
@@ -33,15 +35,32 @@ type blockVariable struct{ name, act string }
 
 // Every variable the tmux runtime sets, empties or removes in a pane is a row of the
 // `runtime.tmux` table in docs/deployment.md, with a reason, and the table names no other.
-// The rows are the runtime's own lists and the classes legionOwns reads
-// (variablesTheRuntimeRemoves), so a variable the runtime starts or stops setting fails here
-// until the guide says so, and a row for a variable the runtime no longer touches fails too.
+// The rows are read from the code that sets or removes each name: the runtime's own sets
+// (VariablesTheRuntimeSets); PATH, which a launch composes and the pane's own command exports
+// (ownedNames); the pointer each launch sets to each launch secret (runtime.LaunchSecrets); the
+// identities of the issue's roles, which every workflow launch sets
+// (runtime.RoleIdentitiesVariable); the gh names it empties (EmptiedGHVariables); the classes
+// legionOwns reads (variablesTheRuntimeRemoves); and, under a pane user, the three names of that
+// user's account PaneUserEnvironment sets (paneUserAccountNames) and the names of the daemon's
+// own account it removes (daemonAccountNames, and every name xdgPrefix begins). So a variable
+// the runtime starts or stops setting fails here until the guide says so, and a row for a
+// variable the runtime no longer touches fails too.
 // What a reason says is a reader's to judge; that each row has one is this test's.
 func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.T) {
+	sets := slices.Concat(VariablesTheRuntimeSets, []string{runtime.RoleIdentitiesVariable}, paneUserAccountNames)
+	for name := range ownedNames {
+		if !slices.Contains(EmptiedGHVariables, name) {
+			sets = append(sets, name)
+		}
+	}
+	for _, secret := range runtime.LaunchSecrets {
+		sets = append(sets, secret+"_FILE")
+	}
 	want := map[blockVariable]bool{}
 	for act, names := range map[string][]string{
-		"sets":    VariablesTheRuntimeSets,
+		"sets":    sets,
 		"empties": EmptiedGHVariables,
+		"removes": slices.Concat(daemonAccountNames, []string{xdgPrefix + "*"}),
 	} {
 		for _, name := range names {
 			want[blockVariable{name, act}] = true
@@ -53,7 +72,7 @@ func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.
 		}
 	}
 	if len(want) == 0 {
-		t.Fatal("the runtime says it sets, empties and removes nothing; the three lists are the rows of the guide's table")
+		t.Fatal("the runtime says it sets, empties and removes nothing; the runtime's lists are the rows of the guide's table")
 	}
 
 	got := runtimeTmuxBlockRows(t)

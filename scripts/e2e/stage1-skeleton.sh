@@ -160,8 +160,8 @@ readyz_200() {
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # A devbox's first tmux can be a wrapper script or a mise shim. mise runs it from the daemon's
-# working directory, under the daemon's tmux environment, which moves the XDG directories under the
-# state directory; this run's own HOME (pane_home, below) has the same effect. From a working
+# working directory, under this run's own HOME (pane_home, below) and its own XDG_STATE_HOME
+# (below), where mise holds no trust record of the operator's configs. From a working
 # directory under the operator's real HOME, mise then finds that HOME's config as a parent
 # directory's config with no trust record, so it exits 1. The daemon's boot scrubs its private tmux
 # server's environment (`tmux show-environment`) and reads that exit as a failure, not as no

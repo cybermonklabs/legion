@@ -78,8 +78,8 @@ func readProviderKeyNames(dir string) ([]string, error) {
 // daemon's own environment a pane inherits (PaneUserEnvironment of environ and the account the
 // panes run as) and the names the runtime gives a pane a value of its own
 // (VariablesTheRuntimeSets, and the gh names it sets to the empty value, EmptiedGHVariables —
-// the lists the deployment guide's `runtime.tmux` table is written
-// from, read here rather than written out a second time). Under a pane user the names of the
+// two of the lists the deployment guide's `runtime.tmux` table is written from, read here rather
+// than written out a second time). Under a pane user the names of the
 // daemon's own account are not among them and the pane's HOME, USER and LOGNAME are the pane
 // user's, which is exactly what that environment answers.
 //
@@ -194,15 +194,22 @@ type removedClass struct {
 	owns func(name, value string) bool
 }
 
-// variablesTheRuntimeRemoves is every class of the daemon's own environment that reaches no pane
-// and that the runtime does not set itself. legionOwns reads it, and so does the test that holds
-// the guide's table to the runtime
+// variablesTheRuntimeRemoves is every class of the daemon's own environment that reaches no pane,
+// whether or not the deployment names a pane user, and that the runtime does not set itself.
+// legionOwns reads it, and so does the test that holds the guide's table to the runtime
 // (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves), so a class added here gains
 // its rows in the guide and a class the guide has no row for fails that test.
 //
 // The names a runtime tells a pane itself are no class here: their rows are the ones
 // VariablesTheRuntimeSets and EmptiedGHVariables name, and legionOwns reads those lists of its
-// own after these classes.
+// own after these classes. That test reads the other rows of a variable the runtime sets from
+// where each is set: PATH (ownedNames), each launch secret's pointer (runtime.LaunchSecrets), the
+// identities of the issue's roles (runtime.RoleIdentitiesVariable) and, under a pane user, HOME,
+// USER and LOGNAME (paneUserAccountNames).
+//
+// The names of the daemon's own account that PaneUserEnvironment removes under a pane user
+// (daemonAccountNames, and every name xdgPrefix begins) are no class here either, since a pane of
+// a deployment with no pane user keeps them; that test reads each as a row of its own.
 var variablesTheRuntimeRemoves = []removedClass{
 	// A credential-shaped name, a `_FILE` pointer of one included, so a provider key the operator
 	// exported in the daemon's shell reaches no pane by inheritance.
@@ -370,8 +377,8 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 	return entries
 }
 
-// VariablesTheRuntimeSets is every variable the tmux runtime gives a pane a value of its own, one
-// row of the `runtime.tmux` table of docs/deployment.md each
+// VariablesTheRuntimeSets is the variables the tmux runtime gives a pane a value of its own from
+// its own sets, one row of the `runtime.tmux` table of docs/deployment.md each
 // (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves). It is the runtime's own sets
 // read here rather than written out a second time: the names of a tree pane (runtimeOwned), of the
 // controller's (controllerOwned), the one the operator begins and the runtime finishes (composed),
@@ -379,7 +386,11 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 // the daemon resolves for each launch (leakguard.CheckVar), the configuration directory and
 // turned-off features of a Claude Code pane and the variable that holds a resumed Oh My Pi pane to
 // its session — each less the gh names it sets to the empty value, which are their own rows
-// (EmptiedGHVariables).
+// (EmptiedGHVariables). The table's other rows of a variable the runtime sets are not here, and
+// that test reads each from where it is set: PATH, which a launch composes (ownedNames), each
+// launch secret's `<NAME>_FILE` pointer (runtime.LaunchSecrets), the identities of the issue's
+// roles (runtime.RoleIdentitiesVariable), and, under a pane user, HOME, USER and LOGNAME
+// (paneUserAccountNames).
 var VariablesTheRuntimeSets = func() []string {
 	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {

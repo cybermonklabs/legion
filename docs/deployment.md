@@ -1056,6 +1056,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 
 | Variable | The runtime | Why |
 | --- | --- | --- |
+| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the directories the launch adds, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
 | `LEGION_TREE` | sets | The tree the pane's issue belongs to. |
 | `LEGION_ISSUE` | sets | The issue the pane serves. |
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
@@ -1077,6 +1078,10 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
 | `DISPATCH_TOKEN_FILE` | sets | The file holding the pane's Dispatch bearer, written for that launch alone. |
+| `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
+| `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
+| `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
+| `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
 | `PERSON_SIGNIN_TRADE` | sets | `off`: a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person. |
@@ -1091,6 +1096,9 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_AUTHOR_EMAIL` | sets | The same identity's address for a plain `git commit`'s author. |
 | `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
+| `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
+| `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
+| `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |
 | `GH_TOKEN` | empties | A token in the daemon's own environment would outrank the bundle's `hosts.yml`, and the pane's gh would act as whoever that token is. |
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
@@ -1144,6 +1152,11 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
 | `TMUX` | removes | The daemon's own client names its private server here, which no pane may drive. |
 | `TMUX_PANE` | removes | tmux tells each pane its own. |
+| `TMPDIR` | removes | Under a pane user, a `TMPDIR` the daemon was given names a directory of the daemon's user, where every `mktemp` in the pane would fail. |
+| `MAIL` | removes | Under a pane user, the daemon user's own mailbox. |
+| `DBUS_SESSION_BUS_ADDRESS` | removes | Under a pane user, the daemon user's own session bus, which the pane user cannot use. |
+| `SSH_AUTH_SOCK` | removes | Under a pane user, the key agent of whoever started the daemon, which the pane user cannot use. |
+| `XDG_*` | removes | Under a pane user, the daemon's own XDG base directories, `XDG_RUNTIME_DIR` among them, are the daemon user's, which the pane user neither reads nor writes. |
 
 - **`pane_env`** refuses every name the runtime sets on a pane itself (its own `LEGION_*` names,
   the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
@@ -1165,9 +1178,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
-  `PATH` and the four `XDG_*` directories are the operator's to set here, as the runtime sets none
-  of them; a `PATH` set here reaches the pane only as the `PATH` the pane's own command exports,
-  and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
+  `PATH` and the four `XDG_*` directories are the operator's to set here; a `PATH` set here
+  reaches the pane only inside the `PATH` the pane's own command exports, behind the launcher
+  directory, and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
   A deployment keeps its panes' plugins, profile, sessions and `envoy.json` in `<state_dir>/home` by
   setting `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
   `XDG_DATA_HOME: <state_dir>/home/.local/share` and
@@ -1503,8 +1516,10 @@ The rule admits `worker-shim` and nothing else: every pane and every helper is t
 so the daemon can act as the pane user for its panes and for nothing else on the host.
 
 The group is the other half.
-The pane user has a group of its own, the daemon's user is a member of it, and every file and
-directory a pane reads is given that group:
+The pane user has a group of its own, and every file and directory a pane reads is given that group.
+The daemon's user is a member of it, and no other user may be: that group can read every file and directory a pane uses, the pane's boot token, launch secrets, provider keys, gh bundle and Dispatch token among them, so another member would read them too.
+`getent group legion-pane` must list the daemon's user alone (`legion-pane:x:<gid>:legion`), and `getent passwd | awk -F: '$4 == <gid> { print $1 }'` must print `legion-pane` alone, since the first does not list a user whose own group it is.
+To set it up:
 
 1. `useradd --system --user-group --home-dir /var/lib/legion-pane --create-home --shell /usr/sbin/nologin legion-pane`,
    which makes the account and its own group.

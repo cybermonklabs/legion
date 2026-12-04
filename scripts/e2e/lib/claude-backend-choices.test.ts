@@ -28,11 +28,12 @@ import {
 // `go run` of the nats-server packages/envoy/go.mod pins, which its teardown stops, and it reads the
 // daemon's database in that container or on that cluster (db_value); its Claude Code is the claude
 // on PATH, and with none the release a pin directory's lockfile names, installed with `npm ci`; the
-// real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
-// where mise pins none, as in a Legion issue pod, the first of each on PATH that is the program
-// itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run LEGION_OMP_PATH where it is set,
-// with nothing installed, and the build mise installs for the pin otherwise. In a Legion role's
-// process (LEGION_ROLE set) it drops the role's own environment before anything else runs
+// real gh, jj, tmux and bun its daemon's PATH holds right behind its launcher directory are the
+// ones mise names, and where mise pins none, as in a Legion issue pod, the first of each on PATH
+// that is the program itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run
+// LEGION_OMP_PATH where it is set, with nothing installed, and the build mise installs for the pin
+// otherwise. In a Legion role's process (LEGION_ROLE set) it drops the role's own environment
+// before anything else runs
 // (drop_role_environment), and with LEGION_E2E_PROOF_HUMAN_SECRET set its own gh runs the real gh
 // under agent-secrets as the proof human, on its PATH alone (route_proof_human_gh), never on the
 // daemon's, the listener's or Dispatch's. With no LEGION_E2E_REVIEW_APP_KEY_COMMAND its roles reach
@@ -600,8 +601,10 @@ fact dispatch_dsn "$(start_held() { printf '%s' "$DATABASE_URL"; }; await_start(
 // listener and start_dispatch's Dispatch, each started by a stand-in of lib/rig.sh's start_kept or
 // start_held that reads the command it is handed and starts nothing, as dsns' start_held does. A
 // service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
-// it would inherit; each prints as the fact <service>_path.
-const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
+// it would inherit; each prints as the fact <service>_path. state is the run's state directory, as
+// dsns gives it, whose bin/ is the launcher directory that leads the daemon's PATH (lib/rig.sh's
+// legion_path).
+const services = `state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
 pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
@@ -854,7 +857,7 @@ fact claude_bin "$claude_bin"`;
   );
 });
 
-host.describe("the real gh the daemon's PATH starts with (lib/rig.sh's real_bin_path)", () => {
+host.describe("the real gh the daemon's PATH holds (lib/rig.sh's real_bin_path)", () => {
   const link = `realbin=$(real_bin_path "$work/realbin" gh)
 fact realbin "$realbin"
 fact gh "$(readlink "$realbin/gh")"`;
@@ -1153,8 +1156,9 @@ fact rig_path "$rig_path"`;
         expect(said[0]).toContain(named);
       }
       // The daemon, the listener and Dispatch are given the PATH from before, the daemon's behind
-      // its real binaries, so none of them, and no pane of the daemon's, finds that gh.
-      expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+      // its launcher directory and its real binaries, so none of them, and no pane of the daemon's,
+      // finds that gh.
+      expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
       expect(r.facts.get("listener_path")).toBe(before);
       expect(r.facts.get("dispatch_path")).toBe(before);
       for (const service of ["daemon", "listener", "dispatch"]) {
@@ -1182,7 +1186,7 @@ fact rig_path "$rig_path"`;
         expect(records(r, "agent-secrets")).toEqual([]);
         expect(records(r, "gh")).toEqual([]);
         expect(r.out).not.toMatch(/^note: /m);
-        expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+        expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
         expect(r.facts.get("listener_path")).toBe(before);
         expect(r.facts.get("dispatch_path")).toBe(before);
       }
@@ -1302,6 +1306,19 @@ fact airlock_bundle "$airlock_bundle"`;
     // The command start_kept was handed, and what the stand-in daemon was given.
     const daemonStart = (r: Run) => JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
     const daemonEnv = (r: Run) => JSON.parse(records(r, "legion-env")[0] ?? "{}") as unknown;
+    // The pane_env every run's legion.yaml holds (write_legion_config): the run's mark and the four
+    // XDG base directories under the state directory's home.
+    const runPaneEnv = (r: Run) => {
+      const work = join(r.run, "work");
+      const home = join(work, "state", "home");
+      return {
+        LEGION_E2E_RUN: work,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_CACHE_HOME: join(home, ".cache"),
+        XDG_DATA_HOME: join(home, ".local", "share"),
+        XDG_STATE_HOME: join(home, ".local", "state"),
+      };
+    };
     const smoke = "sjawhar/legion-smoke";
 
     test(
@@ -1483,7 +1500,7 @@ fact airlock_bundle "$airlock_bundle"`;
     );
 
     test(
-      "on the proxy route, legion.yaml's pane_env names GIT_SSL_CAINFO at the fixed path, beside ANTHROPIC_BASE_URL where a model base URL is named, and the daemon's start copies the airlock run's bundle there before legion start",
+      "on the proxy route, legion.yaml's pane_env names GIT_SSL_CAINFO at the fixed path, beside the run's mark and its XDG base directories and ANTHROPIC_BASE_URL where a model base URL is named, and the daemon's start copies the airlock run's bundle there before legion start",
       () => {
         for (const base of ["", "https://gateway.internal.example"]) {
           const r = run(`${withApps}\n${startDaemon}`, proxyPath, {
@@ -1496,8 +1513,8 @@ fact airlock_bundle "$airlock_bundle"`;
           expect(r.facts.get("airlock_bundle")).toBe(bundle);
           expect(legionYaml(r).runtime?.tmux?.pane_env).toEqual(
             base === ""
-              ? { GIT_SSL_CAINFO: bundle }
-              : { ANTHROPIC_BASE_URL: base, GIT_SSL_CAINFO: bundle }
+              ? { ...runPaneEnv(r), GIT_SSL_CAINFO: bundle }
+              : { ...runPaneEnv(r), ANTHROPIC_BASE_URL: base, GIT_SSL_CAINFO: bundle }
           );
           // The run's own bundle is what legion start found at the fixed path, and what is there.
           const runs = airlockRuns(join(r.run, "records", "airlock"));
@@ -1583,7 +1600,8 @@ ${startDaemon}`,
           app_id: r.facts.get("review_default"),
           private_key_command: `cat -- '${join(work, "app-key", "review", "key.pem")}'`,
         });
-        expect(legionYaml(r).runtime).toBeUndefined();
+        // The key route names no GIT_SSL_CAINFO, and no model base URL is named.
+        expect(legionYaml(r).runtime?.tmux?.pane_env).toEqual(runPaneEnv(r));
         // No agent-secrets run wrapped the App proof or the daemon.
         expect(airlockRuns(join(r.run, "records", "airlock"))).toEqual([]);
         expect(records(r, "bun")).toEqual([
