@@ -14,11 +14,12 @@ package api
 // result by, and the one writer of its row, are package specresults', which every recorder of a
 // result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
 //
-// Each version has a front of its own and shares the rest: the write both make once the body is
-// read (writeSpecCheckResult), and the read both make once the query is read
-// (readSpecCheckResults). /api/v1 refuses a body member beyond the four (undeclaredResultInput)
-// and names the GitHub read that did not answer; /api/v2 ignores such a member, as every /api/v2
-// write does, and answers one code for a read of GitHub that did not answer (specCheckReadCodes).
+// Each version has a front of its own and shares the write both make once the body is read
+// (writeSpecCheckResult). The /api/v1 read is package specresults' (specresults.Results), and the
+// /api/v2 read pages the same rows (readSpecCheckResults). /api/v1 refuses a body member beyond
+// the four (undeclaredResultInput) and names the GitHub read that did not answer; /api/v2 ignores
+// such a member, as every /api/v2 write does, and answers one code for a read of GitHub that did
+// not answer (specCheckReadCodes).
 
 import (
 	"context"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -210,7 +210,7 @@ func (s *server) writeSpecCheckResult(
 	// its numbers and its workflow's path are read off it, never parsed again here.
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := s.isProjectsDefaultRepository(ctx, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, run.Repository)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return storedSpecCheckResult{}, false
@@ -230,9 +230,8 @@ func (s *server) writeSpecCheckResult(
 		return storedSpecCheckResult{}, false
 	}
 	if checkRun.HeadSHA != run.SHA {
-		writeError(w, r, apicode.CheckRunNotTheRuns, fmt.Sprintf(
-			"GitHub names commit %s for check run %d, and this token's run tested commit %s: the check run is no job of this run",
-			checkRun.HeadSHA, run.CheckRun, run.SHA))
+		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
+			checkRun.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "this token's run", run.SHA))
 		return storedSpecCheckResult{}, false
 	}
 	files, err := s.specReads.FilesAt(ctx, reader, run.SHA)
@@ -241,13 +240,7 @@ func (s *server) writeSpecCheckResult(
 		return storedSpecCheckResult{}, false
 	}
 	if files.Problems > 0 {
-		problems := "1 problem"
-		if files.Problems != 1 {
-			problems = fmt.Sprintf("%d problems", files.Problems)
-		}
-		writeError(w, r, apicode.SpecFilesRefused, fmt.Sprintf(
-			"the spec files of %s at %s have %s, so they hold no check to write a result for. The first: %s",
-			run.Repository, run.SHA, problems, files.First))
+		writeError(w, r, apicode.SpecFilesRefused, files.Refusal(run.Repository, run.SHA))
 		return storedSpecCheckResult{}, false
 	}
 	check, held := files.Checks[input.Check]
@@ -322,28 +315,6 @@ func validSpecCheckResultInput(input specCheckResultInput) error {
 	return nil
 }
 
-// isProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
-// is the default repository of project (projects.default_repo), the one repository Dispatch gives
-// a project: a project has one or none (project_default_repository.go), so a project with none is
-// the project of no run. The stored default is read under the name its repository is called today
-// (refs.CanonicalRepoSQL over the column and Deps.Renames), as PUT
-// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
-// this one stored under a name its repository was renamed away from is still the run's
-// repository. The run's repository is compared as the broker authenticated it and never renamed:
-// GitHub names a renamed repository's runs by its new name, so a run named by an old name is a run
-// of a repository made under that name since the rename, which is not the project's. GitHub spells
-// a repository as its owner does and Dispatch stores the default lowercased (parseIssueRepo), so
-// both sides are compared lowercased, as every comparison of a repository is.
-func (s *server) isProjectsDefaultRepository(ctx context.Context, project, repository string) (bool, error) {
-	var isDefault bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and lower(`+refs.CanonicalRepoSQL(s.deps.Renames, "default_repo")+`) = lower($2))`,
-		project, repository).Scan(&isDefault); err != nil {
-		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
-	}
-	return isDefault, nil
-}
-
 // githubReadRefusal is the refusal of a result whose read of what, GitHub's, failed with err.
 // GitHub's 403 or 404 (githubapp.ErrRepositoryUnreadable) refuses Dispatch the read for good, so
 // a write again is answered the same: the final refusal notShown, saying why the result needs
@@ -383,10 +354,11 @@ func jobRefusal(err error, unreadable apicode.Code) error {
 	return err
 }
 
-// storedSpecCheckResult is one stored result as both versions read it: the row /api/v1 answers
-// (model.SpecCheckResult), and the commit and the check it is of, which /api/v2 carries beside it
-// (specCheckResultV2). A read takes both from the stored commit_sha and check_id columns
-// (readSpecCheckResults); the row a write just stored takes them from the values specresults.Insert
+// storedSpecCheckResult is one stored result as the write of both versions answers it and the
+// /api/v2 read reads it: the row /api/v1 answers (model.SpecCheckResult), and the commit and the
+// check it is of, which /api/v2 carries beside it (specCheckResultV2). The /api/v2 read takes both
+// from the stored commit_sha and check_id columns (readSpecCheckResults); the row a write just
+// stored takes them from the values specresults.Insert
 // wrote to those columns, the run's commit and the check the body names (writeSpecCheckResult).
 type storedSpecCheckResult struct {
 	model.SpecCheckResult
@@ -401,10 +373,10 @@ func (row storedSpecCheckResult) answerV2() specCheckResultV2 {
 	}
 }
 
-// The reads of a project's stored results at one commit, both versions': the rows of ?commit=
-// ($2), of ?check= ($3) alone when it is given, newest first by record number, $4 of them from $5
-// where $4 is a limit and every one of them where it is 0 (/api/v1, which pages none); and how
-// many rows there are, which the /api/v2 envelope carries.
+// The /api/v2 reads of a project's stored results at one commit: the rows of ?commit= ($2), of
+// ?check= ($3) alone when it is given, newest first by record number, $4 of them from $5 where $4
+// is a limit and every one of them where it is 0; and how many rows there are, which the envelope
+// carries. They read the rows specresults.Results reads for /api/v1.
 const (
 	specCheckResultsRowsQuery = `
 select id::text, seq, commit_sha, check_id, attestation
@@ -420,8 +392,8 @@ select count(*)
 
 // readSpecCheckResults is every stored result of project at commit, of check alone when it is not
 // empty, newest first by record number, limit of them from offset where limit is 1 or more and
-// every one of them where it is 0. It is the read both versions make, each from the query its own
-// route read.
+// every one of them where it is 0. It is the /api/v2 read, of the rows specresults.Results reads
+// for /api/v1, each with the commit and the check it is of.
 func (s *server) readSpecCheckResults(ctx context.Context, q queryer, project, commit, check string, limit, offset int) ([]storedSpecCheckResult, error) {
 	rows, err := q.Query(ctx, specCheckResultsRowsQuery, project, commit, check, limit, offset)
 	if err != nil {
@@ -460,16 +432,12 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
 		return
 	}
-	results, err := s.readSpecCheckResults(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check, 0, 0)
+	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := specCheckResults{Results: make([]model.SpecCheckResult, 0, len(results))}
-	for _, result := range results {
-		answer.Results = append(answer.Results, result.SpecCheckResult)
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
 }
 
 // listSpecCheckResultsV2 is GET /api/v2/projects/{key}/spec-check-results: the rows GET
