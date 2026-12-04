@@ -108,7 +108,9 @@
     {
       "script": "dispatch-claimant-delivery.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -119,7 +121,9 @@
     {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -185,7 +189,9 @@
     {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "NATS_CALLOUT_SESSIONS_EVIDENCE_DIR",
@@ -339,7 +345,9 @@
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -372,7 +380,9 @@
     {
       "script": "verification-results.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -437,6 +447,18 @@
       "timeout_minutes": 120,
       "why_hosted": "issue-pod-start-kind.sh --small: the same two arms, base and head, on the same runner and with the same tools, starting two issue pods of tmux/tmux in each, so a GitHub-hosted ubuntu-24.04 runner runs it as it runs that script, as bash scripts/e2e/issue-pod-start-small-kind.sh. It is dispatch_only for that script's reason: `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-small-kind` checks out the branch's head, for which worker-image.yaml publishes the head's image",
       "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "tar-stage-mirrors.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "jj": false,
+      "evidence_variable": "TAR_STAGE_MIRRORS_EVIDENCE_DIR",
+      "timeout_minutes": 50,
+      "why_hosted": "A scratch proof that never merges: an amd64 runner with docker buildx, whose kernel implements openat2.",
       "dispatch_only": true
     }
   ],
