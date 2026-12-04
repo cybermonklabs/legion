@@ -77,7 +77,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		dashboardAssets: &fakeDashboardAssets{files: map[string][]byte{"source-maps/" + tourSourceMap: []byte(storedSourceMap)}},
+		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {

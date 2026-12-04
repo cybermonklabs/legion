@@ -129,7 +129,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
-		dashboardAssets: &fakeDashboardAssets{files: map[string][]byte{"source-maps/" + driveSourceMap: []byte(storedSourceMap)}},
+		dashboardAssets: holdingSourceMap(driveSourceMap),
 	})
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork

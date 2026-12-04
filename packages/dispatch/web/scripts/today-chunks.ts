@@ -200,6 +200,11 @@ function dynamicEntryKey(manifest: Map<string, ManifestChunk>, src: string): str
   return null;
 }
 
+/** Every chunk `entry` imports: its static imports, then its dynamic ones. */
+function allImports(entry: ManifestChunk): string[] {
+  return [...entry.imports, ...entry.dynamicImports];
+}
+
 /** `roots` and every chunk they reach through `follow`, never entering a key of `stopAt`. */
 function closure(
   manifest: Map<string, ManifestChunk>,
@@ -252,9 +257,13 @@ function repoPath(source: string): string {
   return source.startsWith(`${REPO_DIR}/`) ? source.slice(REPO_DIR.length + 1) : source;
 }
 
+/** The raw bytes `chunks` hold together. */
+function totalBytes(chunks: Chunk[]): number {
+  return chunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
+}
+
 function printSet(title: string, chunks: Chunk[]): void {
-  const total = chunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
-  console.log(`${title}: ${chunks.length} chunks, ${total} bytes`);
+  console.log(`${title}: ${chunks.length} chunks, ${totalBytes(chunks)} bytes`);
   const width = String(Math.max(0, ...chunks.map((chunk) => chunk.bytes))).length;
   for (const chunk of chunks) {
     console.log(`  ${String(chunk.bytes).padStart(width)}  ${chunkName(chunk)}`);
@@ -289,12 +298,7 @@ function main(outDir: string): number {
     read.set(key, chunk);
     return chunk;
   };
-  const today = closure(
-    manifest,
-    entries,
-    (entry) => [...entry.imports, ...entry.dynamicImports],
-    lazyPages
-  ).map(chunkOf);
+  const today = closure(manifest, entries, allImports, lazyPages).map(chunkOf);
   const dashboardSet = (
     dashboard === null ? [] : closure(manifest, [dashboard], (entry) => entry.imports, new Set())
   ).map(chunkOf);
@@ -362,17 +366,12 @@ function main(outDir: string): number {
   }
   if (delivery !== null) {
     const deliveryName = chunkName(chunkOf(delivery));
-    const outside = closure(
-      manifest,
-      entries,
-      (entry) => [...entry.imports, ...entry.dynamicImports],
-      new Set([delivery])
-    );
+    const outside = closure(manifest, entries, allImports, new Set([delivery]));
     for (const chunk of echartsChunks.filter(({ key }) => outside.includes(key))) {
       const importers = outside
         .filter((key) => {
           const entry = manifest.get(key);
-          return entry?.imports.includes(chunk.key) || entry?.dynamicImports.includes(chunk.key);
+          return entry !== undefined && allImports(entry).includes(chunk.key);
         })
         .map((key) => chunkName(chunkOf(key)));
       // Every chunk of `outside` but an entry chunk was reached through a chunk of `outside`
@@ -386,7 +385,7 @@ function main(outDir: string): number {
       );
     }
   }
-  const echartsBytes = echartsChunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
+  const echartsBytes = totalBytes(echartsChunks);
   if (echartsBytes > ECHARTS_MAX_BYTES) {
     breaks.push(
       `rule (4): the ECharts chunks hold ${echartsBytes} bytes, more than ${ECHARTS_MAX_BYTES}: ${echartsChunks

@@ -732,7 +732,7 @@ var assetRoots = []string{"/assets"}
 
 // sourceMapRoots hold the web build's hidden source maps (dist/source-maps), which the static
 // handler never serves: a map is read at GET /api/v2/source-maps/{file}, by a signed-in caller,
-// from the maps every build stored (dispatch://INFRA-7738/spec R3).
+// from the maps every build stored (dispatch://INFRA-7738/spec#b-served-maps).
 var sourceMapRoots = []string{"/source-maps"}
 
 const (

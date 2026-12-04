@@ -1464,7 +1464,7 @@ func TestStaticHandlerServesBuiltAssets(t *testing.T) {
 // /source-maps and every path below it are a 404 before any file is looked for, and a chunk's map
 // under /assets/ is a 404 too, since the build writes none into dist/assets and the store holds
 // every map under source-maps/, never assets/. A map is read at GET /api/v2/source-maps/{file}
-// alone (dispatch://INFRA-7738/spec R3).
+// alone (dispatch://INFRA-7738/spec#b-served-maps).
 func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	t.Parallel()
 	const sourceMap = `{"version":3,"sources":["packages/dispatch/web/src/main.tsx"]}`

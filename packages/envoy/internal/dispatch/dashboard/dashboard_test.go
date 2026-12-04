@@ -98,6 +98,19 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
+// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones.
+func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into dashboard_builds (build, entry, last_started_at)
+		select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A build's every file is stored under the key the router asks for, and read back byte for byte;
 // the build is recorded with the entry its page names and the commit it was given.
 func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
@@ -533,14 +546,7 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		}
 		// KeepNewest builds newer than the old one and older than the publish: a prune deletes the
 		// old build, and with it every file, unless the published build links them first.
-		if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `
-			insert into dashboard_builds (build, entry, last_started_at)
-			select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
-			t.Fatal(err)
-		}
+		ageBuildsPastKeepNewest(t, ctx, pool)
 
 		var wg sync.WaitGroup
 		var publishErr, pruneErr error
@@ -651,14 +657,7 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into dashboard_builds (build, entry, last_started_at)
-		select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
-		t.Fatal(err)
-	}
+	ageBuildsPastKeepNewest(t, ctx, pool)
 
 	assets := NewStore(pool)
 	if _, err := Prune(ctx, pool, []string{secondBuild.Build}); err != nil {
@@ -684,7 +683,7 @@ func TestPublishRefusesASourceMapOverTheLimit(t *testing.T) {
 	dist := writeDist(t, map[string][]byte{
 		"index.html":                   page("/assets/index-big.js", "big"),
 		"assets/index-big.js":          []byte("console.log('big')"),
-		"source-maps/index-big.js.map": bytes.Repeat([]byte("a"), 8_388_609),
+		"source-maps/index-big.js.map": bytes.Repeat([]byte("a"), int(routes.MaxRetainedAssetSize)+1),
 	})
 
 	published, err := Publish(context.Background(), pool, dist, "")

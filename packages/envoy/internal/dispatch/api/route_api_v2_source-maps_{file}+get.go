@@ -7,7 +7,7 @@ import (
 )
 
 // The row is served at /api/v2 alone, though no /api/v1 route answers a map: no path but this one
-// answers a map (dispatch://INFRA-7738/spec R3), and /api/v1 is deprecated.
+// answers a map (dispatch://INFRA-7738/spec#b-served-maps), and /api/v1 is deprecated.
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/source-maps/{file}", Auth: authAny, Versions: onlyV2,

@@ -169,10 +169,11 @@ const hiddenSourceMaps: Plugin = {
       );
       const names = new Set<string>();
       for (const map of maps) {
-        if (names.has(basename(map))) {
-          throw new Error(`hidden-source-maps: two source maps are named ${basename(map)}`);
+        const name = basename(map);
+        if (names.has(name)) {
+          throw new Error(`hidden-source-maps: two source maps are named ${name}`);
         }
-        names.add(basename(map));
+        names.add(name);
       }
       await mkdir(sourceMaps, { recursive: true });
       await Promise.all(

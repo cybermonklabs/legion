@@ -60,9 +60,8 @@ function main(): void {
   if (oversized.length > 0) {
     process.exit(1);
   }
-  console.log(
-    `Every file of web/dist/assets and web/dist/source-maps is at most ${MAX_ASSET_BYTES} bytes.`
-  );
+  const kept = KEPT_DIRS.map((name) => `web/dist/${name}`).join(" and ");
+  console.log(`Every file of ${kept} is at most ${MAX_ASSET_BYTES} bytes.`);
 }
 
 if (import.meta.main) {

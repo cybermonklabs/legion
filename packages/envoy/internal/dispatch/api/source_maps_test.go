@@ -58,6 +58,15 @@ func (f *fakeDashboardAssets) keysRead() []string {
 // its path from the repository's root, with no source text.
 const storedSourceMap = `{"version":3,"file":"index-a1b2c3.js","sources":["packages/dispatch/web/src/main.tsx"],"names":["createRoot"],"mappings":"AAAA"}`
 
+// storedSourceMapName is the name a test's store holds storedSourceMap under, below source-maps/.
+const storedSourceMapName = "index-a1b2c3.js.map"
+
+// holdingSourceMap is a store of the dashboard builds' files that holds storedSourceMap alone,
+// under source-maps/<name>.
+func holdingSourceMap(name string) *fakeDashboardAssets {
+	return &fakeDashboardAssets{files: map[string][]byte{"source-maps/" + name: []byte(storedSourceMap)}}
+}
+
 // sourceMapCaller is the credential a read of a map carries.
 type sourceMapCaller struct {
 	name string
@@ -141,10 +150,10 @@ func requireSourceMapRefusal(t *testing.T, what string, response *httptest.Respo
 // It is read from the store under source-maps/<file>, and from nowhere else.
 func TestASourceMapAnswersEachSignedInCaller(t *testing.T) {
 	t.Parallel()
-	assets := &fakeDashboardAssets{files: map[string][]byte{"source-maps/index-a1b2c3.js.map": []byte(storedSourceMap)}}
+	assets := holdingSourceMap(storedSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
 	for _, caller := range rig.callers {
-		response := rig.read(t, "index-a1b2c3.js.map", caller, "")
+		response := rig.read(t, storedSourceMapName, caller, "")
 		if response.Code != http.StatusOK || response.Body.String() != storedSourceMap {
 			t.Fatalf("as %s: answered %d %s, want 200 and the stored map", caller.name, response.Code, response.Body.String())
 		}
@@ -168,9 +177,9 @@ func TestASourceMapAnswersEachSignedInCaller(t *testing.T) {
 // before the store is asked for anything.
 func TestASourceMapRefusesARequestWithNoCredential(t *testing.T) {
 	t.Parallel()
-	assets := &fakeDashboardAssets{files: map[string][]byte{"source-maps/index-a1b2c3.js.map": []byte(storedSourceMap)}}
+	assets := holdingSourceMap(storedSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
-	response := rig.read(t, "index-a1b2c3.js.map", sourceMapCaller{}, "")
+	response := rig.read(t, storedSourceMapName, sourceMapCaller{}, "")
 	requireSourceMapRefusal(t, "a read with no credential", response, http.StatusUnauthorized, apicode.NoIdentity)
 	if read := assets.keysRead(); len(read) != 0 {
 		t.Fatalf("the store was asked for %q before the caller was known", read)
@@ -181,7 +190,7 @@ func TestASourceMapRefusesARequestWithNoCredential(t *testing.T) {
 // and so is every name on a server that holds no store, as the Go test rigs are.
 func TestASourceMapThatNoBuildStoredIsNotFound(t *testing.T) {
 	t.Parallel()
-	assets := &fakeDashboardAssets{files: map[string][]byte{"source-maps/index-a1b2c3.js.map": []byte(storedSourceMap)}}
+	assets := holdingSourceMap(storedSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
 	for _, caller := range rig.callers {
 		requireSourceMapRefusal(t, "a map no build stored, as "+caller.name, rig.read(t, "index-ffffff.js.map", caller, ""),
@@ -191,7 +200,7 @@ func TestASourceMapThatNoBuildStoredIsNotFound(t *testing.T) {
 		t.Fatalf("the store was asked for %q, want %q", got, want)
 	}
 	storeless := newSourceMapRig(t, nil, nil)
-	requireSourceMapRefusal(t, "a map on a server with no store", storeless.read(t, "index-a1b2c3.js.map", storeless.callers[0], ""),
+	requireSourceMapRefusal(t, "a map on a server with no store", storeless.read(t, storedSourceMapName, storeless.callers[0], ""),
 		http.StatusNotFound, apicode.SourceMapNotFound)
 }
 
@@ -219,15 +228,15 @@ func TestASourceMapNameThatNamesNoChunkMapIsNotFound(t *testing.T) {
 // ETag and Cache-Control; one naming another tag is answered the map.
 func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 	t.Parallel()
-	assets := &fakeDashboardAssets{files: map[string][]byte{"source-maps/index-a1b2c3.js.map": []byte(storedSourceMap)}}
+	assets := holdingSourceMap(storedSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
 	for _, caller := range rig.callers {
-		first := rig.read(t, "index-a1b2c3.js.map", caller, "")
+		first := rig.read(t, storedSourceMapName, caller, "")
 		etag := first.Header().Get("ETag")
 		if first.Code != http.StatusOK || etag != sourceMapETag(storedSourceMap) {
 			t.Fatalf("as %s: the first read answered %d under ETag %q, want 200 under %q", caller.name, first.Code, etag, sourceMapETag(storedSourceMap))
 		}
-		again := rig.read(t, "index-a1b2c3.js.map", caller, etag)
+		again := rig.read(t, storedSourceMapName, caller, etag)
 		if again.Code != http.StatusNotModified || again.Body.Len() != 0 {
 			t.Fatalf("as %s: the read under its own ETag answered %d %q, want 304 and no body", caller.name, again.Code, again.Body.String())
 		}
@@ -237,7 +246,7 @@ func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 		if got := again.Header().Get("Cache-Control"); got != "private, no-cache" {
 			t.Errorf("as %s: the 304 carries Cache-Control %q, want private, no-cache", caller.name, got)
 		}
-		other := rig.read(t, "index-a1b2c3.js.map", caller, sourceMapETag("another map"))
+		other := rig.read(t, storedSourceMapName, caller, sourceMapETag("another map"))
 		if other.Code != http.StatusOK || other.Body.String() != storedSourceMap {
 			t.Fatalf("as %s: the read under another ETag answered %d %s, want 200 and the map", caller.name, other.Code, other.Body.String())
 		}
@@ -255,21 +264,21 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(releaseAll)
-	assets := &fakeDashboardAssets{files: map[string][]byte{"source-maps/index-a1b2c3.js.map": []byte(storedSourceMap)},
-		hold: func(ctx context.Context, key string) {
-			entered <- key
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}}
+	assets := holdingSourceMap(storedSourceMapName)
+	assets.hold = func(ctx context.Context, key string) {
+		entered <- key
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
 	fake := clocktest.New(time.Now())
 	rig := newSourceMapRig(t, assets, fake)
 	caller := rig.callers[0]
 
 	answers := make(chan *httptest.ResponseRecorder, maxSourceMapReads)
 	for range maxSourceMapReads {
-		request := rig.request(t, "index-a1b2c3.js.map", caller, "")
+		request := rig.request(t, storedSourceMapName, caller, "")
 		go func() {
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, request)
@@ -290,7 +299,7 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 			armedAtDue++
 		}
 	}
-	request := rig.request(t, "index-a1b2c3.js.map", caller, "")
+	request := rig.request(t, storedSourceMapName, caller, "")
 	refused := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -314,7 +323,7 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 			t.Fatalf("a held read answered %d %s once released, want 200 and the map", held.Code, held.Body.String())
 		}
 	}
-	if after := rig.read(t, "index-a1b2c3.js.map", caller, ""); after.Code != http.StatusOK || after.Body.String() != storedSourceMap {
+	if after := rig.read(t, storedSourceMapName, caller, ""); after.Code != http.StatusOK || after.Body.String() != storedSourceMap {
 		t.Fatalf("a read after the held ones ended answered %d %s, want 200 and the map", after.Code, after.Body.String())
 	}
 }
