@@ -107,6 +107,14 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
     It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
+35. `src/lib.ts` installs `./editor-placements`' transaction observer and returns its `readPlacements` result in place of the old whole-document `markOffsets`.
+    It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights.
+    The margin reads each placement from the published snapshot and measures the editor's origin once per layout pass.
+
+36. `src/lib.ts` installs `./indexed-mark-decorations` in place of the SDK's `marksPlugins`.
+    The SDK still stores metadata and provides commands; the local decoration prop reads a mark-range index that walks only the changed blocks.
+    Untouched decorations map through the edit instead of being built again.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

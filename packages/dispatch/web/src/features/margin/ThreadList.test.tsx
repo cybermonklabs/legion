@@ -290,36 +290,52 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   // lower, the column grows, and the next correction scrolls further still - 5,721 px to 12,351
   // over eight arriving asks with the document motionless (LEGION-215).
   const regionOrigin = 100;
-  const markTop = 400;
+  const editorTop = 220;
+  const editor = document.createElement("article");
+  for (let index = 0; index < 10_000; index++) editor.append(document.createElement("p"));
+  const decoy = document.createElement("span");
+  decoy.dataset.id = "open-mark";
+  document.body.append(decoy, editor);
+  let editorReads = 0;
+  const placements = (top: number) =>
+    Object.assign(new Map([["open-mark", { pos: 5, top }]]), { root: editor });
   const scrollport = document.createElement("div");
   document.body.append(scrollport);
   const mark = document.createElement("span");
   mark.setAttribute("data-id", "open-mark");
-  document.body.append(mark);
+  editor.lastElementChild?.append(mark);
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
+    if (this === editor) editorReads++;
+    if (this === mark || this === decoy)
+      throw new Error("the card read an individual mark rectangle");
     const top =
-      this === mark
-        ? markTop
+      this === editor
+        ? editorTop
         : this.getAttribute("aria-label") === "Anchored comments"
           ? regionOrigin - scrollport.scrollTop
           : 0;
     return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
   });
 
-  const view = renderList({}, scrollport);
+  const view = renderList({ markPlacements: placements(180) }, scrollport);
   try {
     expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
 
     scrollport.scrollTop = 800;
-    view.rerender(list({ markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]) }));
+    const before = editorReads;
+    view.rerender(list({ markPlacements: placements(180) }));
 
     expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(editorReads - before).toBe(1);
+    view.rerender(list({ markPlacements: placements(220) }));
+    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("340px");
   } finally {
     view.unmount();
     rect.mockRestore();
-    mark.remove();
+    decoy.remove();
+    editor.remove();
     scrollport.remove();
   }
 });

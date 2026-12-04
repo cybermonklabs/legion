@@ -19,13 +19,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorHandle, EditorOptions } from "./editor";
-import {
-  blockOffsets,
-  blockPlacements as collectBlockPlacements,
-  composerKindFor,
-  markPlacements,
-  selectionBarKindFor,
-} from "./marks";
+import { composerKindFor, selectionBarKindFor } from "./marks";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
@@ -298,12 +292,9 @@ export function LiveDocumentBody({
           marginRef.current.withdrawPlacements();
           return;
         }
-        marginRef.current.setMarkPlacements(
-          markPlacements(handle.view.state.doc, handle.markOffsets())
-        );
-        marginRef.current.setBlockPlacements(
-          collectBlockPlacements(handle.view.state.doc, blockOffsets(handle.view.dom))
-        );
+        const { marks, blocks } = handle.readPlacements();
+        marginRef.current.setMarkPlacements(marks);
+        marginRef.current.setBlockPlacements(blocks);
       });
     };
     const resizeObserver = new ResizeObserver(publishPlacements);

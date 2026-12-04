@@ -27,7 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
-import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
+import type { DecisionMarginItem, PlacementLayout } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
@@ -198,7 +198,7 @@ export function DecisionList({
   onSelect,
   selectedItemId,
 }: {
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementLayout;
   decisions: readonly DecisionMarginItem[];
   hoveredItemId: string | undefined;
   isClosed: boolean;
@@ -216,13 +216,9 @@ export function DecisionList({
   // A card wants its block's height in the document; one whose block has no placement yet
   // stacks below the card before it.
   const wantedTop = useCallback(
-    (item: DecisionMarginItem, origin: number) => {
+    (item: DecisionMarginItem, relative: (top: number, root?: HTMLElement) => number) => {
       const placement = blockPlacements.get(item.blockId);
-      if (placement === undefined) return undefined;
-      const block = document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(item.blockId)}"]`
-      );
-      return block === null ? placement.top : block.getBoundingClientRect().top - origin;
+      return placement === undefined ? undefined : relative(placement.top, blockPlacements.root);
     },
     [blockPlacements]
   );

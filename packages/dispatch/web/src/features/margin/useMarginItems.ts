@@ -100,6 +100,9 @@ export interface MarkPlacement {
   top: number;
 }
 
+/** Offsets are local to the live editor's box when one published them. */
+export type PlacementLayout = ReadonlyMap<string, MarkPlacement> & { readonly root?: HTMLElement };
+
 /**
  * A comment as a thread renders it. The margin builds threads from read rows (`Comment`) and the
  * Conversation from comment event payloads (`CommentEventPayload`), which omit `mentions` and

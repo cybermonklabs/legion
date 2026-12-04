@@ -1225,37 +1225,12 @@ test("the marks projection reaches the editor on sync and on every change", asyn
 });
 
 test("mark placements are published to the margin after document changes", async () => {
-  const schema = new Schema({
-    marks: {
-      dispatchAsk: { attrs: { by: {}, id: {} } },
-      proofComment: { attrs: { by: {}, id: {} } },
-    },
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "inline*", group: "block" },
-      text: { group: "inline" },
-    },
-  });
-  const comment = schema.marks.proofComment.create({ by: "alice", id: "c-1" });
-  const ask = schema.marks.dispatchAsk.create({ by: "bob", id: "a-1" });
-  const initialDocument = schema.node("doc", undefined, [
-    schema.node("paragraph", undefined, [schema.text("The "), schema.text("quick", [comment])]),
-  ]);
-  const changedDocument = schema.node("doc", undefined, [
-    schema.node("paragraph", undefined, [schema.text("The "), schema.text("quick", [ask])]),
-  ]);
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  let editorState: { doc: ProseMirrorNode } | undefined;
+  let markPlacements = new Map([["c-1", { pos: 5, top: 40 }]]);
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    editorState = handle.view.state as unknown as { doc: ProseMirrorNode };
-    editorState.doc = initialDocument;
-    handle.markOffsets = () =>
-      new Map([
-        ["c-1", 40],
-        ["a-1", 72],
-      ]);
+    handle.readPlacements = () => ({ blocks: new Map(), marks: markPlacements });
     return handle;
   };
   const { connections, editors, margin, sync, view } = renderProofDocument({ fake });
@@ -1267,10 +1242,7 @@ test("mark placements are published to the margin after document changes", async
       expect(margin.current?.markPlacements.get("c-1")).toEqual({ pos: 5, top: 40 })
     );
 
-    if (editorState === undefined) {
-      throw new Error("The editor state was not captured.");
-    }
-    editorState.doc = changedDocument;
+    markPlacements = new Map([["a-1", { pos: 5, top: 72 }]]);
     act(() => connections[0]?.doc.getXmlFragment("prosemirror").delete(0, 1));
     await waitFor(() => {
       expect(margin.current?.markPlacements.get("c-1")).toBeUndefined();

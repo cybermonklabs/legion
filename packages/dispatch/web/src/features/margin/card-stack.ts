@@ -38,9 +38,9 @@ export interface CardStack {
 /**
  * The cards of one region of the margin - the anchored comments (`ThreadList.tsx`), the
  * decisions beside the blocks they shaped (`DecisionCard.tsx`) - stacked down it in their order:
- * each at the height it wants beside the document (`wantedTop`, read against the region's own
- * origin, `regionOrigin`), below the card before it where the two would overlap, and below the
- * card before it for one that wants no height yet. The tops and the region's height are read in
+ * each at the height it wants beside the document (`wantedTop`, translated from the measured
+ * editor box to the region once per layout pass), below the card before it where they overlap
+ * or where the card has no wanted height. The tops and the region's height are read in
  * one pass, again whenever a card resizes, so the region follows a card the moment it changes.
  * Read at render instead, the height held a card's height from the render before: a reply
  * composer's picker that opened and closed inside a card left the region its open height, until
@@ -53,7 +53,10 @@ export interface CardStack {
 export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,
-  wantedTop: (card: Card, origin: number) => number | undefined
+  wantedTop: (
+    card: Card,
+    relative: (top: number, root?: HTMLElement) => number
+  ) => number | undefined
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());
@@ -62,11 +65,21 @@ export function useCardStack<Card>(
   const measure = useCallback(() => {
     if (region.current === null) return;
     const origin = regionOrigin(region.current);
+    const roots = new Map<HTMLElement, number>();
+    const relative = (top: number, root?: HTMLElement) => {
+      if (root === undefined) return top;
+      let rootTop = roots.get(root);
+      if (rootTop === undefined) {
+        rootTop = root.getBoundingClientRect().top;
+        roots.set(root, rootTop);
+      }
+      return top + rootTop - origin;
+    };
     const next = new Map<string, number>();
     let bottom = 0;
     for (const card of cards) {
       const key = keyOf(card);
-      const top = Math.max(wantedTop(card, origin) ?? bottom, bottom);
+      const top = Math.max(wantedTop(card, relative) ?? bottom, bottom);
       next.set(key, top);
       bottom = top + (boxes.current.get(key)?.offsetHeight ?? 0) + CARD_GAP;
     }

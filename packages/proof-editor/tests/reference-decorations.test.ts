@@ -546,3 +546,24 @@ test("the editor's stylesheet draws a title on one line, cut with an ellipsis", 
   // The stored text is hidden rather than removed: it stays in the document under its title.
   expect(hiddenRule).toContain("display: none");
 });
+
+test("an incoming edit scans its block, not a 10,000-block replacement of the shared document", async () => {
+  const host = hostReferences();
+  const blocks = Array.from({ length: 10_000 }, (_, index) =>
+    index === 9_999 ? "See CORE-1" : `Paragraph ${index}`
+  );
+  await withMarksEditor(blocks.join("\n\n"), ({ handle, view }) => {
+    resolve(handle, host, { "CORE-1": CORE_1 });
+    expect(view.state.doc.childCount).toBe(10_000);
+    expect(host.reads.length).toBe(10_000);
+    expect(titles(view)).toEqual([CORE_1_DRAWN]);
+    host.reads.length = 0;
+    const { state } = view;
+    const pos = state.doc.resolve(0).posAtIndex(4_999) + 1;
+    const changed = state.tr.insertText("x", pos).doc;
+    // y-prosemirror publishes the shared fragment as a replacement, with unchanged nodes reused.
+    view.dispatch(state.tr.replaceWith(0, state.doc.content.size, changed.content));
+    expect(host.reads).toEqual(["xParagraph 4999"]);
+    expect(titles(view)).toEqual([CORE_1_DRAWN]);
+  });
+}, 90_000);

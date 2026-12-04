@@ -101,7 +101,6 @@ import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table
 import { placeholderPlugin } from 'proof-sdk-upstream/src/editor/plugins/placeholder';
 import { collabCursorBuilder, collabSelectionBuilder } from 'proof-sdk-upstream/src/editor/plugins/collab-cursors';
 import {
-  marksPlugins,
   setDefaultMarkdownParser,
   applyRemoteMarks as applyRemoteMarksMutation,
   type StoredMark,
@@ -117,6 +116,8 @@ import { remarkSoftBreakAsSpace } from './dispatch-soft-breaks';
 import { configureDispatchLinks } from './dispatch-links';
 import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
+import { createPlacementReader, type EditorPlacements } from './editor-placements';
+import { indexedMarkDecorations } from './indexed-mark-decorations';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
   editorHighlightsPlugin,
@@ -313,8 +314,8 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
    *  editor has no schema for, which the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
-  /** Top offset of each mark's first span relative to the library root. */
-  markOffsets(): Map<string, number>;
+  /** First positions and top offsets of the document's record marks and identified blocks. */
+  readPlacements(): EditorPlacements;
   /** Changes what the reader may do with the document (`access`) post-construction. */
   setAccess(access: ProofEditorAccess): void;
   /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
@@ -629,6 +630,7 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
   const proofMarks = opts.proofMarks ?? true;
+  const placements = createPlacementReader();
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -707,8 +709,7 @@ async function theConstruction(
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
     .use(markdownLinkClickPlugin)
-    // Register unified marks plugin
-    .use(marksPlugins)
+    .use(indexedMarkDecorations)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
     // Firefox puts text typed over a code block's last line before its newline
@@ -722,6 +723,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(placeholderPlugin)
+    .use(placements.plugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -838,14 +840,8 @@ async function theConstruction(
       const { state } = view;
       view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content));
     },
-    markOffsets(): Map<string, number> {
-      const offsets = new Map<string, number>();
-      const rootTop = root.getBoundingClientRect().top;
-      for (const span of view.dom.querySelectorAll<HTMLElement>('[data-id]')) {
-        const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
-      }
-      return offsets;
+    readPlacements(): EditorPlacements {
+      return placements.read(view, root);
     },
     setAccess(access: ProofEditorAccess): void {
       if (view.isDestroyed) return;

@@ -11,6 +11,7 @@ import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
+import { changedTopLevelBlocks } from "./changed-document-range";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 
 /** The next key a mounted anchored view's host is published under, for React keys. */
@@ -185,8 +186,20 @@ export type AskStateOf = (blockId: string) => string | undefined;
 /** Each reading of `doc` that stands in an ask block whose ask `askStateOf` reads open, by the
  *  ask block's id and the reading's. */
 export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf): Set<string> {
+  return readingsBetween(doc, askStateOf, 0, doc.content.size);
+}
+
+function readingsBetween(
+  doc: ProseMirrorNode,
+  askStateOf: AskStateOf,
+  from: number,
+  to: number,
+  visit?: () => void
+): Set<string> {
+  if (from === to) return new Set();
   const found = new Set<string>();
-  doc.descendants((node) => {
+  doc.nodesBetween(from, to, (node) => {
+    visit?.();
     if (node.type.name !== "ask") {
       return true;
     }
@@ -208,15 +221,32 @@ export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf)
  *  it, which the server holds on the ask alone, so the editor reads the ask's state from the
  *  server (`askStateOf`) rather than from the block. A remote update (y-prosemirror's sync,
  *  `y-sync$`) is never refused: the server settles what another writer wrote. */
-export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
+export function readingsInOpenAsksPlugin(askStateOf: AskStateOf, visit?: () => void): Plugin {
   return new Plugin({
     key: new PluginKey("dispatch-readings-in-open-asks"),
     filterTransaction: (transaction, state) => {
       if (!transaction.docChanged || transaction.getMeta(ySyncPluginKey) !== undefined) {
         return true;
       }
-      const before = readingsInOpenAsks(state.doc, askStateOf);
-      for (const reading of readingsInOpenAsks(transaction.doc, askStateOf)) {
+      const change = changedTopLevelBlocks(state.doc, transaction.doc, [transaction]);
+      const newOrigin = transaction.doc.resolve(0);
+      const next = readingsBetween(
+        transaction.doc,
+        askStateOf,
+        change ? newOrigin.posAtIndex(change.from) : 0,
+        change ? newOrigin.posAtIndex(change.newEnd) : transaction.doc.content.size,
+        visit
+      );
+      if (next.size === 0) return true;
+      const oldOrigin = state.doc.resolve(0);
+      const before = readingsBetween(
+        state.doc,
+        askStateOf,
+        change ? oldOrigin.posAtIndex(change.from) : 0,
+        change ? oldOrigin.posAtIndex(change.oldEnd) : state.doc.content.size,
+        visit
+      );
+      for (const reading of next) {
         if (!before.has(reading)) {
           return false;
         }

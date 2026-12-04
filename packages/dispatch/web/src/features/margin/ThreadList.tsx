@@ -8,7 +8,7 @@ import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
   type MarginOwner,
-  type MarkPlacement,
+  type PlacementLayout,
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
@@ -24,8 +24,8 @@ interface ThreadListProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
-  blockPlacements: ReadonlyMap<string, MarkPlacement>;
-  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  blockPlacements: PlacementLayout;
+  markPlacements: PlacementLayout;
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
@@ -47,36 +47,6 @@ function isAnchoredThread(thread: Thread): boolean {
     thread.anchor !== null &&
     (!thread.anchor.orphaned || typeof thread.anchor.block_id === "string")
   );
-}
-
-function placementFor(
-  thread: Thread,
-  markPlacements: ReadonlyMap<string, MarkPlacement>,
-  blockPlacements: ReadonlyMap<string, MarkPlacement>
-): MarkPlacement | undefined {
-  if (thread.anchor === null) {
-    return undefined;
-  }
-  if (thread.anchor.orphaned) {
-    return typeof thread.anchor.block_id === "string"
-      ? blockPlacements.get(thread.anchor.block_id)
-      : undefined;
-  }
-  return markPlacements.get(thread.anchor.mark_id);
-}
-
-function anchorElementFor(thread: Thread): HTMLElement | null {
-  if (thread.anchor === null) {
-    return null;
-  }
-  if (thread.anchor.orphaned) {
-    return typeof thread.anchor.block_id === "string"
-      ? document.querySelector<HTMLElement>(
-          `[data-block-id="${CSS.escape(thread.anchor.block_id)}"]`
-        )
-      : null;
-  }
-  return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
 }
 
 /** A thread's key in the anchored region's stack (`useCardStack`). */
@@ -125,16 +95,12 @@ export function ThreadList({
   // A thread wants its mark's height in the document, or its block's for one whose mark is
   // gone; one whose placement has not been measured yet stacks below the card before it.
   const wantedTop = useCallback(
-    (thread: Thread, origin: number) => {
-      const placement = placementFor(thread, markPlacements, blockPlacements);
-      if (placement === undefined) {
-        return undefined;
-      }
-      const mark = anchorElementFor(thread);
-      if (mark === null) {
-        return placement.top;
-      }
-      return mark.getBoundingClientRect().top - origin;
+    (thread: Thread, relative: (top: number, root?: HTMLElement) => number) => {
+      const anchor = thread.anchor;
+      const placements = anchor?.orphaned ? blockPlacements : markPlacements;
+      const id = anchor?.orphaned ? anchor.block_id : anchor?.mark_id;
+      const placement = typeof id === "string" ? placements.get(id) : undefined;
+      return placement === undefined ? undefined : relative(placement.top, placements.root);
     },
     [blockPlacements, markPlacements]
   );

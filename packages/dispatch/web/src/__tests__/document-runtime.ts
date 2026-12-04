@@ -197,8 +197,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         editor.focused.push(markId);
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
-      markOffsets() {
-        return new Map<string, number>();
+      readPlacements() {
+        return { blocks: new Map(), marks: new Map() };
       },
       removeMark() {},
       remarkMark() {

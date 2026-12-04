@@ -241,20 +241,33 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
  * (typing, inserting text into an unselected option, Backspace joining the lists, a block id set
  * on a node) applies.
  */
-export const keepUnselectedAskBlocks = $prose(
-  () =>
-    new Plugin({
-      filterTransaction(tr, state) {
-        if (!tr.docChanged || isHistoryTransaction(tr)) return true;
-        if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) return true;
-        let refused = false;
-        state.doc.descendants((node, pos) => {
-          if (refused) return false;
-          if (node.type.name !== "ask") return true;
-          refused = dropsUnselectedAskBlock(tr, state, pos);
-          return false;
+export function createKeepUnselectedAskBlocks(visit?: () => void): Plugin {
+  return new Plugin({
+    filterTransaction(tr, state) {
+      if (!tr.docChanged || isHistoryTransaction(tr)) return true;
+      if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) return true;
+
+      // The first position-changing step is still relative to the old document. If the
+      // transaction replaced content inside one ask, that ask must enclose this first position.
+      let first: number | undefined;
+      let deletes = false;
+      for (const map of tr.mapping.maps) {
+        map.forEach((from, to) => {
+          first ??= from;
+          deletes ||= to > from;
         });
-        return !refused;
-      },
-    })
-);
+      }
+      if (first === undefined || !deletes) return true;
+      const position = state.doc.resolve(first);
+      for (let depth = 1; depth <= position.depth; depth++) {
+        visit?.();
+        if (position.node(depth).type.name === "ask") {
+          return !dropsUnselectedAskBlock(tr, state, position.before(depth));
+        }
+      }
+      return true;
+    },
+  });
+}
+
+export const keepUnselectedAskBlocks = $prose(() => createKeepUnselectedAskBlocks());
