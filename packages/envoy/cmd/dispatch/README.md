@@ -1657,7 +1657,7 @@ Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setti
 
 **A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead.
-A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
+A route is added freely and removed as `docs/contracts.md` says, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and keys every write (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
@@ -2079,7 +2079,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
-  A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
+  A route is removed as `docs/contracts.md` says, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.
@@ -6263,7 +6263,7 @@ and `packages/contracts/schemas/dispatch-openapi-v2.json` for `/api/v2`, from ea
 The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
 The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
+The clients' TypeScript types are rendered from the documents by `bun run contracts` at the repository root (`docs/contracts.md`), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
 A `/api/v1` route a merge on main added after `/api/v2`'s freeze names no `Successor` until its `/api/v2` route lands, and `internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt` lists each such route, exactly (`TestAwaitingV2RoutesMatchTheAwaitingList`).

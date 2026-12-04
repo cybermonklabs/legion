@@ -439,6 +439,80 @@ def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
 
+# ---------------------------------------------------------------- the contracts jobs
+# ci-job-contracts.yaml holds two jobs: contracts, the package's own type check, tests and build,
+# and check, which runs `bun run contracts:check`. The contracts gate starts the file on what
+# either reads; the contracts_package step gate holds the first job to its own reads, so a change
+# only the check reads (the Dispatch server's Go, a workflow, a path the register names) runs the
+# check alone.
+CONTRACTS_FILE = ".github/workflows/ci-job-contracts.yaml"
+CONTRACTS_CHECK = "Check every generated contract file"
+CONTRACTS_REGISTER = "contracts/register"
+
+
+def contracts_package_reads():
+    """What job contracts reads: the package, the three root files its type check includes, the
+    tables and generated files its tests read, its install and test runner, and packages/envoy's
+    go.mod and go.work: its setup-go reads the go.mod's `go` line, and the generator its tests run
+    formats with the gofmt of the toolchain those two files select
+    (`packages/contracts/scripts/gen-go.ts#moduleGofmt`)."""
+    typecheck = at("contracts", "Typecheck contracts")
+    return reads(
+        ("packages/contracts/**", f"{typecheck}, test (src/, scripts/) and build in packages/contracts"),
+        ("scripts/contracts.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
+        ("scripts/contracts.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
+        ("scripts/contracts-step-problems.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
+        ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),
+        (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-href-references.json", "`packages/contracts/src/dispatch-href.test.ts#the Go reader's table is the same table`"),
+        (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-text-references.json", "`packages/contracts/src/dispatch-text-references.test.ts#the Go reader's text table is the same table`"),
+        (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-block-id-encodings.json", "`packages/contracts/src/dispatch-block-ref.test.ts#the Go encoder's table is the same table` reads the Go side's own table by relative path and asserts set equality against it, so the two halves are one corpus"),
+        (f"{DAEMON}/internal/intake/testdata/dispatch/server-started.json", "`packages/contracts/src/dispatch-api.test.ts#the envelope Dispatch publishes for an announcement carries a payload this schema reads` (by a new URL relative to the test)"),
+        (f"{ENVOY}/internal/dispatch/pmdoc/testdata/block-pointer-values.json", "`packages/contracts/src/dispatch-block-ref.test.ts#the Go schema's table of block[] values is the same table` reads pmdoc's own JSON copy of the block pointer table by relative path"),
+        (f"{ENVOY}/internal/dispatch/pmdoc/testdata/typed-block-id-spellings.json", "`packages/contracts/src/dispatch-block-ref.test.ts#the Go renderer's table of typed block id spellings is the same table` reads pmdoc's own JSON copy of the typed block id spellings by relative path"),
+        (f"{ENVOY}/internal/contracts/generated.go", "`packages/contracts/scripts/gen-go.test.ts#the committed Go contract is what the generator emits, without a question schema` reads it for the envelope aliases and compares it, as `packages/contracts/scripts/gen-go.test.ts#generated` lists it, with the generator's render"),
+        (f"{ENVOY}/internal/contracts/dispatch_tools_generated.go", "`packages/contracts/src/dispatch-tools.test.ts#generatedTools` reads it for every tool's Min and Max bounds; `packages/contracts/scripts/gen-go.test.ts#generated` lists it as dispatchToolsOutput, compared with the generator's render"),
+        (f"{ENVOY}/listenerwire/envelope_generated.go", "`packages/contracts/scripts/gen-go.test.ts#the committed Go contract is what the generator emits, without a question schema` reads it for the envelope, and `packages/contracts/scripts/gen-go.test.ts#generated` lists it as envelopeOutput, compared with the generator's render"),
+        (f"{ENVOY}/internal/dispatch/pmdoc/schema_generated.go", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it as blockSchemaOutput, compared with the generator's render"),
+        (f"{ENVOY}/internal/dispatch/text/dashboard-pages.json", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it as dashboardPagesCopy, compared with the generator's render"),
+        (f"{ENVOY}/internal/contracts/dispatch_frame_generated.go", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it in dispatchFrameOutputs, compared with the generator's render"),
+        (f"{DAEMON}/internal/dispatch/keyed_generated.go", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it as daemonKeyedOutput, compared with the generator's render"),
+        (f"{ENVOY}/go.work", "`packages/contracts/scripts/gen-go.ts#moduleGofmt`, which the gen-go.test.ts rows run, asks go in packages/envoy for its toolchain, and this workspace's `go` line selects it"),
+        (TEST_FIXTURES_SRC, "packages/contracts/src/*.test.ts import @legion/test-fixtures"),
+    ) + bun_job("contracts") + bun_test_run("contracts", "Test contracts") + setup_go(
+        "contracts", f"{ENVOY}/go.mod", CONTRACTS_FILE
+    )
+
+
+def contracts_register_reads():
+    """One read per path of this repository a register entry names - its source paths, the file
+    of its source symbol, each writer and reader with no repository, and each step input - since
+    `bun run contracts:check` fails when one matches nothing (`scripts/contracts.ts#checkRegister`
+    and `scripts/contracts.ts#stepProblems`): a change that moves or deletes one must start the
+    check job. A directory is read whole. Read from the register files themselves, so an entry or
+    a path added later needs no edit here."""
+    named = {}
+    for path in sorted((REPO / CONTRACTS_REGISTER).glob("*.yaml")):
+        entry = load_repository_yaml(path) or {}
+        where = f"{CONTRACTS_REGISTER}/{path.name}"
+        source = entry.get("source") or {}
+        places = [(place, "source path") for place in source.get("paths") or []]
+        symbol = str(source.get("symbol") or "").split("#")[0]
+        if symbol:
+            places.append((symbol, "source symbol file"))
+        for role in ("writers", "readers"):
+            places += [(place.get("path"), role.removesuffix("s")) for place in entry.get(role) or []
+                       if isinstance(place, dict) and "repository" not in place]
+        for step in entry.get("steps") or []:
+            places += [(place, f"step {step.get('id')} input") for place in ((step.get("inputs") or {}).get("paths") or [])]
+        for place, role in places:
+            glob = f"{place}/**" if (REPO / str(place)).is_dir() else str(place)
+            named.setdefault(glob, []).append(f"{where}'s {role} {place}")
+    check = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
+    return [Read(glob, f"{check}: `bun run contracts:check` fails when it matches nothing, as "
+                       + "; ".join(names) + " names it")
+            for glob, names in named.items()]
+
+
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
 # dispatch_browser gates add this by hand, since they name the file their steps are in. Each gate
 # reads its own file of .github/ci-gates too, which the loader adds (ci_filter_sources.py): the

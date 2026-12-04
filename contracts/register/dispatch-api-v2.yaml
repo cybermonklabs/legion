@@ -1,0 +1,55 @@
+id: dispatch-api-v2
+family: dispatch-document
+owner: dispatch
+release: [legion-envoy-v]
+baseline_path: packages/contracts/schemas/dispatch-openapi-v2.json
+source:
+  symbol: packages/envoy/internal/dispatch/api/openapi.go#RenderOpenAPI
+  paths: ["packages/envoy/internal/dispatch/**", "packages/envoy/cmd/dispatch/**"]
+steps:
+  - id: dispatch-openapi-v2
+    kind: emitter
+    generator: {kind: go-library, module: github.com/swaggest/openapi-go, pin: packages/envoy/go.mod}
+    run: "go run {overlay} ./cmd/dispatch openapi --version 2 --out {out}/packages/contracts/schemas/dispatch-openapi-v2.json"
+    cwd: packages/envoy
+    inputs:
+      go_closure: ./cmd/dispatch
+      paths: [packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/go.work, packages/envoy/go.work.sum]
+    outputs:
+      - path: packages/contracts/schemas/dispatch-openapi-v2.json
+        tracked:
+          reason: "readers in the tree read it"
+          child: dispatch-document
+  - id: dispatch-api-v2-types
+    kind: generator
+    generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}
+    run: "bun packages/contracts/scripts/gen-api.ts --module v2 --document {out}/packages/contracts/schemas/dispatch-openapi-v2.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-api.ts
+      paths: [packages/contracts/schemas/dispatch-openapi-v2.json]
+    outputs:
+      - path: packages/contracts/src/dispatch-api-v2.generated.ts
+writers:
+  - {path: packages/envoy/cmd/dispatch, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/contracts/src/dispatch-api-v2.ts, releases: []}
+  - {path: docs/site/generators/dispatch-api.ts, releases: []}
+  - {repository: deployment, path: .github/scripts, releases: []}
+  - {repository: deployment, path: agent-analysis, releases: []}
+  - {repository: deployment, path: ci-tests, releases: []}
+  - {repository: deployment, path: cluster-grants, releases: []}
+  - {repository: deployment, path: dispatch-api, releases: []}
+  - {repository: deployment, path: dispatch-measure, releases: []}
+  - {repository: deployment, path: envoy-cluster, releases: []}
+  - {repository: deployment, path: legion/checks, releases: []}
+  - {repository: deployment, path: legion/experiment, releases: []}
+  - {repository: deployment, path: legion/trials, releases: []}
+  - {repository: deployment, path: linux-sched, releases: []}
+  - {repository: deployment, path: merge-reading, releases: []}
+  - {repository: deployment, path: scripts, releases: []}
+  - {repository: deployment, path: sessions/cmd/(session-command), releases: []}
+  - {repository: deployment, path: spend, releases: []}
+  - {repository: deployment, path: superfans, releases: []}
+  - {repository: deployment, path: work-cost, releases: []}
+compatibility: oasdiff

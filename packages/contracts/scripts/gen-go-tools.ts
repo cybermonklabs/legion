@@ -61,6 +61,17 @@ const recordingApi: SchemaApi<RecordedNode> = {
   number: (opts = {}) => recordedNode({ kind: "number", min: opts.min, max: opts.max }),
   boolean: () => recordedNode({ kind: "boolean" }),
   enum: (values) => recordedNode({ kind: "enum", values }),
+  // A literal set of strings is an enum to the Go side. A set that holds another type has no
+  // ToolField kind yet, so no spec may declare one until the Go side reads it.
+  literal: (values) => {
+    const strings = values.filter((value): value is string => typeof value === "string");
+    if (strings.length !== values.length) {
+      throw new Error(
+        `gen-go-tools has no Go field kind for the literal set ${JSON.stringify(values)}`
+      );
+    }
+    return recordedNode({ kind: "enum", values: strings });
+  },
   array: (item, opts = {}) =>
     recordedNode({ kind: "array", item: item.field, min: opts.min, max: opts.max }),
   unknown: () => recordedNode({ kind: "any" }),

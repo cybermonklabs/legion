@@ -34,7 +34,7 @@ def at(job: str, step: str, held_by: str = "") -> str:
 
 
 PROGRAMS = [
-    ("contracts", "packages/contracts", at("contracts", "Typecheck contracts (bun run typecheck: bunx tsc --noEmit)")),
+    ("contracts_package", "packages/contracts", at("contracts", "Typecheck contracts (bun run typecheck: bunx tsc --noEmit)")),
     ("envoy_client", "packages/envoy-client", at("envoy-client", "Typecheck Envoy client")),
     # approve-check's session (packages/envoy/scripts/approve/session.ts) runs on envoy-client's
     # credential and Dispatch client, so the job that typechecks envoy-client typechecks it too.

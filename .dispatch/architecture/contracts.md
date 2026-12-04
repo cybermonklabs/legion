@@ -1,7 +1,7 @@
 ---
 title: Contracts
 parent: legion
-paths: [packages/contracts, packages/envoy/internal/contracts]
+paths: [contracts, docs/contracts.md, packages/contracts]
 ---
 The language-neutral source of truth for event envelopes, subjects, the Dispatch API types (among them `SearchAsk`, the answer state a search hit for an ask carries), and the Dispatch specs the `dispatch` command is built from. `bun run gen:go` writes Go files from it into three packages: `packages/envoy/internal/contracts`, `packages/envoy/listenerwire` and `packages/envoy/internal/dispatch/pmdoc`. `packages/envoy/internal/contracts` is the Go package of this component. Many packages of `packages/envoy` import it directly, among them `cmd/listener`, `internal/bus`, `internal/cistore`, `internal/session`, `internal/store`, `internal/mcpbridge` and `internal/dispatch/outbox`, so it belongs to this component even though it sits inside `packages/envoy`.
 

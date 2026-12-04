@@ -10,38 +10,16 @@ Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
 - `bun run typecheck` and `bun run lint`.
-- `bun run gen:go` rewrites the files `scripts/gen-go.ts` generates; `bun run check:go` names a
-  stale one and writes nothing.
-- `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
-  again; every `bun install` at the repository root already does (the root `package.json`'s
-  postinstall).
+- `bun run contracts` at the repository root writes every generated file, and
+  `bun run contracts:check` there names a stale one and writes nothing.
 
 ## Generated files
 
-Change the source and regenerate; never edit these by hand.
+`docs/contracts.md` at the repository root has the rules, and `contracts/register/` names each
+generated file with the step that writes it.
 
-- `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
-  envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
-  `internal/contracts/dispatch_tools_generated.go` (from `src/dispatch-tools.ts`),
-  `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
-  `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds), and here `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
-- `schemas/dispatch-openapi.json` (`/api/v1`) and `schemas/dispatch-openapi-v2.json` (`/api/v2`)
-  are reflected from Dispatch's Go route table. In `packages/envoy`,
-  `go run ./cmd/dispatch openapi --check` compares each with a fresh render and prints the command
-  that rewrites it.
-- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
-  documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
-  a route never edit one generated file. Every `bun install` renders both, and so does the
-  `typecheck` script of every package that compiles one, so `bun run typecheck` reads the
-  documents the tree holds. A `tsc` run directly, or an editor, reads the last render: run
-  `bun run gen:api` after a pull or a branch switch that changes a document. Only type checks read
-  the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with
-  `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
-- `scripts/adopt-api-layout.sh` takes the modules out of a merge of main into a branch made while
-  they were committed, with git or jj.
 
 ## GitHub Topic Hierarchy
 

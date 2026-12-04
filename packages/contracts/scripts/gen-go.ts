@@ -1,5 +1,6 @@
-import { mkdirSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
 import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
 import {
@@ -1751,67 +1752,98 @@ const outputs = [
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
-const fmt = Bun.which("gofmt");
+const repoRoot = resolve(import.meta.dir, "../../..");
 
-// `--check` pipes each Go render through gofmt and compares every render with the committed
-// file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
-if (process.argv.includes("--check")) {
-  if (fmt === null) {
-    throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
-  }
-  // GEN_GO_CHECK_ROOT points the comparison at copies of the outputs under another root, laid out
-  // by their repository-relative paths, so a test can check a copy instead of a tracked file.
-  // Unset, `--check` compares the committed files.
-  const checkRoot = process.env.GEN_GO_CHECK_ROOT;
-  const repoRoot = resolve(import.meta.dir, "../../..");
-  for (const { path: output, rendered, language } of outputs) {
-    const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
-    let expected = rendered;
-    if (language === "go") {
-      const gofmt = Bun.spawnSync({
-        cmd: [fmt],
-        stdin: new TextEncoder().encode(rendered),
-        stderr: "inherit",
-      });
-      if (gofmt.exitCode !== 0) {
-        throw new Error("gofmt failed");
-      }
-      expected = gofmt.stdout.toString();
-    }
-    if (expected !== (await Bun.file(path).text())) {
-      Bun.spawnSync({
-        cmd: ["diff", "-u", path, "-"],
-        stdin: new TextEncoder().encode(expected),
-        stderr: "inherit",
-        stdout: "inherit",
-      });
-      console.error(
-        `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
+/** The gofmt of the Go toolchain `packages/envoy` selects: its go.work and go.mod name the version,
+ * which GOTOOLCHAIN follows. It answers null only where that module is not in the tree (the Envoy
+ * image's web stage copies no `packages/envoy/go.mod`) or where no `go` is installed to ask; where
+ * both are there and the toolchain cannot be selected, it throws rather than fall back, since the
+ * gofmt on PATH is a version nothing pins. `go list -m` loads the workspace, so it refuses a `go`
+ * older than those files name where GOTOOLCHAIN=local forbids the switch, a case in which
+ * `go env GOROOT` alone answers with the older toolchain's root. */
+function moduleGofmt(): string | null {
+  const go = Bun.which("go");
+  const module = join(repoRoot, "packages/envoy");
+  if (go === null || !existsSync(join(module, "go.mod"))) return null;
+  const ask = (...args: string[]) => {
+    const done = Bun.spawnSync({
+      cmd: [go, ...args],
+      cwd: module,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (done.exitCode !== 0) {
+      throw new Error(
+        `gen-go: \`go ${args.join(" ")}\` in packages/envoy exited ${done.exitCode}, so the gofmt of the toolchain it selects is unknown: ${done.stderr.toString().trim()}`
       );
-      process.exit(1);
     }
+    return done.stdout.toString().trim();
+  };
+  ask("list", "-m");
+  const gofmt = join(ask("env", "GOROOT"), "bin", "gofmt");
+  if (!existsSync(gofmt)) {
+    throw new Error(
+      `gen-go: the toolchain packages/envoy/go.mod selects holds no ${gofmt}, so the Go written here would carry another version's formatting`
+    );
   }
+  return gofmt;
+}
+
+// The formatter is the toolchain's, so the Go written here carries the formatting of the version
+// docs/contracts.md names rather than whichever gofmt a PATH happens to hold. The gofmt on PATH
+// formats in the two cases above alone: a tree without `packages/envoy/go.mod`, which is the
+// Envoy image's web stage today, and a host with no `go`.
+const fmt = moduleGofmt() ?? Bun.which("gofmt");
+// A flag that is missing its value, or an unknown one, throws here before anything is written,
+// so a mistyped call never falls back to writing every output into the tree.
+const { values: flags } = parseArgs({
+  args: process.argv.slice(2),
+  options: {
+    "list-outputs": { type: "boolean" },
+    only: { type: "string" },
+    "out-root": { type: "string" },
+  },
+  strict: true,
+  allowPositionals: false,
+});
+
+// `--list-outputs` prints every file this generator can write, repository-relative, whatever a
+// caller selects, so `bun run contracts:check` finds an output no register entry names.
+if (flags["list-outputs"]) {
+  console.log(outputs.map(({ path }) => relative(repoRoot, path)).join("\n"));
   process.exit(0);
 }
 
-for (const { path, rendered } of outputs) {
-  mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, rendered);
+// `--only a,b` writes those outputs alone, and `--out-root <dir>` writes each at its
+// repository-relative path under that directory: the register's steps (scripts/contracts.ts) run
+// this way, into the tree or a scratch directory, and need gofmt. With neither, every output is
+// written into the tree, formatted when gofmt is installed. Each Go output is formatted before it
+// is written, and each file is written to a temporary name and renamed into place, so no reader
+// sees half a file.
+const outRoot = flags["out-root"];
+const only = flags.only?.split(",");
+const known = new Set(outputs.map(({ path }) => relative(repoRoot, path)));
+const unknown = (only ?? []).filter((path) => !known.has(path));
+if (unknown.length > 0) throw new Error(`gen-go writes no ${unknown.join(", ")}`);
+if (fmt === null && (outRoot !== undefined || only !== undefined)) {
+  throw new Error("gen-go --out-root and --only need gofmt: the Go they write is gofmt-formatted");
 }
-
-if (fmt) {
-  const gofmt = Bun.spawnSync({
-    cmd: [
-      fmt,
-      "-w",
-      ...outputs.filter(({ language }) => language === "go").map(({ path }) => path),
-    ],
-    stderr: "inherit",
-    stdout: "inherit",
-  });
-
-  if (gofmt.exitCode !== 0) {
-    throw new Error("gofmt failed");
+for (const { path: output, rendered, language } of outputs) {
+  const path = relative(repoRoot, output);
+  if (only !== undefined && !only.includes(path)) continue;
+  let text = rendered;
+  if (language === "go" && fmt !== null) {
+    const gofmt = Bun.spawnSync({
+      cmd: [fmt],
+      stdin: new TextEncoder().encode(rendered),
+      stderr: "inherit",
+    });
+    if (gofmt.exitCode !== 0) throw new Error(`gofmt failed on ${path}`);
+    text = gofmt.stdout.toString();
   }
+  const target = resolve(outRoot ?? repoRoot, path);
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = `${target}.${process.pid}.tmp`;
+  await Bun.write(temporary, text);
+  renameSync(temporary, target);
 }

@@ -1,13 +1,17 @@
 name: CI job contracts
 
-# The steps of `.github/workflows/ci.yaml#contracts` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#contracts` job, in a file of its own: the package's own
+# type check, tests and build (job contracts), and the check that every generated contract file is
+# what `bun run contracts` writes (job check). ci.yaml's job of the same id calls this file, and
+# that caller keeps `needs: changes` and the whole `if:` that decides whether the file runs, on the
+# contracts filter, which takes what either job reads. Job contracts also runs behind the input
+# contracts_package, the filter of its own reads (.github/ci-gates/contracts.contracts_package.py),
+# so a change only the check reads runs the check alone.
 #
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -19,9 +23,16 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      contracts_package:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.contracts_package`: job contracts runs
+          when that filter matched.
+        type: string
+        required: true
 
 jobs:
   contracts:
+    if: inputs.contracts_package == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -32,18 +43,74 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # `packages/contracts/scripts/gen-go.ts`, which this job's gen-go.test.ts rows run, asks
+      # `go env GOROOT` in packages/envoy for the gofmt of the toolchain its go.mod selects, so
+      # this job installs that toolchain rather than letting the runner's own `go` download one.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # The step gate of contracts_package is read off this step's if:, the job's own if: aside.
       - name: Typecheck contracts
+        if: inputs.contracts_package == 'true'
         run: bun run typecheck
         working-directory: packages/contracts
-      # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
-      # refuses on GitHub Actions without one.
-      - uses: ./.github/actions/install-jj
       - name: Test contracts
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/contracts
       - name: Build contracts
         run: bun run build
         working-directory: packages/contracts
+
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: contracts
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # `bun run contracts:check` runs on the checkout as it came, so a hand-edited or stale committed
+  # file fails it. The command's own tests build their own trees and read none of this one.
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#why-the-contracts-check-restores-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Check every generated contract file
+        run: bun run contracts:check
+      - name: Test the contracts command
+        run: .github/scripts/bun_test_run.py contracts-command bun test scripts/contracts.test.ts scripts/contracts-step-problems.test.ts
 
       - name: Keep the bun test reports
         if: always()

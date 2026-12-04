@@ -100,6 +100,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
+      contracts_package: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts_package }}
       test_fixtures: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.test_fixtures }}
       conflicts_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.conflicts_script }}
       broker_client: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_client }}
@@ -473,6 +474,7 @@ jobs:
     uses: ./.github/workflows/ci-job-contracts.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      contracts_package: ${{ needs.changes.outputs.contracts_package }}
 
   # The shared test fixtures package has no build: nothing imports it at run time, and its
   # consumers read its sources through the workspace.

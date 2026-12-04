@@ -3,14 +3,11 @@
 `@legion/contracts` holds the shapes Legion's TypeScript and Go code share:
 the Envoy envelope and subjects, the Dispatch specs the `dispatch` command is built from, Dispatch's HTTP shapes, the Legion daemon's wire shapes, and the limits both languages enforce.
 It has no release of its own; its consumers bundle it.
-`README.md` has the commands, the files generated from this package, and the GitHub and Slack subject hierarchy.
+`README.md` has the commands and the GitHub and Slack subject hierarchy, and `contracts/register/` names each generated file with the step that writes it.
 
 ## Rules
 
-- Never edit a generated file: change its source and regenerate it.
-
-- A limit that both the server and a client enforce is one exported constant here, which `scripts/gen-go.ts` emits into Go as `contracts.<Name>`.
-  Never write the number a second time.
+- The contract rules, generated files and the commands that write them are in `docs/contracts.md` at the repository root.
 
 - A Dispatch shape goes in the `src/dispatch-api-*.ts` module of its area.
   Callers import `src/dispatch-api.ts`, which re-exports every module, and never name a module by path.
@@ -22,7 +19,7 @@ It has no release of its own; its consumers bundle it.
 
 - Declare a new wire field in every nested `z.object` that reads it: a zod object drops the keys it does not declare.
 
-- Dispatch, its clients and the plugins ship separately: prefer backward-compatible additions when you extend the envelope.
+- Dispatch, its clients and the plugins ship separately: extend the envelope as `docs/contracts.md` says.
 
 - Build each Dispatch spec's fields through `zodSchemaApi(hostZod)`, and validate a call with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`:
   the host's Zod can be Oh My Pi's `pi.zod` facade, which differs from zod v4.

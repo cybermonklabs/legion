@@ -12,7 +12,7 @@ import (
 // (packages/contracts/src/dashboard-pages.json), where the agent client and
 // `DISPATCH_HREF_REFERENCES` read it too, so every reader of a dashboard address reads the same
 // tabs and document segments. dashboard-pages.json here is the copy that
-// packages/contracts/scripts/gen-go.ts writes, and its `check:go` fails when the copy differs.
+// `bun run contracts` writes, and `bun run contracts:check` fails when the copy differs.
 //
 //go:embed dashboard-pages.json
 var dashboardPagesFile []byte

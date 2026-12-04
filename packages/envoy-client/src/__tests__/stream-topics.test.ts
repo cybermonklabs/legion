@@ -67,7 +67,7 @@ test("a host refuses such a topic in the listener's own words", () => {
   // (contracts.UncapturedTopicRefusal in packages/envoy/internal/contracts/generated.go): the two
   // are one wording, so a caller reads the same reason whether its topic was refused here or
   // dropped there. What this pins is the sentence itself, which the generated Go copy is checked
-  // against by packages/contracts' own `bun run check:go`.
+  // against by `bun run contracts:check` at the repository root.
   expect(uncapturedTopicRefusal("notifications.team", "ses_a")).toBe(
     "notifications.team was not registered: no stream subject captures it, so nothing would be delivered to ses_a on it; follow a notifications.team.<name> topic instead"
   );

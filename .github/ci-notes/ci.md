@@ -409,7 +409,12 @@ of the dashboard's pages file and contracts' own generated TypeScript - is curre
 src/dispatch-tools.test.ts reads that Go copy of the tool specs for the rule and the bounds
 each tool states. Not pmdoc/schema, the
 block schema those generated types are the shape of: this job generates that Go from
-packages/contracts/schemas, and reads no file of pmdoc/schema itself.
+packages/contracts/schemas, and reads no file of pmdoc/schema itself. The check job runs
+`bun run contracts:check` (docs/contracts.md), which writes every register entry's outputs
+into a scratch directory and compares each committed one, so its gate also declares the
+register, every path the register names, the command and the Go the OpenAPI documents are
+emitted from. The contracts job runs behind the contracts_package filter, which reads only what
+the package's own steps read, so a change only the check reads runs the check job alone.
 
 ## dispatch_api_types: The files the Dispatch API types are rendered from
 
@@ -430,8 +435,8 @@ a module's document and the generator in the module's place
 (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
 gate to them. The contracts package's own program holds the /api/v2 module, and the
 contracts gate takes the whole package. The Go the documents are
-emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares that Go and both documents.
+emitted from is not named here: a change to it is judged by the contracts check job's
+`bun run contracts:check`, whose gate declares that Go and both documents.
 
 ## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
@@ -4084,6 +4089,16 @@ envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceil
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
 restores go-envoy-race now.
+
+## Why the contracts check restores go-envoy-test
+
+ci-job-contracts.yaml's check job restores go-envoy-test and saves nothing. Its
+`bun run contracts:check` runs `go run ./cmd/dispatch openapi` once for each OpenAPI document,
+so it compiles the Dispatch server and every package it imports. go-envoy is filled by a
+build of the listener and natsd alone, which holds few of those packages; go-envoy-test is filled
+on each push to main by `go test -count=1 -run '^$' ./...` over the envoy module, which builds
+every package of it, and it has an arm64 leg for this job's runner. How many seconds the restore
+saves is not measured here: the job's own runs on its pull request are the measurement.
 
 ## The server-change soak
 

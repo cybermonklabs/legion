@@ -23,14 +23,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     # `.github/go-legs.yaml#elsewhere` names them in, which keeps them out of the unit legs.
     step_run("envoy-go-build", LISTENERWIRE_STEP, LISTENERWIRE_TEXT, ENVOY, LISTENERWIRE_PKGS),
 ], exact=[
-    # `go run` is not one of the three forms the reducer reads, so the step is pinned whole
-    # and this Run stands for the command it compiles.
-    pinned_step("envoy-go-build", "Check the OpenAPI document is generated from the route table", ENVOY,
-                "go run ./cmd/dispatch openapi --check", [
-                    (ENVOY, ["./cmd/dispatch"],
-                     "go run ./cmd/dispatch openapi --check, which emits the document from the "
-                     "route table and compares it with the committed one", {"mode": "build"}),
-                ]),
     # The guard that no CI file runs the comparison of the spec files with the approved spec:
     # `go run` again, so pinned whole, and the Run stands for the command it builds.
     pinned_step("envoy-go-build", "Check that no CI file of this repository compares the spec files", ENVOY,
@@ -68,24 +60,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
 ], reads=reads(
     (f"{ENVOY}/**", f"{at('envoy-go-build', 'Check Go formatting')}: gofmt -l . in packages/envoy reads every .go file under it, infra included"),
-    ("packages/contracts/scripts/gen-go.ts", f"{at('envoy-go-build', 'Check Go contracts are generated from the shared schema')} (packages/contracts/package.json check:go)"),
-    ("packages/contracts/scripts/gen-go-tools.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchTools` imports renderDispatchTools, whose output --check compares"),
-    ("packages/contracts/scripts/gen-go-dispatch-frame.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchema`, `packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchemaGo` and `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts` import the Dispatch frame renderers, whose outputs --check compares"),
-    ("packages/contracts/scripts/dispatch-frame-corpus.ts", "`packages/contracts/scripts/gen-go-dispatch-frame.ts#dispatchFrameCorpus` imports dispatchFrameCorpus, the payloads whose verdicts --check compares with fixtures/dispatch-frame-verdicts.json"),
-    (f"{FIX}/dispatch-frame-verdicts.json", "`packages/contracts/scripts/gen-go.ts#outputs` holds it, rendered by `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts`: an output --check reads to compare with its render"),
-    ("packages/contracts/schemas/**", "packages/contracts/scripts/gen-go.ts's envelopeFile and blockSchemaFile read schemas/, and --check reads schemas/dispatch-frame.schema.json to compare"),
-    # The pinned step above compares the emitter's bytes with this file, so an edit of it alone
-    # must start this job: the Run stands for what the command compiles, never for what it reads.
-    ("packages/contracts/schemas/dispatch-openapi.json",
-     f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
-     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads each "
-     "committed document to compare it, and the second only builds a candidate path for it"),
-    ("packages/contracts/schemas/dispatch-openapi-v2.json",
-     f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
-     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed /api/v2 document to compare it, as it reads the "
-     "/api/v1 one"),
-    (CONTRACTS_SRC, "packages/contracts/scripts/gen-go.ts's imports of ../src/*; "
-                    f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
+    (CONTRACTS_SRC, f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                     "the editor's sources import @legion/contracts"),
     (f"{PMDOC}/gen/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} runs gen.ts --check, "
                        f"{at('envoy-go-build', PMDOC_DIFF_STEP)} runs differential.ts through differential.sh, and "
