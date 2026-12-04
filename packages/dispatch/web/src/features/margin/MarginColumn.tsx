@@ -15,8 +15,8 @@ import type { MarginProps } from "./Margin";
  * `import()`, beside the component it loads rather than in the shell, since the margin's rule for
  * what it draws is the margin's own. An issue page and a project's document page draw it, and
  * its cards read what they show as they mount, so the entry starts its load beside the landing
- * read of either (`loadMargin`), and the shell draws the margin in the commit that draws the
- * page, its module in hand (`heldLazy`), so the margin's reads go out beside the page's.
+ * read of either (`loadMargin`), and the margin renders without suspending once its module has
+ * arrived (`heldLazy`), so the margin's reads go out beside the page's.
  *
  * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
  * the reader left behind on an issue are still there when they come back to it

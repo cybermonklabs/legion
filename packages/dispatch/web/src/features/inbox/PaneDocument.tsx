@@ -21,11 +21,9 @@ import {
 } from "react";
 
 import {
-  artifactBlocksQuery,
   artifactQueryOptions,
   issueQuery,
   liveTextQueryOptions,
-  ownerAsksQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
@@ -308,20 +306,6 @@ function useDocumentAtBlock({
   // the page's own key, and falls back to the card rather than mounting a document that cannot
   // open.
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
-  // The live document's own reads as it mounts (`ProofDocument`): the blocks its reference aside
-  // counts, which it reads for the live document a column always shows, and the asks of its
-  // owner, which its decision blocks are drawn from. The column mounts the document only once
-  // the reads above have answered, so made there they would wait on those; made here, under the
-  // same options and keys, they start beside them, and the document finds them answered or
-  // still out. The owner is the one `PaneDocument` hands the document - an issue's document is
-  // its issue's, a project's is its own - named before the artifact read answers: the question's
-  // ask and the thread are on the issue their document is linked to, and on none in a project's
-  // document, so `issueKey` names the same issue the artifact will.
-  useQuery({ ...artifactBlocksQuery(artifactId), enabled: settled });
-  useQuery({
-    ...ownerAsksQuery(issueKey === null ? { artifact: artifactId } : { issue: issueKey }),
-    enabled: settled,
-  });
 
   const artifact = artifactQuery.data;
   // A document whose own admission failed after this column's read succeeded falls back too: the
