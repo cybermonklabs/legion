@@ -58,8 +58,9 @@ const (
 	// the code says one is running (claimUnsettled). A claim stored working that a suspension
 	// is held over takes this code as well: it is stored working, as a claim in a turn is, and
 	// what differs is the sentence (refuseHeldSuspension). So does one that read finds running
-	// and that is no longer working after it, as the read gave it back from a compaction a false
-	// death dropped: its agent runs, and what differs is the sentence (refuseNoLongerWorking).
+	// and that is no longer working after it, as when the read gave it back from a compaction a
+	// false death dropped: the read found the process running, which is the case the contract
+	// gives this code to, and what differs is the sentence (refuseNoLongerWorking).
 	// The claim stored working that read finds no process behind takes it at neither door: the
 	// fresh session starts such a claim again, and the compaction names that door in the code of
 	// a claim with no session to compact (freshSession, claimNotRunning, refuseState).
@@ -723,11 +724,12 @@ func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token 
 //
 // It is not refuseMovedClaim, whose "nothing of it changed" this request's own read can make
 // false. It keeps refuseInATurn's code, which the contract gives a claim stored working whose
-// process the read at the request finds running (packages/contracts/src/legion-claim-recovery.ts),
-// since its agent runs and has just been handed its task: only its sentence differs, because
-// refuseInATurn's says the claim is stored working, which it is no longer. This request does
-// not chase the claim into its new state: the caller reads the state and asks again
-// (askAgainLater).
+// process the read at the request finds running (packages/contracts/src/legion-claim-recovery.ts):
+// the read found the process running, and only the sentence differs because refuseInATurn's says
+// the claim is stored working, which it is no longer — the give-back may have sent its task, held
+// that send (supervise's sendPending), run a held suspension, or started a stale-plugin relaunch
+// (supervise's afterTurn), or another decision may have moved it. This request does not chase the
+// claim into its new state: the caller reads the state and asks again (askAgainLater).
 func (s *server) refuseNoLongerWorking(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, state supervise.ClaimState) {
 	s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
 		"%s is no longer stored working: this request's read found its process running, and the claim is %s now. %s. %s",
@@ -890,9 +892,10 @@ func storedWorking(state supervise.ClaimState) bool {
 // of the claim changed (refuseMovedClaim), and not read a third time: a request that chased
 // the claim would have no end it could promise. An agent whose claim is no longer stored working
 // when the view is taken again — its turn ended and left it idle, or another request suspended
-// it — is answered the same way rather than read, since every read's answer says the claim "is
-// stored working", which it no longer is; a suspension held over the claim keeps the answer
-// every held agent takes (refuseHeldSuspension). A suspension refused by a landed suspension that
+// it — is answered the same way rather than read, since the shared read is for claims still
+// stored working (its answers assume a working claim, or report that its own running read left it
+// no longer working); a suspension held over the claim keeps the answer every held agent takes
+// (refuseHeldSuspension). A suspension refused by a landed suspension that
 // outranks the caller — the controller's, met by the operator's suspend that landed under the
 // request — is that hold's refusal (refuseHold). Every other refusal is the machine's own answer,
 // in the words operationFailure gives it. It reports false when it answered the caller. by is the

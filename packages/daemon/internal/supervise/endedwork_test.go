@@ -1046,20 +1046,19 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 }
 
 // A real death of a process that a false death during a compaction had been taken for records
-// whether a turn ran when it died, and the relaunched process is told so (R1 of
-// dispatch://INFRA-7660): a death in a turn that started after the false death is recorded as a
-// death that cut that turn off, and the relaunch says the turn was interrupted; a death before any
-// turn is recorded as one that cut none, and the relaunch says it was in none. The claim is idle,
-// its process's own report names a subagent, and its session is being compacted when the process
-// is reported gone: the gone verdict drops the compaction with the process and keeps it for the
-// record of that end (judge, compactionLostProcess, Machine.lostCompaction), so the false death
-// records no turn. The pacing parks its relaunch, whose turn the lifecycle recheck refuses, so the
-// claim stands working over the process, and a read then finds the process running, which ends
-// the death and, where no turn has cleared the dropped compaction, puts it back in flight, since
-// it is still held (reportedProcess, compactionKeptProcess). In every row the compaction is held
-// running until after the real death has relaunched the claim, so no end of it moves the claim
-// first; its end then finds no compaction of the claim's and answers ErrCompactProcessGone
-// (ownsCompaction).
+// whether a turn ran when it died, and the relaunched process is told so: a death in a turn that
+// started after the false death is recorded as a death that cut that turn off, and the relaunch
+// says the turn was interrupted; a death before any turn is recorded as one that cut none, and the
+// relaunch says it was in none. The claim is idle, its process's own report names a subagent, and
+// its session is being compacted when the process is reported gone: the gone verdict drops the
+// compaction with the process and keeps it on the machine (judge, compactionLostProcess,
+// Machine.lostCompaction), so the false death records no turn. The pacing parks its relaunch,
+// whose turn the lifecycle recheck refuses, so the claim stands working over the process, and a
+// read then finds the process running, which ends the death and, where no turn has cleared the
+// dropped compaction, puts it back in flight, since it is still held (ReadProcess,
+// returnDroppedCompaction). In every row the compaction is held running until after the real death
+// has relaunched the claim, so no end of it moves the claim first; its end then finds no
+// compaction of the claim's and answers ErrCompactProcessGone (ownsCompaction).
 //
 // What the real death records of the working the claim stands in is endState's to read, and a
 // compaction with no turn started under it, in flight or dropped, reads that working as the idle
@@ -1074,13 +1073,11 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 // with that mark. With no turn started, the read puts the compaction back and the real death
 // drops it again with no turn under it, so the third row's death is recorded as no turn.
 //
-// The negative controls: without the three clears and without the give-back (the code before
-// this change), the first and second rows fail, the death recorded as one that cut no turn; with
-// the clears of Machine.lostCompaction taken out of turnStarted, turnStartedWhileBusy and
-// turnEnded, the first row fails; and with a plain clear of Machine.lostCompaction at the top of
-// reportedProcess's running branch, ahead of compactionKeptProcess, in place of those three
-// clears, the third row fails, the death recorded as one that cut a turn though no turn ran.
-// Placed after compactionKeptProcess, that clear changes nothing.
+// The negative controls: without the three clears and without the give-back, the first and second
+// rows fail, the death recorded as one that cut no turn; with the clears of Machine.lostCompaction
+// taken out of turnStarted, turnStartedWhileBusy and turnEnded, the first row fails; and with a
+// plain clear of Machine.lostCompaction in reportedProcess's running branch in place of those
+// three clears, the third row fails, the death recorded as one that cut a turn though no turn ran.
 func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
 	for _, tc := range []struct {
 		name string

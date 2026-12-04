@@ -542,7 +542,7 @@ type deadProcessWindow struct {
 	// dropped (supervise's compacting.ended): the refused relaunch leaves it, and a restart
 	// forgets it with the rest of that machine's memory. A read that finds the process alive is
 	// the running verdict that gives such a claim back with that end and sends its task, so the
-	// claim is working no longer (R2 of dispatch://INFRA-7660, supervise's giveBackKept).
+	// claim is working no longer (supervise's returnDroppedCompaction).
 	keptEnd bool
 }
 
@@ -572,7 +572,7 @@ func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
 // that kept the end of the compaction its false death dropped (deadProcessWindow.keptEnd): the
 // claim given back with that end, stored idle, the state the compaction took it from
 // (idleOnTheLadder), on the session it had, and its connection sent the task it owes, owed, once
-// after the sent prompts it had before the request (supervise's giveBackKept).
+// after the sent prompts it had before the request (supervise's returnDroppedCompaction).
 func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sent int) {
 	t.Helper()
 	settled(h, token)
@@ -726,13 +726,13 @@ func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
 // rows from the 200 above: a door that answered from the daemon's own report would refuse the
 // claim its read found alive, or stop it, and both answers are read here from the request alone.
 //
-// The rows of the relaunch the store refused under a verdict of alive are the exception (R2 of
-// dispatch://INFRA-7660). That window keeps the end of the compaction its false death dropped
-// (deadProcessWindow.keptEnd), and the read is the running verdict that gives the claim back
-// with that end (supervise's ReadProcess, giveBackKept): the claim is idle, as the compaction
-// found it, on the session it had, with the task it owes sent, so no door may say it is stored
-// working: each says that it no longer is, and that the claim is idle now, naming no cause
-// (refuseNoLongerWorking, noLongerWorkingRefusal), while the rows hold what the read did
+// The rows of the relaunch the store refused under a verdict of alive are the exception. That
+// window keeps the end of the compaction its false death dropped (deadProcessWindow.keptEnd), and
+// the read is the running verdict that gives the claim back with that end (supervise's
+// ReadProcess, returnDroppedCompaction): the claim is idle, as the compaction found it, on the
+// session it had, with the task it owes sent, so no door may say it is stored working: each says
+// that it no longer is, and that the claim is idle now, naming no cause (refuseNoLongerWorking,
+// noLongerWorkingRefusal), while the rows hold what the read did
 // (wantGivenBack). The same window read at a stale address is a process repoint relaunches,
 // whose relaunch the end waits for, and the window a restart rebuilt has forgotten the end: both
 // stay claims in a turn.
@@ -1022,9 +1022,9 @@ const wantSuspendedClaimStarts = "It is suspended, and nothing starts a suspende
 // The last row is the negative control, and is the same request over a process the read finds
 // alive: it is refused, and the request stops, forgets and starts nothing. That read is the
 // running verdict that gives the claim back with the end of the compaction its false death
-// dropped, which this window keeps (R2 of dispatch://INFRA-7660, supervise's giveBackKept), so
-// the claim is idle on the session it had with the task it owes sent (wantGivenBack), and the
-// refusal says the claim is no longer stored working (refuseNoLongerWorking,
+// dropped, which this window keeps (supervise's returnDroppedCompaction), so the claim is idle on
+// the session it had with the task it owes sent (wantGivenBack), and the refusal says the claim
+// is no longer stored working (refuseNoLongerWorking,
 // noLongerWorkingRefusal). So the arms are told apart from the answer alone — a 200 that says a
 // step after the stop did not run, and a 409 that says the request stopped nothing and the claim
 // is no longer working.

@@ -454,8 +454,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
 // death or the displacement that calls this first, a turn's start or end over the claim
 // (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
-// (compactionKeptProcess, giveBackKept); and while a held suspension runs at the end of the turn
-// or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
+// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
+// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
 // turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
 // takes it back (above), and whether the process ran a turn is read from the state that
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under

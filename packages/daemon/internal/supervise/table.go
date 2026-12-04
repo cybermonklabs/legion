@@ -1311,7 +1311,7 @@ func init() { table = build(fillTable) }
 func fillTable(t *builder) {
 	// What the runtime says about the process. A verdict that finds running a process a gone
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
-	// (judge, giveBackKept), in ready or idle, the state the compaction took it from
+	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
 	// (compacting.back).
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
@@ -1328,7 +1328,7 @@ func fillTable(t *builder) {
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (giveBackKept).
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
 	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
@@ -1430,7 +1430,7 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (giveBackKept).
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
