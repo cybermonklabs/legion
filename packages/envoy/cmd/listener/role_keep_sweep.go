@@ -522,9 +522,10 @@ type keptLaneWait struct {
 // hands over the lanes with copies left within roleKeepHandoverWindow, a deadline on the real
 // clock (context.WithTimeout), after the passes of records, the role's takeover records that are
 // not finished as the sweep listed them. It discovers the role's lanes again only if a takeover
-// pass may have stored a copy on a lane the sweep did not read. It logs failures
-// (reportKeptRoleDrain) and returns each lane's sequence to start reading for the role's wake
-// (raiseKeptRoleWake), only for the lanes that stopped at a copy inside its window after a
+// pass may have stored a copy on a lane the sweep did not read. If discovery fails, it walks
+// the lanes the sweep already found, adding the default lane first if it is missing, since a
+// takeover pass can have stored a copy there. It logs failures (reportKeptRoleDrain) and returns
+// each lane's sequence to start reading for the role's wake (raiseKeptRoleWake), only for the lanes that stopped at a copy inside its window after a
 // resolution found no live holder - roles.Unclaimed or roles.Lapsed (roleKeepable).
 // A resolution that did not answer raises none, since it says nothing about whether the role
 // has a live holder; the handovers the claim route, a keep and a registration start raise none
@@ -542,6 +543,8 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		if err == nil || len(lanes) == 0 {
 			lanes = discovered
+		} else if !slices.Contains(lanes, discovered[0]) {
+			lanes = slices.Insert(lanes, 0, discovered[0])
 		}
 	}
 	var waiting []keptLaneWait

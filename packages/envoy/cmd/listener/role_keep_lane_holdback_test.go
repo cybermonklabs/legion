@@ -121,13 +121,9 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	ended := startDrain(ctx, listener.cfg, role, rig.now)
 	testwait.Eventually(t, "the relay to drop the keep-time lane discovery request", func() bool { return relay.Sent() > 0 })
 	clk.Advance(roleKeepDrainWindow)
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the handover returned %v, want the lane discovery's deadline error", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the handover did not return after the lane discovery's drain window")
+	err := testwait.Receive(t, "the handover to return after the lane discovery's drain window", ended)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the handover returned %v, want the lane discovery's deadline error", err)
 	}
 	if got := rig.expiryNotices(role); len(got) != 1 || got[0].notice.Sequence != stored.sequence {
 		t.Fatalf("expiry notices after unanswered lane discovery = %+v, want the default lane copy's notice at %d", got, stored.sequence)
@@ -169,5 +165,58 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
 		t.Fatalf("the cancelled lane discovery logged %d drain errors, want none: %v", len(lines), lines)
+	}
+}
+
+func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
+	t.Parallel()
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	rig := newHourRigOn(t, relay.URL())
+	listener := rig.listeners[0]
+	clk := listener.driveClock(t)
+	client := rig.client()
+	const role, previous = "sweep-failed-lane-discovery", "ses_sweep_failed_lane_discovery"
+	const keepFor = 30 * time.Minute
+	ctx, cancel := context.WithCancel(rig.ctx)
+	defer cancel()
+
+	short := storeInterleavedLaneCopy(t, rig, role, bus.KeptRoleForSubject(keepFor, role), "30m", "short-before-takeover")
+	item := outboxCopy(role, "", "default-from-takeover")
+	ack, err := client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), item, "")
+	if err != nil {
+		t.Fatalf("store the previous holder's message: %v", err)
+	}
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli(), Next: ack.Sequence}
+	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+		t.Fatalf("write the takeover record: %v", err)
+	}
+	records, err := client.TakeoverRecords(ctx, role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
+	}
+
+	// The pass starts at record.Next and needs no stream info. The first request is discovery.
+	relay.Arm(1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}})
+	}()
+	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)
+	}
+	rig.holdClock(stored.Time.Add(roleKeepWindow + time.Minute))
+	clk.Advance(roleKeepDrainWindow)
+	testwait.Receive(t, "the sweep handover to return after the lane discovery's drain window", done)
+
+	cursor, err := client.ReadKeptRoleCursor(ctx, role)
+	if err != nil || cursor.Cursor.Kept != stored.Sequence {
+		t.Fatalf("default lane cursor after failed discovery = %d (%v), want the takeover copy's sequence %d", cursor.Cursor.Kept, err, stored.Sequence)
+	}
+	shortCursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleForCursorSubject(keepFor, role))
+	if err != nil || shortCursor.Cursor.Kept != short.Sequence || shortCursor.Sequence <= cursor.Sequence {
+		t.Fatalf("30-minute lane cursor after failed discovery = %+v (%v), want it to finish copy %d after the default lane's cursor at %d", shortCursor, err, short.Sequence, cursor.Sequence)
 	}
 }
