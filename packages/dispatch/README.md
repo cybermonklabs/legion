@@ -436,9 +436,14 @@ bun run lint
 ```
 
 `bun run census:tests` runs the twelve test-census rules (`e2e/tools/census/census.ts`) over `packages/dispatch` and `packages/proof-editor`.
-It refuses any item missing from `e2e/tools/census/baselines/<rule>.txt`, any `spyon-api` file count above its baseline, and any baseline entry added or count raised against the merge base with `main`.
+It refuses any item of the checked tree missing from that tree's `e2e/tools/census/baselines/<rule>.txt`, and any `spyon-api` file count above its baseline.
+It also compares the baseline files of the head with those of the base, and refuses any entry the head adds or any count it raises.
+The base is the merge base with `main` of the head, or `--base <rev>` or `CENSUS_BASE`.
+The head is `pull_request.head.sha` on a `pull_request` run, whose checked tree is GitHub's merge ref; it is `--head <rev>` or `CENSUS_HEAD` where set, and otherwise the checked tree itself.
+Where the base holds no baseline of a rule and the head adds one, the census reads the rule's items at the base and at the commits `baselines/heads.txt` pins; an entry above both the base's and the checked tree's items only warns.
 `bun run lint` runs Biome over `web/src` and `e2e`, and then runs `bun e2e/tools/census/census.ts --rule fixed-waits`.
-That rule refuses any fixed wait (`waitForTimeout`, `Bun.sleep`, `Bun.sleepSync`, `node:timers/promises` `setTimeout`, `new Promise` wrapping `setTimeout`, or `setTimeout` passed a `Promise.withResolvers()` resolver) outside `e2e/tools/census/baselines/fixed-waits.txt`, and refuses any allow-list entry added against the merge base.
+That rule refuses any fixed wait outside `e2e/tools/census/baselines/fixed-waits.txt`: `waitForTimeout` on any receiver, optional calls included; `Bun.sleep` and `Bun.sleepSync`, `globalThis.Bun` included, and `sleep` and `sleepSync` imported from `"bun"`; `setTimeout` and `scheduler.wait` of `node:timers/promises`; a `new Promise` wrapping `setTimeout`; and a `setTimeout` passed a `Promise.withResolvers()` resolver.
+It refuses any allow-list entry that the head adds against the base, as the other rules do.
 A `biome-ignore` comment allows no wait: the census blanks every such comment in the copies of the files it hands Biome.
 A baseline entry that no longer matches the tree prints a warning and exits 0.
 To shrink the baselines after removing items, run `bun e2e/tools/census/census.ts --update`, which drops unmatched unnumbered lines and lowers unnumbered counts to the working tree without touching numbered lines or adding entries.

@@ -124,3 +124,18 @@ import { readFileSync as readText } from "node:fs";
 
 const app = readText("../../web/src/app.tsx", "utf8");
 void app;
+=== R-T15 packages/dispatch/e2e/__tests__/routes.test.ts
+import { readFileSync as readText } from "./virtual-files";
+
+const app = readText("../../web/src/app.tsx", "utf8");
+void app;
+=== R-T16 packages/dispatch/e2e/__tests__/routes.test.ts
+const { readFileSync: readText } = require("node:fs");
+
+const app = readText("../../web/src/app.tsx", "utf8");
+void app;
+=== R-T16 packages/dispatch/e2e/route-reader.ts
+export async function appOf(): Promise<string> {
+  const { readFile: load } = await import("fs/promises");
+  return await load("../web/src/app.tsx", "utf8");
+}

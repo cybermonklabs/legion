@@ -6,8 +6,11 @@
  *  `web/src`; directly, or through `const`s of the file, at most three names deep, as a gate set at
  *  the top of a spec and read in a row far below it is. Its content is the titles (`titlesOf`) of
  *  the test the call skips: the test whose body holds it, or the test or describe that a
- *  `.skipIf(…)` modifies. A skip on another path (a program's, `/usr/bin/zsh`) and an
- *  `existsSync` outside a skip are none.
+ *  `.skipIf(…)` modifies. The `existsSync` is named as the file writes it, bare or as a member of
+ *  any object, or as the export `existsSync` of `node:fs` or `fs` under any local name or through
+ *  a namespace (`importOf`): `import { existsSync as holds }` makes `holds(…)` one, and a
+ *  function of the file's own named `holds` is none. A skip on another path (a program's,
+ *  `/usr/bin/zsh`) and an `existsSync` outside a skip are none.
  */
 
 import * as ts from "typescript";
@@ -15,6 +18,7 @@ import * as ts from "typescript";
 import {
   calleeName,
   forEachNode,
+  importOf,
   isCodeFile,
   isDescribeCall,
   isTestCall,
@@ -30,6 +34,7 @@ import {
 
 /** How many `const` names deep a condition, or the argument of its `existsSync`, is followed. */
 const constSteps = 3;
+const fsModules = new Set(["node:fs", "fs"]);
 
 /** Whether an identifier stands where a value is read, so it may name a `const`: not the name
  *  after a dot, of a property in an object literal, or of a declaration. */
@@ -80,11 +85,19 @@ function namesSourcePath(node: ts.Node): boolean {
   );
 }
 
+/** Whether a call is of `existsSync`: by that name, or as the export of an fs module the file
+ *  imports under any local name. */
+function isExists(call: ts.CallExpression): boolean {
+  if (calleeName(call) === "existsSync") return true;
+  const imported = importOf(call.expression);
+  return imported?.name === "existsSync" && fsModules.has(imported.module);
+}
+
 /** Whether a node is an `existsSync` call whose argument holds a literal naming a source path. */
 function gatesOnSource(node: ts.Node): boolean {
   return (
     ts.isCallExpression(node) &&
-    calleeName(node) === "existsSync" &&
+    isExists(node) &&
     node.arguments.some((argument) => holdsThroughConsts(argument, namesSourcePath))
   );
 }

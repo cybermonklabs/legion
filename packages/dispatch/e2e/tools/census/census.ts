@@ -10,6 +10,7 @@ import {
   mergeBaseWithMain,
   readFilesAtRevision,
   resolveBase,
+  resolveHead,
 } from "./base";
 import {
   allPopulations,
@@ -83,6 +84,7 @@ type Seed = { readonly pr: string; readonly rev: string };
 type ParsedArgs = {
   readonly ruleIds: readonly string[];
   readonly base?: string;
+  readonly head?: string;
   readonly update: boolean;
   readonly drop: readonly string[];
   readonly seed: readonly Seed[];
@@ -94,6 +96,7 @@ function readArguments(argv: readonly string[]): ParsedArgs {
     options: {
       rule: { type: "string", multiple: true },
       base: { type: "string" },
+      head: { type: "string" },
       update: { type: "boolean" },
       drop: { type: "string", multiple: true },
       seed: { type: "string", multiple: true },
@@ -115,7 +118,7 @@ function readArguments(argv: readonly string[]): ParsedArgs {
     throw new Error("--update, --drop, and --seed cannot be combined");
   }
 
-  return { ruleIds: values.rule ?? [], base: values.base, update, drop, seed };
+  return { ruleIds: values.rule ?? [], base: values.base, head: values.head, update, drop, seed };
 }
 
 /** The rules `--rule` names, or `whenNone` where it names none. */
@@ -209,14 +212,15 @@ const workingTree = "the working tree";
 
 /** The commits `heads.txt` pins for a number, each fetched where it is missing, or why they could
  *  not be read; `heads.txt` is read at the first number asked for, and each number once. */
-function pinnedCommits(repoRoot: string): (pr: string) => PinnedCommits {
+function pinnedCommits(
+  repoRoot: string,
+  readHeadsText: () => string | undefined
+): (pr: string) => PinnedCommits {
   let pins: ReadonlyMap<string, HeadPin> | undefined;
   const resolved = new Map<string, PinnedCommits>();
   const resolve = (pr: string): PinnedCommits => {
     pins ??= new Map(
-      parseHeadsFile(readOptionalDiskFile(repoRoot, headsRelPath()) ?? "", headsRelPath()).map(
-        (pin) => [pin.pr, pin]
-      )
+      parseHeadsFile(readHeadsText() ?? "", headsRelPath()).map((pin) => [pin.pr, pin])
     );
     const pin = pins.get(pr);
     if (pin === undefined) return { error: `${pr} is not pinned in ${headsRelPath()}` };
@@ -319,28 +323,40 @@ async function runCheck(
   repoRoot: string,
   rules: readonly Rule[],
   needed: ReadonlySet<Population>,
-  cliBase: string | undefined
+  cliBase: string | undefined,
+  cliHead: string | undefined
 ): Promise<number> {
   const working = readWorkingTreePopulations(repoRoot, needed);
   if (!printAndCheckPopulations(working, needed)) return 1;
 
   const base = resolveBase(repoRoot, { cliBase });
+  const head = resolveHead(repoRoot, { cliHead });
   console.log(`base: ${base.sha} (${base.label})`);
+  console.log(`head: ${head.sha ?? "the checked tree"} (${head.label})`);
 
-  const headItems = await itemsOver(working, rules);
+  const treeItems = await itemsOver(working, rules);
   const baseBaselines = readFilesAtRevision(repoRoot, base.sha, baselinesRelDir);
-  const pinned = pinnedCommits(repoRoot);
+  const headBaselines =
+    head.sha === undefined ? undefined : readFilesAtRevision(repoRoot, head.sha, baselinesRelDir);
+  const pinned = pinnedCommits(repoRoot, () =>
+    headBaselines === undefined
+      ? readOptionalDiskFile(repoRoot, headsRelPath())
+      : headBaselines.get(headsRelPath())
+  );
   const checks = rules.map((rule) => {
     const rel = baselineRelPath(rule.id);
+    const treeBaselineText = readOptionalDiskFile(repoRoot, rel);
     return {
       rule,
-      headBaselineText: readOptionalDiskFile(repoRoot, rel),
+      treeBaselineText,
+      headBaselineText: headBaselines === undefined ? treeBaselineText : headBaselines.get(rel),
       baseBaselineText: baseBaselines.get(rel),
     };
   });
 
-  // Where the base holds no baseline of a rule, its comparison reads its items over the base's
-  // tree and the commits heads.txt pins: each such tree is read once, for every rule that reads it.
+  // Where the base holds no baseline of a rule and the head adds one, its comparison reads its
+  // items over the base's tree and the commits heads.txt pins: each such tree is read once, for
+  // every rule that reads it.
   const rulesAt = new Map<string, Set<Rule>>();
   for (const { rule, headBaselineText, baseBaselineText } of checks) {
     if (baseBaselineText !== undefined) continue;
@@ -353,8 +369,8 @@ async function runCheck(
   const revisionItems = await itemsAtRevisions(repoRoot, rulesAt);
 
   let errorCount = 0;
-  for (const { rule, headBaselineText, baseBaselineText } of checks) {
-    const items = itemsFor(headItems, rule, workingTree);
+  for (const { rule, treeBaselineText, headBaselineText, baseBaselineText } of checks) {
+    const items = itemsFor(treeItems, rule, workingTree);
     console.log(`${rule.id}: ${rule.summary} (${items.length} items)`);
     if (rule.counts) {
       const counts = countByFile(items);
@@ -370,7 +386,8 @@ async function runCheck(
 
     const comparison = compareRule({
       rule,
-      headItems: items,
+      treeItems: items,
+      treeBaselineText,
       headBaselineText,
       baseBaselineText,
       fallback: {
@@ -409,7 +426,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (args.seed.length > 0) {
     return runSeed(repoRoot, rules, needed, args.seed);
   }
-  return runCheck(repoRoot, rules, needed, args.base);
+  return runCheck(repoRoot, rules, needed, args.base, args.head);
 }
 
 if (import.meta.main) {

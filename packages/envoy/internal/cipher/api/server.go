@@ -204,10 +204,8 @@ type Deps struct {
 	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
 	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
-	// Clock is the time a held read of GET /v1/requests/{id}?wait= counts its wait on (readHeld),
-	// from the request's arrival, which the answer recorder reads on the clock
-	// answer.MiddlewareOn is given: the two are one clock. nil is clock.Real(), as cmd/cipherd
-	// leaves both (answer.Middleware); a test of the hold hands one clocktest.Fake to both.
+	// Clock is the clock the server arms its request timers on. The server's clock and the answer
+	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
 }
 
@@ -383,7 +381,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if route.Handler.bound > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), route.Handler.bound)
+			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
@@ -1069,6 +1067,7 @@ type cachedPing struct {
 	port string
 	// timeout bounds one ping; zero means healthPingTimeout.
 	timeout time.Duration
+	timers  clock.Timeouts
 
 	mu  sync.Mutex
 	at  time.Time
@@ -1119,7 +1118,11 @@ func (c *cachedPing) run(ctx context.Context, done chan struct{}) error {
 	if timeout == 0 {
 		timeout = healthPingTimeout
 	}
-	pingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	timers := c.timers
+	if timers == nil {
+		timers = clock.Real()
+	}
+	pingCtx, cancel := timers.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	err := c.ping(pingCtx)
 	c.mu.Lock()

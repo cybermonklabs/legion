@@ -61,3 +61,26 @@ import { execSync } from "node:child_process";
 export function run(url: string): string {
   return execSync(`psql ${url} -Atc "select 1"`).toString();
 }
+=== R-P9 packages/dispatch/e2e/statements.ts
+import { execSync } from "./remote-shell";
+
+export function run(url: string): string {
+  return execSync(`psql ${url} -Atc "select 1"`).toString();
+}
+=== R-P10 packages/dispatch/e2e/statements.ts
+import * as childProcess from "node:child_process";
+
+const line = "psql -Atc 'select 1'";
+
+export function run(): void {
+  childProcess.exec(line);
+}
+=== R-P10 packages/dispatch/e2e/statements.ts
+import { exec as shell } from "child_process";
+import { promisify } from "node:util";
+
+const shellAsync = promisify(shell);
+
+export async function run(dir: string): Promise<void> {
+  await shellAsync(`${dir}/psql -Atc 'select 1'`);
+}

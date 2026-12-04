@@ -110,3 +110,13 @@ test("the title saves softly", () => {
   save();
   expect.soft(save).toHaveBeenCalledTimes(1);
 });
+=== R-M11 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the title saves and shows softly", () => {
+  const save = mock(() => undefined);
+  save();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect.soft(screen.getByText("x")).toBeInTheDocument();
+});

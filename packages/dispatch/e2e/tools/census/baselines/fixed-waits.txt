@@ -52,6 +52,12 @@ packages/dispatch/e2e/frames.ts	setTimeout(drawn.resolve, 100)
 packages/dispatch/e2e/going-agent-fast-tier.e2e.ts	page.waitForTimeout(1500)	#3924
 packages/dispatch/e2e/going-unconfigured.e2e.ts	page.waitForTimeout(ABSENCE_WINDOW_MS)	#3924
 packages/dispatch/e2e/graph-store.e2e.ts	sleep(200)
+packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
+packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
+packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
+packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
+packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
+packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-pool.ts	sleep(terminateGraceMs)
 packages/dispatch/e2e/harness-postgres.ts	sleep(200)
 packages/dispatch/e2e/harness-start.ts	sleep(100)

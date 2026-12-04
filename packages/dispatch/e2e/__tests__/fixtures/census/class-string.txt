@@ -129,3 +129,194 @@ test("a hit is drawn in its surface's class", () => {
   const mark = editorView().dom.querySelector("mark");
   expect(mark?.className).toBe("hit");
 });
+=== R-C14 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { within } from "@testing-library/react";
+import { pageHeaderControl } from "../../theme/classes";
+
+test("the compact size draws Request changes at the header's size", () => {
+  const view = draw(<ApprovalSteps size="compact" />);
+  const scope = within(view.container);
+  expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
+    pageHeaderControl
+  );
+});
+=== R-C15 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+import * as shellClasses from "../../theme/shell-classes";
+
+test("outside NoTooltips a refusal draws in main's danger text", () => {
+  const refusal = screen.getByRole("alert");
+  expect(refusal.getAttribute("class")).toBe(shellClasses.dangerText);
+});
+=== R-C16 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+import { secondaryButtonCompact } from "../../theme/classes";
+
+test("outside NoTooltips both triggers keep main's compact button", () => {
+  const triggers = screen.getAllByRole("button");
+  expect(triggers.map((trigger) => trigger.getAttribute("class"))).toEqual([
+    secondaryButtonCompact,
+    secondaryButtonCompact,
+  ]);
+});
+=== R-C17 packages/dispatch/web/src/features/doc/picture-view.test.ts
+import { expect, test } from "bun:test";
+import { pictureClassName } from "../refs/DispatchPicture";
+
+test("an issue's picture draws in the picture's class", () => {
+  const img = pictureOf(wrapper("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"));
+  expect(img.className).toBe(pictureClassName);
+});
+=== R-C18 packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx
+import { expect, test } from "bun:test";
+import { render, screen } from "@testing-library/react";
+import { chartBar } from "../../theme/classes";
+
+function bars(svg: Element): Element[] {
+  return Array.from(svg.querySelectorAll("rect")).filter(
+    (rect) => rect.getAttribute("fill") !== "transparent"
+  );
+}
+
+test("Sparkbars colours its bars", () => {
+  render(<Sparkbars points={points} target={20} />);
+  const [meets] = bars(screen.getByRole("img", { name: "per-day trend" }));
+  expect(meets?.getAttribute("class")).toBe(chartBar.met);
+});
+=== R-C18 packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx
+import { expect, test } from "bun:test";
+import { render, screen } from "@testing-library/react";
+import { chartBar } from "../../theme/classes";
+
+function bars(svg: Element): Element[] {
+  return Array.from(svg.querySelectorAll("rect")).filter(
+    (rect) => rect.getAttribute("fill") !== "transparent"
+  );
+}
+
+test("Sparkbars colours its bars", () => {
+  render(<Sparkbars points={points} />);
+  const svg = screen.getByRole("img", { name: "per-day trend" });
+  expect(bars(svg).map((bar) => bar.getAttribute("class"))).toEqual([
+    chartBar.neutral,
+    chartBar.neutral,
+  ]);
+});
+=== R-C19 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { within } from "@testing-library/react";
+
+test("ApprovalSteps with layout contents adds no box of its own", () => {
+  const view = draw(<ApprovalSteps layout="contents" />);
+  const line = caseOf(view, "line");
+  const boxesAbove = (element: Element) => {
+    const boxes: string[] = [];
+    for (let at = parentOf(element); at !== line; at = parentOf(at)) {
+      boxes.push(at.getAttribute("class") ?? "");
+    }
+    return boxes;
+  };
+  const list = within(line).getByRole("list", { name: "Approvals" });
+  expect(boxesAbove(list).filter((box) => box !== "contents")).toEqual([]);
+});
+=== R-C20 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { within } from "@testing-library/react";
+
+test("ApprovalSteps with layout contents keeps each item the line's own", () => {
+  const view = draw(<ApprovalSteps layout="contents" />);
+  const line = caseOf(view, "line");
+  const boxesAbove = (element: Element) => {
+    const boxes: string[] = [];
+    for (let at = parentOf(element); at !== line; at = parentOf(at)) {
+      boxes.push(at.getAttribute("class") ?? "");
+    }
+    return boxes;
+  };
+  const items = within(line).getAllByRole("listitem");
+  const boxed = items.flatMap((item) =>
+    boxesAbove(item)
+      .filter((box) => box !== "contents")
+      .map((box) => `${item.textContent}: ${box}`)
+  );
+  expect(boxed).toEqual([]);
+});
+=== R-C21 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { within } from "@testing-library/react";
+
+test("outside NoTooltips a copy button's words carry no class", () => {
+  const view = draw(<CopyButton label="session-1" />);
+  const words = within(caseOf(view, "copy")).getByText("session-1");
+  expect(words.getAttribute("class")).toBeNull();
+});
+=== R-C22 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("some entry keeps its actions on one line", () => {
+  const entries = screen.getAllByRole("listitem");
+  expect(entries.map((entry) => entry.className)).toEqual(
+    expect.arrayContaining(["flex-nowrap whitespace-nowrap"])
+  );
+});
+=== R-C23 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("no entry draws a box", () => {
+  const entries = screen.getAllByRole("listitem");
+  expect(entries.map((entry) => entry.getAttribute("class")).filter(Boolean)).toEqual([]);
+});
+=== R-C24 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the two chips draw alike", () => {
+  const [first, second] = screen.getAllByRole("button");
+  const before = first?.className;
+  expect(first?.className).toBe(second?.className);
+  expect(first?.getAttribute("class") === second?.getAttribute("class")).toBe(true);
+  expect(first?.className).toBe(before);
+});
+=== R-C25 packages/dispatch/web/src/features/refs/stored-text.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+function tokensOf(element: Element): string[] {
+  return element.className.split(" ");
+}
+
+test("a hit carries the hit token", () => {
+  const el = screen.getByRole("button");
+  expect(tokensOf(el).filter((token) => token === "hit")).toHaveLength(1);
+  expect(el.className.split(" ").some((token) => token === "hit")).toBe(true);
+});
+=== R-C26 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx
+import { expect, test } from "bun:test";
+
+const RECORDED = { held: ['<span class="flex gap-1">', '"Implementer"'] };
+
+function claimShape(chip: Element): string[] {
+  const shape: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === node.TEXT_NODE) {
+      shape.push(JSON.stringify(node.textContent));
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    shape.push(`<${node.tagName.toLowerCase()} class="${node.getAttribute("class") ?? ""}">`);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(chip);
+  return shape;
+}
+
+test("the held claim keeps its recorded markup", async () => {
+  const drawn: Record<string, readonly string[]> = {};
+  drawn.held = await readClaim("held", claimShape);
+  expect(drawn).toEqual(RECORDED);
+});
