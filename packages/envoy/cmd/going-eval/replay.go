@@ -555,7 +555,8 @@ func (r *replayer) sendTries(ctx context.Context, body []byte) (tally, error) {
 }
 
 // send makes one call of body, through the limiter, and makes it again after a 429, up to five
-// times, after the wait the deployment names (Retry-After), else two seconds.
+// times, after the wait the deployment names (Retry-After), else two seconds. A 429 spends nothing
+// of the limiter's minute; any other call keeps its reservation, since the replayer reads no usage.
 func (r *replayer) send(ctx context.Context, body []byte) outcome {
 	for attempt := 0; ; attempt++ {
 		done, err := r.limits.reserve(ctx, estimateTokens(body))
@@ -563,7 +564,8 @@ func (r *replayer) send(ctx context.Context, body []byte) outcome {
 			return outcome{other: err.Error()}
 		}
 		o, wait := r.post(ctx, body)
-		done(0)
+		// post answers a wait for a 429 alone.
+		done(0, wait != 0)
 		if wait == 0 || attempt == 4 {
 			return o
 		}

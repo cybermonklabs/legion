@@ -31,20 +31,26 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-// limiter holds the chat tokens of a whole eval under a number a minute: each call reserves what
-// it may spend before it is made and waits while the calls of the last minute and its reservation
-// would pass the limit, and what the call spent, as the model's answer counts it, replaces its
-// reservation once it ends. Every call of the eval's server and agent goes through it (chatProxy),
-// and so does every call of the judge.
+// limiter holds the chat tokens of a whole eval under a number a minute: each call reserves the
+// most tokens it can spend (reservation) before it is made, and waits while the calls of the last
+// minute and its reservation would pass the limit; once the call ends, what it spent replaces its
+// reservation where that is known. So no 60 seconds of the eval spend more than the limit, unless
+// one call alone is bigger than the limit, wherever each call spends at most its reservation: its
+// prompt holds at least bytesPerToken bytes a token, and its answer writes no more than the bound
+// it names. Every call of the eval's server and agent goes through it (chatProxy), and so does
+// every call of the judge. now and wait are its clock, the real one (time.Now, waitForRoom),
+// which a test replaces.
 type limiter struct {
 	perMinute int
+	now       func() time.Time
+	wait      func(ctx context.Context, changed <-chan struct{}) error
 	mu        sync.Mutex
 	changed   chan struct{}
 	spent     []spend
 }
 
 // spend is one call's tokens and when they were spent: reserved while the call runs, and then
-// the call's own count, at its end.
+// what the call spent, or its reservation where that is not known, at its end.
 type spend struct {
 	at     time.Time
 	tokens int
@@ -52,17 +58,30 @@ type spend struct {
 }
 
 func newLimiter(perMinute int) *limiter {
-	return &limiter{perMinute: perMinute, changed: make(chan struct{})}
+	return &limiter{perMinute: perMinute, now: time.Now, wait: waitForRoom, changed: make(chan struct{})}
 }
 
-// reserve waits until estimate more tokens fit the last minute, and reserves them; done, called
-// once the call ends, puts the call's own count (or the estimate, where the answer gave none) in
-// place of the reservation. A call bigger than the limit alone goes when the last minute spent
-// nothing.
-func (l *limiter) reserve(ctx context.Context, estimate int) (func(spent int), error) {
+// waitForRoom waits until changed closes, as a call ends, or a second passes, as the last minute
+// moves on, and answers ctx's error where ctx ends first.
+func waitForRoom(ctx context.Context, changed <-chan struct{}) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-changed:
+	case <-time.After(time.Second):
+	}
+	return nil
+}
+
+// reserve waits until estimate more tokens fit the last minute, and reserves them. done, called
+// once the call ends, puts spent in place of the reservation where known says the call's spend is
+// known - nothing, for a call the model service refused with a 429 - and keeps the reservation as
+// the call's spend where it is not, as for a stream cut before its usage or an error status other
+// than 429. A call bigger than the limit alone goes when the last minute spent nothing.
+func (l *limiter) reserve(ctx context.Context, estimate int) (func(spent int, known bool), error) {
 	for {
 		l.mu.Lock()
-		now := time.Now()
+		now := l.now()
 		used := 0
 		for _, s := range l.spent {
 			if s.open || now.Sub(s.at) < time.Minute {
@@ -73,12 +92,12 @@ func (l *limiter) reserve(ctx context.Context, estimate int) (func(spent int), e
 			index := len(l.spent)
 			l.spent = append(l.spent, spend{at: now, tokens: estimate, open: true})
 			l.mu.Unlock()
-			return func(spent int) {
+			return func(spent int, known bool) {
 				l.mu.Lock()
-				if spent <= 0 {
+				if !known {
 					spent = estimate
 				}
-				l.spent[index] = spend{at: time.Now(), tokens: spent}
+				l.spent[index] = spend{at: l.now(), tokens: spent}
 				close(l.changed)
 				l.changed = make(chan struct{})
 				l.mu.Unlock()
@@ -86,11 +105,8 @@ func (l *limiter) reserve(ctx context.Context, estimate int) (func(spent int), e
 		}
 		changed := l.changed
 		l.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-changed:
-		case <-time.After(time.Second):
+		if err := l.wait(ctx, changed); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -210,7 +226,10 @@ func startChatProxy(upstream *url.URL, limits *limiter, dir string) (*chatProxy,
 		writer := &countingWriter{ResponseWriter: w, counter: counter, status: http.StatusOK}
 		proxy.ServeHTTP(writer, r)
 		tokens := counter.total()
-		done(tokens)
+		// A call the deployment refused with a 429 spent nothing. A call whose answer counted no
+		// tokens for any other reason - an error status, a stream cut before its usage - spent
+		// what is not known, and keeps its reservation.
+		done(tokens, tokens > 0 || writer.status == http.StatusTooManyRequests)
 		var bound struct {
 			MaxTokens           *int `json:"max_tokens"`
 			MaxCompletionTokens *int `json:"max_completion_tokens"`
@@ -241,15 +260,27 @@ func (p *chatProxy) close() {
 	_ = p.server.Close()
 }
 
-// estimateTokens is what a chat call may spend before its answer says: a token for each three
-// bytes of the request, and the most tokens it lets the answer write.
+// bytesPerToken is the bytes of a chat request a reservation counts as one token. A probe of 16
+// answered claude-opus-5-5 calls measured their prompts at 3.03 to 3.12 bytes a token, so a
+// request's bytes over 2 are not below its prompt's tokens.
+const bytesPerToken = 2
+
+// reservation is the most tokens a chat call can spend, which the limiter reserves before it is
+// made: a token for each bytesPerToken bytes of its request, and the most tokens it lets its answer
+// write, 1000 where it names fewer or none.
+func reservation(requestBytes, answerTokens int) int {
+	return requestBytes/bytesPerToken + max(answerTokens, 1000)
+}
+
+// estimateTokens is the reservation of a chat call of body, whose answer writes at most the
+// tokens its max_tokens or max_completion_tokens names.
 func estimateTokens(body []byte) int {
 	var request struct {
 		MaxTokens           int `json:"max_tokens"`
 		MaxCompletionTokens int `json:"max_completion_tokens"`
 	}
 	_ = json.Unmarshal(body, &request)
-	return len(body)/3 + max(request.MaxTokens, request.MaxCompletionTokens, 1000)
+	return reservation(len(body), max(request.MaxTokens, request.MaxCompletionTokens))
 }
 
 // countingWriter passes the answer through and reads its usage on the way, keeping its status,
@@ -444,9 +475,15 @@ func (j *judge) read(ctx context.Context, words, answer string, facts []string) 
 	return judgement{}, last
 }
 
-// call is one judge call and its reading.
+// judgeAnswerTokens is the most tokens a judge call lets its answer write.
+const judgeAnswerTokens = 4000
+
+// call is one judge call and its reading. It reserves from the limiter the most tokens the call
+// can spend, from the bytes of its system prompt and text and the judgeAnswerTokens its answer may
+// write (reservation), and puts in their place what the call's usage counts, nothing where the
+// deployment refused it with a 429, and the reservation where neither is known.
 func (j *judge) call(ctx context.Context, system, text string, facts int) (judgement, error) {
-	done, err := j.limits.reserve(ctx, (len(system)+len(text))/3+4000)
+	done, err := j.limits.reserve(ctx, reservation(len(system)+len(text), judgeAnswerTokens))
 	if err != nil {
 		return judgement{}, err
 	}
@@ -454,10 +491,10 @@ func (j *judge) call(ctx context.Context, system, text string, facts int) (judge
 		Model:   j.model,
 		System:  system,
 		Input:   []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: text}}}},
-		Bounds:  agentloop.Bounds{Time: 3 * time.Minute, Calls: 1, OutputTokens: 4000},
+		Bounds:  agentloop.Bounds{Time: 3 * time.Minute, Calls: 1, OutputTokens: judgeAnswerTokens},
 		NoCache: true,
 	})
-	done(result.Usage.Input + result.Usage.Output)
+	done(result.Usage.Input+result.Usage.Output, result.Usage.Metered || result.Status == http.StatusTooManyRequests)
 	if err != nil {
 		return judgement{}, err
 	}
