@@ -760,3 +760,99 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		t.Fatalf("the issue stands at %s after the completion of entry 2's task, want reviewing", got.Phase)
 	}
 }
+
+// seedStartFenceTasks puts a at implementing (entry 4) and b at its own step (entry 3).
+// The issue's phase stays implementing. Each task has its own implementer and tester agents.
+func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole claim.Role) {
+	t.Helper()
+	issue := rig.issue.Key
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "start-fence-plan",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
+				BlockText: "Work on " + task, State: record.TaskWaiting})
+			steps = append(steps,
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, found := range []struct {
+			task     string
+			role     claim.Role
+			position int
+			entry    int64
+		}{{"a", claim.RoleImplementer, 1, 4}, {"b", bRole, bPosition, 3}} {
+			if _, err := records.AssignTaskBranch(ctx, tx, issue, 1, found.task); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, issue, 1, found.task, record.TaskPlace{Kind: record.PlaceStep, Position: found.position}, record.TaskRunning); err != nil {
+				return err
+			}
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: found.role,
+				StepTask: found.task, StepPlace: found.position, Entry: found.entry}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed two tasks for the start fence: %v", err)
+	}
+}
+
+func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, agent claim.Role, at phase.Phase, entry int64) claim.Token {
+	t.Helper()
+	token := mustClaimToken(t, rig.issue.Key, agent)
+	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
+		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
+	if err := rig.runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("execute %s start for task %s: %v", at, task, err)
+	}
+	return token
+}
+
+func assertTaskStart(t *testing.T, rig oneStartRig, token claim.Token, task string, entry int64) {
+	t.Helper()
+	machine, found := rig.sup.Machine(token)
+	if !found {
+		t.Fatalf("task %s's current start created no claim %s", task, token)
+	}
+	machine.Wait()
+	got := machine.Claim().Pending
+	if got == nil || got.PlanTask != task || got.Entry != entry {
+		t.Fatalf("task %s's current start queued %+v, want its task at entry %d", task, got, entry)
+	}
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleImplementer, "impl-a", phase.Implementing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's start at entry 3 created a claim after a moved to entry 4")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleImplementer, "impl-b", phase.Implementing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnPhase(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 2, claim.RoleTester)
+	rig.sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).phaseHolds
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's testing start created a claim while task a was implementing")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleTester, "test-b", phase.Testing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}

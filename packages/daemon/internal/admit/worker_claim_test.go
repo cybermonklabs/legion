@@ -323,8 +323,9 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 		for _, task := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer",
-				Type: "implementation", Agent: claim.Agent("impl-" + task)})
+			steps = append(steps,
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
 		}
 		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the two-task plan of %s: %v", key, err)
@@ -482,5 +483,45 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	}
 	if want := []agentStart{{claim: implA, planTask: "a"}, {claim: implB, planTask: "b"}}; !slices.Equal(got, want) {
 		t.Fatalf("the promotion of %s started %+v, want %+v: each task's agent on its own task", member, got, want)
+	}
+}
+
+func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const key = "LEGION-314"
+	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
+	putTwoImplementerTasks(t, pool, key)
+	records := record.NewStore()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			t.Fatalf("move b to testing: %v", err)
+		}
+		for _, task := range []string{"a", "b"} {
+			if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{
+				Op: "start", Tree: key, Role: claim.RoleTester, Claim: keyedToken(t, key, claim.Agent("test-"+task)),
+				Generation: 1, Phase: phase.Testing, PlanTask: task, Task: "Test " + task + ".", Entry: 3,
+			}, fixedNow); err != nil {
+				t.Fatalf("queue a held testing start for %s: %v", task, err)
+			}
+		}
+	})
+	if got := agentStartsOf(t, pool, key, claim.RoleTester); len(got) != 2 {
+		t.Fatalf("seeded held starts = %+v, want two", got)
+	}
+	a := newAdmission(t, 1, nil)
+	inTx(t, pool, func(tx pgx.Tx) {
+		issues, _, facts, err := a.reread(ctx, tx)
+		if err != nil {
+			t.Fatalf("read admission facts: %v", err)
+		}
+		if _, err := a.finishFencedStarts(ctx, tx, issues, facts); err != nil {
+			t.Fatalf("finish fenced starts: %v", err)
+		}
+	})
+	want := []agentStart{{claim: keyedToken(t, key, "test-b"), planTask: "b", entry: 3}}
+	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
+		t.Fatalf("testing starts after the repair = %+v, want only b's %+v: a is implementing, b is testing", got, want)
 	}
 }
