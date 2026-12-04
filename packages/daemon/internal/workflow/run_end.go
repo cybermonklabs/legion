@@ -200,7 +200,10 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // task as written, with the phase the move left. Only a step waits for its agent, so the role it
 // reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
 // caller whose start left the step waiting cleared the role's row where the task stands
-// (clearHandoff) just before that start, which this start makes again.
+// (clearHandoff) just before that start, which this start makes again. The row this start raises
+// holds what was written on it during the wait: a person's decision of the round, which stands,
+// and no review-App review, which decides nothing for a step that waits for its agent
+// (earlierRound).
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

@@ -855,3 +855,87 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 	})
 }
+
+// A review-App review that reaches a step while it waits for its agent decides nothing for that
+// step, and a person's review decides as at any other time (earlierRound). Tasks b,
+// `implementer:k`, and c, `implementer reviewer:k`, run at their implementer's steps, and z, a
+// tester's, needs both. c's reviewer requested changes at entry 1, on headOne, and c's pull request
+// #44 on its own branch stands at head-c since. c's implementer passes: c's reviewer's step waits
+// for k, which does b's step, and its row still stands at entry 1, with its handoff and its
+// decision cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees
+// k, and c's reviewer's step starts for k, raising entry 2 on that row as it stands (stepRunRow).
+// (1) A late review-App review of entry 1, the reviewer's own (its footer names the session c's
+// reviewer's claim records, headOne and entry 1), writes no refusal and no decision on c's
+// reviewer's row, and the round the hand-on starts holds none.
+// (2) A person's approval of head-c during the wait is the round's decision on that row, and the
+// round the hand-on starts holds it.
+//
+// The faults it catches are a late review-App review of the round before that the row's entry
+// lets through, kept into the round after the wait (its control: `if false {` in place of
+// `if byApp && wait == record.StepWaitAgent {` in earlierRound in internal/workflow/review.go,
+// under which c's reviewer's row holds the refusal `footer names 1111…, not the head head-c`
+// during the wait and in the round the hand-on starts, in (1)); and a rule that drops a person's
+// review too (its control: `if wait == record.StepWaitAgent {` in place of that same line, under
+// which c's reviewer's row holds no decision, in (2)).
+func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
+	t.Parallel()
+	raised := stepClock.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		review intake.PullRequestReview
+		// decides is the state of the person's decision the review leaves on c's reviewer's row,
+		// "" for none.
+		decides string
+	}{
+		{name: "a late review-App review of the round before", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1,
+			State: "changes_requested", CommitID: headOne, Author: testReviewApp,
+			Body: reviewBodyOfEntry("rename the widget", "ses-reviewer", headOne, 1), SubmittedAt: raised.Add(time.Minute)}},
+		{name: "a person's approval", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 2, State: "approved",
+			CommitID: "head-c", Author: "a-writer", AuthorCanWrite: true, Body: "Approved on the owner's account.",
+			SubmittedAt: raised.Add(2 * time.Hour)}, decides: "approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, _ := waitEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "c", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "c")
+			k := agentClaim(t, root.Key, "k")
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: 2, Entry: 1,
+				EntryTask: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44.", EntryRaisedAt: raised,
+				HandoffRecord: "review-c", HandoffVersion: 1, Summary: "reviewed",
+				Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename the widget", Head: headOne}})
+			seedClaimSession(t, pool, k, "ses-reviewer")
+			assertRound := func(when string, entry int64) {
+				t.Helper()
+				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", 2)
+				switch {
+				case row.Entry != entry:
+					t.Fatalf("c's reviewer's row %s stands at entry %d, want %d", when, row.Entry, entry)
+				case tc.decides == "" && row.Decision != nil:
+					t.Fatalf("c's reviewer's row %s holds %+v, want no decision and no refusal: a review-App review decides nothing for a step that waits for its agent",
+						when, *row.Decision)
+				case tc.decides != "" && (row.Decision == nil || row.Decision.State != tc.decides || !row.Decision.Person):
+					t.Fatalf("c's reviewer's row %s holds %+v, want the person's decision %s", when, row.Decision, tc.decides)
+				}
+			}
+
+			taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
+
+			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", tc.review))
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
+			assertRound("during the wait", 1)
+
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+			assertWaits(t, tasks, "c", stepPlace(2), record.StepWaitNone)
+			assertRound("in the round the hand-on started", 2)
+		})
+	}
+}
