@@ -1,6 +1,6 @@
 /**
- * Every draft store's box takes back the draft the tab kept for a reload (INFRA-7700, R2: "puts
- * each draft back in its box").
+ * Every draft store's box takes back the draft the tab kept for a reload, putting each draft back
+ * in its box.
  *
  * `DeploymentResilience.test.tsx`'s kept rows hold that a retired build leaves every draft entry
  * in the tab as it was, whichever way the page goes; that is the tab's storage alone. These rows

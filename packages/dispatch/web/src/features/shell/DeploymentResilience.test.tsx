@@ -817,7 +817,7 @@ test("an unknown event on a hidden page offers Reload and reloads nothing", () =
   }
 });
 
-// INFRA-7700: what the tab keeps for a reload outlives a retired build's page, whichever way the
+// What the tab keeps for a reload outlives a retired build's page, whichever way the
 // page goes - it reloads by itself (the rule above, #6421), or offers Reload for the reader to
 // press. Every write the tab keeps (`dispatch.write:`) and every draft (`dispatch.draft:`) stays in
 // it byte for byte, for the build the next load serves to take up. Each row keeps its entries as
