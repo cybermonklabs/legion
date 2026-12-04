@@ -188,18 +188,32 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
 // phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
-// role's row now, read with no walk (phaseRowNow). It answers that row too, so the silence repair
-// reads it once.
+// role's row now among the rows of the task issue is a copy of (rowsOfTask), read with no walk: the
+// row of that task's step, never the row of another task's step entered later, and for a copy read
+// for no task the role's row now. It answers that row too, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	row, err := phaseRowNow(ctx, store, tx, issue, role)
+	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
+	row := record.PhaseRowOf(rowsOfTask(rows, issue.ViewTask), role)
+	row.Issue, row.Role = issue.Key, role
 	return row, row.CompletedAt.IsZero(), nil
+}
+
+// rowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
+// a step's row until its entry moves them to the step (record.RowOfNoStep), so the role's row now
+// among them is the row of task's step and not the row of another task's step entered later; every
+// row where task is "", a run with no plan rows or a copy read for no task.
+func rowsOfTask(rows []record.PhaseRow, task string) []record.PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row record.PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -877,7 +891,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if err := e.sendOwedEntry(ctx, tx, s, role, row, nil, startMarks{}); err != nil {
 		return err
 	}
-	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil)
+	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, "", nil)
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
@@ -929,6 +943,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
 	}
+	marks.workers = workers
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
 }
 
@@ -968,7 +983,7 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // brings back — its promotion, or the admission pass that finds the tree running when its design
 // gate opened first (admit's startMidPhaseMembers, returnMembersOfRunningTrees) — on the resume
 // task of the phase it stands in (resumeTaskOn), on s, the scope of the task of the role's step
-// (PromotedScope), and the entry it raises, which the start ends, for the tester of a parent, with
+// (StepScope), and the entry it raises, which the start ends, for the tester of a parent, with
 // the sentence that asks it to test the head merged with its base's tip (enter). Both are the
 // promotion's start here: the pass's return is the one the promotion would have made. Its start
 // names the plan task of the step (startRequest), as every start of a run with plan rows does.
@@ -1070,6 +1085,10 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
+	// workers is the issue's phases rows where the caller read them in this fact (the ready of a
+	// claim, sendOwedEntry), from which the start reads the claim of the worker it names
+	// (workerNamed), nil for a start that reads them itself.
+	workers *stepWorkers
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1085,7 +1104,13 @@ type startMarks struct {
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
 // phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked.
+// leaves unmarked. The start names the claim of the worker on role's step of s's task
+// (workerNamed on s's copy and plan: the agent the plan names for that step where the plan holds
+// several tasks, the claim the role's phases row names otherwise), which the executor reaches
+// where it is not the role's own token. Every start of a task's step comes here, the first step of
+// each task whose needs are done (startReady), a transition's, the first step of a stopped task a
+// version or a todo starts again (startAtFirstStep), the return out of awaiting_children
+// (ReturnFromChildren) and the retry of a held step (restart) among them.
 //
 // One of the six is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
@@ -1102,7 +1127,11 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move)
+	worker, err := e.workerNamed(ctx, tx, s.issue, s.plan, role, marks.workers)
+	if err != nil {
+		return err
+	}
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, worker, task, entry, marks), e.now(), move)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -1110,10 +1139,11 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // ready of a claim level with its entry enqueues as it is (readyWorkerTask). It names the plan task
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
-// Store.EnqueueStart matches a pending start by.
-func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
+// Store.EnqueueStart matches a pending start by; and worker, the claim of the worker on role's step
+// as its caller names it (claimNamed: none for the role's own token), which the executor reaches.
+func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}

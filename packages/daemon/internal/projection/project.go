@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -380,8 +381,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
-		role := issue.WorkerAt(issue.Phase)
+		stepsAt := issue.RunningAt(issue.Phase)
+		var stepAt *record.RunningStep
+		role := phase.RoleFor(issue.Phase)
+		if len(stepsAt) > 0 {
+			stepAt = &stepsAt[0]
+			role = stepAt.Role
+		}
 		workerEntry := func(role claim.Role) claimEntry {
+			if stepAt != nil && stepAt.Role == role {
+				if token, ok, err := record.StepAgentClaim(projectToken, issue.Key, *stepAt); err != nil {
+					return claimEntry{}
+				} else if ok {
+					return entries[token]
+				}
+			}
 			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)
 			if err != nil {
 				return claimEntry{}

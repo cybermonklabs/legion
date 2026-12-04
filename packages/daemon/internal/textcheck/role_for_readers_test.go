@@ -66,8 +66,7 @@ type roleForReader struct {
 // merge alone, the places that stand after every step, and gives a task at no act, as at
 // admitted, its role's first place (record's rolePlace), or answers RoleFor's role for every phase
 // but step to the readers this list holds (record's roleAt, and record.RunningOf, read through
-// record.Issue.RunningAt), or never
-// reads admitted at all because a check before it refuses that
+// record.Issue.RunningAt), or never reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
@@ -95,7 +94,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:      {calls: 1, test: "TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}:                    {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
-	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
+	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 2, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                  {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
 	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, test: "TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:             {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
@@ -117,7 +116,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
 	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
-	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	// names its task by (api's heldTaskOfClaim); no hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, test: "TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
@@ -136,7 +135,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// at admitted, the role the notice of a task its owner stopped names (Engine.taskStopped), the
 	// architect at admitted as at accepting, where the stop ends no process, and the role of a held
 	// or stopped task's step that a fact of a role is read on (heldOrStoppedOf, reached by
-	// Engine.scopeOfRole and Engine.completionScope), which picks a task and starts nothing.
+	// scopeOfRoleOn and Engine.completionScope), which picks a task and starts nothing.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.

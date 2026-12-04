@@ -846,22 +846,38 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
-// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
-// of a step is the claim the record gives its role's step (record.WorkerClaim over the role's
-// phases row, pods.IdleView.Phases): the claim the row names while it runs a step, and the role's
-// own token otherwise. A reminder due on another claim of that role holds no pod. A retro after
-// a close arms the reminder too (api's owedBy owes "the retro after the close of
-// <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
-// holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
+// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. On a plan of
+// several tasks the worker of each open step is the agent the plan names for that step
+// (record.StepAgentClaim), and otherwise the claim the record gives its role's step
+// (record.WorkerClaim over the role's phases row, pods.IdleView.Phases): the claim the row names
+// while it runs a step, and the role's own token otherwise. A reminder due on another claim of that
+// role holds no pod. A retro after a close arms the reminder too (api's owedBy owes "the retro after
+// the close of <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and
+// its reminder holds no pod: its agent is released once its turn ends, for a message to its role to
+// wake it.
 func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
 	if c.ServingGeneration != view.Generation {
 		return false
 	}
-	if _, ok := openStepIn(open, c.Role); !ok {
-		return false
+	for _, step := range open {
+		worker, ok, err := record.StepAgentClaim(view.Project, view.Issue, step)
+		if err != nil {
+			continue
+		}
+		if !ok {
+			if step.Role != c.Role {
+				continue
+			}
+			row := view.Phases[step.Role]
+			worker, err = record.WorkerClaim(view.Project, view.Issue, step.Role,
+				[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+			if err != nil {
+				continue
+			}
+		}
+		if worker == c.Token {
+			return true
+		}
 	}
-	row := view.Phases[c.Role]
-	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
-		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
-	return err == nil && worker == c.Token
+	return false
 }

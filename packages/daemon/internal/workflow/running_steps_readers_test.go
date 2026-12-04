@@ -72,8 +72,8 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // tester's step 3, while the issue stands in implementing, each path reaches the claim of the
 // implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
 // step. The paths are the readers of the worker of an issue's open step:
-//   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
-//     runs as (suspendedPhaseOwners);
+//   - the boot's resume by rule names the suspended claim of each step's agent, the agent the plan
+//     names for its task's step, as an owner, at the phase its step runs as (suspendedPhaseOwners);
 //   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
@@ -109,28 +109,22 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 
 	t.Run("the boot's resume by rule", func(t *testing.T) {
 		seedTreeLifecycle(t, pool, key)
-		project, err := claim.ProjectToken("LEGION")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, role := range roles {
-			seedRuleSuspendedOwner(t, pool, project, key, role)
+		// The suspended claims are those of the agents of the plan's steps at each task's place, a's
+		// implementer, b's reviewer and the stopped c's tester (twoRunningTasks), and the roles' own,
+		// which works no step of a plan of several tasks.
+		agents := map[claim.Role]claim.Token{}
+		for i, role := range roles {
+			agents[role] = seedSuspendedAgent(t, pool, key, role, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			seedSuspendedAgent(t, pool, key, role, claim.Agent(role))
 		}
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		var owners phaseOwners
-		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			var err error
-			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
-			return err
-		}); err != nil {
-			t.Fatalf("read the boot's owners: %v", err)
-		}
 		var got []claim.Role
-		for _, owner := range owners.suspended {
+		for _, owner := range bootOwners(t, pool, engine) {
 			if owner.scope.issue.Key == key {
 				got = append(got, owner.role)
-				if owner.scope.issue.Phase != stepPhase[owner.role] {
-					t.Errorf("the boot's owner %s of %s stands at %s, want %s, the phase its step runs as", owner.role, key, owner.scope.issue.Phase, stepPhase[owner.role])
+				if owner.scope.issue.Phase != stepPhase[owner.role] || owner.token != agents[owner.role] {
+					t.Errorf("the boot's owner %s of %s is %s at %s, want %s at %s, the agent of its step at the phase its step runs as",
+						owner.role, key, owner.token, owner.scope.issue.Phase, agents[owner.role], stepPhase[owner.role])
 				}
 			}
 		}
@@ -193,8 +187,19 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Run("a CI settlement's wake", func(t *testing.T) {
 		rig := newWakeRig(t)
 		twoRunningTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration)
+		// The released claims are the roles' own, as the rig and seedReleasedClaim leave them, and
+		// those of the agents the plan names for a's implementer step, b's reviewer step and the
+		// stopped c's tester step (twoRunningTasks): the claim each running step's wake brings back
+		// is its agent's.
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+		var wantWoken []claim.Token
+		for i, role := range roles {
+			agent := seedReleasedAgent(t, rig.pool, role, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			if slices.Contains(reached, role) {
+				wantWoken = append(wantWoken, agent)
+			}
+		}
 		var woke []claim.Token
 		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -203,13 +208,8 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		// Each running step's worker is its role's own claim here: no row names another.
-		var wantWoken []claim.Token
-		for _, role := range reached {
-			wantWoken = append(wantWoken, wakeToken(t, role))
-		}
 		if !slices.Equal(woke, wantWoken) {
-			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, wantWoken)
+			t.Fatalf("the settlement woke %v, want %v: each running step's released agent once", woke, wantWoken)
 		}
 		var started []claim.Role
 		for _, start := range wakeStarts(t, rig.pool) {
@@ -246,24 +246,34 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		issue := strandedIssue(key, key, phase.Implementing)
 		issue.Running = stored.Running
 		var claims []supervise.Claim
+		var want []claim.Token
 		saved := map[claim.Token]supervise.Claim{}
-		for _, role := range roles {
-			c := strandedClaim(t, key, key, role, supervise.StateFailed)
-			claims = append(claims, c)
-			saved[c.Token] = c
+		for i, role := range roles {
+			agent := strandedClaim(t, key, key, role, supervise.StateFailed)
+			agent.Token = agentClaim(t, key, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			own := strandedClaim(t, key, key, role, supervise.StateFailed)
+			claims = append(claims, agent, own)
+			saved[agent.Token], saved[own.Token] = agent, own
+			if slices.Contains(reached, role) {
+				want = append(want, agent.Token)
+			}
 		}
 		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
 		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}
-		if want := claims[:2]; !slices.Equal(names(got), names(want)) {
-			t.Fatalf("stranded = %v, want %v: each running step's failed claim once", names(got), names(want))
+		var gotTokens []claim.Token
+		for _, c := range got {
+			gotTokens = append(gotTokens, c.Token)
+		}
+		if !slices.Equal(gotTokens, want) {
+			t.Fatalf("stranded = %v, want %v: each running step's failed agent once", gotTokens, want)
 		}
 	})
 
 	t.Run("a promotion", func(t *testing.T) {
-		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
+		if got := OpenWorkers(stored); !slices.Equal(got, reached) {
 			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
 		}
 	})
@@ -390,4 +400,18 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 			}
 		})
 	}
+}
+
+// seedReleasedAgent records the claim of agent on LEGION-208, of role, as a release leaves it,
+// serving the wake rig's run (seedReleasedClaimOf), and answers its token.
+func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, "LEGION-208", agent)
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 1, $4, '', 'suspended', 'released', $5, 0, 0, 0, 0)`,
+		string(token), wakeProjectToken(t), string(role), "session-"+string(agent), wakeIssueGeneration); err != nil {
+		t.Fatalf("seed the released claim of %s: %v", agent, err)
+	}
+	return token
 }

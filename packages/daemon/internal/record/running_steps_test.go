@@ -212,8 +212,8 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	})
 
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
-	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}
-	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r"}
+	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", ClaimsByTask: true}
+	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", ClaimsByTask: true}
 	want := map[string][]RunningStep{
 		planned.Key:  {a, b},
 		held.Key:     {a, b},

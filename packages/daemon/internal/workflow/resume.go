@@ -199,20 +199,22 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
 		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
-		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
-		// of the issue's phases rows), so a suspended agent on a step of another role is found
-		// under its own claim, and one claim that works the steps of two roles is answered once,
-		// for the first. The plan of the issue's run is read once, at its first suspended owner, for
-		// the scope of each.
+		// worker is the claim that works the step (taskStepWorker, over one read of the issue's
+		// phases rows and one of the plan of its run): for a plan of several tasks the agent the plan
+		// names for the step of its task, else the claim the record gives the role's step
+		// (record.WorkerClaim), so a suspended agent on a step of another role is found under its own
+		// claim, and one claim that works the steps of two roles is answered once, for the first.
 		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return phaseOwners{}, err
+		}
 		var answered []claim.Token
-		var stored *record.StoredPlan
-		planRead := false
 		for _, step := range steps {
-			token, err := workers.of(step.Role)
+			token, err := taskStepWorker(issue, stored, step.Task, step.Role, workers)
 			if err != nil {
 				return phaseOwners{}, err
 			}
@@ -226,12 +228,6 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			}
 			if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
 				continue
-			}
-			if !planRead {
-				if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-					return phaseOwners{}, err
-				}
-				planRead = true
 			}
 			standing, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {

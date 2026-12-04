@@ -490,3 +490,81 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 		t.Fatalf("role-run reads = %d single and %d batches, want 0 single and 3 bounded batches", store.roleRunCalls, store.roleRunsCalls)
 	}
 }
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a, Stranded judges each claim
+// against its own step's agent (worksItsRolesStep, record.StepAgentClaim) and not against the
+// role's phases row:
+//   - when both tasks run and impl-b fails (while the role's own claim also stands failed), impl-b
+//     alone is reported stranded;
+//   - when only task b runs and both impl-a and impl-b stand failed, impl-b alone is reported
+//     stranded and a's impl-a is not.
+//
+// The fault it catches is worksItsRolesStep reading the role's phases row (its control: removing
+// the StepAgentClaim branch in worksItsRolesStep so it always reads record.WorkerClaimOf, under
+// which subtest 1 misses impl-b and subtest 2 reports impl-a instead of impl-b).
+func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-1"
+	implA, err := claim.AgentToken("legion", key, "impl-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implB, err := claim.AgentToken("legion", key, "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedOf := func(token claim.Token) supervise.Claim {
+		c := strandedClaim(t, key, key, claim.RoleImplementer, supervise.StateFailed)
+		c.Token = token
+		return c
+	}
+	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true}
+	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true}
+	entries := map[record.PhaseRole]record.PhaseEntry{
+		{Issue: key, Role: claim.RoleImplementer}: {Entry: 2, Claim: implA, StepTask: "a"},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		running []record.RunningStep
+		claims  []supervise.Claim
+		want    []claim.Token
+	}{
+		{
+			name:    "both tasks run and task b's agent fails beside the role's own claim",
+			running: []record.RunningStep{stepA, stepB},
+			claims:  []supervise.Claim{failedOf(implB), strandedClaim(t, key, key, claim.RoleImplementer, supervise.StateFailed)},
+			want:    []claim.Token{implB},
+		},
+		{
+			name:    "only task b runs and both agents fail while the role's row names task a's",
+			running: []record.RunningStep{stepB},
+			claims:  []supervise.Claim{failedOf(implA), failedOf(implB)},
+			want:    []claim.Token{implB},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := strandedIssue(key, key, phase.Implementing)
+			issue.Running = tc.running
+			saved := make(map[claim.Token]supervise.Claim, len(tc.claims))
+			for _, c := range tc.claims {
+				saved[c.Token] = c
+			}
+			s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), entries: entries, claims: saved}
+			got, err := Stranded(context.Background(), nil, s, "LEGION", nil, tc.claims, nil, strandedNow)
+			if err != nil {
+				t.Fatalf("Stranded: %v", err)
+			}
+			var tokens []claim.Token
+			for _, c := range got {
+				tokens = append(tokens, c.Token)
+			}
+			if !slices.Equal(tokens, tc.want) {
+				t.Fatalf("stranded tokens = %v, want %v", tokens, tc.want)
+			}
+		})
+	}
+}

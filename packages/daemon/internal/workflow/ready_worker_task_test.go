@@ -107,13 +107,54 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
 			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
 				t.Fatalf("the ready queued starts %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The resume task a ready worker level with its row is given (readyWorkerTask's start) names the
+// claim of the ready, the claim that works the role's step, where it is not the role's own token:
+// here `…-reviewer` on the tester's step. A start naming none reads back as the tester's own token
+// (record.SuperviseRequest.ClaimOf), whose claim works no step. The control is the tester's own
+// claim on its step, whose start names no claim.
+func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Role
+		keyed bool
+	}{
+		{name: "the reviewer's claim on the tester's step", agent: claim.RoleReviewer, keyed: true},
+		{name: "the tester's own claim", agent: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", tc.agent, "")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			ready := intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}
+			var want claim.Token
+			if tc.keyed {
+				ready.Claim, want = agent, agent
+			}
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready", ready,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			starts := superviseRowsOf(t, pool, "LEGION-209", "start")
+			if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Role != claim.RoleTester || starts[0].Claim != want {
+				t.Fatalf("the ready queued starts %+v, want one resume start of the tester naming %q", starts, want)
 			}
 		})
 	}
@@ -358,4 +399,100 @@ func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[strin
 		t.Fatalf("iterate the notices of %s: %v", issue, err)
 	}
 	return reasons
+}
+
+// seedAgentWorker is the claim of agent, an agent of role on issue (agentClaim), in the state the
+// ready fact finds it: ready, holding no task, as a worker whose process has just come back up.
+func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, issue, agent)
+	session := "ses-" + string(agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
+		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
+	}
+	return token
+}
+
+// The ready of each task's agent is read against the claim of its own task's step: LEGION-208 runs
+// task a and task b each at its implementer's step, a's under the agent implementer and b's under
+// implementer-2, and c, which needs both, waits. The implementer's phases row runs b's step and
+// names implementer-2, whose completion came last; neither claim holds a task. The ready of a's
+// agent implementer, whose task did not complete last, is given a's resume task under its own
+// claim, and the ready of b's agent implementer-2 is given b's under implementer-2: one start each,
+// of its own task's step. More cases give a's agent's ready the same one resume start: where b's
+// step's row stands on entry 3, which is no entry owed to a's agent (phaseRowIn, the row where a's
+// task stands); where a start of b's step under implementer-2 is still queued, which covers nothing
+// of a's step; and where a stop of b's agent implementer-2 is still queued (a step stop, a suspend,
+// a release or an issue close), which stops nothing of a's agent (record.Store.RoleRuns, by claim).
+//
+// The fault it catches is a ready read against the role's whole record rather than its own task's
+// (its controls: the comparison of the ready's claim with the role's row now,
+// stepWorkers.of, in readyWorks and readyStepOf, under which the ready of implementer starts
+// nothing and the ready of implementer-2 is given a's step; readyWorkerTask reading the role's row
+// now rather than phaseRowIn, under which a's agent is sent b's entry 3; and RoleRuns reading
+// queued supervise rows by role alone rather than by claim, under which b's queued start or stop
+// covers a's ready and nothing starts).
+func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+		task  string
+		// entry is the entry b's implementer row stands on; queued says a start of b's step under
+		// implementer-2 is still queued, and stop names the op of a stop of implementer-2 still
+		// queued, "" for none.
+		entry  int64
+		queued bool
+		stop   record.SuperviseOp
+	}{
+		{name: "the ready of a's agent, whose task did not complete last", agent: "implementer", task: "a"},
+		{name: "the ready of b's agent, whose completion the row names", agent: "implementer-2", task: "b"},
+		{name: "the ready of a's agent, behind an entry raised for b's step", agent: "implementer", task: "a", entry: 3},
+		{name: "the ready of a's agent, beside a queued start of b's agent", agent: "implementer", task: "a", queued: true},
+		{name: "the ready of a's agent, beside a queued step stop of b's agent", agent: "implementer", task: "a", stop: "step_stop"},
+		{name: "the ready of a's agent, beside a queued suspend of b's agent", agent: "implementer", task: "a", stop: "suspend"},
+		{name: "the ready of a's agent, beside a queued release of b's agent", agent: "implementer", task: "a", stop: "release"},
+		{name: "the ready of a's agent, beside a queued issue close of b's agent", agent: "implementer", task: "a", stop: "issue_close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "implementer-2"),
+				StepTask: "b", StepPlace: 1, Entry: tc.entry, EntryTask: "Do b."})
+			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
+			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
+			if tc.queued {
+				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+					Claim: agentClaim(t, root.Key, "implementer-2"), PlanTask: "b", Generation: root.Generation, Phase: phase.Implementing, Task: "Do b."})
+			}
+			if tc.stop != "" {
+				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: tc.stop, Tree: root.Key, Role: claim.RoleImplementer,
+					Claim: agentClaim(t, root.Key, "implementer-2"), Generation: root.Generation, Reason: "b's agent is stopped"})
+			}
+			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, tc.agent))
+			if err != nil {
+				t.Fatalf("the claim of %s as a ready names it: %v", tc.agent, err)
+			}
+			mark := lastOutboxID(t, pool)
+
+			mustTake(t, "the ready of "+string(tc.agent), applyFacts(t, pool, engine)("ready-"+string(tc.agent),
+				intake.ClaimReady{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Launch: 2}))
+
+			starts := startsSince(t, pool, root.Key, mark)
+			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
+				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
+				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim, at no entry",
+					tc.agent, starts, tc.task, tc.agent)
+			}
+		})
+	}
 }

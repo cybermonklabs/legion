@@ -390,6 +390,13 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// StartStepsDuringWait is the plan's steps that are not held while the issue is in
+	// awaiting_children over another task's start. Only task start fences use these steps.
+	// The issue-wide Running remains empty during the wait.
+	StartStepsDuringWait []RunningStep
+	// ClaimsByTask reports that the run has more than one task, even if none is running.
+	// The record reads it with Running and PutIssue does not write it.
+	ClaimsByTask bool
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
@@ -737,12 +744,15 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 
 // HeldTask is a task of an issue's plan whose copy stands held (HeldTasks): its id, the phase its
 // hold is from, the role of its step there (roleAt over the step at its place, the role a retry
-// of it starts, which is never the architect's at admitted: no hold is from admitted), and
+// of it starts, which is never the architect's at admitted: no hold is from admitted), the name of
+// the agent of that step (PlanStep.AgentName), "" where the task is held at no step of the plan,
+// at its retro or its merge, or at a step of the key owner, which name none on the issue, and
 // whether it is stopped, whose hold its stop is.
 type HeldTask struct {
 	Task    string
 	From    phase.Phase
 	Role    claim.Role
+	Agent   claim.Agent
 	Stopped bool
 }
 
@@ -750,7 +760,7 @@ type HeldTask struct {
 // held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
 // before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
 // decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
-// of (api's heldTaskOfRole). None where stored is nil.
+// of (api's heldTaskOfClaim, by Role and Agent). None where stored is nil.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
@@ -764,10 +774,12 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 			continue
 		}
 		var stepRole claim.Role
-		if task.Place.Kind == PlaceStep && task.Place.Position >= 1 && task.Place.Position <= len(steps) {
-			stepRole = claim.Role(steps[task.Place.Position-1].Role)
+		var agent claim.Agent
+		if step, ok := StepAt(steps, task.Place); ok {
+			stepRole, agent = claim.Role(step.Role), step.AgentName()
 		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Stopped: task.State == TaskStopped})
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Agent: agent,
+			Stopped: task.State == TaskStopped})
 	}
 	return held
 }
@@ -791,10 +803,15 @@ func issueStandsAt(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
 // release before wrote, read as before tasks held starts of their own. issue waits in
 // awaiting_children.
 func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
-	if stored.HoldsStarts() {
-		return task.HeldStart.Start
+	return childrenWaitPhase(issue.ChildrenWait.Start, task.HeldStart.Start, stored.HoldsStarts())
+}
+
+// childrenWaitPhase picks the phase held for a task from either kind of children wait.
+func childrenWaitPhase(issueStart, taskStart phase.Phase, startsByTask bool) phase.Phase {
+	if startsByTask {
+		return taskStart
 	}
-	return issue.ChildrenWait.Start
+	return issueStart
 }
 
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
@@ -1105,13 +1122,17 @@ func (i Issue) WorkingPhase() phase.Phase {
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
+// ClaimsByTask is true where this step is worked by a plan step of a plan of several tasks
+// (ClaimsByTask, pods.RunningRow.ByTask), so StepAgentClaim builds its worker's claim from Agent
+// instead of reading the role's phases row.
 type RunningStep struct {
-	Task  string
-	Place TaskPlace
-	Role  claim.Role
-	Phase phase.Phase
-	Agent claim.Agent
-	Held  bool
+	Task         string
+	Place        TaskPlace
+	Role         claim.Role
+	Phase        phase.Phase
+	Agent        claim.Agent
+	Held         bool
+	ClaimsByTask bool
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
@@ -1180,6 +1201,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	step.Role = roleAt(step.Phase, claim.Role(row.Role))
 	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "", step.Phase)
+	step.ClaimsByTask = row.ByTask && row.Role != ""
 	return step
 }
 
@@ -1242,6 +1264,21 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 		}
 	}
 	return roles
+}
+
+// TaskStartStep finds the named task's step for the start fences. While the issue waits
+// for children, task starts are judged on the unheld places from the plan rows, not Running.
+func (i *Issue) TaskStartStep(task string) (RunningStep, bool) {
+	steps := i.Running
+	if i.Phase == phase.AwaitingChildren {
+		steps = i.StartStepsDuringWait
+	}
+	for _, step := range steps {
+		if step.Task == task {
+			return step, true
+		}
+	}
+	return RunningStep{}, false
 }
 
 // WorkerAt is the role that works the issue at p: the role of its first running step there
@@ -3379,6 +3416,8 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+	// PhasesOf reads the full phases rows of the given issues, keyed by issue, in one statement.
+	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
 	// (PhaseRowOf) that holds an outstanding notice and a completion no later than completedBy, by
 	// issue. A notice outstanding on another row of the reviewer is not read.
@@ -3590,9 +3629,10 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
+	// such an issue, with the oldest start of it the outbox holds and the wake of a released
+	// pod coming back for its role, and each claim a start of such an issue stands for that the
+	// project holds no row of. A start is read for the claim its row names, else for its role's
+	// own claim (SuperviseRequest.ClaimOf). It is what the admission pass reads for the slots
 	// reading of the tick notice, and what the daemon's state source reads for its projection,
 	// so the two read a holder's roles through one statement. The slots are the ones the
 	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
@@ -4200,10 +4240,12 @@ type Store interface {
 	// ControllerNoticePending says whether the outbox of the Dispatch project key project still
 	// holds an unpublished controller notice of kind, so a wake is never queued behind an
 	// identical one. Issue "" reads every issue of the project, which is what a wake about the
-	// project alone asks; an issue, and with it a role, narrow the read to that one claim's own
-	// rows, for a kind whose notice stands per claim (NoticePerClaim). A role of "" narrows
-	// nothing further, so an issue alone reads every role of that issue.
-	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role) (bool, error)
+	// project alone asks; an issue, and with it a role and a claim, narrow the read to that one
+	// claim's own rows, for a kind whose notice stands per claim (NoticePerClaim): a claim token
+	// to the rows that name it (Notice.Claim), and a role with no token to that role's rows that
+	// name no claim, its own claim's. A role and a token of "" narrow nothing further, so an issue
+	// alone reads every row of that issue.
+	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error)
 	// ControllerNoticesPending is that same read made of many issues at once: the issues among
 	// issues whose own unpublished controller notice of kind the outbox of the Dispatch project
 	// key project still holds, as a set keyed by issue. It is the one statement above with the
@@ -4455,8 +4497,8 @@ type Store interface {
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
-	// RoleRun reads one role's run of an issue generation: its queued supervise rows and the claim
-	// with token.
+	// RoleRun reads one claim's run: the claim with token, and queued supervise rows for that
+	// token on the given issue, role and generation.
 	RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, role claim.Role, generation uint64) (RoleRun, error)
 	// RoleRuns is RoleRun for a bounded batch, keyed by token. Each batch reads its queued starts
 	// and claims from the caller's transaction snapshot rather than one query pair per role.
@@ -4481,7 +4523,9 @@ type WaitingStart struct {
 	Since time.Time
 }
 
-// RoleRunKey identifies one role's run of an issue generation.
+// RoleRunKey identifies one claim's run of an issue generation: the claim with Token, and the
+// queued supervise rows of that claim on Issue, Role and Generation (rows that name it, or name
+// none where it is the role's own claim).
 type RoleRunKey struct {
 	Token      claim.Token
 	Issue      string
@@ -4489,9 +4533,10 @@ type RoleRunKey struct {
 	Generation uint64
 }
 
-// RoleRun is what the store holds of one role's run of an issue generation: the role's supervise
-// rows for the generation still queued, oldest first (finishing deletes a row, so each is one the
-// outbox has not run), and this daemon's claim on the role, nil when it has none.
+// RoleRun is what the store holds of one claim's run of an issue generation (RoleRunKey): the
+// queued supervise rows of that claim on the issue, role and generation (rows that name it, or
+// name none where it is the role's own claim), oldest first (finishing deletes a row, so each is
+// one the outbox has not run), and the claim with the key's token, nil when this daemon has none.
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
@@ -5027,13 +5072,23 @@ func (i Issue) Standing() pods.Standing {
 // other issue's.
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
 
-// HoldsStart says whether the outbox's start row start is the work of the place the issue stands
-// at now: PhaseHolds on the phase the start names, with its run left out (generation 0), since the
-// outbox fences the row to the issue's run before it asks (daemon's supervise). The supervisor
-// judges the same start again under the machine's lock (supervise.StartWork) by PhaseHolds on its
-// phase and its run.
+// HoldsStart checks the start's task and phase. Its caller checks the generation separately.
 func (i Issue) HoldsStart(start SuperviseRequest) bool {
-	return PhaseHolds(&i, start.Phase, 0)
+	return TaskPhaseHolds(&i, start.Phase, 0, start.PlanTask)
+}
+
+// TaskPhaseHolds checks the named task's running step on a plan of several tasks. A task
+// that has left its phase, is held, or has no running step no longer holds the work.
+// For a start without a task or a plan of one task, keep the issue-wide phase check.
+func TaskPhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, task string) bool {
+	if issue == nil || task == "" || !issue.ClaimsByTask {
+		return PhaseHolds(issue, queuedFor, generation)
+	}
+	if issue.Phase == phase.Held || (generation != 0 && generation != issue.Generation) {
+		return false
+	}
+	step, ok := issue.TaskStartStep(task)
+	return ok && !step.Held && step.Phase == queuedFor
 }
 
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work

@@ -288,7 +288,7 @@ type Claim struct {
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
 	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
-	// back with its row (internal/store's claims.start_phase and claims.start_generation), so the
+	// back with its row (internal/store's claims.start_phase, start_generation and start_plan_task), so the
 	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
 	// a rebuild after a refused claim write among them. The rule of its value is stated here alone:
 	//   - Every revive sets it, written with the claim's admission: a workflow start's spawn, rule
@@ -2625,7 +2625,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
-		m.stopStart("a suspension of the claim is waiting for its start")
+		// A suspension cancels the start in flight before it takes the lock, so a request made on
+		// a reading of the record judges it first (Standing): a start is never cancelled for a
+		// suspension the record no longer asks for. The cancel is the request's first act, so it
+		// passes the request (startCancelled): a request refused for its standing cut no start.
+		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
+			return err
+		}
+		if m.stopStart("a suspension of the claim is waiting for its start") {
+			startCancelled(ctx)
+		}
 	}
 	m.mu.Lock()
 	defer m.unlock()
@@ -2667,9 +2676,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
-	// the memory that decision left: not the repair, not the settle, no row.
+	// the memory that decision left: not the repair, not the settle, no row. A request is answered
+	// a wait there with nothing of it done, so its standing is judged only once the read has landed,
+	// below, where an act of it can pass.
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return err
 	}
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
@@ -6948,6 +6962,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestStop:
 		return ev.Claim
 	case RequestTreeClose:
+		return ev.Claim
+	case RequestSpawnRetire:
 		return ev.Claim
 	case RequestIssueClose:
 		return ev.Claim

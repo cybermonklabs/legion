@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -137,10 +139,11 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // controller was told of the same pod and the same result already, whatever any role was told
 // (store's recordDecline); and the sweep opens no other round over the pod while that read stands
 // (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise the
-// live worker of an open step (openPhaseWorker: the role of one of the issue's steps that take
-// work, workflow.OpenWorkers of where keep stands) is told by a role message when the read
-// succeeds; the architect receives a workspace-kept notice in every other case. The store
-// deduplicates each message by the work or pod it names.
+// live worker of an open step (openPhaseWorker: the claim the record gives the role of one of the
+// issue's steps that take work, workflow.OpenWorkers of where keep stands, where that claim has a
+// process in the pod and is not gone) is told by a role message when the read succeeds; the
+// architect receives a workspace-kept notice in every other case. The store deduplicates each
+// message by the work or pod it names.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
@@ -167,7 +170,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
-	if worker, live := openPhaseWorker(issue, group, round, keep); live && read.err == nil {
+	worker, live, err := s.openPhaseWorker(ctx, issue, group, round, keep)
+	if err != nil {
+		return false, err
+	}
+	if live && read.err == nil {
 		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
@@ -224,22 +231,48 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 }
 
 // openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
-// standing where keep says (workflow.OpenWorkers of the issue the keep reads,
+// standing where keep says (workflow.OpenStepsOf of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
-// and is not gone: the one role a round's keep tells by a message of its own (recordPodKept).
-func openPhaseWorker(issue string, group []supervise.Claim, round string, keep pods.StepStanding) (supervise.Claim, bool) {
-	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
-	if len(workers) == 0 {
-		return supervise.Claim{}, false
+// and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). On
+// a plan of several tasks each step's worker is the agent the plan names for that step
+// (record.StepAgentClaim); otherwise it is the claim the record gives the step's role
+// (record.WorkerClaim over the issue's phases rows, read in a transaction of its own).
+func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
+	keep pods.StepStanding) (supervise.Claim, bool, error) {
+	steps := workflow.OpenStepsOf(record.IssueStanding(issue, keep))
+	if len(steps) == 0 {
+		return supervise.Claim{}, false, nil
 	}
-	for _, role := range workers {
+	var rows []record.PhaseRow
+	var readPhases bool
+	for _, step := range steps {
+		worker, ok, err := record.StepAgentClaim(s.plan.project, issue, step)
+		if err != nil {
+			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
+		}
+		if !ok {
+			if !readPhases {
+				if err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					rows, err = record.NewStore().Phases(ctx, tx, issue)
+					return err
+				}); err != nil {
+					return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
+				}
+				readPhases = true
+			}
+			worker, err = record.WorkerClaim(s.plan.project, issue, step.Role, rows)
+			if err != nil {
+				return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
+			}
+		}
 		for _, c := range group {
-			if c.Role == role && inRoundPod(c, round) && !c.Gone() {
-				return c, true
+			if c.Token == worker && inRoundPod(c, round) && !c.Gone() {
+				return c, true, nil
 			}
 		}
 	}
-	return supervise.Claim{}, false
+	return supervise.Claim{}, false, nil
 }
 
 // turnsSince is the role of every claim of group that started a turn after at, the moment a read

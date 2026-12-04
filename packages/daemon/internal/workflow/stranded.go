@@ -239,10 +239,10 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
-			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
 			}
-			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
+			step, works, err := strandedStep(ctx, tx, s, issue, c, entries, stopped)
 			if err != nil {
 				return nil, err
 			}
@@ -282,7 +282,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 	}
 	slices.SortFunc(stranded, func(a, b supervise.Claim) int {
-		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role))
+		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role), cmp.Compare(a.Token, b.Token))
 	})
 	return stranded, nil
 }
@@ -293,11 +293,19 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep is whether c is the worker of its role's step on its issue, the claim the
-// record gives that step (record.WorkerClaimOf over entries): the claim the role's phases row names
-// while that row runs a step of the plan, and otherwise the role's own claim. Another claim of the
-// role works nothing a start of the phase brings back.
-func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.PhaseEntry) bool {
+// worksItsRolesStep is whether c is the worker of step on its issue: on a plan of several tasks,
+// the agent the plan names for step (record.StepAgentClaim), and otherwise the claim the record
+// gives step's role (record.WorkerClaimOf over entries) where step is c's role's. Another claim
+// works nothing a start of the phase brings back.
+func worksItsRolesStep(c supervise.Claim, step record.RunningStep, entries map[record.PhaseRole]record.PhaseEntry) bool {
+	if worker, ok, err := record.StepAgentClaim(c.Project, c.Issue, step); err != nil {
+		return false
+	} else if ok {
+		return worker == c.Token
+	}
+	if step.Role != c.Role {
+		return false
+	}
 	worker, err := record.WorkerClaimOf(c.Project, c.Issue, c.Role, entries)
 	return err == nil && worker == c.Token
 }
@@ -309,16 +317,18 @@ type stoppedStep struct {
 	ok   bool
 }
 
-// strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
-// a running step of the role (record.Issue.Running), held or not, the first in task id order, and
-// where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
-// s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
-// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
-// made once whatever number of its claims asks it.
-func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
-	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
-	if step, ok := openStepIn(issue.Running, role); ok {
-		return step, true, nil
+// strandedStep is the step of issue whose worker is c, and whether there is one (Stranded):
+// a running step of issue (record.Issue.Running), held or not, whose worker is c
+// (worksItsRolesStep), in task id order, and where none matches and a stop of its task holds the
+// issue, the step that stop ended, read in tx on s from the plan rows (record.Store.StoppedStep),
+// since a stopped task's step is no running step; such a step is held with its issue. stopped
+// holds that read by issue key, so each issue's is made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
+	entries map[record.PhaseRole]record.PhaseEntry, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	for _, step := range issue.Running {
+		if worksItsRolesStep(c, step, entries) {
+			return step, true, nil
+		}
 	}
 	read, seen := stopped[issue.Key]
 	if !seen {
@@ -329,7 +339,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		read = stoppedStep{step: step, ok: ok}
 		stopped[issue.Key] = read
 	}
-	if !read.ok || read.step.Role != role {
+	if !read.ok || !worksItsRolesStep(c, read.step, entries) {
 		return record.RunningStep{}, false, nil
 	}
 	return read.step, true, nil
