@@ -22,7 +22,7 @@
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
--- On a copy of the 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) this
+-- On a copy of the production dump (11,497 comments, 3,882 asks, 14,289 messages) this
 -- migration ran in 0.11 s under the server's own runner and moved no row. It took `ROW EXCLUSIVE`
 -- only on `user_threads`.
 --

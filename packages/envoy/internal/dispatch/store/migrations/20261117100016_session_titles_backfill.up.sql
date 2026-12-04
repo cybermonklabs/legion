@@ -38,7 +38,7 @@
 --
 -- The operator waits for migrations and fill at first boot.
 -- `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill on at
--- least 1.5 million titled session events. The 2026-11-24 run used more than 1.25 times
+-- least 1.5 million titled session events. The run used more than 1.25 times
 -- production's newest event id and finished within 60 s, leaving the rest of the Compose deployer's
 -- 90 s health wait for the rest of boot.
 create table session_titles_backfill (

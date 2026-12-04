@@ -1405,8 +1405,9 @@ func refRowsMoved(got, written []string) (lost, added []string) {
 // so a build whose manifest names its nodes carries it. A reader from before that guard deletes
 // every edge of the source it rewrites, so each edge of a kind it extracts none of is logged as
 // dropped rather than failed: the protection binds from the release after the one that carries it
-// (see "Two builds at once" in the README), and until a build that knows those kinds rewrites the
-// body the edges are gone. The kinds the reader extracts are the kinds its rewrite left a row of.
+// (see "Two builds at once" in docs/site/src/content/docs/dispatch/server/processes.md).
+// The edges are gone until a build that knows those kinds rewrites the body. The kinds the
+// reader extracts are the kinds its rewrite left a row of.
 // It may add rows, but only of a kind that written holds no row of: a kind it extracts and the
 // writer does not, such as `block` from a `#b-` link when the writer is a build before the block
 // graph. A row it adds of a kind the writer wrote means the two builds read one reference form as

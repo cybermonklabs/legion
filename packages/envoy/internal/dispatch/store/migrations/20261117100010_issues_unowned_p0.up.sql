@@ -31,7 +31,7 @@
 -- attempt or boot.
 --
 -- `issues_open_p0` keys `issues (project_key) where priority = 0 and status <> 'done'`, which held
--- 161 of 13,279 production issues on 2026-11-23. It now supplies the open seeds for `openP0Descent`
+-- 161 of 13,279 production issues. It now supplies the open seeds for `openP0Descent`
 -- in `internal/dispatch/delivery/unowned.go`; `20261127112234_issues_done_p0` supplies the done
 -- seeds. The runner uses the file's `-- pgmigrate:non-transactional` marker. Its census answers
 -- `0`: an ordinary index refuses and rewrites no row.

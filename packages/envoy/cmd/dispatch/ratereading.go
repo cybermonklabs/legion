@@ -46,32 +46,10 @@ const rateReadingCaller = "rate_reading"
 // secondary hold this process observed (Client.SecondaryUntil, githubrate.Counter), which
 // follows Retry-After with the fallback and cap in githubrate's secondaryWait.
 //
-// Each pass writes INFO github_rate_reading JSON on stderr, independently of the ordinary
-// text logger. githubrate.Write emits program (dispatch), process (host name), project (empty),
-// app_id, app_slug, owner, installation_id, installations, permissions and before_reset;
-// then core_used, core_limit, core_reset, core_own and their graphql_ counterparts. The list
-// supplies the App identity with GET /app as a fallback for missing values; that lookup's
-// failure fails no reading. Permissions retain the list's string values even on error lines,
-// with an empty object when it gave none. before_reset refers only to this installation's
-// known resets, including the last known one for a counter this pass failed to read.
-//
-// An error replaces both counters: a refused token mint (logged to the App's rate ledger
-// when limited), secondary hold, failed or counterless probe, refused GET /rate_limit, or
-// reset before the own-call snapshot. githubrate.Write bounds its UTF-8 error to
-// githubrate.ErrorLimit and appends the original size when it cuts it. A failed list logs
-// one error per last known installation (refusedList), or one line without installation or
-// permissions if none is known. An empty list also produces one line without permissions.
-//
-// Every process with the App private key reads independently, without a lease. The API client
-// (also used by the importer, delivery intakes and reconcile, and both merge-window loops) and
-// the CI reconcile client count through one githubrate.Counter (githubapp.WithRateCounter). Counters
-// associate minted installation tokens with the installation and count answered calls by
-// context tag: architecture_import, delivery_reconcile and ci_reconcile (githubreads.Begin),
-// webhook_intake, api, rate_reading or untagged other. JWT calls, including redelivery,
-// installation listing and token minting, do not count. Neither do GET /rate_limit at the
-// API or Enterprise API root and 304 responses. A repository named rate_limit is not exempt.
-// Used counts are REST requests or GraphQL points, not answered calls; subtracting this
-// process's calls therefore does not measure everyone else's use.
+// Each pass logs its readings with githubrate.Write. Dispatch writes them as JSON on stderr,
+// separately from the text log. Every process with the App private key reads without a lease.
+// githubrate.Counter describes what the process counts. Both merge-window loops use the API
+// client, which shares that counter with the CI reconcile client.
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
 	readRates(ctx, client, log, nil, beforeReset)
 }

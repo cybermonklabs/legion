@@ -48,7 +48,7 @@
 --
 -- The migration did not backfill seeds for merges recorded before this release, and an older
 -- build recording a merge during the roll did not write this cache. A later head refresh can
--- learn and store a merge commit from GitHub. On 2026-11-08 no issue that merged into another
+-- learn and store a merge commit from GitHub. No issue that merged into another
 -- base held an `after_merge` result, so that set was empty.
 create table branch_commits (
     repo text not null,

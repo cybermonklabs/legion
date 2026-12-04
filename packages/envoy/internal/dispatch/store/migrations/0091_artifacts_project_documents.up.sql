@@ -9,7 +9,7 @@
 --
 -- The partial index `artifacts_project_documents` is on `artifacts (project_key)` where `issue_key`
 -- and `session_id` are null. The answer and resolve routes use the same lookup for copies of the
--- ask they close (`docs.Service.SettleCopiesOf`, LEGION-651). Building the index takes `SHARE` on
+-- ask they close (`docs.Service.SettleCopiesOf`). Building the index takes `SHARE` on
 -- `artifacts`; the census answers `0` because the migration refuses and rewrites no row.
 create index artifacts_project_documents
   on artifacts (project_key)

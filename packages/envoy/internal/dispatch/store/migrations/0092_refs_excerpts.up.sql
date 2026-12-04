@@ -13,7 +13,7 @@
 -- every document's mentions.
 --
 -- The new columns on `refs` are `excerpt_block_id`, `excerpt_text` and `excerpt_version`. The
--- partial index is for `from_kind = 'artifact'` with null `excerpt_version`. On the 2026-10-10
+-- partial index is for `from_kind = 'artifact'` with null `excerpt_version`. On the
 -- production dump the reconciliation's first pass filled 7,498 mentions of 2,150 documents in 248 s
 -- at `GOMAXPROCS=2`. Its census answers `0`.
 alter table refs

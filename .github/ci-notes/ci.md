@@ -3479,6 +3479,7 @@ It refuses a declaration outside that import list, so a package can add a limit 
 The Dispatch server README links to the generated settings and API references instead of copying their lists.
 The guard refuses a README edit when the same change adds a setting, an API route, a test hook, a path outside the route table, or a migration.
 Otherwise, README edits are allowed.
+When the change that adds a guide page also adds one of those identities, link the page from the README in a separate change.
 
 The guard uses the same base commit as the migration check.
 If the README is unchanged, the guard exits without asking Git for added migrations or building either server.

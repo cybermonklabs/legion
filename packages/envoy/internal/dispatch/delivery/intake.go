@@ -1,4 +1,4 @@
-// Intake (LEGION-567) handles the GitHub events Envoy relays over NATS between reconcile passes.
+// Intake handles the GitHub events Envoy relays over NATS between reconcile passes.
 // Intake and reconcile use the same upserts, so re-reading a fact does not duplicate it.
 // Reconcile repairs missed timeline writes, but its head pass reads only existing rows left
 // unread or due reattribution (ListStalePullRequestHeads). If the intake could not store a

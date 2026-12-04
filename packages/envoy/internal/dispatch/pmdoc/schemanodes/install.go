@@ -25,10 +25,6 @@ const RetryInterval = 30 * time.Second
 //
 // A store migrated by a newer build is not a failure. pmdoc.Install selects elements whose
 // since is at or below this build's supported version, so startup and /healthz stay available.
-// A change in what the server serves triggers OnSwitch. Dispatch first tries to publish the new
-// version numbers with processes.Registration.RefreshSchema, then closes its document sockets
-// with docs.Service.CloseDocumentSockets. A reconnect presents the browser's own compiled
-// schema and is admitted against the newly installed schema.
 //
 // RegisterWake registers a wake, not a handler: the store read must not block the hub.
 type Installer struct {

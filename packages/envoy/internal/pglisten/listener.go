@@ -1,15 +1,5 @@
-// Package pglisten keeps Postgres LISTEN connections open across failures and redials them with
-// RedialBackoff. Dispatch uses one shared Hub per process for the document rooms' room sync and
-// the wakes registered in cmd/dispatch/main.go. It holds one connection from store.Pool.Dedicated
-// and logs under dispatch. Its application name in pg_stat_activity is
-// docs.ListenerApplicationPrefix followed by the document service's process ID.
-//
-// See cmd/dispatch/main.go for which wakes Dispatch registers and when.
-//
-// The delivery live hub, event stream relay and events outbox each start and stop their own
-// listener with their own run loop. The test-hook fan-out also uses a separate listener under
-// DISPATCH_TEST_HOOKS alone. The secrets broker uses Listener for cross-process secret rereads
-// (internal/cipher/reread), so this package sits outside internal/dispatch.
+// Package pglisten receives PostgreSQL notifications. A [Listener] holds one LISTEN connection
+// and redials after failures. A [Hub] shares one Listener across subscribers.
 package pglisten
 
 import (

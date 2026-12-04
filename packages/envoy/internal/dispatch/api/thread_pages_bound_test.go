@@ -147,8 +147,8 @@ func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	return database
 }
 
-// logBoundSettings prints the server settings every reading is taken beside, as cmd/dispatch's
-// README asks of a measurement ("A large test database").
+// logBoundSettings prints the durability settings and shared_buffers for each measurement.
+// See docs/site/src/content/docs/dispatch/server/large-test-database.md, "A large test database".
 func logBoundSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	settings := []string{}

@@ -267,8 +267,7 @@ const webhookRedeliveryLease = "webhook-redelivery"
 var jittered = duty.JitteredWithin
 
 // Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
-// after each sweep. Dispatch uses Interval; DISPATCH_TEST_REDELIVERY_INTERVAL can replace it
-// under the test hooks. Each sweep logs the counts of failed attempts, deliveries and outcomes.
+// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
 //
 // Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that

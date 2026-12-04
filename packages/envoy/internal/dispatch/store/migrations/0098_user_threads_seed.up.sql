@@ -23,7 +23,7 @@
 -- reads do not.
 --
 -- A seeded row's read mark includes the newest reply already stored by the cutoff. On a copy of the
--- 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819
+-- production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819
 -- rows for three logins, all of them read, in 0.93 s.
 --
 -- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite

@@ -185,14 +185,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // every record and the records written in the last MarkWindow (cistore's ReadMarks).
 //
 // Dispatch runs Pass with duty.RunLeased under Lease, recording served periods in duty_passes.
-// Its first tick waits Interval unless DISPATCH_TEST_CI_RECONCILE_AT_START selects a boot tick.
-// DISPATCH_TEST_CI_RECONCILE_INTERVAL replaces both the cadence and PassTimeout in tests.
 // On timeout the pass logs where it stopped and leaves untouched heads for a later pass.
 // A rate-limit record can finish after that timeout (githubapp.LimitRecordTimeout).
 //
-// The caller logs and disables the loop without NATS or the App private key. Pass binds
-// bus.CIStateBucket (envoy_ci_state) through cistore.OpenWriter; it never creates the bucket.
-// The verdict App setting DISPATCH_VERDICT_APP_ID should match the listener's ENVOY_VERDICT_APP_ID.
+// Pass binds bus.CIStateBucket (envoy_ci_state) through cistore.OpenWriter. It never creates the bucket.
 // Only completed suites allowed by contracts.GithubSuiteCanHold can enter the record.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it

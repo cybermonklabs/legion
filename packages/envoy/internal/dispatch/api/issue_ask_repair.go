@@ -109,9 +109,8 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // serve the database; leases is required, as it is of every leased loop. The ticks are
 // duty.RunLeased's, a ticker's: the first one interval after the call, then one each interval;
 // the first tick a pass overran comes at once with the moment it was due, and only the ones after
-// it are dropped. The boot runs an unleased pass under cmd/dispatch's issueAskRepairBootTimeout.
-// It only sweeps closed issues' documents marked owed since one IssueAskRepairInterval ago.
-// This loop starts with no such bound, uses issueAskRepairTimeout for each pass, and logs
+// it are dropped. The first pass sweeps all closed issues' documents marked owed.
+// This loop uses issueAskRepairTimeout for each pass and logs
 // "dispatch: repaired the asks of closed and reopened issues" with withdrawn, restored, swept and
 // left_resolved when a pass changed something. An error is logged and a later pass retries.
 //

@@ -15,20 +15,15 @@ type AbsentField struct {
 	Reason  string
 }
 
-// The reasons of AbsentFields. The letter of each is its letter in the plan's list "Absent
-// fields, by route" (INFRA-4620).
+// Reasons a past-time answer can leave out a field.
 const (
-	// L
-	reasonLiveness = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
-	// G
-	reasonGraph = "This field comes from the reference graph now. The graph keeps no history."
-	// M
+	reasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
+	reasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	reasonComponents = "This field comes from the present component model. The model keeps no history."
-	// E
-	reasonNoEvent = "No event records this field."
-	// E, for the pull request attributed to an issue.
+	reasonNoEvent    = "No event records this field."
+	// reasonPullRequest applies to the pull request attributed to an issue.
 	reasonPullRequest = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
-	// E, for a delivery attempt.
+	// reasonDeliveryState applies to a delivery attempt.
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
 	// reasonSessionPublication leaves out both items and total when the window contains a
 	// matching human-authored event whose published_destinations name the session's topic
@@ -42,12 +37,12 @@ const (
 	// an omission. A reply to an ask part has the same omissions for reasonParts.
 	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		reasonParts
-	// E, for the place of an anchored block.
+	// reasonAnchorBlock applies to the place of an anchored block.
 	reasonAnchorBlock = "A stored document version records the id of a typed block only. " +
 		"No record gives the place of this block in the document at the cut."
-	// E, for a document version.
+	// reasonNoToken applies to a document version.
 	reasonNoToken = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
-	// E, for a block id.
+	// reasonUntypedBlockID applies to a block ID.
 	reasonUntypedBlockID = "A stored document version records the id of a typed block only. " +
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
@@ -89,23 +84,18 @@ const (
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// reasonParts applies to all asks in past-time answers and to ask events, even if the
 	// ask has not changed since the cut.
-	reasonParts = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
-	// D
+	reasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	reasonProjectDefault = "The person comes from a project default from before the first event of that default."
-	// B
-	reasonMigrationFill = "A migration filled this value with no event. " +
+	reasonMigrationFill  = "A migration filled this value with no event. " +
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
-	// T
 	reasonBody = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
 		"or the author deleted the post after the cut."
-	// H
 	reasonGitHub = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	// reasonCurrentDeploy covers not_counted for results of production or graph checks read
 	// after merge or on the default branch (api's readsTheLiveDeploy).
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	// S
-	reasonBroadened = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
+	reasonBroadened     = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -259,8 +249,8 @@ func eventLogFields() []AbsentField {
 }
 
 // UndatedCommentAttempt is the members of a comment's delivery attempt that a past-time answer
-// leaves out where no receipt or reply event at the cut dates the attempt (reason E): the state,
-// the members that a send writes with the state, and the delivery mode and the session that a
+// leaves out where no receipt or reply event at the cut dates the attempt (reasonDeliveryState):
+// the state, the members that a send writes with it, and the delivery mode and session that a
 // send resolves with no event.
 func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
 

@@ -19,6 +19,7 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 ## Server guides
 
 Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and link it below.
+In a change that adds a setting, a route, a mounted path or a migration, `dispatch-readme-guard` refuses a README edit, so link the new page in a change of its own.
 
 - [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 

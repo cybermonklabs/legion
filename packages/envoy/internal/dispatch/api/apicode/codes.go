@@ -141,12 +141,8 @@ var (
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
 	AlreadyActioned                    = both("ALREADY_ACTIONED", http.StatusConflict)
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
-	// AnchorMissing refuses a browser's mark_id when the server still cannot see the mark after
-	// waiting for document updates (docs.Deps.MarkWait) and reading the document one last time.
-	// Settlement removes a mark no ask, comment or suggestion records after the grace period
-	// (docs.Deps.UnrecordedMarkTTL), counted from the first settlement that sees it. A mark
-	// whose `by` names a user with a browser in the room is kept for their open composer;
-	// the grace period runs from the later of that first sighting and their last browser leaving.
+	// AnchorMissing refuses a browser's mark_id that docs.Service.VerifyMark cannot find.
+	// See docs.Service.sweepUnrecordedMarks for when settlement removes unrecorded marks.
 	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict)
 	// AnchorOrphaned means the operation needs a mark whose anchored text has been deleted.
 	AnchorOrphaned       = both("ANCHOR_ORPHANED", http.StatusConflict)
@@ -235,17 +231,10 @@ var (
 	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
 	// this is not [DocumentUnloadable] and does not call for a rebuild.
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	// DocumentLive refuses a rebuild when the room is still resident here or another Dispatch
-	// process on the database reports holding it. The rebuild asks the room-sync members and
-	// waits up to docs.roomQueryWait; a member that does not answer is not itself a refusal.
-	// A room can stay resident after its last editor leaves (docs.roomIdleTimeout and ygo's
-	// idle sweep). Nothing is deleted. docs.liveRebuildRefusal names which process holds it,
-	// the latest saved version a rebuild would go back to, and asks the caller to stop and
-	// ask a person whether to rebuild after two minutes. It offers no other repair.
-	// If an edit or another rebuild moved the head during the rebuild, the same builder names
-	// the saved version and says to read the document again and ask a person only if it still
-	// does not load. A concurrent rebuild in this process just says the document is already
-	// being rebuilt, with no version, discard warning or repair advice.
+	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
+	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
+	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
+	// already in progress is reported without a saved version or repair advice.
 	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict)
 	// DocumentLoads refuses a rebuild because the durable history loads. Nothing is deleted.
 	// The message names the latest saved version, says Dispatch only rebuilds a history that
@@ -257,43 +246,8 @@ var (
 	// A person decides whether to do it; this is the only refusal for which the dashboard offers
 	// a rebuild. A room or store failure remains [DocServiceUnavailable] and can be retried.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
-	// DocumentWriterNotArchitect refuses a writer of the spec (primary document) or Verification
-	// document of an issue Legion runs (api/spec_writer.go). A person (a credential with the
-	// person scope, including a signed-in browser, or Dispatch's system writer) passes. Otherwise
-	// the writer must be a session in an architect role-holder row on the issue's own-project
-	// parent chain, starting at the issue itself. Legion runs the issue when any issue on that
-	// chain, including itself, holds the case-insensitive legion label. The check starts only
-	// after a role-holder publication marks the project (project_role_holder_marks).
-	// Role holders are published with PUT /api/v1/issues/{key}/role-holders or
-	// PUT /api/v2/issues/{key}/role-holder-set.
-	// A refusal logs one line and stores no change or event. The gate covers uploads, edits,
-	// named versions and an issue upload named verification.md; rewording, retracting or
-	// resolving a block ask; accepting or rejecting a suggestion; creating an issue under a
-	// parent; closing or reopening an issue (which writes its asks); moving under a parent;
-	// and editing labels or clearing the parent so Legion stops running the issue, including
-	// unlink_children (PATCH /api/v1/issues/{key}, POST /api/v1/issues/{key}/status-change
-	// and PATCH /api/v2/issues/{key}). It does not gate a parentless create or a new anchored
-	// comment, ask or suggestion, which only adds the writer's mark around text.
-	//
-	// A create or move under a parent first uses the chain as the write would leave it, and
-	// a parent of another project does not count. A move under any parent also checks the
-	// current chain of the moved issue if Legion already runs it, or each Legion-labelled
-	// descendant reached through issues in the same project otherwise. A non-person must be
-	// an architect on all the checked chains, including the new parent's when applicable,
-	// so moving another architect's tree under one's own cannot grant write access. The first
-	// chain that refuses decides the error. The project's legion-daemon:<project> session
-	// can close, reopen or take an issue out of Legion, but has no exception for either move
-	// check. With proven_sessions on, the architect and daemon must present a broker token
-	// proving their session. The setting is changed at /api/v1/projects/{key}/proven-sessions
-	// or with PATCH /api/v2/projects/{key}.
-	//
-	// The refusal names the session, action, issue, permitted writers, role the session holds
-	// on the issue being checked and the recorded architect sessions on its chain. For a
-	// move or removal from Legion it tells the caller to ask one of those writers (a person
-	// by dispatch ask), since no suggestion or comment can carry the change. Otherwise it
-	// says to propose the change with a suggestion or comment. A session-proof refusal
-	// names the project and says the credential did not prove the session, without either
-	// ending.
+	// DocumentWriterNotArchitect means the write failed the spec or Verification document
+	// writer gate (refuseSpecWriter in internal/dispatch/api/spec_writer.go).
 	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	// DueDateInput refuses a due_date that is neither JSON null nor a calendar date in
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
@@ -353,18 +307,10 @@ var (
 	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
 	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
 	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
-	// InvalidCICheck refuses a document write that introduces a check block carrying ci_check
-	// that violates the CI check rules. The message names the block ID, ci_check and the first
-	// rule broken: no run, when of before_merge, a negative_control, and no recorded result,
-	// in that order (docs.CICheckRule and the transactional result lookup in docs.CICheckRuleIn).
-	// If the block already holds a recorded result, use a new block ID and delete the old block.
-	// Blank ci_check names no run.
-	// Issue creation, document and version uploads, edits (including attribute edits, without
-	// wrapping this as [InvalidOp]), and a rebuild from supplied Markdown apply the rules to
-	// newly added blocks and blocks whose ci_check, run, when or negative_control changed,
-	// compared by block ID. Unchanged blocks do not cause the refusal.
-	// Settlement, rather than refusing a browser's edit, removes the invalid ci_check and
-	// emits block.invalid with the block ID, the rule as reason and block_type "check".
+	// InvalidCICheck names the block ID, ci_check and first rule a new or changed check block
+	// breaks (docs.CICheckRuleIn and docs.introducedCIChecks). Use a new block ID if the old
+	// block has a result, then delete the old block. Edits return this code directly, not
+	// [InvalidOp]. Browser writes are repaired instead (docs.reconcileCICheckBlocks).
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -385,10 +331,8 @@ var (
 	// kinds. The route's decoder takes kind from the path when declared there, otherwise from
 	// the body, at /api/v2 and at the /api/v1 path of a decoded row served in both versions.
 	InvalidKind = both("INVALID_KIND", http.StatusBadRequest)
-	// InvalidLimit refuses a limit that the route's query decoder cannot read as one integer
-	// within the route's bounds, and names the bound. The decoder runs on /api/v2 route rows
-	// other than the INFRA-979 rows and test hooks, and on the /api/v1 path of decoded rows
-	// served in both versions.
+	// InvalidLimit refuses a query limit that is not one integer within the route's bounds
+	// and names the bound (apiRoute.decoded).
 	InvalidLimit = both("INVALID_LIMIT", http.StatusBadRequest)
 	// InvalidMarkdown refuses caller Markdown that Proof cannot represent, such as a table row
 	// with text outside its delimiter row's width (an unescaped pipe in code or a link can
@@ -413,9 +357,7 @@ var (
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses an offset that the route's query decoder cannot read as one
-	// nonnegative integer. The decoder runs on /api/v2 route rows other than the INFRA-979
-	// rows and test hooks, and on the /api/v1 path of decoded rows served in both versions.
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
@@ -428,9 +370,8 @@ var (
 	// key and what it accepts: an allowed enum member or sort field, true or false, an
 	// RFC 3339 time, an integer in range, or one value for a key that may not repeat.
 	// Decoded routes use [InvalidLimit] and [InvalidOffset] for their pagination bounds.
-	// The decoder runs on /api/v2 route rows other than the INFRA-979 rows and test hooks,
-	// and on the /api/v1 path of decoded rows served in both versions.
-	// The INFRA-979 delivery reads in both versions instead validate times in their handlers:
+	// See apiRoute.decoded for which routes use the decoder. Delivery reads in both versions
+	// can instead report this code in their handlers:
 	// an invalid RFC 3339 from, to or at, or a window that is empty or exceeds
 	// api.maxDeliveryWindow, gets this code.
 	InvalidQuery       = both("INVALID_QUERY", http.StatusBadRequest)
@@ -672,19 +613,11 @@ var (
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
 	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
-	// IDAmbiguous means an ID prefix matches several items with no exact match to choose.
-	// A prefix has at least eight characters from the hex digits and hyphens, starts with hex,
-	// is compared without case, and is not an entire UUID. An exact ID wins; for items other
-	// than blocks, an ID differing only in case also wins. Otherwise supply more of the ID.
-	// The candidates have kind, whole id, dispatch:// ref, issue key or project document
-	// where applicable, and first_line if available. A direct message's first line is
-	// omitted for a caller who cannot read the conversation.
-	// On paths that resolve ask, comment, message, document or document block IDs, a
-	// single match rewrites the path to the whole ID before scope checks and the handler.
-	// No match gives the route's missing-item answer; a value that is not a prefix gets
-	// normal handling. This path resolution does not rewrite body IDs (reply_to, ask_id,
-	// in_reply_to) or artifact query filters. Reference reads can also resolve prefixes
-	// in reference query parameters.
+	// IDAmbiguous means an ID prefix has several matches and no exact match wins (refs.ResolvePrefix).
+	// The caller can supply more of the ID. The response lists matches as refs.Candidate,
+	// with first_line omitted for direct messages the caller cannot read (refs.Viewer).
+	// See api.server.resolveIDPrefixes for path values and api.server.wholeID for reference queries.
+	// Path resolution does not rewrite body IDs or artifact query filters.
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
@@ -793,7 +726,7 @@ var (
 	// BlockNotFound is a {block_id} the path's document does not hold, including on
 	// GET /api/v1/artifacts/{id}/blocks/{block_id} and its /api/v2 counterpart. The route's
 	// ID declaration names this refusal. /api/v1 uses the same name as [TargetNotFound];
-	// /api/v2 names the object in the path (dispatch://INFRA-4071/spec R7).
+	// /api/v2 names the object in the path.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
 
 	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
@@ -822,9 +755,7 @@ var (
 var (
 	// QueryKeyUnknown refuses a query key a decoded route does not declare, before its
 	// handler reads or writes anything. The body has code, error, key (the offending key)
-	// and declared (every accepted key, including session, sorted). The decoder runs on
-	// /api/v2 route rows other than the INFRA-979 rows and test hooks, and on the /api/v1
-	// path of decoded rows served in both versions.
+	// and declared (every accepted key, including session, sorted). See apiRoute.decoded.
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest)
 	// StateInvalid refuses an absent or unrecognized state in a body keyed by state,
 	// such as PUT to a /state route. The decoder lists the accepted states. This applies

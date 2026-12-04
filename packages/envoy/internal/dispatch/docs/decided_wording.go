@@ -106,18 +106,15 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // RestoreDecidedWordings returns a reworded ask to the wording on which its decision was given:
 // the previous wording of the first ask.edited after its latest ask.answered or ask.resolved,
 // without an intervening ask.opened (decidedWordingEdits).
-// Dispatch does this at each boot, bounded by cmd/dispatch's decidedWordingRestoreTimeout,
-// rather than in a migration. It plans from events using events_ask_payload_id, then updates
-// only the rows whose wording differs and refreshes their references and indexed parts.
+// It plans from events using events_ask_payload_id rather than running in a migration. It then
+// updates only the rows whose wording differs and refreshes their references and indexed parts.
 //
 // In the same transaction one upsert marks the restored block asks' documents and their
 // copies owed a settlement (owedSettlementsOfRestored). A copy is a block in another latest
 // document version of the same owner without its own ask at that block ID (lockedCopiesOf).
 // After commit it logs "dispatch: restored a decided ask's wording" with the ask, artifact
-// and restored question and schedules the marked documents. The boot reports "dispatch:
-// restored decided asks' wordings" with restored and copies; a failed boot repair is logged
-// and the boot continues. Settlement repairs a rewording written after boot too
-// (restoreDocumentDecidedWordings).
+// and restored question and schedules the marked documents. Settlement repairs a rewording
+// written after boot too (restoreDocumentDecidedWordings).
 //
 // The restore plans its writes and acquires copy locks before updating ask rows. Its update
 // restores exactly the planned asks or rolls back (errDecidedWordingsMoved).
