@@ -16,7 +16,7 @@ bazel/affected.sh origin/main HEAD                                 # test target
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
-Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports: `ci.yaml`'s `changes` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every graph-checked run and fails on drift.
+Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports: `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails); targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
 

@@ -21,10 +21,10 @@
 #       --config=<x> of that step's flags, batched into one `bazel build` per distinct
 #       (configs, nobuild) pair; and each unit of a sub-job that sets Bazel up (with cache restore
 #       enabled) and runs no such step (a step gate's unit, which its job's queries read) analysed
-#       with --nobuild, which fetches the repositories those queries load. The first job builds
-#       //:gazelle (its Gazelle diff) and analyses //... (bazel-diff's queries and
-#       bazel/test-inventory.sh's queries), and lint analyses //... alone (a strict superset of
-#       its own --nobuild unit, for check-image-trigger-paths.sh and ci-bazel-jobs.test.sh).
+#       with --nobuild, which fetches the repositories those queries load. The first job analyses
+#       //... (bazel-diff's queries and the answer's), and lint builds //:gazelle (its Gazelle
+#       diff) and analyses //... (a strict superset of its own --nobuild unit, for
+#       check-image-trigger-paths.sh, ci-bazel-jobs.test.sh and bazel/test-inventory.sh).
 #       Each build runs with --keep_going, so a failure reports every target that fails; any
 #       failure exits 1, and the workflow then saves nothing, so the restore keeps main's last
 #       good fill.
@@ -80,7 +80,6 @@ case "${1:-}" in
       echo "::endgroup::"
     }
     if [ "$job" = changes ]; then
-      build gazelle //:gazelle
       build graph --nobuild //...
     else
       "$script_dir/bazel-select.sh" units > "$work/units.json"
@@ -203,6 +202,7 @@ PY
         build "$(jq -r .name <<<"$line")" "${configs[@]}" "${nobuild[@]}" --target_pattern_file="$work/patterns-$n.txt"
       done
       if [ "$job" = lint ]; then
+        build gazelle //:gazelle
         build graph --nobuild //...
       fi
     fi

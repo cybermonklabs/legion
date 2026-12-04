@@ -32,19 +32,23 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     runs `dispatch-two-builds` alone, whole, with no Bazel step.
   - `every-job`: `EVERY_JOB` is set (`schedule`, a dispatch of `refs/heads/main`, `every-job`, or
     a dispatch of a non-branch ref): runs every job whole, with no Bazel step, so a broken
-    `BUILD.bazel` on `main` cannot stop the daily full run.
-  - `no-workspace`: the base commit has no `MODULE.bazel`: runs every job whole with no query and
-    no `selector_failed`.
+    `BUILD.bazel` on `main` cannot keep the daily full run from starting every job (`lint` still
+    fails on it).
+  - `no-workspace`: the base commit has no `MODULE.bazel`: runs every job whole with no Bazel step
+    and no `selector_failed`.
   - `workflow`: a merge group changing any file under `.github/workflows/`, or a pull-request-like
-    run changing `.github/workflows/ci.yaml`: runs every job whole with no query.
-  - `query`: runs `bazel/affected.sh <base> <head>`, which uses bazel-diff to hash both the base
-    and the head commits in the first job (storing nothing between runs) and prints the reached
-    test targets. On a pull-request-like run, a job whose own called workflow changed also runs
-    whole.
-- Graph checks (in every mode except `two-builds` and `every-job`): `bazel run //:gazelle --
-  -mode=diff` checks that every Go package's `BUILD.bazel` matches Gazelle, and
-  `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel test target
-  (or its explicit exclusion list).
+    run changing `.github/workflows/ci.yaml`: runs every job whole with no Bazel step.
+  - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
+    uses bazel-diff to hash both the base and the head commits in the first job (storing nothing
+    between runs) and prints the reached test targets. On a pull-request-like run, a job whose own
+    called workflow changed also runs whole.
+- The graph checks are `lint`'s, not this job's: on every run `lint` runs,
+  `bazel run //:gazelle -- -mode=diff` checks that every Go package's `BUILD.bazel` matches
+  Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel
+  test target (or its explicit exclusion list). A failure fails `lint`, which `ci-ok` requires.
+  Every other job waits on this job, and the two checks took 100 to 104 s of its 113 to 119 s in
+  four runs of #6877; `lint` sets Bazel up with its caches for its other checks already, so there
+  they cost only their own run time, and `lint` waits on this job too, so a run ends no later.
 - `answer`: intersects the reached labels with each unit's patterns (marking a job whole when its
   `//.github/ci/jobs:<job>_steps` target was reached, and marking a single unit whole when one of
   its own `//.github/ci/jobs:<name>_steps` targets was reached while deciding the job's other units
@@ -52,10 +56,9 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   runs of equal count, writes one file per leg into the `bazel-reached` artifact
   (`<job>/<unit>.<leg>.txt`, or `whole` followed by the unit's patterns when run whole), writes each
   job's boolean output plus `bazel_units` and `selector_failed`, and writes `answer.json` for
-  `.github/scripts/lane-verdicts.py`. On any
-  selector failure (a failed plan, setup, query, Gazelle diff, or inventory step, or an unreadable
-  unit), `answer` fails open on selection (every job true, every unit whole) and sets
-  `selector_failed=true`, which `ci-ok` fails.
+  `.github/scripts/lane-verdicts.py`. On any selector failure (a failed plan step, a failed setup
+  or query step in the query mode, or an unreadable unit), `answer` fails open on selection (every
+  job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
 
 Each unit's sub-job checks `bazel_units` in its `if:` (and uses `bazel_units[<job>][<unit>]` as
 its legs matrix), sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,

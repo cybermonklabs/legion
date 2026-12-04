@@ -615,10 +615,10 @@ step_runs() {
     echo "refused: $err"
   fi
 }
-# A plan step that planned the query and the graph checks, so each Bazel step's `if:` reads the
-# scope step's terms alone (D13).
-printf 'mode=query\nquery=true\nchecks=true\n' > "$work/plan-query.out"
-bazel_steps=("Ask bazel-diff which tests the change reaches" "Check every Go package's BUILD.bazel is the one Gazelle writes" "Check every test file is in a Bazel test target")
+# A plan step that planned the query, so each Bazel step's `if:` reads the scope step's terms
+# alone (D13).
+printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
+bazel_steps=("Ask bazel-diff which tests the change reaches")
 echo "case: no Bazel step runs on a run that selects every job or the two-build job alone, whatever the plan says"
 for step in "${bazel_steps[@]}"; do
   check "$step: runs on a merge group the plan queries" \
@@ -633,8 +633,10 @@ done
 check "and the query is skipped where the plan does not query" \
   "$(is "$(step_runs "$ci" "${bazel_steps[0]}" --event merge_group)" skipped)"
 broken=$(copy_with "$work/bazel-step-no-scope" ci.yaml \
-  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}" \
-  "if: \${{ steps.plan.outputs.query == 'true' }}")
+  "id: affected
+        if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}" \
+  "id: affected
+        if: \${{ steps.plan.outputs.query == 'true' }}")
 check "a query step without the scope terms runs on a scheduled run the plan said to query" \
   "$(is "$(step_runs "$broken" "${bazel_steps[0]}" --event schedule --step-outputs plan="$work/plan-query.out")" runs)"
 
@@ -642,11 +644,11 @@ echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
   --step-env "Answer which jobs and units run, and on which targets")
 check "on a merge group the plan queries: every step it reads ran" \
-  "$(is "$got" '{"OUTCOMES": "plan=success setup=success affected=success gazelle=success inventory=success"}')"
+  "$(is "$got" '{"OUTCOMES": "plan=success setup=success affected=success"}')"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event schedule \
   --step-env "Answer which jobs and units run, and on which targets")
 check "on a scheduled run: the plan ran and every Bazel step was skipped" \
-  "$(is "$got" '{"OUTCOMES": "plan=success setup=skipped affected=skipped gazelle=skipped inventory=skipped"}')"
+  "$(is "$got" '{"OUTCOMES": "plan=success setup=skipped affected=skipped"}')"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):

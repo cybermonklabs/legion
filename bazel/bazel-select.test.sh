@@ -31,7 +31,9 @@ trap 'rm -rf "$work"' EXIT
 
 # The stand-in Bazel: `query --output=label --query_file=<file>` over the universe below, with
 # the target patterns the units write (//a/..., //a:all, //a:b) and the operators the script
-# builds a query of (+, -, tests(...), parentheses). STUB_FAIL makes every query fail.
+# builds a query of (+, -, tests(...), parentheses). STUB_FAIL makes every query fail. It logs
+# every call to STUB_LOG, a query's text or any other command's words (which it refuses), so an
+# empty log is a run that called no Bazel at all.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
 import os
@@ -42,6 +44,8 @@ from pathlib import Path
 args = sys.argv[1:]
 log = Path(os.environ["STUB_LOG"])
 if not args or args[0] != "query":
+    with log.open("a") as handle:
+        handle.write(f"bazel {' '.join(args)}\n")
     sys.exit(f"stand-in bazel: {args} is no query")
 text = Path(next(a for a in args if a.startswith("--query_file="))[len("--query_file="):]).read_text().strip()
 with log.open("a") as handle:
@@ -331,7 +335,7 @@ payload() {
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
 # run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE,
 # OUTCOMES and STUB_FAIL may be given as env words. Sets `out` (both verbs' output), `outputs`
-# (the answer's name=value lines), `status`, `queries` (how many queries the stand-in answered)
+# (the answer's name=value lines), `status`, `queries` (how many Bazel calls the stand-in logged)
 # and `reached` (the bazel-reached directory).
 run_select() {
   local root=$1 event=$2 json=$3 fixture=$4
@@ -354,7 +358,7 @@ run_select() {
         BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
         BAZEL_SELECT_DIR="$run/select" BAZEL_REACHED_DIR="$run/reached" BAZEL_AFFECTED_DIR="$run/affected" \
         GITHUB_OUTPUT="$run/plan.out" "$select_script" plan 2>&1 &&
-      env OUTCOMES="plan=success setup=success affected=success gazelle=success inventory=success" "$@" \
+      env OUTCOMES="plan=success setup=success affected=success" "$@" \
         BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
         BAZEL_SELECT_DIR="$run/select" BAZEL_REACHED_DIR="$run/reached" BAZEL_AFFECTED_DIR="$run/affected" \
         GITHUB_OUTPUT="$run/answer.out" "$select_script" answer 2>&1
@@ -395,7 +399,7 @@ root=$(repo mg-go)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "exits 0" "$(is "$status" 0)"
-check "plans the query and the graph checks" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" query/true/true)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
 check "the daemon's job runs: its legs unit reached the leaf's test" "$(is "$(value daemon_go_tests)" true)"
 check "text-checks runs" "$(is "$(value text_checks)" true)"
 check "go_notices is true: the go-notices unit's _steps targets are reached" "$(is "$(value go_notices)" true)"
@@ -423,11 +427,11 @@ root=$(repo mg-workflow)
 change "$root" .github/workflows/release.yaml
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "exits 0" "$(is "$status" 0)"
-check "plans no query, and checks the graph" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" workflow//true)"
+check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
 check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
-check "no query ran" "$(is "$queries" 0)"
+check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: pull_request with ci.yaml changed: every job, whole, no query"
@@ -493,7 +497,7 @@ root=$(repo dispatch-main)
 change "$root" README.md
 run_select "$root" workflow_dispatch '{"inputs": {"every-job": "true"}}' - EVERY_JOB=true OUTCOMES=plan=success
 check "exits 0" "$(is "$status" 0)"
-check "plans no query and no graph check" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" every-job//)"
+check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" every-job/)"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "no query ran" "$(is "$queries" 0)"
@@ -504,7 +508,7 @@ root=$(repo schedule)
 change "$root" README.md
 run_select "$root" schedule '{"schedule": "37 16 * * *"}' - EVERY_JOB=true OUTCOMES=plan=success
 check "exits 0" "$(is "$status" 0)"
-check "plans every-job, with no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" every-job//)"
+check "plans every-job, with no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)" every-job/)"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "no query ran" "$(is "$queries" 0)"
@@ -514,7 +518,7 @@ root=$(repo two-builds)
 change "$root" README.md
 run_select "$root" workflow_dispatch '{"inputs": {"two-builds-previous": "v1.2.3"}}' - TWO_BUILDS_ALONE=true OUTCOMES=plan=success
 check "exits 0" "$(is "$status" 0)"
-check "plans no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" two-builds//)"
+check "plans no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)" two-builds/)"
 check "dispatch_two_builds and its Go gate are true" "$(is "$(value dispatch_two_builds)/$(value dispatch_two_builds_go)" true/true)"
 check "every other output is false" \
   "$(is "$(value daemon_go_tests)$(value text_checks)$(value pi_shared)$(value tool_fallback)$(value go_notices)" falsefalsefalsefalsefalse)"
@@ -525,12 +529,12 @@ check "no query ran" "$(is "$queries" 0)"
 echo "case: a base with no MODULE.bazel: every job, whole, no query, no selector_failed"
 root=$(repo no-module no-module)
 change "$root" MODULE.bazel
-run_select "$root" pull_request "$PULL_REQUEST" go-leaf
+run_select "$root" pull_request "$PULL_REQUEST" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
 check "exits 0" "$(is "$status" 0)"
-check "plans no query, and checks the head's graph" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value checks)" no-workspace//true)"
+check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" no-workspace/)"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
-check "no query ran" "$(is "$queries" 0)"
+check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and selector_failed is false" "$(is "$(value selector_failed)" false)"
 
 echo "case: a change to .github/actions/install-helm/ reaches the _steps target of each job that uses it, and each runs whole"
@@ -612,7 +616,7 @@ run_select "$root" merge_group "$MERGE_GROUP" install-helm
 : > "$root.run/affected/reached.txt"
 : > "$root.run/affected/bazel-diff.txt"
 (
-  cd "$root" && env OUTCOMES="plan=success setup=success affected=success gazelle=success inventory=success" \
+  cd "$root" && env OUTCOMES="plan=success setup=success affected=success" \
     BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
     BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
     GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer > /dev/null
@@ -629,7 +633,7 @@ run_select "$root" merge_group "$MERGE_GROUP" install-helm
 : > "$root.run/affected/reached.txt"
 printf '//packages/daemon/cmd/legion:legion\n' > "$root.run/affected/bazel-diff.txt"
 (
-  cd "$root" && env OUTCOMES="plan=success setup=success affected=success gazelle=success inventory=success" \
+  cd "$root" && env OUTCOMES="plan=success setup=success affected=success" \
     BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
     BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
     GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer > /dev/null
@@ -643,25 +647,29 @@ check "the build unit's file is the binary the tool reached" \
 echo "case: D11, the bazel-diff step failed: every job, whole, selector_failed"
 root=$(repo failed-affected)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
-run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=success affected=failure gazelle=success inventory=success"
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=success affected=failure"
 check "exits 0, so the step's outputs reach the jobs" "$(is "$status" 0)"
 check "says why, as an error" "$(contains "$out" '::error::bazel-select: the affected step ended failure')"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "selector_failed is true" "$(is "$(value selector_failed)" true)"
 
-echo "case: D11, the Gazelle diff failed: selector_failed"
-root=$(repo failed-gazelle)
+echo "case: D11, the Bazel setup failed on a run that queries: selector_failed"
+root=$(repo failed-setup)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
-run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=success affected=success gazelle=failure inventory=success"
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=failure affected=skipped"
+check "says which step" "$(contains "$out" '::error::bazel-select: the setup step ended failure')"
 check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
 
-echo "case: D15 on a run the workflow rule starts: the test inventory failed, so selector_failed"
-root=$(repo failed-inventory-workflow)
+echo "case: a run the workflow rule starts sets no Bazel up: its setup and query skipped, every job whole, no selector_failed"
+root=$(repo workflow-no-bazel)
 change "$root" .github/workflows/ci.yaml
-run_select "$root" pull_request "$PULL_REQUEST" - OUTCOMES="plan=success setup=success affected=skipped gazelle=success inventory=failure"
-check "says which step" "$(contains "$out" '::error::bazel-select: the inventory step ended failure')"
-check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
+run_select "$root" pull_request "$PULL_REQUEST" - OUTCOMES="plan=success setup=skipped affected=skipped"
+check "exits 0" "$(is "$status" 0)"
+check "every output is true" "$(every_output_true)"
+check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
+check "calls no Bazel" "$(is "$queries" 0)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: D11, bazel query failed: selector_failed"
 root=$(repo failed-query)

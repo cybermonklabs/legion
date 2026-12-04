@@ -25,7 +25,7 @@ GITHUB_SHA and GITHUB_OUTPUT set, and its outputs are what it wrote there. The s
 the repository, Bazel or the network it models instead of running (MODELLED_STEPS): the `select`
 step's outputs are the answer given; the `base` step's `sha` is the --base given, since that step
 fetches main's history to find it; and the `plan` step and the Bazel steps after it write nothing
-(--step-outputs gives what one wrote, the plan's `checks` and `query` among them). Each step's
+(--step-outputs gives what one wrote, the plan's `query` among them). Each step's
 `outcome` is `success` where it ran and `skipped` where it did not. One reader, runs(), decides
 whether each job and step runs, here and under --steps. It evaluates the subset of GitHub's
 expression language those use:
@@ -399,7 +399,7 @@ def evaluated_env(step, evaluator):
 # The steps of the changes job this reader models rather than runs: each reads the repository,
 # Bazel or the network. `select` writes the tool's answer (the --verdict values), `base` the --base
 # given, and `plan` and the Bazel steps nothing that an output reads.
-MODELLED_STEPS = ("select", "base", "plan", "setup", "affected", "gazelle", "inventory")
+MODELLED_STEPS = ("select", "base", "plan", "setup", "affected")
 
 
 def run_steps(job, context, answer, base, given):

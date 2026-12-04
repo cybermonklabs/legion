@@ -2,7 +2,7 @@ load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package (dispatch://INFRA-6699's plan, D7), and
-# CI's first job runs `bazel run //:gazelle -- -mode=diff` (D15): a Go change whose BUILD.bazel
+# CI's lint job runs `bazel run //:gazelle -- -mode=diff` (D15): a Go change whose BUILD.bazel
 # change is missing fails the run, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go

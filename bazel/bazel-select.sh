@@ -23,7 +23,7 @@
 #
 #   plan
 #       Decides, before any Bazel step, how the run answers (D13, D14), and writes `mode`,
-#       `query`, `checks`, `base` and `head` to $GITHUB_OUTPUT and plan.json to
+#       `query`, `base` and `head` to $GITHUB_OUTPUT and plan.json to
 #       $BAZEL_SELECT_DIR. The modes, in the order they are tested:
 #         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
 #                      the two-build job alone, whole, and no Bazel at all.
@@ -37,8 +37,9 @@
 #         query        bazel-diff between the base and the head (bazel/affected.sh).
 #                      On a pull-request-like run, each job whose own workflow (the file it
 #                      calls, or one that file calls) changed runs whole as well.
-#       `checks` is true where the head's graph is checked, which is every mode but the first two
-#       (D15: the Gazelle diff and bazel/test-inventory.sh); `query` is true in the query mode.
+#       `query` is true in the query mode, the one mode that calls Bazel: the first job sets Bazel
+#       up and runs bazel-diff only there, and the other modes answer from the workflows' units as
+#       written. The graph checks (D15: the Gazelle diff and bazel/test-inventory.sh) run in lint.
 #       The workflow rule reads the change's file list under .github/workflows/ alone (R1, D14):
 #       a workflow is no input of the targets that run the job it defines.
 #       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB,
@@ -66,8 +67,8 @@
 #       Any failure (a step of the plan's that did not succeed, a query that failed, a unit that
 #       cannot be read, a job an output selects that names no unit) is D11's: every job true,
 #       every unit whole, and selector_failed=true, which ci-ok fails.
-#       Env: OUTCOMES, the outcome of each step the plan ran, as `<step>=<outcome>` words
-#       (plan, setup, affected, gazelle, inventory); BAZEL_AFFECTED_DIR, where bazel/affected.sh
+#       Env: OUTCOMES, the outcome of each step the plan ran, as `<step>=<outcome>` words (plan,
+#       and in the query mode setup and affected); BAZEL_AFFECTED_DIR, where bazel/affected.sh
 #       left reached.txt (its stdout) and bazel-diff.txt (the tool's raw answer).
 #
 #   leg <file> <legs> <leg> <command>
@@ -372,7 +373,6 @@ def plan():
     for job_id, why in record["whole_jobs"].items():
         print(f"bazel-select plan: {job_id} runs whole: {why}")
     output([("mode", mode), ("query", "true" if mode == "query" else ""),
-            ("checks", "" if mode in ("two-builds", "every-job") else "true"),
             ("base", record["base"]), ("head", record["head"])])
 
 
@@ -416,11 +416,11 @@ def answer():
                 [f"the job {job}, which an output of changes selects" for job in missing]
                 + [f"the unit {name.replace('_', '-')}, which answers the step gate {name}" for name in missing_gates]))
     whole, whole_units, ran = {}, {}, {}
-    # The steps the plan ran must each have succeeded: the graph checks on every run that checks
-    # the head's graph (D15), and the query where it ran.
-    if failure is None and mode in ("no-workspace", "workflow", "query"):
+    # The steps the plan ran must each have succeeded: the Bazel setup and the query, which run in
+    # the query mode alone.
+    if failure is None and mode == "query":
         steps = outcomes()
-        for step in ("setup", "affected", "gazelle", "inventory") if mode == "query" else ("setup", "gazelle", "inventory"):
+        for step in ("setup", "affected"):
             if steps.get(step) != "success":
                 failure = f"the {step} step ended {steps.get(step) or 'without running'}"
                 break

@@ -62,13 +62,14 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 38 minutes: the query's 10 (D11's bound on
-    # bazel-diff), the Gazelle diff's 4, 3 each for the cache restore, the checkout, the
-    # base and the answer, 2 each for the Bazel setup and the test inventory, and 1 each for the
-    # ref, the scope, the event fields, the plan, the three uploads and the statement of what
-    # decided each slow suite. Run 47006401693 (cold, no Bazel cache) took 2.10 min: the Gazelle
-    # diff 84 s, the inventory 14 s, the setup 2 s, each other step 15 s or less. 40 is the
-    # ceiling R7 of dispatch://INFRA-4858's spec holds.
+    # Above the sum of its steps' own timeouts, 32 minutes: the query's 10 (D11's bound on
+    # bazel-diff), 3 each for the cache restore, the checkout, the base and the answer, 2 for the
+    # Bazel setup, and 1 each for the ref, the scope, the event fields, the plan, the three uploads
+    # and the statement of what decided each slow suite. In #6877's runs 47223657954,
+    # 47204650977, 47158748266 and 47103841044 (cold, no Bazel cache, workflow mode) its steps
+    # took 113 to 119 s, 100 to 104 s of it the Gazelle diff and the test inventory, which lint
+    # runs now (D15); the rest took 13 to 15 s, the setup 2 to 3 s of it, which the query mode
+    # alone runs. 40 is the ceiling R7 of dispatch://INFRA-4858's spec holds.
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -218,11 +219,12 @@ jobs:
           EVERY_JOB: ${{ steps.scope.outputs.every_job }}
           TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
         run: bazel/bazel-select.sh plan
-      # Each Bazel step runs only where the plan checks the head's graph, which is never on a run
-      # that selects every job (D13), so a broken BUILD.bazel at main's tip cannot fail the
-      # scheduled run's first job; each failure is D11's, read by the answer step.
+      # Each Bazel step runs only where the plan queries: never on a run that selects every job
+      # (D13), so a broken BUILD.bazel at main's tip cannot fail the scheduled run's first job, and
+      # never where the plan runs every job whole, whose answer calls no Bazel; each failure is
+      # D11's, read by the answer step. The graph checks (D15) run in lint, on every run.
       - id: setup
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}
         continue-on-error: true
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
@@ -239,26 +241,11 @@ jobs:
           HEAD: ${{ steps.plan.outputs.head }}
           BAZEL_AFFECTED_DIR: ${{ runner.temp }}/bazel-affected
         run: mkdir -p "$BAZEL_AFFECTED_DIR" && bazel/affected.sh "$BASE" "$HEAD" > "$BAZEL_AFFECTED_DIR/reached.txt"
-      # D15: a Go change without its BUILD.bazel change, or a test file in no target, fails the run.
-      - name: Check every Go package's BUILD.bazel is the one Gazelle writes
-        id: gazelle
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 4
-        run: |
-          bazel run --config=ci //:gazelle -- -mode=diff ||
-            { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle and commit what it changes" >&2; exit 1; }
-      - name: Check every test file is in a Bazel test target
-        id: inventory
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        run: bazel/test-inventory.sh
       - name: Answer which jobs and units run, and on which targets
         id: select
         timeout-minutes: 3
         env:
-          OUTCOMES: plan=${{ steps.plan.outcome }} setup=${{ steps.setup.outcome }} affected=${{ steps.affected.outcome }} gazelle=${{ steps.gazelle.outcome }} inventory=${{ steps.inventory.outcome }}
+          OUTCOMES: plan=${{ steps.plan.outcome }} setup=${{ steps.setup.outcome }} affected=${{ steps.affected.outcome }}
         run: bazel/bazel-select.sh answer
       - name: Keep the targets each unit's leg runs
         timeout-minutes: 1

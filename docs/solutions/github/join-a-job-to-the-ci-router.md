@@ -224,16 +224,16 @@ For image builds (`worker-image`, `browser-image`, `merge-window-image`, `envoy-
 ## When the changes job cannot answer
 
 `bazel/bazel-select.sh plan` chooses a mode before any Bazel step runs: `two-builds` (`two-builds-previous` dispatch), `every-job` (schedule, dispatch of `refs/heads/main`, `every-job`, or non-branch ref), `no-workspace` (base has no `MODULE.bazel`), `workflow` (a merge group touching `.github/workflows/` or a pull-request-like run touching `.github/workflows/ci.yaml`), or `query` (`bazel/affected.sh <base> <head>`).
-On `two-builds` and `every-job`, no Bazel step runs in `changes`, so a broken `BUILD.bazel` on `main` cannot stop the daily full run.
+On every mode but `query`, no Bazel step runs in `changes`, so a broken `BUILD.bazel` on `main` cannot keep the daily full run from starting every job.
 
-When any step of `changes` fails (plan, setup, `bazel/affected.sh`, Gazelle diff, test inventory, or an unreadable unit), `bazel/bazel-select.sh answer` fails open on selection (every job output true, every unit whole) and sets `selector_failed=true`.
+When any step of `changes` fails (plan, or in the `query` mode setup or `bazel/affected.sh`, or an unreadable unit), `bazel/bazel-select.sh answer` fails open on selection (every job output true, every unit whole) and sets `selector_failed=true`.
 `ci-ok` fails any run whose `selector_failed` is `'true'`, so a broken selector never merges green while the jobs still run and produce signal.
 
 ## Checks that hold the router and Bazel graph together
 
-- `bazel run //:gazelle -- -mode=diff`: runs in `changes` on every graph-checked run; fails if any Go package's `BUILD.bazel` differs from what Gazelle writes.
+- `bazel run //:gazelle -- -mode=diff`: runs in `lint` on every non-draft run; fails if any Go package's `BUILD.bazel` differs from what Gazelle writes.
 
-- `bazel/test-inventory.sh`: runs in `changes`; fails if any tracked test file is neither in a Bazel test target nor in its explicit exclusion list.
+- `bazel/test-inventory.sh`: runs in `lint` on every non-draft run; fails if any tracked test file is neither in a Bazel test target nor in its explicit exclusion list.
 
 - `.github/scripts/check-workflow-files.sh` (rules 1 to 19, with `.github/scripts/ci_workflow_rules.py`): runs in `ci-filters` and `workflow-files.yaml`; holds workflow sizes to 64,000 bytes, valid YAML, reusable-workflow limits, timeout env vars, Postgres settings, permissions, `bun_test_run.py`, no push conditions in `ci.yaml` (rule 12), the merge-group re-run term (rule 13), cache save/restore pairs (rule 14), no second merge-group workflow (rule 15), `ci-ok` job shapes (rule 16), `go-browser-binaries` fill texts (rule 17), and CI-results rules (rules 18 and 19).
 
