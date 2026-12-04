@@ -193,7 +193,7 @@ type roleSend struct {
 	holder       string
 	// holderEpoch is the holder epoch of the claim the resolution that named holder read
 	// (roles.Resolution.HolderEpoch), which this send's forward to holder carries (forwarded,
-	// sendToRole), 0 for a claim that carries none.
+	// sendToRole), and so does the 200 that answers that forward; 0 for a claim that carries none.
 	holderEpoch uint64
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
@@ -938,6 +938,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					send.deliveredCopy(held, sendDelivered)
 					return
 				}
+				// The 200 is the forward the stream stored, its holder epoch included, as the
+				// answer of a repeat that reads that forward back (deliveredCopy) is.
+				send.item.HolderEpoch = attempt.HolderEpoch
 				send.delivered(sendDelivered, send.shown)
 				return
 			}

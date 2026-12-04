@@ -388,15 +388,17 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	rig.requireRoleReadClaimedAt(t, next+"'s grant", role, live, taken)
 }
 
-// I-A, the role answers. Rows I-A1 to I-A8 and I-A13 name a holder, and each carries holder_epoch,
-// the epoch of the claim it names as the role bucket stream's leader holds it
-// (store.Registry.RoleClaimFromLeader). Rows I-A9 to I-A12 name no holder, or a claim that carries
-// no epoch, and carry no holder_epoch key at all. Rows I-A14 and I-A15 are the role read's 200 and
-// its 404 for a lapsed holder, and each carries claimed_at, the moment in milliseconds of the
-// grant that wrote the claim it names as the leader holds it (store.RoleClaim.ClaimedAt): 20
-// registrations of the holder and its hand-back mark leave it as it was, though each registration
-// moved renewed_at past it, and a claim again by the holder's own process and another session's
-// grant each set that claim's own. I-A12 carries the claimed_at the previous build's grant stored.
+// I-A, the role answers. Rows I-A1 to I-A8, I-A13 and I-A17 name a holder, and each carries
+// holder_epoch, the epoch of the claim it names as the role bucket stream's leader holds it
+// (store.Registry.RoleClaimFromLeader), which I-A3, I-A6 and I-A17 name while the copy a direct
+// get reaches is one write behind and still names the former holder. Rows I-A9 to I-A12 name no
+// holder, or a claim that carries no epoch, and carry no holder_epoch key at all. Rows I-A14 and
+// I-A15 are the role read's 200 and its 404 for a lapsed holder, and each carries claimed_at, the
+// moment in milliseconds of the grant that wrote the claim it names as the leader holds it
+// (store.RoleClaim.ClaimedAt): 20 registrations of the holder and its hand-back mark leave it as it
+// was, though each registration moved renewed_at past it, and a claim again by the holder's own
+// process and another session's grant each set that claim's own. I-A12 carries the claimed_at the
+// previous build's grant stored.
 // I-A9 carries no claimed_at key either, and neither does I-A16, a claim whose record holds no
 // grant time (a bare session id an earlier build stored, which store.DecodeRoleClaim reads with
 // ClaimedAt 0): its 200 names its holder with no holder_epoch key until a renewal of this build
@@ -542,6 +544,37 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireGuardRefusal(t, answer, role, holder, "role claim repair: the last whole read of the role claims completed")
 		requireAnswerHolderEpoch(t, "the grant guard's 409", answer, want.HolderEpoch())
 		rig.requireHeldBy(t, role, holdingProcess, "a claim refused writes nothing")
+	})
+
+	t.Run("I-A17 the grant guard's 409 names the claim the leader holds and that claim's epoch while the direct copy still names the former holder", func(t *testing.T) {
+		t.Parallel()
+		const former, holder = "ses_epoch_guarded_behind_former", "ses_epoch_guarded_behind"
+		rig := newGrantGuardRig(t)
+		// The former holder registered nowhere, so the holder's soft claim takes the role from it.
+		formerClaim := mustGrantEpochRole(t, rig.deps.registry, former, holdingProcess, lostLaneRole)
+		restore := holdRoleCopyBehind(t, rig.deps.registry, lostLaneRole)
+		defer restore()
+		rig.passEpoch(formerClaim.HolderEpoch())
+		rig.seed(t, holder, lostLaneRole)
+		// Control: a direct get of the claim answers the former holder's record, so a guard that
+		// decided on that copy would name the former holder and its epoch.
+		requireCopyBehind(t, rig.deps.registry, former, holder)
+		ageRoleClaim(t, rig.deps, lostLaneRole, 2*rig.liveWindow())
+		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
+		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
+		requireGuardState(t, rig.deps.registry, lostLaneRole, holder, rig.liveWindow(), true, false, false)
+		want := epochLeaderClaim(t, rig.deps.registry, lostLaneRole)
+		if want.HolderSessionID != holder || want.HolderEpoch() == formerClaim.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the leader holds %+v, not %s's claim at an epoch other than the former claim's %d, so the row tests nothing", want, holder, formerClaim.HolderEpoch())
+		}
+
+		answer := rig.claim(t, holder, lostLaneRole, secondProcess)
+
+		requireGuardRefusal(t, answer, lostLaneRole, holder, "role claim repair: the last whole read of the role claims completed")
+		requireAnswerHolderEpoch(t, "the grant guard's 409", answer, want.HolderEpoch())
+		if standing := epochLeaderClaim(t, rig.deps.registry, lostLaneRole); standing.Revision != want.Revision {
+			t.Fatalf("the leader holds %s's claim at revision %d after the refused claim, want %d: a claim refused writes nothing", lostLaneRole, standing.Revision, want.Revision)
+		}
 	})
 
 	t.Run("I-A6 the revision mismatch's 409 names the standing claim's epoch, and once another claim was answered names that claim while the direct copy still names the former holder", func(t *testing.T) {

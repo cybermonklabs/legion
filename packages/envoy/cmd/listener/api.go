@@ -2316,15 +2316,16 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 // A soft claim that carries no if_claim_revision is conditional all the same, on a revision the
 // route supplies rather than the caller: the revision of the claim record it made its decision
 // on. The route decides on one read of that record and store.Registry.SetRoleWithPrevious writes
-// against a second read of its own, so without the precondition two processes of one session id
-// claiming one unheld role at the same moment are both granted it. A record replaced in between
-// is no answer to such a caller, which asked nothing about revisions, so the route reads the
-// claim again, decides the whole thing again on what it then finds, and tries once; a second
-// mismatch is the same 409 a stated revision gets. A claim that states its own if_claim_revision
-// is never retried - that revision is the caller's own precondition - and a hard claim that
-// states none is written with the revision of the record it read, read again and written again on
-// a conflict until its request's budget ends (store.Registry.SetRoleWithPrevious), then answered
-// 503 with nothing written: the last write still wins.
+// against a second read of its own, both from the role bucket stream's leader, so without the
+// precondition two processes of one session id claiming one unheld role at the same moment are
+// both granted it. A record replaced in between is no answer to such a caller, which asked
+// nothing about revisions, so the route reads the claim again, decides the whole thing again on
+// what it then finds, and tries once; a second mismatch is the same 409 a stated revision gets. A
+// claim that states its own if_claim_revision is never retried - that revision is the caller's
+// own precondition - and a hard claim that states none is written with the revision of the
+// record it read, read again and written again on a conflict until its request's budget ends
+// (store.Registry.SetRoleWithPrevious), then answered 503 with nothing written: the last write
+// still wins.
 //
 // A soft claim names the process making it (client_instance_id), and the claim it writes records
 // that process as the role's holder. Where the role is already held under the claimant's own
@@ -2674,6 +2675,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// below does both, once, for the decision whose answer it writes. A hard claim never
 		// asks: it reads no holder and claims last-claim-wins.
 		//
+		// The claim is read from the role bucket stream's leader
+		// (store.Registry.RoleClaimFromLeader), as the role read and the write's own read are,
+		// and not with a direct get, which a copy one write behind the leader can answer: so the
+		// verdict, and the holder and epoch the grant guard's 409 names, are those of the claim
+		// that stands once Envoy answered a claim, and its revision, 0 for a role with no record
+		// or a delete or purge marker, is the one the write's read compares (IfClaimRevision).
+		//
 		// The error is non-nil for the claim read that did not answer, which carries no
 		// verdict; with roleHolderUnread, which is a read of the holder's session record that
 		// did not answer or, for a role held under the claimant's own session id, a role claim
@@ -2698,7 +2706,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// standing claim's call instead (roleOwnSessionVerdict, which reads no session record,
 		// since a session id names no process).
 		decideSoftClaim := func() (supersedable []string, claim store.RoleClaim, verdict roleSupersession, err error) {
-			claim, err = d.registry.RoleClaim(ctx, body.Role)
+			claim, err = d.registry.RoleClaimFromLeader(ctx, body.Role)
 			if err != nil {
 				return nil, store.RoleClaim{}, roleUnclaimed, fmt.Errorf("read role holder: %w", err)
 			}
