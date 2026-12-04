@@ -1723,7 +1723,10 @@ test.each([
   const mention = `[@Planner](dispatch://agent/${planner.session_id})`;
   const original = `${mention}\n\n${originalWords}`;
   const edited = `${mention}\n\n${editedWords}`;
-  const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the comment" });
+  const refusal = new ApiError(400, {
+    code: "SEND_REFUSED",
+    error: "Dispatch refused the comment",
+  });
   const interrupted = new SendInterruptedError();
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   // A real reload releases issue comments to Pending changes. Supply its interruption error to
@@ -1751,7 +1754,8 @@ test.each([
     stopped: STOPPED_NOTE,
   }[state];
   const movedFromOriginal = movedNote("to CORE-1");
-  const pending = () => within(recovery.container).queryByRole("region", { name: "Pending changes" });
+  const pending = () =>
+    within(recovery.container).queryByRole("region", { name: "Pending changes" });
   try {
     await pickRecipients(user, ["Planner"]);
     await pickIssue(user);
