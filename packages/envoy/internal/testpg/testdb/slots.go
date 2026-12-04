@@ -23,10 +23,10 @@ import (
 )
 
 // SlotConnections is what one slot of a server's budget stands for: one test at work on a test
-// database, 20 connections. Merge-group run 46794168303 of 2026-12-02, sampled every 2 s from
-// pg_stat_activity as the race-api job samples, measured it: envoy-go-race-api's legs at
-// -parallel 8 peaked at 128, 117 and 126 client backends, about 15 a test ((128 - 5) / 8), and 20
-// leaves a margin; envoy-go leg 3 (cmd/dispatch with up to 8 Dispatch processes beside
+// database, 20 connections. Merge-group run 46794168303, sampled every 2 s from pg_stat_activity
+// as the race-api job samples, measured it: envoy-go-race-api's legs at -parallel 8 peaked at
+// 128, 117 and 126 client backends, about 15 a test ((128 - 5) / 8), and 20 leaves a margin;
+// envoy-go leg 3 (cmd/dispatch with up to 8 Dispatch processes beside
 // internal/dispatch/legion and 30 more packages under -p 4) peaked at 205. A Dispatch process
 // that cmd/dispatch starts is one slot too, as one api test is one Dispatch server on a test
 // database, not store.ConnectionsPerProcess's 120; each leg's sampler prints its peak against
@@ -263,10 +263,11 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 // and only the gate's holder waits while it holds slots, for slots that binaries free as they end.
 //
 // With k below n's slots it runs fewer: tests' = max(1, tests*(k-1)/(slots-1)), set as
-// -test.parallel, and processes' = max(fewest, processes*(k-1)/(slots-1)). So a binary with no
-// processes uses at most its slots, and at a slot count of 1 binaries run one after the other.
-// cmd/dispatch's floor, fewest, is the one case a binary can run past its slots: it runs fewest
-// processes beside a test however few slots it took.
+// -test.parallel, and processes' = max(fewest, processes*(k-1)/(slots-1)). So with k >= 2 a binary
+// with no processes uses at most its slots, k-1 tests beside its harness, and at a slot count of 1
+// binaries run one after the other. A binary runs past its slots in two cases: a take of 1 slot
+// runs one test beside its harness, two slots' worth of connections on one, and cmd/dispatch runs
+// at least fewest processes however few slots it took.
 //
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.
@@ -330,7 +331,7 @@ func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, err
 }
 
 // take is one binary's take of slots in progress: dir's gate, whether it holds it, each slot file
-// it has opened, and the slots of count it holds, until it holds k.
+// it has opened, and which of count's slots it holds and how many, until it holds k.
 type take struct {
 	dir      string
 	count, k int
@@ -340,9 +341,9 @@ type take struct {
 	// end, so a wait asks the lock again on the same file rather than opening it anew at each try:
 	// an open file that holds no lock blocks no other binary's flock.
 	files []*os.File
-	slots []*os.File
-	has   []bool // has[i]: slot-<i> is among slots
-	owner []byte // what the take writes into each file it locks (ownerLine)
+	has   []bool // has[i]: the take holds slot-<i>
+	held  int    // how many slots the take holds: the true entries of has
+	owner []byte // what the take writes into each file it locks: "<pid> <name>\n" (openTake)
 }
 
 // openTake opens dir's gate, made where it is missing, for a take of k of count slots.
@@ -372,7 +373,7 @@ func (t *take) try() (bool, error) {
 			return false, err
 		}
 	}
-	for i := 0; i < t.count && len(t.slots) < t.k; i++ {
+	for i := 0; i < t.count && t.held < t.k; i++ {
 		if t.has[i] {
 			continue
 		}
@@ -390,12 +391,13 @@ func (t *take) try() (bool, error) {
 		if !locked {
 			continue
 		}
-		t.slots, t.has[i] = append(t.slots, t.files[i]), true
+		t.has[i] = true
+		t.held++
 		if err := own(t.files[i], t.owner); err != nil {
 			return false, err
 		}
 	}
-	return len(t.slots) == t.k, nil
+	return t.held == t.k, nil
 }
 
 // waitingOn is who holds the slots the take waits for (heldBy), and the gate's holder where the
@@ -419,7 +421,6 @@ func (t *take) giveUp(err error, waited bool) error {
 			file.Close()
 		}
 	}
-	t.files, t.slots = nil, nil
 	if waited {
 		err = fmt.Errorf("%w; %s", err, t.waitingOn())
 	}
@@ -433,11 +434,13 @@ func (t *take) keep() {
 	_ = unix.Flock(int(t.gate.Fd()), unix.LOCK_UN)
 	t.gate.Close()
 	for i, file := range t.files {
-		if file != nil && !t.has[i] {
+		switch {
+		case t.has[i]:
+			heldSlots = append(heldSlots, file)
+		case file != nil:
 			file.Close()
 		}
 	}
-	heldSlots = append(heldSlots, t.slots...)
 }
 
 // tryLock takes LOCK_EX|LOCK_NB on file, and reports whether it did: false where another open

@@ -411,8 +411,10 @@ func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
 // and OtherClients, over SlotConnections, and names the slot directory by the server's
 // system_identifier under os.TempDir() (here TMPDIR, a directory of the test's own). Where the
 // command line names no -test.parallel the binary counts GOMAXPROCS tests but at most
-// TestsAtWork, and sets the flag so; SlotsEnv takes the place of the server's count, and a value
-// that is not a positive integer is an error naming it. No line names the URL's password.
+// TestsAtWork, and sets the flag so; where the server's count is below the binary's need,
+// TestsAtWork+1 slots, it lowers the tests and the flag to max(1, took-1). SlotsEnv takes the
+// place of the server's count, and a value that is not a positive integer is an error naming it.
+// No line names the URL's password.
 func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 	t.Parallel()
 	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -466,8 +468,12 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		tmp := t.TempDir()
 		child := run(t, nil, "TMPDIR="+tmp)
 		result := child.await(t, slotsResult, "the child's take")
-		took := strconv.Itoa(min(TestsAtWork+1, count))
-		want := []string{took, strconv.Itoa(count), strconv.Itoa(TestsAtWork), "0", "false", strconv.Itoa(TestsAtWork), filepath.Join(tmp, "dispatch-test-slots", id)}
+		// need TestsAtWork+1 of count; where it takes fewer, tests max(1, took-1).
+		took, tests := min(TestsAtWork+1, count), TestsAtWork
+		if took < TestsAtWork+1 {
+			tests = max(1, took-1)
+		}
+		want := []string{strconv.Itoa(took), strconv.Itoa(count), strconv.Itoa(tests), "0", "false", strconv.Itoa(tests), filepath.Join(tmp, "dispatch-test-slots", id)}
 		if got := result[1:8]; !slices.Equal(got, want) {
 			t.Fatalf("the child's took, of, tests, processes, copy, -test.parallel, dir are %q, want %q:\n%s", got, want, child.Output.String())
 		}
