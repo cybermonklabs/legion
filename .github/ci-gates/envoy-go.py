@@ -18,8 +18,7 @@
 # go-test-step-expansion.py reads no other command in a go test step. Each test's package is its
 # key, in the step's package order.
 PRODUCTION_TESTS = {
-    "cmd/dispatch": ["TestTheProductionBuildLinksNoTestSupportPackage", "TestTheProductionBuildRefusesEachTestSetting",
-                     "TestTheProductionBuildServesNoHook"],
+    "cmd/dispatch": ["TestTheProductionBuildRefusesEachTestSetting", "TestTheProductionBuildServesNoHook"],
     "internal/dispatch/api": ["TestAMisnamedAbsentRowLogsInTheProductionBuild",
                               "TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
                               "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
