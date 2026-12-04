@@ -44,6 +44,10 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		// A streaming answer starts the kept take's turn after a false compaction death.
 		{126, []takeWalkEvent{walkCompactStart, walkTurnStart, walkTakeTask, walkTurnEnd, walkCompactEnd,
 			walkTakeTask, walkCompactStart, walkFalseDeath, walkStreaming}},
+		// A foreign turn ends under compaction after the take's report retires its row.
+		// Restart must read the turn as closed even with no numbered row left.
+		{283, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkCompactEnd, walkTakeTask,
+			walkStreaming, walkTurnEnd, walkCompactStart, walkTurnStart, walkReport, walkTurnEnd, walkRestart}},
 		// The held stop runs before a held suspension once the compaction ends.
 		{433, []takeWalkEvent{walkReplace, walkTakeTask, walkCompactStart, walkCompactEnd, walkStreaming,
 			walkTurnEnd, walkCompactStart, walkHeldStop}},
@@ -435,6 +439,12 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				t.Fatalf("completed task still pending: %+v", p)
 			}
 			check(e)
+			if finish != nil && running {
+				// The report finished the take, not the foreign turn or the compaction.
+				number, reportSequence = 0, 0
+				continuation = []takeWalkEvent{walkTurnEnd, walkRestart}
+				break
+			}
 			if finish != nil {
 				finish(nil)
 				check(walkCompactEnd)

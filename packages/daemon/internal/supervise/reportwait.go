@@ -263,7 +263,7 @@ func (m *Machine) takeAwaitsTurn() bool {
 }
 
 // deathKeptAwaitingTake reports whether died charged the death but left the take
-// waiting for its turn. letGo gives it back in the write that replaces the process.
+// waiting for its turn. letGo gives it back in the write that lets the process go.
 func (m *Machine) deathKeptAwaitingTake() bool {
 	return m.claim.chargedDeath() && m.takeAwaitsTurn()
 }
@@ -344,9 +344,9 @@ func (m *Machine) settleThenAfterTurn(ctx context.Context, settle func() error) 
 func (m *Machine) heldRunsNow() bool { return m.held != nil && !m.busy() && !m.heldWaits() }
 
 // logSuspensionWaits writes the line of the held suspension that begins to wait on the take, with
-// the hold's source and its deadline (holdForReport, and runHeldAtEnd for turnEnded and
-// compactEnded), chosen by the take's phase (waitsLine): read off the take, since the end of a turn
-// or a compaction runs it over a claim still stored working. It logs nothing with no suspension
+// hold's source and its deadline. At the end of a turn or compaction, runHeldAtEnd
+// and endWithHeldStop read the line from the take's phase (waitsLine), since the
+// claim may still be stored as working. It logs nothing with no suspension
 // held.
 func (m *Machine) logSuspensionWaits() {
 	if m.held == nil {

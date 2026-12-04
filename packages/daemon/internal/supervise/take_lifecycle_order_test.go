@@ -151,7 +151,7 @@ func TestTakeRestoreKeepsAnEarlierProcessesCut(t *testing.T) {
 	}
 }
 
-func TestHeldStopRunsAtCompactionEnd(t *testing.T) {
+func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		suspend, reportDue, inTurn bool
@@ -161,6 +161,7 @@ func TestHeldStopRunsAtCompactionEnd(t *testing.T) {
 		{name: "stop waiting for report", reportDue: true},
 		{name: "stop and suspension waiting for report", suspend: true, reportDue: true},
 		{name: "stop waiting through a turn", reportDue: true, inTurn: true},
+		{name: "stop and suspension waiting through a turn", suspend: true, reportDue: true, inTurn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, number := overATakesEndedTurn(t, queuedClaim())
@@ -188,6 +189,14 @@ func TestHeldStopRunsAtCompactionEnd(t *testing.T) {
 			case tc.inTurn:
 				h.wantState(StateWorking)
 				h.wantCalls("Release", 0)
+				if tc.suspend {
+					waitLines = len(h.logs.lines(reportWaitsLine, "held=suspension"))
+					h.mustQuiet(StreamTurnEnd{Claim: h.token})
+					h.wantStopStillHeld(number, kept, "after the turn")
+					if got := len(h.logs.lines(reportWaitsLine, "held=suspension")); got != waitLines+1 {
+						t.Errorf("turn end logged %d suspension waiting lines, want one", got-waitLines)
+					}
+				}
 			case tc.reportDue:
 				h.wantStopStillHeld(number, kept, "after the compaction")
 				if got := h.store.load(h.token).State; got != StateIdle {
@@ -272,19 +281,40 @@ func TestTakeTurnStartAfterRestartDuringCompaction(t *testing.T) {
 }
 
 func TestTakeTurnStartAfterRestartWithATurnEndedDuringCompaction(t *testing.T) {
-	h := waitsHarness(t)
-	h.manualTakes()
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	release, compacted := h.compactHeld()
-	t.Cleanup(func() { release(); <-compacted })
-	h.advance(time.Second)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.advance(time.Second)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	for _, tc := range []struct {
+		name           string
+		reportFinishes bool
+	}{
+		{name: "untaken task"},
+		{name: "report finishes during a foreign turn", reportFinishes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := waitsHarness(t)
+			h.manualTakes()
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+			if tc.reportFinishes {
+				h.mustTake()
+				h.must(StreamTurnStart{Claim: h.token})
+				h.advance(time.Second)
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			}
+			release, compacted := h.compactHeld()
+			t.Cleanup(func() { release(); <-compacted })
+			h.advance(time.Second)
+			h.must(StreamTurnStart{Claim: h.token})
+			if tc.reportFinishes {
+				number := h.pending().Number
+				h.mustReport(nil)
+				h.wantFinishedTask(number)
+			}
+			h.advance(time.Second)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
-	h.restart()
-	wantStartAfterCompactionRestart(t, h)
+			h.restart()
+			wantStartAfterCompactionRestart(t, h)
+		})
+	}
 }
 
 func wantStartAfterCompactionRestart(t *testing.T, h *takeHarness) {
@@ -292,7 +322,7 @@ func wantStartAfterCompactionRestart(t *testing.T, h *takeHarness) {
 	h.wantState(StateWorking)
 	h.helloOf(true, true)
 	h.advance(time.Second)
-	started, starts := h.clock.Now(), len(h.logs.lines(turnStartedLine))
+	started, starts := h.clock.Now(), len(h.records.of(turnStartedLine))
 
 	h.must(StreamTurnStart{Claim: h.token})
 	if c := h.store.load(h.token); !c.LastTurnStart.Equal(started) {
@@ -301,7 +331,7 @@ func wantStartAfterCompactionRestart(t *testing.T, h *takeHarness) {
 	if step := h.store.step(h.token); !step.TurnStartedAt.Equal(started) {
 		t.Errorf("stored step's turn start = %s, want %s", step.TurnStartedAt, started)
 	}
-	if got := len(h.logs.lines(turnStartedLine)); got != starts+1 {
+	if got := len(h.records.of(turnStartedLine)); got != starts+1 {
 		t.Errorf("turn start lines = %d, want %d", got, starts+1)
 	}
 }

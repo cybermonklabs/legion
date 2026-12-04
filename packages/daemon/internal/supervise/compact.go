@@ -486,10 +486,9 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	if hadHeldStop {
-		if err := m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
+		if err := m.endWithHeldStop(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
 			return err
 		}
-		m.logSuspensionWaits()
 		return ErrCompactSuspended
 	}
 	if m.held != nil {

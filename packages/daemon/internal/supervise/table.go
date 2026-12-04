@@ -2904,6 +2904,10 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
+		// A take claim still needs the turn end after its task row has retired.
+		if m.keepsTakeBookkeeping() {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
@@ -2946,7 +2950,10 @@ func (m *Machine) turnEndedTake(ctx context.Context) error {
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
 		return m.persist(ctx)
 	}
-	if m.held != nil && !m.heldStop {
+	if m.heldStop {
+		return m.endWithHeldStop(ctx, StateIdle, m.armEndFrameBound)
+	}
+	if m.held != nil {
 		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
 	}
 	return m.endNothingHeld(ctx, StateIdle, m.armEndFrameBound)
