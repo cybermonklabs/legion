@@ -414,6 +414,19 @@ The live view says so, and still shows your messages and their replies.
 A Claude Code session on Claude Code 2.1.310 or newer streams its conversation here, like any
 other session: each prompt, the agent's text as it is written, its thinking where Claude Code
 keeps it, and each tool call with its arguments and its result, a failed one marked failed.
+
+The live view shows **Stop** during a turn if the session's Legion bridge supports Stop or the plugin verifies its interactive tmux pane.
+The bridge takes precedence if the session uses both.
+If the bridge does not support Stop or the terminal session has no verified pane, the live view gives the reason instead.
+After a successful stop, you can send another message to the same session.
+
+When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.
+Select **Send again** to send its text as a new message.
+
+In tmux, an agent's message waits for your next input after a stop.
+Stop does not clear input you queued at the terminal.
+Claude Code can start a turn from that input before the plugin adds the note about which Dispatch messages it must not act on.
+
 Ten things it shows differently, or cannot show at all:
 
 - **Thinking text at a terminal.**

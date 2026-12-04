@@ -33,9 +33,24 @@
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
 // A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
-// deliveries until ready. The inbox also serves turn watches (`kind: "turns"`) and a turn-specific
-// stop (`kind: "stop"`). The stop can withdraw the person's untaken deliveries; the shim's `abort`
-// is still refused. LEGION_CLAUDE_INBOX_STOP advertises these inbox lines by naming the same socket.
+// deliveries until ready.
+//
+// The inbox serves newline-delimited JSON. A delivery line has no kind.
+// LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
+// LEGION_CLAUDE_INBOX. Use a separate connection for a watch or a stop.
+//
+//   - {"id":"<request-id>","kind":"turns"} opens a watch. The bridge reports the request id
+//     and running state at subscription and at each turn's start and end. A running report
+//     includes the turn id in the turn field.
+//   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>"} stops only the named turn.
+//     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
+//     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
+//     A stale or idle request returns nothing. If the stop does not settle within three
+//     seconds, the bridge returns not_taken. A refusal returns ok:false and error.
+//   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
+//     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
+//
+// The shim's abort request is still refused.
 package claudebridge
 
 import (
