@@ -910,9 +910,9 @@ func (i Issue) WorkingPhase() phase.Phase {
 // retro and merging at the merge. Role is the role that works the place: at a step the worker of
 // the phase its role runs as (phase.RoleFor of that phase: the architect at the owner's
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
-// implementer at a retro and the merger at a merge. Agent is the name of the agent whose claim runs
-// the place, as PlaceAgent gives it. Whether a step is held is its issue's hold (Issue.Hold), which
-// holds each step the issue runs.
+// implementer at a retro and the merger at a merge. Agent is the name of the agent that works the
+// place, by PlaceAgent's rule. Whether a step is held is its issue's hold (Issue.Hold), which holds
+// each step the issue runs.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -983,13 +983,16 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	return step
 }
 
-// PlaceAgent is the name of the agent whose claim runs a place of a task whose phase is at, as
-// RunningStep.Agent names it and as the design news follows it (the news record and its holders are
-// keyed by the agent that runs each step): where a plan step works the place (planned), that step's
-// agent (PlanStep.AgentName) — the name whose claim the start runs the step in (claim.AgentToken of
-// the stored name), "" for a step of the key owner, whose agent has no name on the issue; and
-// otherwise — the merge, a retro no step of the type implementation runs, every place of a run with
-// no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token names it.
+// PlaceAgent is the name of the agent that works a place of a task whose phase is at: the name
+// RunningStep.Agent holds, under which the record of what that agent took of the design is kept
+// (DesignTold.Agent). It is the one rule of that name. Where a plan step works the place (planned),
+// it is that step's agent (PlanStep.AgentName), the name the plan gives it and the name the claim
+// that runs the step ends in, since this release runs a planned step on the claim of its own agent
+// (claim.AgentToken of the stored name); "" for a planned step of the key owner, so its record is
+// the issue's own, which runs on the claim of the issue's own architect (OwnerClaim). Every place
+// no plan step works — the merge, a retro no step of the type implementation runs, every place of a
+// run with no plan rows — gives the role of at (phase.RoleFor), as the role's own claim token names
+// it, the accepting place among them, where that role is the architect (OwnerClaim).
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 	if planned {
 		return step.AgentName()
