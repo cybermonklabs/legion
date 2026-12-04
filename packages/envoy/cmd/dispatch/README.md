@@ -82,6 +82,58 @@ Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and l
 
 - [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
+## Input errors
+
+[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+## Document errors
+
+[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+## Comment errors
+
+[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+### The `merge-window` check run
+
+[The `merge-window` check run](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-merge-window-check-run)
+
+### Profiling
+
+[Profiling](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md#profiling)
+
+### Two builds at once
+
+[Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)
+
+### The Legion state intake
+
+[The Legion state intake](../../internal/dispatch/legion/intake.go) (`legion.Intake`)
+
+### Pre-deploy census
+
+[Pre-deploy census](../../../../docs/site/src/content/docs/dispatch/server/pre-deploy-census.md)
+
+### The node and tuple store census
+
+[The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
+
+### Backfilling the node and tuple store
+
+[Backfilling the node and tuple store](../../../../docs/site/src/content/docs/dispatch/server/backfills.md#backfilling-the-node-and-tuple-store)
+
+### The type migrations of the block schema
+
+[The type migrations of the block schema](../../internal/dispatch/store/migrations/20261109051232_graph_supertags.up.sql) (each later type migration's header names its own change)
+
+### The view over the store
+
+[The view over the store](../../internal/dispatch/store/migrations/20261109215947_graph_edges_tuples.up.sql)
+
+## Reads at a past time
+
+[Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
+
 ## Tests
 
 ```sh
