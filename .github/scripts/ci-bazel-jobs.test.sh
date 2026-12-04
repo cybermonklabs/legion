@@ -27,6 +27,11 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps (plan D21). A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input (I2), not a step's.
+#   step-directories-declared  a directory a step reads is declared whole: each file under
+#                              .dispatch/architecture (envoy-go-build's architecture-check step)
+#                              and under .github/workflows, .github/actions, .github/scripts and
+#                              scripts (its spec-check guard step) is a source file of
+#                              //.github/ci/jobs:envoy-go-build_steps.
 #   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
 #                              job that unit belongs to runs it when the tool reaches it, or is
 #                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
@@ -677,12 +682,56 @@ def every_test_target_in_a_unit():
         problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")
 
 
+# The directories a step of envoy-go-build reads whole, each with the step that reads it.
+STEP_DIRECTORIES = {
+    ".dispatch/architecture/": "its architecture-check step judges the action's default path, .dispatch/architecture",
+    ".github/workflows/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
+    ".github/actions/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
+    ".github/scripts/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
+    "scripts/": "its spec-check guard step reads every file of the four CI directories (spec-check/guard.go, ciDirs)",
+}
+
+
+def step_directories_declared():
+    """A step that reads a directory reads every file under it, so a change to one must start the
+    job: each file there is a source of the job's step target or of a test of its units.
+    envoy-go-build's step "Check this repository's architecture notes" runs
+    .github/actions/architecture-check with no path:, so it judges the action's default,
+    .dispatch/architecture (action.yml, inputs.path.default), and its step "Check that no CI file
+    of this repository compares the spec files" runs spec-check guard, which reads every regular
+    file under .github/workflows, .github/actions, .github/scripts and scripts."""
+    target = "//.github/ci/jobs:envoy-go-build_steps"
+    units = ci_units().get("envoy-go-build") or {}
+    holders = [f"tests({expression(entry['patterns'])})" for entry in units.values()] + [target]
+    sources, error = query(f'kind("source file", deps({" + ".join(holders)}))')
+    if sources is None:
+        problems.append(f"envoy-go-build: bazel query of its targets' sources fails: {error}")
+        return
+    held = {path_of(label) for label in sources}
+    files = tracked()
+    # A directory REPO.bazel's ignore_directories names is outside the graph: no target can hold
+    # its files, and bazel-diff sees no change to them (scripts/nats-census, which the guard reads).
+    ignored = tuple(f"{entry}/" for entry in re.findall(r'^\s*"([^"*]+)",', Path("REPO.bazel").read_text(), re.M))
+    for directory, why in STEP_DIRECTORIES.items():
+        under = sorted(path for path in files if path.startswith(directory) and not path.startswith(ignored))
+        if not under:
+            problems.append(f"{directory}: git tracks no file there, so nothing here can be held")
+            continue
+        missing = [path for path in under if path not in held]
+        for path in missing[:5]:
+            problems.append(f"envoy-go-build: {path} is a source of neither {target} nor a test of its units, "
+                            f"so a change to it starts no envoy-go-build, which reads it ({why})")
+        if len(missing) > 5:
+            problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
+
+
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
     "every-test-target-in-a-unit": every_test_target_in_a_unit,
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
+    "step-directories-declared": step_directories_declared,
 }
 for mode in modes:
     problems.clear()
@@ -715,7 +764,7 @@ py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
     *)
@@ -744,7 +793,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")
