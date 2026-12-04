@@ -50,6 +50,15 @@ const (
 	SlotHolderEnv = "DISPATCH_TEST_SLOT_HOLDER"
 )
 
+const (
+	// sharedDirMode is the mode of both levels of the slot directory, /tmp's: every account makes
+	// files there, and only a file's owner removes or renames it.
+	sharedDirMode = 0o777 | os.ModeSticky
+	// sharedFileMode is the mode of the gate and of each slot file: every account opens them to
+	// write.
+	sharedFileMode os.FileMode = 0o666
+)
+
 // Slots is what TakeSlots took.
 type Slots struct {
 	Took, Of  int    // slots held, and the slot count of the server
@@ -83,10 +92,13 @@ var heldSlots []*os.File
 // Every test binary on a machine shares its server's budget: the slot count, the server's
 // connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
 // directory per server, os.TempDir()/dispatch-test-slots/<system_identifier>, each held by a
-// flock of the binary that took it. A binary asks for a slot for each test at work
-// (-test.parallel, at most TestsAtWork where the command line names none: testsAtWork), one for
-// its harness, and one for each Dispatch process; takeSlotsIn takes them, waits while the budget
-// is spent, and lowers -test.parallel and the processes where it takes fewer.
+// flock of the binary that took it. Both levels of that directory are mode 1777, as /tmp is, and
+// its gate and slot files 0666, set so after they are made whatever the umask, so every account on
+// the machine shares the one budget; the take follows no symlink there (shareDir, openShared). A
+// binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
+// command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
+// takeSlotsIn takes them, waits while the budget is spent, and lowers -test.parallel and the
+// processes where it takes fewer.
 //
 // A failure names the server by its host and port only, since adminURL carries a credential. The
 // caller prints the error and exits 1 without running its tests. TakeSlots itself prints its
@@ -146,11 +158,52 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if override > 0 {
 		count = override
 	}
-	dir := filepath.Join(os.TempDir(), "dispatch-test-slots", id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Slots{}, fmt.Errorf("testdb: make the directory of the test connection slots: %w", err)
+	shared := filepath.Join(os.TempDir(), "dispatch-test-slots")
+	dir := filepath.Join(shared, id)
+	for _, level := range []string{shared, dir} {
+		if err := shareDir(level); err != nil {
+			return Slots{}, err
+		}
 	}
 	return takeSlotsIn(dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
+}
+
+// shareDir makes dir, one level of the slot directory, where it is missing, and sets its mode to
+// sharedDirMode whatever the umask, so every account on the machine shares the one budget. It
+// answers an error naming dir where dir is a symlink or not a directory, and where its mode is
+// another that this account cannot change: another account's binary made it so, and removing it
+// lets the next binary make it again.
+func shareDir(dir string) error {
+	if err := os.Mkdir(dir, sharedDirMode); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("testdb: make the directory of the test connection slots: %w", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("testdb: read the directory of the test connection slots: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("testdb: %s, a directory of the test connection slots, is a symlink, which the take does not follow", dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("testdb: %s, a directory of the test connection slots, is not a directory", dir)
+	}
+	if mode := info.Mode() & (os.ModePerm | os.ModeSticky); mode != sharedDirMode {
+		if err := os.Chmod(dir, sharedDirMode); err != nil {
+			return fmt.Errorf("testdb: %s, a directory of the test connection slots, is mode %s, not %s, and this account cannot change it (%w): "+
+				"another account's test binary made it so, and this account cannot share its slots; removing it lets the next test binary make it again",
+				dir, octal(mode), octal(sharedDirMode), err)
+		}
+	}
+	return nil
+}
+
+// octal is mode's permission bits and sticky bit as chmod writes them: 1777 for /tmp's.
+func octal(mode os.FileMode) string {
+	bits := uint32(mode.Perm())
+	if mode&os.ModeSticky != 0 {
+		bits |= 0o1000
+	}
+	return fmt.Sprintf("%04o", bits)
 }
 
 // testsAtWork is the binary's tests at work at once: -test.parallel's value where the command
@@ -347,9 +400,9 @@ type take struct {
 	owner []byte // what the take writes into each file it locks: "<pid> <name>\n" (openTake)
 }
 
-// openTake opens dir's gate, made where it is missing, for a take of k of count slots.
+// openTake opens dir's gate (openShared) for a take of k of count slots.
 func openTake(dir string, count, k int) (*take, error) {
-	gate, err := os.OpenFile(filepath.Join(dir, "gate"), os.O_RDWR|os.O_CREATE, 0o644)
+	gate, err := openShared(filepath.Join(dir, "gate"))
 	if err != nil {
 		return nil, fmt.Errorf("testdb: open the gate of the test connection slots: %w", err)
 	}
@@ -379,7 +432,7 @@ func (t *take) try() (bool, error) {
 			continue
 		}
 		if t.files[i] == nil {
-			slot, err := os.OpenFile(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)), os.O_RDWR|os.O_CREATE, 0o644)
+			slot, err := openShared(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)))
 			if err != nil {
 				return false, fmt.Errorf("testdb: open a test connection slot: %w", err)
 			}
@@ -399,6 +452,30 @@ func (t *take) try() (bool, error) {
 		}
 	}
 	return t.held == t.k, nil
+}
+
+// openShared opens the gate or a slot file at path to read and write, made where it is missing,
+// and sets its mode to sharedFileMode whatever the umask. It follows no symlink (O_NOFOLLOW): every
+// account makes files in the slot directory, so a symlink there may be another account's, and the
+// take truncates and writes each file it locks (own). It answers an error naming the file where
+// its mode is another that this account cannot change: another account made it so.
+func openShared(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if mode := info.Mode().Perm(); mode != sharedFileMode {
+		if err := file.Chmod(sharedFileMode); err != nil {
+			file.Close()
+			return nil, fmt.Errorf("%s is mode %s, not %s, and this account cannot change it (%w): another account made it so", path, octal(mode), octal(sharedFileMode), err)
+		}
+	}
+	return file, nil
 }
 
 // waitingOn is who holds the slots the take waits for (heldBy), and the gate's holder where the
@@ -524,10 +601,11 @@ func slotHolders(dir string) ([]holder, error) {
 	return holders, nil
 }
 
-// lockedBy is the pid and name the slot file at path names, where a lock is held on it right now.
-// A probe lock that it takes, on a file no lock is held on, it releases and closes at once.
+// lockedBy is the pid and name the slot file at path names, where a lock is held on it right now;
+// it follows no symlink, as openShared does not. A probe lock that it takes, on a file no lock is
+// held on, it releases and closes at once.
 func lockedBy(path string) (int, string, bool) {
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return 0, "", false
 	}

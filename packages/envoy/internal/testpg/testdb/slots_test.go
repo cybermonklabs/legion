@@ -42,6 +42,7 @@ type slotsOrders struct {
 	Tests, Processes, Fewest int    // the need of takeSlotsIn; Processes and Fewest TakeSlots's too
 	Hold                     bool   // once it took, hold the slots until its stdin ends
 	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsIn on Dir
+	Umask                    int    // where nonzero, the umask the child sets before its take
 }
 
 var (
@@ -67,6 +68,9 @@ func TestSlotsChild(t *testing.T) {
 	var orders slotsOrders
 	if err := json.Unmarshal([]byte(raw), &orders); err != nil {
 		t.Fatalf("read the orders: %v", err)
+	}
+	if orders.Umask != 0 {
+		syscall.Umask(orders.Umask)
 	}
 	var slots Slots
 	var err error
@@ -507,6 +511,116 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		}
 		if err := child.wait(t, "the child's exit"); err == nil {
 			t.Errorf("the child exited 0 on its error:\n%s", child.Output.String())
+		}
+	})
+}
+
+// TakeSlots makes both levels of the slot directory, dispatch-test-slots and its
+// <system_identifier>, at mode 1777 as /tmp is, and the gate and the slot files at 0666, whatever
+// the umask, so every account on the machine shares the one budget: under umask 077 the child's
+// directories are 1777 and its files 0666, and a dispatch-test-slots this account made at 0755
+// beforehand the take sets to 1777. It follows no symlink: a slot-0 that is a symlink fails the
+// take, which leaves the symlink's target as it was. Control: the take that made the directory
+// with os.MkdirAll(dir, 0o755) and opened its files at 0o644 through symlinks leaves, under umask
+// 077, directories at 0700 and files at 0600, the 0755 directory at 0755, and takes slot-0 through
+// the symlink, writing its pid and name into the target.
+func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
+		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to take a server's slots")
+	}
+	const sharedDir = os.ModeDir | os.ModeSticky | 0o777
+	// take starts a child's take of the server's slots under umask 077, with tmp its os.TempDir().
+	take := func(t *testing.T, tmp string) *slotsChild {
+		t.Helper()
+		return startSlotsChild(t, slotsOrders{Server: true, Umask: 0o077}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
+	}
+	// took runs a child's take to its exit and answers what it took (slotsResult's match).
+	took := func(t *testing.T, tmp string) []string {
+		t.Helper()
+		child := take(t, tmp)
+		result := child.await(t, slotsResult, "the child's take")
+		if err := child.wait(t, "the child's exit"); err != nil {
+			t.Fatalf("the child failed (%v):\n%s", err, child.Output.String())
+		}
+		return result
+	}
+	modeOf := func(t *testing.T, path string) os.FileMode {
+		t.Helper()
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode()
+	}
+
+	t.Run("under umask 077", func(t *testing.T) {
+		tmp := t.TempDir()
+		result := took(t, tmp)
+		dir, shared := result[7], filepath.Join(tmp, "dispatch-test-slots")
+		if filepath.Dir(dir) != shared {
+			t.Fatalf("the slot directory is %s, want one in %s", dir, shared)
+		}
+		for _, path := range []string{shared, dir} {
+			if got := modeOf(t, path); got != sharedDir {
+				t.Errorf("%s is %v, want %v", path, got, sharedDir)
+			}
+		}
+		k, err := strconv.Atoi(result[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := []string{"gate"}
+		for i := range k {
+			files = append(files, "slot-"+strconv.Itoa(i))
+		}
+		for _, name := range files {
+			if got, want := modeOf(t, filepath.Join(dir, name)), os.FileMode(0o666); got != want {
+				t.Errorf("%s is %v, want %v", name, got, want)
+			}
+		}
+	})
+	t.Run("a dispatch-test-slots made at 0755", func(t *testing.T) {
+		tmp := t.TempDir()
+		shared := filepath.Join(tmp, "dispatch-test-slots")
+		if err := os.Mkdir(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(shared, 0o755); err != nil { // 0755 whatever this process's umask
+			t.Fatal(err)
+		}
+		took(t, tmp)
+		if got := modeOf(t, shared); got != sharedDir {
+			t.Errorf("%s, made at 0755 by this account, is %v after the take, want %v", shared, got, sharedDir)
+		}
+	})
+	t.Run("a slot file that is a symlink", func(t *testing.T) {
+		tmp := t.TempDir()
+		slot := filepath.Join(took(t, tmp)[7], "slot-0")
+		target := filepath.Join(t.TempDir(), "target")
+		const content = "not a slot\n"
+		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(slot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, slot); err != nil {
+			t.Fatal(err)
+		}
+		child := take(t, tmp)
+		if err := child.wait(t, "the child's exit"); err == nil {
+			t.Errorf("the child exited 0 with slot-0 a symlink:\n%s", child.Output.String())
+		}
+		if failure := slotsError.FindStringSubmatch(child.Output.String()); failure == nil || !strings.Contains(failure[1], slot) {
+			t.Errorf("the child printed no error naming %s:\n%s", slot, child.Output.String())
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != content {
+			t.Errorf("the symlink's target reads %q after the take, want %q as it was", got, content)
 		}
 	})
 }

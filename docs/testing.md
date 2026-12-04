@@ -1389,6 +1389,7 @@ That is 50 slots on CI's Postgres services and on a pod's `legion-testpg`, both 
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 The slots are files in `<os.TempDir()>/dispatch-test-slots/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`).
 So there is one budget for each Postgres server: two URLs of one server share it, and two servers on one machine have one each.
+The two directory levels are made at mode 1777, as `/tmp` is, and the files at 0666, whatever the umask, so every account on a machine shares one budget.
 Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
 In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`.
 
