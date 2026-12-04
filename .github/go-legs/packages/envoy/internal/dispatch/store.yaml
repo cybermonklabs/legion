@@ -28,6 +28,7 @@
   - TestCensusAdmitsSplitWindowMigrationsAndRefusesTheOldIndexShape  # 2.5 s
   - TestCensusAdmitsTheAnswersAndBacklogIndexesOnceBtreeGinIsApplied  # 2.0 s
   - TestCensusAdmitsTheBlockRefsSourceIndexUnderTheTableLimitAndRefusesItAbove  # 10.2 s
+  - TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize  # 6.1 s
   - TestCensusAdmitsTheTakenDeliveriesIndexAtAnyTableSize  # 2.6 s
   - TestCensusCountsAComponentWhoseProjectHasNoSource  # 2.8 s
   - TestCensusExemptsAMigrationOfOnlyCatalogStatementsFromTheTableLimit  # 1.0 s

@@ -1216,6 +1216,36 @@ func TestCensusExemptsTheDropOfTheSentDeliveriesIndexAtAnyTableSize(t *testing.T
 	}
 }
 
+// 20261204071104 and 20261204071105 build embeddings_vector_model and embeddings_dead_model, the
+// two indexes the coverage pass's check for rows of another identity reads (embedqueue's
+// foreignRows). Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the
+// census admits over embeddings at any size: over a database at 20261203101734, the version before
+// them, with the limit at one byte, both are pending, each touches embeddings alone, which is over
+// the limit, and neither refuses, each carrying the concurrent index exemption. Only their entries
+// are read, never the verdict of the whole set, for the reason
+// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const vectorModel, deadModel = 20261204071104, 20261204071105
+	report, _, _ := pendingCensus(t, 20261203101734, deadModel, vectorModel, pgmigrate.CensusOptions{TableLimit: 1})
+	for _, version := range []int{vectorModel, deadModel} {
+		i := slices.IndexFunc(report.Pending, func(entry pgmigrate.MigrationCensus) bool { return entry.Migration.Version == version })
+		if i < 0 {
+			t.Fatalf("%d is not pending; report:\n%s", version, reportText(report))
+		}
+		entry := report.Pending[i]
+		if len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+		if len(entry.Tables) != 1 || entry.Tables[0].Name != "embeddings" {
+			t.Errorf("%s touches %+v, want embeddings alone; report:\n%s", entry.Migration.Name, entry.Tables, reportText(report))
+		} else if table := entry.Tables[0]; !table.Exists || table.Bytes <= 1 {
+			t.Errorf("%s: embeddings is %d bytes, which leaves the limit nothing to exempt it from", entry.Migration.Name, table.Bytes)
+		}
+	}
+}
+
 // btreeGinVersion is one create extension that names no table, so the census admits it at any size
 // of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
 // counts 0. The database is at 20261121060636, so every migration from 20261121130000 to
