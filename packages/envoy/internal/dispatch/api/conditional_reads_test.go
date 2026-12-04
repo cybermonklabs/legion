@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"mime"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -25,9 +27,10 @@ import (
 // row that names NoETag carries none (R3), If-None-Match is read as RFC 9110 §13.1.2 reads it
 // (R4), and the version read answers a quoted tag and a 304 for each form whose bytes it sends
 // itself (R6). The route tour's subtest conditional-reads reads every route the tour walks through
-// requireConditionalReads, and TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows of the
-// INFRA-979 tree that carry an ETag, which the tour leaves out. No test of this file reads the test
-// hooks' /api/v2/_test GET mounts, which the layer serves as it serves every other /api/v2 GET.
+// requireConditionalReads. TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows of the
+// INFRA-979 tree that carry an ETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four that
+// carry none: the tour leaves that tree's rows out. No test of this file reads the test hooks'
+// /api/v2/_test GET mounts, which the layer serves as it serves every other /api/v2 GET.
 
 // routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
 // handler sets, each with that value, which the layer keeps rather than its own
@@ -196,7 +199,8 @@ func whereTheAnswerMoved(first, again []byte) string {
 
 // TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows of the INFRA-979 tree
 // that name no NoETag as the route tour's conditional-reads reads every route it walks: the tour
-// leaves that tree's rows out, and its four other GET rows name NoETag (R3).
+// leaves that tree's rows out, and its four other GET rows name NoETag (R3,
+// TestTheFourINFRA979ReadsOfR3CarryNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -223,6 +227,96 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 			})
 			if !held {
 				t.Fatalf("UNKNOWN: GET %s answered no JSON, so its reads prove nothing of the layer", read.target)
+			}
+		})
+	}
+}
+
+// TestTheFourINFRA979ReadsOfR3CarryNoETag reads the four /api/v2 GET rows of the INFRA-979 tree
+// that name NoETag, rows of R3 that the route tour leaves out with the rest of that tree: the
+// delivery timeline, measures and pipeline and the Legion board. Each answer holds computed_at
+// (the timeline's measures.computed_at), the moment its handler computed it, so it moves with the
+// clock: no two reads send the same bytes, and a tag of them would answer no 304 and cost the
+// layer its hold and its hash on every read. The test holds that each row names NoETag, that two
+// reads of it a while apart both answer 200 with no ETag, and that their computed_at differs,
+// which is the reason the row names.
+func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
+	t.Parallel()
+	// readsApart is how long each route's second read waits after its first. The four handlers
+	// take computed_at from time.Now().UTC() (getDeliveryTimeline, getDeliveryMeasures,
+	// getDeliveryPipeline, getLegionBoard), and encoding/json writes it in RFC 3339 to the
+	// nanosecond, so two reads share it only where the host's clock does not tick between them.
+	// 1.1 s is more than a whole second, so the two differ even on a clock that ticks no finer
+	// than the second, and the tenth over it keeps them apart under a wall clock that time sync
+	// slows.
+	const readsApart = 1100 * time.Millisecond
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// Without the delivery settings row the delivery reads answer 404 DELIVERY_NOT_CONFIGURED, and
+	// without a daemon the board answers 404 LEGION_NOT_CONFIGURED.
+	seedMeasuresSettings(t, database)
+	seedLegionProjects(t, handler, "NOETAG")
+	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")
+	routes := served.routes()
+	for _, read := range []struct {
+		pattern, target string
+		// computedAt is the path of the answer's computed_at member.
+		computedAt []string
+	}{
+		{"/api/v2/delivery/timeline", "/api/v2/delivery/timeline", []string{"measures", "computed_at"}},
+		{"/api/v2/delivery/measures", "/api/v2/delivery/measures", []string{"computed_at"}},
+		{"/api/v2/delivery/pipeline", "/api/v2/delivery/pipeline", []string{"computed_at"}},
+		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
+	} {
+		t.Run(read.pattern, func(t *testing.T) {
+			// The four routes wait side by side, so the test waits readsApart once.
+			t.Parallel()
+			index := slices.IndexFunc(routes, func(route apiRoute) bool {
+				return route.Method == http.MethodGet && route.Pattern == read.pattern
+			})
+			if index < 0 {
+				t.Fatalf("the server mounts no GET %s", read.pattern)
+			}
+			route := routes[index]
+			name := route.Method + " " + route.Pattern
+			member := strings.Join(read.computedAt, ".")
+			if !route.OfINFRA979 {
+				t.Errorf("%s is no row of the INFRA-979 tree, so the route tour reads it", name)
+			}
+			if route.Shape.NoETag == "" {
+				t.Errorf("%s names no NoETag, want the reason R3 gives it: its %s is the clock", name, member)
+			}
+			first := listRead(t, handler, read.target, listReadOptions{})
+			time.Sleep(readsApart)
+			again := listRead(t, handler, read.target, listReadOptions{})
+			var computedAt [2]string
+			for index, answer := range []*httptest.ResponseRecorder{first, again} {
+				if answer.Code != http.StatusOK {
+					t.Fatalf("%s: read %d answered %d %s, want 200", name, index+1, answer.Code, answer.Body.String())
+				}
+				if tag := answer.Header().Get("ETag"); tag != "" {
+					t.Errorf("%s: read %d carries ETag %s, want none: its %s moves with the clock, so no read answers 304 to it",
+						name, index+1, tag, member)
+				}
+				var value any
+				mediaType, _, _ := mime.ParseMediaType(answer.Header().Get("Content-Type"))
+				if mediaType != "application/json" || json.Unmarshal(answer.Body.Bytes(), &value) != nil {
+					t.Fatalf("UNKNOWN: %s: read %d answered no JSON (Content-Type %q), so it shows no %s: %s",
+						name, index+1, answer.Header().Get("Content-Type"), member, answer.Body.String())
+				}
+				for _, key := range read.computedAt {
+					object, _ := value.(map[string]any)
+					value = object[key]
+				}
+				computedAt[index], _ = value.(string)
+				if computedAt[index] == "" {
+					t.Errorf("%s: read %d answers %s %v, want the time it was computed", name, index+1, member, value)
+				}
+			}
+			t.Logf("%s NoETag=%t reads %d %d %s apart, ETag %q %q, %s %s then %s", name, route.Shape.NoETag != "",
+				first.Code, again.Code, readsApart, first.Header().Get("ETag"), again.Header().Get("ETag"), member, computedAt[0], computedAt[1])
+			if computedAt[0] == computedAt[1] {
+				t.Errorf("%s: two reads %s apart both answer %s %s, want two times: its NoETag reason is that it moves with the clock",
+					name, readsApart, member, computedAt[0])
 			}
 		})
 	}
