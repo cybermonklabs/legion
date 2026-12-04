@@ -165,17 +165,26 @@ func resolveSessionAgent(path string) (string, error) {
 		return agent, err
 	}
 	wrapper, err := os.Stat(agent)
-	if err != nil || !wrapper.Mode().IsRegular() {
-		return agent, nil
+	if err != nil {
+		return "", err
+	}
+	if !wrapper.Mode().IsRegular() {
+		return "", fmt.Errorf("OMP entry %s is not a regular file", agent)
 	}
 	entry, err := os.Open(agent)
 	if err != nil {
-		return agent, nil
+		return "", err
 	}
 	defer entry.Close()
 	const marker = "#!/bin/sh\n# agent-session omp wrapper:"
 	var header [len(marker)]byte
-	if _, err := io.ReadFull(entry, header[:]); err != nil || string(header[:]) != marker {
+	if _, err := io.ReadFull(entry, header[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return agent, nil
+		}
+		return "", err
+	}
+	if string(header[:]) != marker {
 		return agent, nil
 	}
 

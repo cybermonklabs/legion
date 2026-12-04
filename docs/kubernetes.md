@@ -1695,7 +1695,9 @@ The daemon fills it for every Oh My Pi launch with the first word of the agent's
 The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`.
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
-It resolves the path's links once, because `/proc/<pid>/exe` names the file the links lead to.
+The launcher resolves the path's links before it checks the process.
+For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
+It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
 
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
