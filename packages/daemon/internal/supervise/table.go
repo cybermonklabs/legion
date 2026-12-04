@@ -233,6 +233,16 @@ const (
 	// repair at the head of every decision (repair) and nothing more (handle), so its rows are
 	// named ignores.
 	TimerWindowEnd TimerKind = "window_end"
+	// TimerRestoredResult is the bound of a confirmation in doubt that no send or prompt of this
+	// machine's own can settle (Machine.restoredDoubt): a confirmation the machine was built over
+	// from the store with no result of its prompt recorded, or one the question a restart leaves
+	// made on the agent's word (sendPending, beginTurn). It is armed on that delivery's id at the
+	// end of a decision that leaves the claim ready or idle with a shim connected
+	// (armRestoredResult), due the later of Timeouts.RPC after the first such decision and the end
+	// of the write window (Machine.writesWaitUntil), and a turn that starts counts it again from
+	// that turn's end (startTurn). Its firing waits no longer for the task's own result: the task is
+	// taken back and goes out again (restoredResultDue, ResentInDoubtLine).
+	TimerRestoredResult TimerKind = "restored_result"
 )
 
 // Timer is a timer the machine armed, firing.
@@ -1051,6 +1061,9 @@ const (
 	// The end of the window after a refused claim write, when a decision in it left a write owed
 	// (armWindowEnd).
 	onWindowEndTimer eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	// The bound of a confirmation in doubt the machine can settle by no send or prompt of its own
+	// (armRestoredResult).
+	onRestoredResultTimer eventKind = timerPrefix + eventKind(TimerRestoredResult)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -1484,6 +1497,20 @@ func fillTable(t *builder) {
 	// repair that makes the owed write, and before the table, so no state reaches a row of it.
 	t.ignore(onWindowEndTimer, "the window's end is decided by the repair at the head of its decision, which makes the claim write the window held, and by nothing else",
 		slices.Concat(live, processless)...)
+
+	// The bound of a confirmation in doubt that no send or prompt of this machine's own can settle
+	// (Machine.restoredDoubt), armed only over a ready or idle claim with a shim connected
+	// (armRestoredResult). Its decision can record the claim working for a prompt the agent is in,
+	// and the send after its take-back ends where a send does (afterTurn, sendPending): a stale
+	// plugin's relaunch held for the turn, which can end launching, failed or suspended, or a turn
+	// the agent is found in.
+	t.row(onRestoredResultTimer, "no result came within the bound for a task whose confirmation is in doubt: ask the agent about a prompt still outstanding, or take the task back to go out again", restoredResultDue,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
+	t.ignore(onRestoredResultTimer, "the claim is in a turn or a compaction: a turn that starts counts the bound again from its own end (startTurn), and the end of a compaction arms it again, due at once where it has passed (armRestoredResult)",
+		StateWorking)
+	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
+		unready...)
+	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
 	// A re-adopted claim found still speaking another plugin contract, at boot or at a later sweep.
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
@@ -2423,10 +2450,23 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // turn recorded from the agent's word, in place of the start line recordAgentTurn already wrote. A
 // callback that only wrote a line would leave the turn timed from that record, or from the turn
 // before it.
+//
+// A start that names no delivery and that only the question a restart left takes for the task's
+// (turnAnswers' askFirst arm: no send or prompt of this machine's own is outstanding, and no wait
+// for a prompt's turn is armed) confirms the task on no word of Oh My Pi's about its prompt, and
+// the turn may be another input's. So that confirmation is in doubt as one the machine was built
+// over from the store is (doubtConfirmation, event "restart question"): it waits for the task's
+// own result, and the task goes out again if none comes within the bound (TimerRestoredResult).
+// The doubt is recorded wherever the confirmation stands in memory, its write landed or owed; a
+// write the rule refuses builds the machine again over the row, which holds no confirmation. A
+// start that names the pending delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
 	news, inFlight := m.turnAnswers()
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && inFlight))
+	// Read before the confirmation answers the question (confirmCarrying clears askFirst).
+	_, awaiting := m.timers[TimerTurn]
+	byQuestion := own && start.DeliveryID == "" && m.askFirst && !awaiting && !m.awaitsResult() && !m.sendUnanswered()
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
 	// same reason, so both are decided in the one place that asks the question.
@@ -2439,7 +2479,11 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	// would leave exactly that decision silent again. The delivery is named only where this start
 	// is that delivery's turn; a foreign turn is no task's and carries none.
 	dateStart(task)
-	if err := m.durableWrite(ctx, StateWorking, persist); err != nil {
+	err := m.durableWrite(ctx, StateWorking, persist)
+	if byQuestion && m.refusal == nil {
+		m.doubtConfirmation(p.ID, doubtEventQuestion)
+	}
+	if err != nil {
 		return err
 	}
 	// The turn's own start, through the store's narrow call, written only once that durable write
@@ -3041,21 +3085,30 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 // resultPending is whether the claim is still waiting for the result of its pending task's prompt,
 // the window in which a turn that ends may be any turn at all: the question every reader of "was
 // the turn that ended this task's" asks. Oh My Pi's agent_end names no prompt, so the answer is
-// the result's, and the window has two parts:
+// the result's, and the window has three parts:
 //
 //   - the send window: the send of the task's prompt is in flight and no answer has made it moot
 //     (sendUnanswered): its own result or its refusal after the acknowledgement, or a
 //     turn-reporting result of any prompt of the task.
 //     The send's outcome reaches the machine on the send's own goroutine, and the turn the prompt
 //     starts, its end and its result reach it from the stream's queue, so all three can be decided
-//     before the outcome (sending); and
+//     before the outcome (sending);
 //   - the outstanding window: a prompt of the task has been acknowledged or held
-//     (awaitedPrompt), and its result is still to come (Machine.outstanding).
+//     (awaitedPrompt), and its result is still to come (Machine.outstanding); and
+//   - the restored window: the task's confirmation is one no send or prompt of this machine's own
+//     can settle, a confirmation the machine was built over from the store with no result of its
+//     prompt recorded, or one the question a restart leaves made on the agent's word, and no
+//     successful result of the task has come since (Machine.restoredDoubt). Its result can still
+//     come — the shim replays what it held while no daemon was attached, and a live turn's result
+//     follows its agent_end — and the bound ends the wait for it (TimerRestoredResult).
 //
-// The send window is open wherever the send is: a claim whose process a suspension, a death or a
-// retirement has taken has forgotten its send (letGo, forgetSend). The outstanding window is open
-// only while the agent can still answer — a claim whose process has been taken is told nothing
-// more, and the turn's end is all the answer there will ever be.
+// So settle retires no such task at the end of a turn, turnEnded leaves what it holds for the turn
+// to the answer (afterTurn), and a project pause's held suspension waits for it
+// (stopWaitsForResult), as for a prompt outstanding. The send window is open wherever the send is:
+// a claim whose process a suspension, a death or a retirement has taken has forgotten its send
+// (letGo, forgetSend). The other two are open only while the agent can still answer — a claim
+// whose process has been taken is told nothing more, and the turn's end is all the answer there
+// will ever be.
 func (m *Machine) resultPending() bool {
 	p := m.claim.Pending
 	if p == nil {
@@ -3064,7 +3117,7 @@ func (m *Machine) resultPending() bool {
 	if m.sendUnanswered() && m.send.id == p.ID {
 		return true
 	}
-	if !m.awaitsResult() {
+	if !m.awaitsResult() && !m.restoredDoubtStands() {
 		return false
 	}
 	switch m.claim.State {
@@ -3084,6 +3137,107 @@ func (m *Machine) resultPending() bool {
 // where an earlier prompt says it ran none.
 func (m *Machine) sendUnanswered() bool {
 	return m.send != nil && !m.send.resulted
+}
+
+// restoredDoubtTurnLog is the line of a claim recorded working at the bound of a confirmation in
+// doubt, for the prompt of the task the agent is in (restoredResultDue, recordAgentTurn).
+const restoredDoubtTurnLog = "supervise: the agent is in a prompt at the bound of a task whose confirmation is in doubt; the claim is recorded working for that prompt's turn, and the bound counts again from its end"
+
+// restoredResultWaits is whether the bound of a confirmation in doubt waits on the claim as it
+// stands (TimerRestoredResult): the doubt names the pending delivery, confirmed, and no successful
+// result of it has come (restoredDoubtStands); the claim is ready or idle, so the turn that
+// confirmed it is over; no send of that delivery is in flight unanswered, since that send's own
+// answer settles it as before a build; and a shim is connected, so the agent can still send its
+// result (the shim's replay of what it held follows the hello). While a read of the claim's row is
+// owed after a refused claim write, memory is the refused decision's and nothing waits on it
+// (Machine.rereadOwed). The arming reads it (armRestoredResult), and so does the firing, which
+// decides nothing where it no longer holds (restoredResultDue).
+func (m *Machine) restoredResultWaits() bool {
+	if m.rereadOwed != "" || !m.restoredDoubtStands() {
+		return false
+	}
+	if state := m.claim.State; state != StateReady && state != StateIdle {
+		return false
+	}
+	if m.sendUnanswered() && m.send.id == m.claim.Pending.ID {
+		return false
+	}
+	_, connected := m.deps.Conns.Conn(m.claim.Token)
+	return connected
+}
+
+// armRestoredResult arms TimerRestoredResult, on the delivery in doubt, at the end of every
+// decision where its bound waits (restoredResultWaits) and it is not armed for that delivery
+// already (unlock, beside armWindowEnd). That is where the rebuilt machine observes the turn over:
+// for a claim built ready or idle, the first decision that holds a shim connection, the hello after
+// a restart or at once after a refused write's read, whose connection stays; for one built working,
+// the end of the turn it was built in.
+//
+// The bound is the later of Timeouts.RPC after that first observation and the end of the window a
+// refused write's read opened (writesWait), so the take-back's write lands rather than waiting out
+// the window, and the task goes out under the id the store holds. It is kept on the doubt
+// (restoredDoubt.due), so a decision that leaves the claim ready or idle again after a compaction,
+// which is no turn, arms it at the moment it was due, at once where that has passed; a turn that
+// starts forgets it (startTurn), since that turn may be the task's prompt's and its result follows
+// its own end.
+func (m *Machine) armRestoredResult() {
+	if !m.restoredResultWaits() {
+		return
+	}
+	id := m.claim.Pending.ID
+	if a, armed := m.timers[TimerRestoredResult]; armed && a.deliveryID == id {
+		return
+	}
+	doubt := &m.restoredDoubt
+	if doubt.due.IsZero() {
+		doubt.due = m.deps.Clock.Now().Add(m.deps.Timeouts.RPC)
+		if until, waits := m.writesWait(); waits && until.After(doubt.due) {
+			doubt.due = until
+		}
+	}
+	m.armAt(TimerRestoredResult, doubt.due, id)
+}
+
+// restoredResultDue is the bound of a confirmation in doubt passing with no result of the task's
+// prompt (TimerRestoredResult, armRestoredResult). It decides nothing unless the bound still waits
+// as its arming found it (restoredResultWaits).
+//
+// A prompt of the task acknowledged and still outstanding is the late acknowledgement of a send a
+// build forgot (takeAck), whose result may still come: the agent is asked whether it is in a prompt
+// (streaming), as noTurn asks for a held prompt. In one, the claim is recorded working for that
+// prompt's turn (recordAgentTurn), and that turn's end arms the bound again (startTurn,
+// armRestoredResult). In none, or with no answer, the prompts outstanding go (forgetOutstanding),
+// as where askTurnOver finds the agent in no prompt, so the bound holds without the agent's reply;
+// held prompts go too, since none of them is known to have reached the agent.
+//
+// Then the task is taken back as the no-turn answer of a prompt whose wait ran out takes it back in
+// an idle claim (waitedOutAnswer): read mark kept; confirmation, handshake and telling given back;
+// id rotated; nothing charged (takeBackPending). The resend line records that decision
+// (ResentInDoubtLine), naming the delivery in doubt, the id the take-back gives the task and the
+// event that left it in doubt, right after the take-back returns, its write landed or not: a write
+// the rule owes leaves the task unsaved under the id it kept, as takeBackPending leaves it, and one
+// the rule refuses builds the machine again over the row, which still holds the doubt, so the next
+// bound logs the line a second time for the same delivery. The send follows (afterTurn) and keeps
+// its own rules: a project pause or a held suspension holds it, an answered update round holds it
+// until the round ends, and a rewrite at the send or a busy answer gives the task another id.
+func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
+	if !m.restoredResultWaits() {
+		return nil
+	}
+	if slices.ContainsFunc(m.outstanding, func(o awaitedPrompt) bool { return !o.held }) {
+		conn, _ := m.deps.Conns.Conn(m.claim.Token)
+		if streaming, _ := m.streaming(ctx, conn); streaming {
+			return m.recordAgentTurn(ctx, restoredDoubtTurnLog)
+		}
+	}
+	m.forgetOutstanding()
+	doubt, event := m.claim.Pending.ID, m.restoredDoubt.event
+	sentAs, err := m.takeBackPendingAs(ctx, taskRead)
+	m.log.Info(ResentInDoubtLine, "delivery", doubt, "sentAs", sentAs, "event", event)
+	if err != nil {
+		return err
+	}
+	return m.afterTurn(ctx)
 }
 
 func bootInterval(m *Machine, ctx context.Context, _ Event) error {

@@ -244,7 +244,11 @@ func (m *Machine) rereadWait() error {
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and one of that delivery at its generation is taken.
+// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
+// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
+// it settles the confirmation the rebuild leaves in doubt as before a rebuild
+// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
+// takes the confirmation back.
 //
 // The start parked at the issue pod's gate, the refresh credit and the wake wait the daemon was
 // told of stay in their fields: unlock gives them back against the claim the decision leaves, as it
@@ -262,7 +266,9 @@ func (m *Machine) giveBackHeld() {
 // rebuild is the second half of the rebuild: the machine built again over row, the claim and its
 // pending delivery as the store holds them, through the build NewMachine builds every machine
 // through (build), so it holds what a daemon start builds over that row but for what it keeps of
-// memory. Every field of Machine is built or kept, and
+// memory and the event a confirmation it finds in doubt is named by ("refused claim write", where a
+// daemon start names "daemon restart": Machine.restoredDoubt, AwaitsResultLine). Every field of
+// Machine is built or kept, and
 // TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
 //
 // Kept as they are, each for its reason:
@@ -298,6 +304,13 @@ func (m *Machine) giveBackHeld() {
 // The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
+//
+// Built, among the rest, is the doubt of a confirmation the row holds with no result of its
+// prompt recorded (Machine.restoredDoubt): the send and the prompts outstanding that a refused
+// decision held go (giveBackHeld), and so does what memory knew of a result taken (ranTask), so the
+// rebuilt machine reads the row as a daemon start does. Its bound is no part of a rebuilt machine
+// either: the end of the rebuilding decision arms it, with the window's end its earliest due, and
+// the rebuild's connection standing (armRestoredResult).
 //
 // Kept in part:
 //
@@ -341,7 +354,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row)
+	m.build(row, doubtEventRefusedWrite)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

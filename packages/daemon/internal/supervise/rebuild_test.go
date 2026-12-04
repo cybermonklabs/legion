@@ -342,6 +342,7 @@ var rebuildFields = map[string]string{
 	"answeredBusy":           built,
 	"resulted":               built,
 	"ranTask":                built,
+	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":           built,
 	"askFirst":               built,
 	"unansweredAsks":         built,
@@ -387,8 +388,9 @@ func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 // wantBuiltAsAtStart is every field of the machine the rebuild builds equal to the machine
 // NewMachine builds over the row: the claim and everything memory alone holds, the timers by their
 // kinds and the deliveries they are for. relaunchOwed is a row that names a launch no process
-// carries, which the rebuild leaves to be made again at the probe interval, the one difference from
-// a start it makes on purpose.
+// carries, which the rebuild leaves to be made again at the probe interval, a difference from a
+// start it makes on purpose. A confirmation in doubt the row holds is built as a start builds it,
+// named by the rebuild's own event rather than a start's (Machine.restoredDoubt).
 func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	h.t.Helper()
 	fresh, quiet := h.rowMachine()
@@ -422,6 +424,14 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 			}
 			if !reflect.DeepEqual(gotTimers, wantTimers) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
+			}
+		case "restoredDoubt":
+			want := fresh.restoredDoubt
+			if want.delivery != "" {
+				want.event = doubtEventRefusedWrite
+			}
+			if !reflect.DeepEqual(h.m.restoredDoubt, want) {
+				h.t.Errorf("Machine.restoredDoubt is %+v, want a daemon start's named by the read after a refused write, %+v", h.m.restoredDoubt, want)
 			}
 		case "relaunch":
 			if (h.m.relaunch != nil) != relaunchOwed || fresh.relaunch != nil {

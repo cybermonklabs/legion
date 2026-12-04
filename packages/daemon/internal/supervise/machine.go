@@ -1989,7 +1989,11 @@ type Machine struct {
 	// It is memory only: a daemon restarted inside a late turn's wait restores the claim with no
 	// prompt outstanding and asks the agent where it is instead (askFirst), so that window keeps
 	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
-	// and credits the delivery's own copy (Delivery.Carried).
+	// and credits the delivery's own copy (Delivery.Carried). What a restart, or the read after a
+	// refused claim write, reads instead of an entry here is the stored row: a confirmation it holds
+	// with no result recorded (Delivery.Ran), and one that question makes on the agent's word,
+	// waits for the task's own result with no entry here (Machine.restoredDoubt), and a turn's end
+	// retires neither before that result or the bound.
 	outstanding awaitedPrompts
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
@@ -2012,10 +2016,30 @@ type Machine struct {
 	// ran with no provider error — the task that result completed, under whichever id the task held
 	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
 	// turn moved the task to a new id while it stayed outstanding (takeBackPending); ranTask names
-	// the task. It ends confirmationInDoubt only where that task's successful result leaves a
-	// different send unanswered, so the result did not already make sendUnanswered false. It is
-	// memory only.
+	// the task. It ends confirmationInDoubt where that task's successful result leaves a different
+	// send unanswered, so the result did not already make sendUnanswered false, and where the doubt
+	// is one no send or prompt of this machine's own can settle (restoredDoubtStands). It is memory
+	// only: the stored row records the result too (Delivery.Ran), and a build from the store reads
+	// that alone.
 	ranTask string
+	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
+	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
+	// things leave such a confirmation. One is a build from the store over a row whose delivery is
+	// confirmed with no successful result recorded (Delivery.Ran): a daemon start's (NewMachine,
+	// event "daemon restart") and the read after a refused claim write's (reread, event "refused
+	// claim write"), since the send, the prompts outstanding and ranTask, which said whether a
+	// result came, were memory and are gone (build). The other is the question a restart leaves
+	// (askFirst), which confirms on the agent's word alone (sendPending, beginTurn; event "restart
+	// question"). Such a confirmation waits for the task's own result (confirmationInDoubt,
+	// resultPending), and the task goes out again when none comes within the bound
+	// (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its delivery
+	// with the pending id and reads ranTask, which ends it at the task's successful result
+	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it: a
+	// confirmation (confirmCarrying), a take-back (takeBackConfirmation, takeBackInterrupted), a
+	// let-go (letGo) and a retirement (retirePending); a take-back that keeps the confirmation for a
+	// prompt still outstanding moves it to the new id with the confirmation (takeBackPending). It is
+	// memory only, and each build from the store reads it again off the row.
+	restoredDoubt restoredDoubt
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
 	// (wroteCarried).
@@ -2421,6 +2445,27 @@ func (p awaitedPrompts) ids() []string {
 // LogValue logs the prompts by their ids: what each carried of news is the delivery's to show.
 func (p awaitedPrompts) LogValue() slog.Value { return slog.AnyValue(p.ids()) }
 
+// restoredDoubt is a confirmation in doubt that no send or prompt of the machine's own can settle
+// (Machine.restoredDoubt): the delivery it confirms, "" for none; the event that left it in doubt,
+// which the lines of the doubt name (AwaitsResultLine, ResentInDoubtLine); and the moment its
+// bound is due once a decision has armed it (armRestoredResult), zero before that and again once a
+// turn starts (startTurn).
+type restoredDoubt struct {
+	delivery string
+	event    string
+	due      time.Time
+}
+
+// The events that leave a confirmation in doubt with nothing of the machine's own to settle it
+// (restoredDoubt.event): a build from the store, the read after a refused claim write's (reread)
+// or a daemon start's (NewMachine), and the confirmation the question a restart leaves makes on the
+// agent's word (sendPending, beginTurn).
+const (
+	doubtEventRefusedWrite = "refused claim write"
+	doubtEventRestart      = "daemon restart"
+	doubtEventQuestion     = "restart question"
+)
+
 // armed is one scheduled timer: its arming's sequence and delivery, how to cancel it, and when it
 // fires (due), so a later arming can tell whether it would fire sooner. TimerPodStart's is no
 // timer of the clock's: it fires at the pod's gate's grant, so it has no due and nothing to
@@ -2434,7 +2479,9 @@ type armed struct {
 }
 
 // NewMachine builds the machine for one claim: a new one the spawn route just stored, or one the
-// daemon read back at boot (build). ctx bounds the machine's own work — its timers and its sends.
+// daemon read back at boot (build, which names a confirmation it finds in doubt there by the event
+// "daemon restart"). A new claim holds no confirmed delivery, so its build finds none. ctx bounds
+// the machine's own work — its timers and its sends.
 func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if err := deps.check(); err != nil {
 		return nil, err
@@ -2444,7 +2491,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
-	m.build(c)
+	m.build(c, doubtEventRestart)
 	return m, nil
 }
 
@@ -2461,7 +2508,16 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
-func (m *Machine) build(c Claim) {
+//
+// A delivery the row holds confirmed with no successful result recorded (Delivery.Ran) is in
+// doubt (Machine.restoredDoubt), whatever the claim's state: the send, the prompts outstanding and
+// the result taken (ranTask) that said whether the confirmation rests on the task's prompt were
+// memory, and the build zeroes them. So the confirmation waits for the task's own result, and the
+// task goes out again if none comes within the bound (TimerRestoredResult); the build logs that
+// once at Info (AwaitsResultLine), naming the delivery and event, the build's caller: "daemon
+// restart" for NewMachine, "refused claim write" for the read after a refused write (rebuild). A
+// delivery that holds Ran is backed by its result, and the turn's end retires it as before.
+func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -2477,6 +2533,10 @@ func (m *Machine) build(c Claim) {
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	m.restoredDoubt = restoredDoubt{}
+	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
+		m.doubtConfirmation(p.ID, event)
+	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -3543,8 +3603,11 @@ func (m *Machine) stoppingProcess() func() {
 // the claim's row where the store refused a claim write of the section (settleRefusal), first, so
 // what follows reads the rebuilt claim; arms the end of the window after a refused claim write where
 // a write of the section in that window left a write owed, after every let-go of the section
-// (armWindowEnd); holds the stale-plugin lane to its invariants — the
-// credit this machine holds goes back unless a launch of the lane is still owed on it
+// (armWindowEnd); arms the bound of a confirmation in doubt that no send or prompt of the
+// machine's own can settle, where the section left the claim ready or idle with a shim connected,
+// reading the claim the rebuild built where there was one (armRestoredResult); holds the
+// stale-plugin lane to its invariants — the credit this machine holds goes back unless a launch of
+// the lane is still owed on it
 // (laneLaunchOwed), and nothing of a relaunch's intent outlives the decision that raised it
 // (endRefreshLane) — takes the start of a launch parked at its issue pod's gate out of the gate
 // where the decision took that launch's wake off the machine (endPodPark), settles the session
@@ -3570,6 +3633,7 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
@@ -3667,10 +3731,19 @@ func (m *Machine) logTurn(line, delivery string) {
 // read at its end would name that task and a reader would count the task's turn twice.
 //
 // A turn under a compaction writes its end line at its end (turnEnded).
+//
+// Since every path into a turn comes through here, so does the restart of the bound of a
+// confirmation in doubt that no send or prompt of the machine's own can settle (restoredDoubt.due,
+// TimerRestoredResult): the turn may be the task's prompt's — a late acknowledgement's, or one the
+// agent is found in at the bound (restoredResultDue) — whose result follows that turn's own end, so
+// the bound is disarmed and its due forgotten, and the first decision that leaves the claim ready
+// or idle again arms it afresh (armRestoredResult). A compaction is no turn, and leaves it as it is.
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
+	m.restoredDoubt.due = time.Time{}
+	m.disarm(TimerRestoredResult)
 }
 
 // endTurn writes the turn's end line, naming what its own start line named, and forgets the turn
@@ -3826,13 +3899,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 
 // timesADelivery is whether a timer of kind waits on one delivery rather than on the claim or
 // its process: the wait for an outstanding prompt's turn, the ladder's wait a provider error arms
-// (providererror.go), and the grace deadline of a hold on a phase task's adoption
-// (armAdoptionRetry). Each is fenced on the claim's pending delivery as well as on the id the
-// arming recorded, so one that fires after the task it was armed for was replaced decides nothing
+// (providererror.go), the grace deadline of a hold on a phase task's adoption
+// (armAdoptionRetry), and the bound of a confirmation in doubt (armRestoredResult). Each is fenced
+// on the claim's pending delivery as well as on the id the arming recorded, so one that fires
+// after the task it was armed for was replaced, or taken back under a new id, decides nothing
 // about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry:
+	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry, TimerRestoredResult:
 		return true
 	default:
 		return false
@@ -5907,6 +5981,11 @@ const (
 // is fenced out (fenceOutcome), so a
 // confirmation left standing would be retired as served by the settle after the let-go, and a
 // suspension that keeps the task — an operator's, a release's — would resume with nothing to send.
+// So is a confirmation in doubt that a build from the store or a restart's question left
+// (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding: only the task's own
+// result could settle it, and the process that would send that result is going. The doubt goes with
+// the let-go either way, since what it waits on goes with the process: a confirmation an
+// acknowledged prompt backs stands, as it does with no doubt.
 // Taken back, the task is owed and goes again to the next process: told twice where the turn was
 // its own, never not at all, as recordEnd has already untold it (untellInFlight). A path that takes
 // the task back from a turn first (interrupted) leaves no confirmation for this to find. The
@@ -5936,6 +6015,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.forgetSend()
 	m.forgetOutstanding()
+	m.restoredDoubt = restoredDoubt{}
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
 	}

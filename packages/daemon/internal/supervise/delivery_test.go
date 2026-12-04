@@ -2259,7 +2259,10 @@ func TestDroppingATaskAsksWhetherTheAgentIsStillInATurn(t *testing.T) {
 // running. An ask that fails (a get_state the agent did not answer in time) says nothing about the
 // turn: the claim stays working and its task stays the turn's, and the next sweep asks again. Taken
 // as "not streaming", it ended a turn still running and set the claim idle, and the sweep then sent
-// the task into that busy agent every interval.
+// the task into that busy agent every interval. Once the agent answers that the turn is over, it
+// ends, and the task it confirmed, whose stored row records no result of its prompt, waits for
+// that result rather than being retired at the end (R1 of dispatch://INFRA-7658). Before R1 this
+// test held that the end retired it.
 func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	restored := fixture(StateWorking)
 	h := newHarnessOf(t, restored)
@@ -2290,13 +2293,14 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	}
 	h.wantPrompts(0)
 
-	// The agent answers on a later sweep: the turn is over, and it ends now.
+	// The agent answers on a later sweep: the turn is over, and it ends now. The task's
+	// confirmation rests on no result this daemon read, so the task is held for its own result.
 	h.conn.FailGetState(nil)
 	h.conn.SetStreaming(false)
 	h.observe(runtime.Alive)
 	h.wantState(StateIdle)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("after the answered ask pending = %+v, want the turn's task retired", p)
+	if p := h.claim().Pending; p == nil || p.ID != restored.Pending.ID || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the answered ask pending = %+v, want the turn's task held for its own result (R1)", p)
 	}
 }
 
