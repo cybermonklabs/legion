@@ -2,9 +2,12 @@
  *  (`e2e/focus-obscured.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
  *  run on every pull request with the stubbed layer (packages/dispatch/README.md, "The stubbed
- *  layer"). Every case of W5's table is drawn once as a `test.step` inside one of four `@pr`
- *  tests (what covers, the visible box, the walk, the timing) and asserted with `expect.soft`, so
- *  a failing case names itself while the remaining cases of its group still run. */
+ *  layer"). Every case of W5's table is drawn once as a `test.step` inside one of three `@pr`
+ *  tests (the cover read: what covers and the visible box; the walk; the timing) and asserted
+ *  with `expect.soft`, so a failing case names itself while the remaining cases of its group
+ *  still run. The cover read is one test and not two because the pull-request lane holds 350 rows
+ *  (`e2e/__tests__/pull-request-lane.test.ts`, dispatch://INFRA-1407's R1) and a stubbed row
+ *  always carries `@pr`, so a row of this file costs that lane one of its 350. */
 import { expect, type Page } from "@playwright/test";
 
 import { BOX_CLIP_MISSING_MESSAGE, evaluateWithBoxClip } from "./box-clip";
@@ -37,7 +40,8 @@ async function readFocused(page: Page, selector: string): Promise<FocusCoverRead
   return sample.reading;
 }
 
-test("focus-obscured instrument: what covers (paint order, opacity, transparency, pointer-events, top layer, own content) @pr", async ({
+// SLOW(>=2s): draws and reads the 29 pages of the cover and visible-box cases, one each.
+test("focus-obscured instrument: the cover read (what covers: paint order, opacity, transparency, pointer-events, top layer, own content; the visible box: viewport, clips, sr-only, clip-path) @pr", async ({
   page,
 }) => {
   await test.step("An opaque fixed bar with pointer-events: none whose box holds the focused button's whole box", async () => {
@@ -252,11 +256,7 @@ test("focus-obscured instrument: what covers (paint order, opacity, transparency
     const reading = await readFocused(page, "#skip");
     expect.soft(reading.covered).toBe(false);
   });
-});
 
-test("focus-obscured instrument: the visible box (viewport, clips, sr-only, clip-path) @pr", async ({
-  page,
-}) => {
   await test.step("A button half outside the viewport, its visible half under the bar", async () => {
     await drawPage(
       page,
