@@ -35,6 +35,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/api/handoff_position.go", fn: "completingTask"}:  {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
+	// The running steps of the role a request names by issue and role, on an issue whose plan holds
+	// several tasks: each is its own task's agent's, and two of them refuse a request that names no
+	// task (workerToken).
+	{file: "internal/api/stepworker.go", fn: "server.workerToken"}: {calls: 1, tests: []string{
+		"TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
