@@ -158,9 +158,10 @@ func (a *completionAnswer) answered() int {
 // (supervise.Claim.ServingRetro, or the retro's own turn that was running at the close:
 // servedRetroRun), since no field of the request names that retro, and a phase completion
 // otherwise. On the phase path, the claim supplies the run and entry, never the meaning of the
-// call. The phase completion is held to its commit (a tester's to the head it tested,
-// TESTED_HEAD_REQUIRED), its handoff record and its entry. It carries no verdict (VERDICT_NOT_TAKEN):
-// the route ignores one sent by a tester from a plugin below the testing completion contract.
+// call. The phase completion is held to its commit, its handoff record and its entry. While the
+// issue stands in testing, a tester's completion must name the head it tested (TESTED_HEAD_REQUIRED).
+// A phase completion carries no verdict (VERDICT_NOT_TAKEN). The route ignores one sent by a
+// tester from a plugin below the testing completion contract.
 // The engine takes a late report only where this run's role actually started its step (workflow's
 // ranUnreported). A completion of a done issue, which runs no phase, that names no check and
 // comes from a session working no retro after the close is none of the three:
@@ -291,11 +292,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The testing move reads Dispatch's check states at the head the tester's record names and
-	// at no other. That record is the one witness of the head it tested: the same call cannot
-	// add it, so refuse before applying any fact. The entry fence above answers first where the
-	// issue moved past the completion's entry and the tester must not write the record again.
-	if grant.Role == claim.RoleTester && req.Commit == "" {
+	// Only a completion that would decide the testing move needs the tested head: the move reads
+	// Dispatch's check states at that head. The tool sends a left phase's record as it stands,
+	// with no commit if the record names no head. After the record checks, the engine either takes
+	// it as the ended step's report, moving nothing, or answers HANDOFF_NOT_CURRENT_PHASE.
+	if grant.Role == claim.RoleTester && issue.Phase == phase.Testing && req.Commit == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
 		return
 	}

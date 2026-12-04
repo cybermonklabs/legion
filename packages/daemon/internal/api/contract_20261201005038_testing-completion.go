@@ -4,8 +4,8 @@ package api
 // completion names the test record, and Dispatch's check states decide the move. A tester
 // below this contract may still submit its verdict. The daemon ignores it. Production
 // check reports still carry a verdict.
-// A tester's completion of testing that names no commit is refused 400 TESTED_HEAD_REQUIRED
-// before anything is recorded, from a plugin of any contract.
+// While the issue stands in testing, the daemon refuses a tester's completion that names no
+// commit with 400 TESTED_HEAD_REQUIRED. It records nothing, regardless of the plugin contract.
 const testingCompletionContract = 20261201005038
 
 func init() {

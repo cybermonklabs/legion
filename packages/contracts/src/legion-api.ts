@@ -2773,9 +2773,9 @@ export function legionPlanRatingLoneField(
  * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
  * commit its workspace stands on (`@-`) is not on `legion/<issue>@origin`, and when the record's
- * head is not that pushed `@-`. In testing the tester's `test` record must name the tested head;
- * the daemon refuses a tester's phase completion that names no commit (`400 TESTED_HEAD_REQUIRED`)
- * before recording anything, from a plugin of any contract. A record naming no head leaves the
+ * head is not that pushed `@-`. In testing the tester's `test` record must name the tested head.
+ * While the issue stands in testing, the daemon refuses a tester's completion that names no commit
+ * (`400 TESTED_HEAD_REQUIRED`). It records nothing on any contract. A record naming no head leaves the
  * planner's and the reviewer's completion without one. A tester's record of a phase it left still
  * goes as it stands for the daemon to decide, even if it names no head. Retro, a phase the role
  * left with no record or with an `implement` record naming no head, and a phase that writes no
