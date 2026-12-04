@@ -9,7 +9,7 @@ The composition root of the native Dispatch API: `cmd/dispatch` reads its boot c
 After the delivery drain, the document-search and session-title fills, and any boot decisions backfill, `publishDashboard` calls `dashboard.Publish`. The wording restore, review hash fill, repository rename, parent-status fix, project-owner repair and issue-ask repair run after that call.
 `joinRegistry` calls `processes.Register` before the process serves requests.
 Both writes name the build's owner-lock protocol, and the database refuses protocol 0 at either insert (`20261202073945_owner_lock_gate_retired`, `dispatch-store`).
-A protocol-0 image is refused at publication and at registration. A build started without dashboard files reaches the refusal at registration, after boot repairs can already have run.
+Builds from before `0136_dashboard_assets` never publish, and builds from before `0135_server_processes` never register, so the corresponding triggers cannot refuse them. Without dashboard files, a protocol-0 build that attempts registration reaches the refusal there, after boot repairs can already have run.
 The migration windows are not a substitute for the rollback floor in `cmd/dispatch/README.md`, which also covers subcommands that neither publish nor register.
 
 The request access log is `accesslog`; the API's issue and priority PATCH routes supply its `rank_write` field (`dispatch-api`).

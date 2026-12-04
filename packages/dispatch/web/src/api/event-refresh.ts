@@ -611,7 +611,13 @@ function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void
 // lists both, each row showing the head of the item's text, which an edit moves and a comment's
 // delete clears. A resolution, a reopen, an answer, a hand-back or a suggestion's verdict moves
 // neither the edge nor its text.
+// The first reference index can also add edges at the document's blocks, which its panel lists.
 function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): void {
+  if (event.type === "artifact.references_indexed") {
+    const { artifact_id: id } = event.payload;
+    targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    return;
+  }
   if (
     event.type !== "ask.opened" &&
     event.type !== "ask.edited" &&
@@ -1564,9 +1570,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "artifact.references_indexed") {
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] },
-      referencePanel(`${issueReference}/spec`)
+      { exact: true, queryKey: ["issue", key, "results"] }
     );
+    appendDocumentPanel(targets, event);
     return targets;
   }
   if (event.type === "artifact.created" || event.type === "artifact.version") {

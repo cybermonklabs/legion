@@ -130,10 +130,16 @@ const READS = {
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
+  issueCoverage: { key: ["issue", "CORE-1", "coverage"] },
   issuePanel: {
     data: { edges: [], node: { id: "CORE-1", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-1"],
   },
+  issuePlanPanel: {
+    data: { edges: [], node: { id: "artifact-4", kind: "artifact" } },
+    key: ["references", "to", "dispatch://CORE-1/artifact/plan-md"],
+  },
+  issueResults: { key: ["issue", "CORE-1", "results"] },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
@@ -957,8 +963,40 @@ const rules: Record<string, Rule> = {
       artifact_id: "artifact-3",
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
-    refreshes: ["specPanel", "unrelatedDetail", "unrelatedPanel", "referencesTab"],
-    spares: ["documentPanel", "parentPanel", "inbox"],
+    refreshes: [
+      "specPanel",
+      "specPanelBySlug",
+      "unrelatedDetail",
+      "unrelatedPanel",
+      "referencesTab",
+      "issueCoverage",
+      "issueResults",
+    ],
+    spares: ["issuePlanPanel", "documentPanel", "parentPanel", "inbox"],
+  },
+  "an issue plan's index refreshes the plan's panel and the cited issue's backlinks": {
+    event: event("artifact.references_indexed", {
+      artifact_id: "artifact-4",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: [
+      "issuePlanPanel",
+      "unrelatedDetail",
+      "unrelatedPanel",
+      "referencesTab",
+      "issueCoverage",
+      "issueResults",
+    ],
+    spares: ["specPanel", "specPanelBySlug", "documentPanel"],
+  },
+  "a project document's index refreshes its own panel and the cited issue's backlinks": {
+    event: event(
+      "artifact.references_indexed",
+      { artifact_id: "artifact-1", references_changed: [{ id: "CORE-9", kind: "issue" }] },
+      documentOwner
+    ),
+    refreshes: ["documentPanel", "unrelatedDetail", "unrelatedPanel"],
+    spares: ["specPanel", "issuePlanPanel", "issueCoverage", "issueResults"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
