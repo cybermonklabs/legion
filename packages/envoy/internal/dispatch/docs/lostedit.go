@@ -102,6 +102,7 @@ func recordInsertedText(
 	artifactID, suggestion string,
 	fragment *crdt.YXmlFragment,
 	since uint64,
+	only map[string]struct{},
 	blocks func(candidates map[string]struct{}) []map[string]struct{},
 	write func() error,
 ) error {
@@ -112,7 +113,7 @@ func recordInsertedText(
 	if err := write(); err != nil {
 		return err
 	}
-	inserted, err := pmdoc.AuthoredTextRuns(fragment, live.clientID, since, nil)
+	inserted, err := pmdoc.AuthoredTextRuns(fragment, live.clientID, since, only)
 	if err != nil {
 		return documentSchemaError(err)
 	}
@@ -152,29 +153,21 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if write.loss == nil {
 		return nil
 	}
-	merged, err := s.mergedSinceRead(write)
+	lost, err := s.lostSinceTheRead(write)
 	if err != nil {
 		return err
-	}
-	var lost []int
-	if merged != nil {
-		if lost, err = write.loss.lost(merged); err != nil {
-			return err
-		}
 	}
 	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
 	if err != nil {
 		return err
 	}
-	if len(lost) == 0 {
-		judged := merged
-		if judged == nil && sharedAnyUpdates(answers) {
-			// The write holds no document of its own, so the state its operations left is built
-			// here, and only where another process shared updates to judge it against: with
-			// none, lostWithSharedUpdates judges nothing (the recorder's `loaded`, tagged loss).
-			if judged, err = s.writeStateDocument(write); err != nil {
-				return err
-			}
+	if len(lost) == 0 && sharedAnyUpdates(answers) {
+		// The write holds no document of its own, so the state its operations left is built
+		// here, and only where another process shared updates to judge it against: with none,
+		// nothing of the kind is built (the recorder's `loaded`, tagged loss).
+		judged, err := s.lossJudgementDocument(write)
+		if err != nil {
+			return err
 		}
 		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
 			return err
@@ -190,65 +183,134 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	return refusal
 }
 
-// lostWithSharedUpdates is check's lost operations on a scratch copy of base with the updates the
-// other processes shared merged in, nil when none shared any. An update that does not apply is
-// logged, to logger, the judging service's (logTo), and left out.
+// lostWithSharedUpdates is check's lost operations on base, a document holding the state the
+// write left, with the updates the other processes shared applied over it, and nil when none
+// shared any. The updates are the priors of one speculation on base, which restores it, so the
+// judgement copies no document: it reads the blocks the write inserted into and nothing else.
+//
+// An update that does not apply leaves the speculation refused and the state restored, so the
+// updates are then tried one at a time, in the order they were answered: each is kept where the
+// speculation with the ones kept before it and it applies, and each one left out is logged, to
+// logger, the judging service's (logTo). That is the answer the base reaches by applying them
+// one at a time to a copy and skipping the ones that do not apply, at a cost of one speculation
+// for each update another process shared where any of them is refused, and one in all where
+// none is.
 func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
-	var scratch *crdt.Doc
+	if check == nil || base == nil {
+		return nil, nil
+	}
+	shared := make([][]byte, 0, len(answers))
+	for _, answer := range answers {
+		if len(answer.updates) > 0 {
+			shared = append(shared, answer.updates)
+		}
+	}
+	if len(shared) == 0 {
+		return nil, nil
+	}
+	lost, err := lostInState(check, base, shared)
+	if err == nil {
+		return lost, nil
+	}
+	kept := shared[:0:0]
 	for _, answer := range answers {
 		if len(answer.updates) == 0 {
 			continue
 		}
-		if scratch == nil {
-			scratch = newDocumentCopy()
-			if err := crdt.ApplyUpdateV1(scratch, crdt.EncodeStateAsUpdateV1(base, nil), nil); err != nil {
-				return nil, fmt.Errorf("copy a write's fork to judge it against the other processes' rooms: %w", err)
-			}
-		}
-		if err := crdt.ApplyUpdateV1(scratch, answer.updates, nil); err != nil {
+		if _, applyErr := lostInState(check, base, append(kept, answer.updates)); applyErr != nil {
 			logTo(logger).Warn("dispatch: apply another process's not-yet-stored updates to judge a write's loss; judging without them",
-				"room", room, "process", answer.process, "error", err)
+				"room", room, "process", answer.process, "error", applyErr)
+			continue
 		}
+		kept = append(kept, answer.updates)
 	}
-	if scratch == nil {
+	if len(kept) == 0 {
 		return nil, nil
 	}
-	return check.lost(scratch)
+	return lostInState(check, base, kept)
 }
 
-// mergedSinceRead is write's fork merged, on a scratch copy, with the room document resident for
-// its document as it stands now: the document the room holds once the write is published, as far
-// as the room has gone. The fork itself takes nothing in after the transaction's read (forkLive),
-// so the version the write records is its own state; this copy is read for the lost-write check
-// and dropped. It is nil when no room holds the document, or when the room has committed nothing
-// since the read (committedSince): the fork is then that document already. A cold fork has no
-// read point, so any room that holds the document is merged.
-func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
+// lostSinceTheRead is check's lost operations on the room document resident for write's document
+// as it stands now - the document the room holds once the write is published, as far as the room
+// has gone, with the write's own state over it - and nil where no room holds the document or the
+// room has committed nothing since the write read it (committedSince): the room is then the
+// state the write left already, and the base judges nothing there either.
+//
+// The judgement is one speculation on the room's own document, which restores it, with the
+// updates that bring it to the state the write left as its priors: the write's own updates, and
+// for a write made on a document read from the store, whatever that document holds this room
+// never took. The base copied the room and merged the write into the copy; this copies nothing
+// and reads the blocks the write inserted into alone.
+func (s *Service) lostSinceTheRead(write *liveWrite) ([]int, error) {
 	live := s.srv.GetDoc(write.artifactID)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
-	state, _, _, err := s.readPoint(write.artifactID, live)
-	if err != nil {
+	return lostInState(write.loss, live, s.statePastTheRoom(live, write))
+}
+
+// statePastTheRoom is what the write holds that live, the room document resident for its
+// document, does not: for a write made on a document read from the store, whatever that document
+// holds the room never took, and then the write's own updates, in the order they were made. It
+// is the priors of the speculation that judges the write against the room (lostSinceTheRead).
+func (s *Service) statePastTheRoom(live *crdt.Doc, write *liveWrite) [][]byte {
+	priors := write.priors()
+	if write.private == nil {
+		return priors
+	}
+	held := crdt.EncodeStateAsUpdateV1(write.private, live.StateVector())
+	return append([][]byte{held}, priors...)
+}
+
+// lossJudgementDocument is the one document this check builds: the state the write left as the
+// document now standing holds it, which the updates the other processes shared are judged over
+// (lostWithSharedUpdates). It is reached only where one of them shared something, so an
+// uncontended write never pays for it.
+//
+// It is the write's own state (writeStateDocument, the recorder's `loaded` tagged loss) with,
+// for a write made on a document read from the store while a room of it stands here, whatever
+// that room holds the write's document does not: the state the base judged, which merged the
+// room with the write's fork (the merge mergedSinceRead built). A warm write's own state is the
+// room's document with its updates over it already, so nothing is merged into it.
+func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
+	state, err := s.writeStateDocument(write)
+	if err != nil || state == nil {
 		return nil, err
 	}
-	merged := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(merged, state, nil); err != nil {
-		return nil, fmt.Errorf("read the room for the lost-write check: %w", err)
+	live := s.srv.GetDoc(write.artifactID)
+	if live == nil || !write.cold {
+		return state, nil
 	}
-	// What the write holds and the room does not: its own updates, and for a write made on a
-	// document read from the store, whatever the store held that this room never took.
-	if write.private != nil {
-		if err := crdt.ApplyUpdateV1(merged, crdt.EncodeStateAsUpdateV1(write.private, merged.StateVector()), nil); err != nil {
-			return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
-		}
+	if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(live, state.StateVector()), nil); err != nil {
+		return nil, fmt.Errorf("merge the room into the state judging a write's loss: %w", err)
 	}
-	for _, update := range write.priors() {
-		if err := crdt.ApplyUpdateV1(merged, update, nil); err != nil {
-			return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
-		}
+	return state, nil
+}
+
+// lostInState is check's lost operations on the state doc holds once priors are applied, read
+// inside one speculation on doc: the priors go in, the blocks the write inserted into are read
+// (lostInFragment, which takes no lock of its own and so runs inside the transaction), and the
+// speculation restores doc byte for byte, whatever it read. Nothing of doc is copied and nothing
+// of it is left changed.
+//
+// The priors are applied as the document the base judged on applied them: with no format
+// cleanup, which no copy of a room does (newDocumentCopy), and with the pending retry every
+// apply makes, so a change the document holds parked and the priors complete is drained here as
+// it is drained there - a browser's delete waiting on the write's own items among them. The
+// error is the first prior's that does not apply, which leaves the document restored.
+func lostInState(check *lossCheck, doc *crdt.Doc, priors [][]byte) ([]int, error) {
+	if check == nil || doc == nil {
+		return nil, nil
 	}
-	return merged, nil
+	var lost []int
+	var lossErr error
+	if _, err := doc.Speculate(check.client, priors, func(txn *crdt.Transaction) error {
+		lost, lossErr = check.lostInFragment(txn.GetXmlFragment(fragmentName))
+		return nil
+	}, crdt.WithoutFormatCleanup()); err != nil {
+		return nil, err
+	}
+	return lost, lossErr
 }
 
 // lost names the operations whose inserted text doc no longer holds in the block it was written

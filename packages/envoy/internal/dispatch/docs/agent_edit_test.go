@@ -1862,6 +1862,10 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
+				// The document's first version is the one createDocument wrote, which stamps
+				// no renderer version: this row is the plain warm edit, whose latest version
+				// this renderer version wrote, so it pays no re-read of that version.
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 			},
 			ops:  editAlpha,
 			want: map[string]string{"path": "warm", "room_resident": "true"},
@@ -1869,10 +1873,15 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 		{
 			name:     "a cold edit",
 			document: document,
-			prepare:  func(t *testing.T, service *Service, artifactID string) { closeDocumentRoom(t, service, artifactID) },
-			ops:      editAlpha,
-			want:     map[string]string{"path": "cold", "room_resident": "false", "whole_renders": "1"},
-			causes:   "load",
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				// The latest version is this renderer version's, as the plain rows' is: the
+				// row's whole work is its load's and not a re-read's.
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				closeDocumentRoom(t, service, artifactID)
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "cold", "room_resident": "false", "whole_renders": "1"},
+			causes: "load",
 		},
 		{
 			name:     "a warm edit of a document holding an inline html node",
@@ -1881,6 +1890,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 			},
 			ops:    editAlpha,
 			want:   map[string]string{"path": "warm", "whole_renders": "1"},
@@ -1901,6 +1911,18 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			},
 			ops:    editAlpha,
 			want:   map[string]string{"path": "warm"},
+			causes: "other renderer",
+		},
+		{
+			name:     "a warm edit whose latest version no renderer stamped",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm", "whole_renders": "1"},
 			causes: "other renderer",
 		},
 		{
@@ -1971,6 +1993,18 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// stampLatestVersionRenderer writes renderer as the renderer version of every stored version of
+// artifactID, so a row chooses whether its latest version is this build's, another build's or
+// no build's (pmdoc.OtherRenderer): the version createDocument wrote stamps none.
+func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID string, renderer int) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1
+	`, artifactID, renderer); err != nil {
+		t.Fatalf("stamp the stored versions with renderer version %d: %v", renderer, err)
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -590,8 +591,63 @@ func editIndexRows() []editIndexRow {
 			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" + editIndexLongIDBlock(),
 			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
 		},
+		{
+			// A document whose latest version still owes its block index to a pass after the
+			// commit (dispatch://INFRA-7453's spec v18): the version before the edit passes the
+			// write's bound, which leaves the document owed, and the edit after it hands its own
+			// blocks to the pass that already owes the document's. Once that pass has run, the
+			// block index is a whole index of the edited version, which is what both copies
+			// hold. Its control is an edit that writes the index of its touched blocks alone and
+			// clears the mark: its copy's rows are then its own writes', not the whole pass's,
+			// and the comparison fails.
+			name:     "an edit of a document whose latest version owes its index",
+			markdown: mentions,
+			custom:   editIndexOwedIndexEdit,
+		},
 	}
 	return append(rows, editIndexMoreRows()...)
+}
+
+// editIndexOwedIndexEdit is the owed-index row's own writes: the document left owing its block
+// index to a pass after the commit, the agent edit after that, and the pass that owes the
+// index, which indexes the document's latest version - the edited one - whole.
+//
+// What leaves it owed is this build's own mark on the document_block_versions row
+// (oweDocumentIndex), which is the state a version past the write's bound leaves (docs.Deps'
+// DeferBlockIndexBlocks, IndexDocumentReferences), and a re-index and the backfill leave too.
+// The row makes the state rather than the size: the bound is that route's alone, and
+// writeVersionTx indexes an edit's version at any block count, so no edit of a document of a
+// few blocks reaches the bound however low a test sets it.
+//
+// The recorder says, at the head, why the edit handed its blocks on. It is read through
+// readBlockWork, so the base, which has no recorder, makes no such assertion and the row's own
+// answer there is the index the two copies hold.
+func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	if err := oweDocumentIndex(context.Background(), f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
+		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
+	}
+	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+		{Op: "replace", Find: "Bravo paragraph cites", With: "Bravo paragraph now cites"},
+	}, nil); err != nil {
+		t.Fatalf("the edit of %s: %v", artifactID, err)
+	}
+	if work, held := readBlockWork(t, f.service); held {
+		owed := false
+		for _, whole := range work.Whole {
+			if whole.Cause == "owed index" {
+				owed = true
+			}
+		}
+		if !owed {
+			t.Errorf("the edit of %s counted the whole work %+v, want a row with the cause %q", artifactID, work.Whole, "owed index")
+		}
+	}
+	for range 4 {
+		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
 }
 
 // editIndexLongIDBlock is a typed block whose id is longer than the store's key holds

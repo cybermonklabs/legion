@@ -203,22 +203,58 @@ func inCode(ranges []codeRange, offset int) bool {
 	return found
 }
 
+// codeSink is what one walk of a body's lines reports (walkCodeLines): each fenced and indented
+// code block, with the code context its opening line opened - the fence's character and width,
+// or an indented block - and the start of each line that ends the paragraph above it. A sink
+// that wants only one of the two keeps nothing of the other, so a walk made for it allocates
+// nothing per code block it does not want.
+type codeSink interface {
+	codeBlock(block codeRange, opened CodeAt)
+	paragraphEnds(at int)
+}
+
+// codeBlockSink keeps every block and every break, which is what codeBlocks answers.
+type codeBlockSink struct {
+	blocks []codeRange
+	breaks []int
+}
+
+func (s *codeBlockSink) codeBlock(block codeRange, _ CodeAt) { s.blocks = append(s.blocks, block) }
+
+func (s *codeBlockSink) paragraphEnds(at int) { s.breaks = append(s.breaks, at) }
+
 // codeBlocks is the fenced and indented code blocks of body, in order, each from the first byte
 // of its opening line to the end of its last line, and the offsets where a paragraph ends, in
-// order too: both are read in the one walk of the body's lines. The walk holds the containers
-// open at the line (stack), whether the line before it was a paragraph's - which is what an
-// indented line needs not to be to open a block of its own - and the code block the line stands
-// in, if any. A block's range runs from the start of its opening line, containers' markers
-// included, since nothing of a line before the code is a reference. A break is the start of a
-// line that ends the paragraph above it, which is where a code span's search for its closing
-// run ends too (appendCodeSpans).
+// order too: both are read in the one walk of the body's lines (walkCodeLines, which says how
+// each is read).
 func codeBlocks(body string) (blocks []codeRange, breaks []int) {
+	var sink codeBlockSink
+	walkCodeLines(body, &sink)
+	return sink.blocks, sink.breaks
+}
+
+// walkCodeLines reads the lines of body once and reports to sink the fenced and indented code
+// blocks it finds and the offsets where a paragraph ends. The walk holds the containers open at
+// the line (stack), whether the line before it was a paragraph's - which is what an indented
+// line needs not to be to open a block of its own - and the code block the line stands in, if
+// any. A block's range runs from the start of its opening line, containers' markers included,
+// since nothing of a line before the code is a reference. A break is the start of a line that
+// ends the paragraph above it, which is where a code span's search for its closing run ends too
+// (appendCodeSpans).
+//
+// It is the one reading of where a code block begins and ends in this package: codeBlocks keeps
+// what it reports, and CodeAtOffsets answers the code context of chosen offsets from it, so the
+// fence and container rules are written once (code_carry.go).
+func walkCodeLines(body string, sink codeSink) {
 	var stack []container
 	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
+	// A block's range reaches the sink beside the code context its opening line opened: a
+	// fenced block's character and width, an indented block's Indented. Both are read where the
+	// block ends, off the walk's own variables, so the walk holds nothing in a closure.
 
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
@@ -229,7 +265,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 		case fencedLeaf:
 			if matched == len(stack) {
 				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
-					blocks = append(blocks, codeRange{start: start, end: next})
+					sink.codeBlock(codeRange{start: start, end: next}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 					leaf = noLeaf
 				}
 				at = next
@@ -238,7 +274,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			// The line left the containers the fence opened in, and no code block is carried on
 			// by a line that leaves them: the block ends with the line before this one, which is
 			// then read as any other.
-			blocks = append(blocks, codeRange{start: start, end: at})
+			sink.codeBlock(codeRange{start: start, end: at}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -253,7 +289,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 					continue
 				}
 			}
-			blocks = append(blocks, codeRange{start: start, end: last})
+			sink.codeBlock(codeRange{start: start, end: last}, CodeAt{Indented: true})
 			leaf = noLeaf
 		}
 
@@ -381,10 +417,10 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 			prose = true
 		}
 		if ends {
-			breaks = append(breaks, at)
+			sink.paragraphEnds(at)
 		}
 		if heading {
-			breaks = append(breaks, next)
+			sink.paragraphEnds(next)
 		}
 		// A line that carries none of the containers it stands in, opens nothing and continues
 		// the paragraph above it is that paragraph's own text: the containers stay open for the
@@ -398,11 +434,10 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int) {
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: len(body)})
+		sink.codeBlock(codeRange{start: start, end: len(body)}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 	case indentedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: last})
+		sink.codeBlock(codeRange{start: start, end: last}, CodeAt{Indented: true})
 	}
-	return blocks, breaks
 }
 
 // matchContainers reads the line [at, end) through the containers of stack: how many of them, in

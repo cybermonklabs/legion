@@ -15,11 +15,14 @@ package docs
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // editIndexAllocBudget is how far apart the two documents' index operations may allocate: 64 KiB,
@@ -65,6 +68,8 @@ func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
 	for _, row := range editIndexParentRows() {
 		t.Run(row.name, func(t *testing.T) { row.run(t) })
 	}
+
+	editIndexLayoutSources(t)
 }
 
 // editIndexAllocGrowth is how much more the larger document's index allocated than the smaller
@@ -160,4 +165,143 @@ func editIndexParentRows() []editIndexRow {
 		}
 	}
 	return rows
+}
+
+// editIndexLayoutSources holds the index of one version to one answer whichever rendering it
+// reads its blocks' code contexts from (docs' versionLayout): the layout of the version write's
+// own rendering, the layout the document's room holds while that room holds the very markdown
+// the version holds, and no layout at all, which leaves the scan to read the markdown itself.
+// Each of the three indexes a copy of one document, and its rows and tuples are compared with
+// the copy a pass holding no rendering indexed (editIndexSame), which is the whole index of the
+// same version.
+//
+// A room standing at another text than the version is the fourth row: that room's rendering
+// records the blocks of a text the version does not hold, so the index takes none of it
+// (editIndexLayoutRoomAhead) and reads the version's own markdown instead, which answers the
+// mentions a reading of the whole of it answers.
+func editIndexLayoutSources(t *testing.T) {
+	t.Helper()
+	f := newEditIndexFixture(t)
+	baseline := f.document(t, editIndexLayoutDocument)
+	editIndexLayoutIndex(t, f, baseline, editIndexLayoutNone)
+	for _, row := range []struct {
+		name  string
+		index func(t *testing.T, f *editIndexFixture, artifactID string)
+	}{
+		{"the write's own rendering", editIndexLayoutWrite},
+		{"the room's rendering state", editIndexLayoutRoom},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			artifactID := f.document(t, editIndexLayoutDocument)
+			editIndexLayoutIndex(t, f, artifactID, row.index)
+			editIndexSame(t, f.database, artifactID, baseline)
+		})
+	}
+	t.Run("a room standing at another text", func(t *testing.T) {
+		editIndexLayoutRoomAhead(t, f, f.document(t, editIndexLayoutDocument))
+	})
+}
+
+// editIndexLayoutDocument is the document the layout rows edit: two paragraphs that mention a
+// target, a fenced code block that writes one where no mention stands, since what a block-local
+// scan must carry across a block is the code a block before it opened, and a paragraph after it
+// whose own mention is no code.
+const editIndexLayoutDocument = "Alpha paragraph cites dispatch://CORE-2 and the edit rewrites it.\n\n" +
+	"Bravo paragraph cites dispatch://CORE-2 too and stands untouched.\n\n" +
+	"```text\nA fenced line citing dispatch://CORE-1 in code.\n```\n\n" +
+	"Charlie paragraph cites dispatch://CORE-1 and closes the document.\n"
+
+// editIndexLayoutEdit is the one edit every layout row makes.
+func editIndexLayoutEdit() []model.EditOp {
+	return []model.EditOp{{Op: "replace", Find: "Alpha paragraph cites", With: "Alpha paragraph now cites"}}
+}
+
+// editIndexLayoutIndex runs one row's edit and index on one copy of the document and leaves
+// every pass it owes settled.
+func editIndexLayoutIndex(t *testing.T, f *editIndexFixture, artifactID string, index func(t *testing.T, f *editIndexFixture, artifactID string)) {
+	t.Helper()
+	index(t, f, artifactID)
+	for range 4 {
+		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
+}
+
+// editIndexLayoutWrite indexes the edit's version in the write's own request, which hands the
+// index the layout of the rendering that wrote the version (indexDocument).
+func editIndexLayoutWrite(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	if _, err := editCostApply(f.service, artifactID, editIndexLayoutEdit(), nil); err != nil {
+		t.Fatalf("the edit of %s: %v", artifactID, err)
+	}
+}
+
+// editIndexLayoutRoom leaves the document owed its block index before the edit, so the edit
+// hands its blocks to the pass after the commit (indexDocument's owed gate), and that pass
+// indexes the version with no rendering of its own while the document's room is resident and
+// holds the very markdown the version holds.
+func editIndexLayoutRoom(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	editIndexLayoutOwe(t, f, artifactID)
+	editIndexLayoutWrite(t, f, artifactID)
+}
+
+// editIndexLayoutNone is editIndexLayoutRoom with no room of the document resident when the pass
+// runs, which leaves it no layout at all.
+func editIndexLayoutNone(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	editIndexLayoutRoom(t, f, artifactID)
+	closeDocumentRoom(t, f.service, artifactID)
+}
+
+// editIndexLayoutRoomAhead holds a version whose index runs while the document's room stands at
+// another text: the agent's edit, then a browser commit the room takes and no version holds. The
+// index of that version must take none of the room's rendering, whose records are the browser's
+// text's, and the mentions it resolves must be the mentions a reading of the whole of the
+// version's own markdown finds - the same references, at the same offsets, each in or out of
+// code as the whole reading reads it.
+func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	editIndexLayoutWrite(t, f, artifactID)
+	markdown, blocks, err := f.service.TextWithBlocks(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read %s: %v", artifactID, err)
+	}
+	editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 as the browser left it."
+		return tree
+	})
+	if layout := f.service.versionLayout(artifactID, markdown, nil); layout != nil {
+		t.Errorf("the index of %s took the rendering of a room standing at another text", artifactID)
+	}
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the index of %s: %v", artifactID, err)
+	}
+	defer tx.Rollback(ctx)
+	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks)
+	if err != nil {
+		t.Fatalf("read the block index of %s: %v", artifactID, err)
+	}
+	held, err := versionHeldTargets(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the edges of %s: %v", artifactID, err)
+	}
+	reader := refs.NewReader(ctx, tx, editCostActor, "artifact", artifactID, f.service.origins)
+	derived := f.service.versionMentions(reader, markdown, blocks, index, held, f.service.versionLayout(artifactID, markdown, nil))
+	whole := reader.Mentions(markdown)
+	if !reflect.DeepEqual(derived, whole) {
+		t.Errorf("the index of %s resolved\n  %+v\nwhile a reading of its whole markdown finds\n  %+v", artifactID, derived, whole)
+	}
+}
+
+// editIndexLayoutOwe leaves the document owing its block index to a pass after the commit, as a
+// version past the write's bound leaves it (oweDocumentIndex, editIndexOwedIndexEdit).
+func editIndexLayoutOwe(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	if err := oweDocumentIndex(context.Background(), f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
+		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
+	}
 }

@@ -1,6 +1,10 @@
 package refs
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
 
 // Pending is what one transaction's write phase writes and no read of it can answer yet
 // (INFRA-636: a route decides everything in its read phase and sends every statement at Commit).
@@ -26,6 +30,13 @@ type Pending interface {
 	// transaction leaves it: the version it has queued, false when it has queued none and the
 	// stored version is the latest (docs.latestVersion answers from the same entry).
 	PendingMarkdown(artifactID string) (string, bool)
+	// PendingQuestionBlocks is the question blocks the markdown PendingMarkdown answers
+	// declares, as the write that rendered that version recorded them block by block
+	// (pmdoc.Layout.QuestionBlocks), so a reader of the queued text reads no block of it again.
+	// It is false where the transaction queued no version of the document and where the write
+	// recorded nothing of its blocks, and the reader reads the markdown itself
+	// (pmdoc.QuestionBlocks), which answers the same declarations.
+	PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock, bool)
 	// PendingBlockAsks is every question block's ask of document artifactID whose row this
 	// transaction writes, as that row will stand (docs.loadAskBlocks reads the same entries).
 	PendingBlockAsks(artifactID string) []PendingBlockAsk

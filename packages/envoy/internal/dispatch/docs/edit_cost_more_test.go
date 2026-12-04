@@ -216,6 +216,16 @@ func replayMoreShapes() []replayShape {
 				}}
 			},
 		},
+		replayShape{
+			// Two renderings that differ only at their start: a leading empty paragraph, which
+			// the render writes as nothing (the plan's section 6, raw line 230). The version
+			// decision of the edit beside it is the base's.
+			name: "named/a-leading-empty-paragraph",
+			tree: editCostMoreLeadingEmptyParagraph,
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{name: "edit-the-paragraph", ops: editCostMoreEditAlpha(first)}}
+			},
+		},
 	)
 	return shapes
 }
@@ -248,6 +258,24 @@ func editCostMoreTwoParagraphs(named bool) *pmdoc.Node {
 			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreAlpha}},
 		},
 		bravo,
+	}}
+}
+
+// editCostMoreLeadingEmptyParagraph is the two-paragraph document behind one empty paragraph,
+// which the render writes as nothing: two renderings of it differ only at their start.
+func editCostMoreLeadingEmptyParagraph() *pmdoc.Node {
+	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+		{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000041"}},
+		{
+			Type:     "paragraph",
+			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000042"},
+			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreAlpha}},
+		},
+		{
+			Type:     "paragraph",
+			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000043"},
+			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreBravo}},
+		},
 	}}
 }
 
@@ -652,36 +680,159 @@ func editWorkMoreRows() []editWorkRow {
 			},
 		},
 		{
-			// The re-read cache: two edits on a document whose latest version another renderer
-			// stored record one whole render of that version across the two.
-			name: "the re-read cache/two edits on another renderer's latest version",
+			// Two edits under an approved version older than the latest one, which another
+			// renderer version stored: the latest version each edit compares against is this
+			// build's, and the approved version is rendered once across the two.
+			name:   "the re-read cache/two edits under an approved version older than the latest",
+			room:   editWorkApprovedBeforeTheLatest(body),
+			ops:    func(*testing.T, *Service, string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}} },
+			before: []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
+			across: true,
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				const what = "the two edits under an approved version older than the latest"
+				editWorkCausedRenders(t, what, work, "approved version", 1)
+				// Which version each edit's latest compare meets is the settlement's to decide,
+				// so the row holds the approved version's one render alone.
+			},
+		},
+		{
+			// The re-read cache: a latest version no renderer version stamped is read and
+			// rendered once, as an older-stamped one is (the plan's section 6, raw line 217).
+			name: "the re-read cache/an edit on an unstamped latest version",
+			room: func(t *testing.T) (*Service, string) {
+				t.Helper()
+				// createDocument stamps no renderer version on the version it writes.
+				return editCostRoom(t, body)
+			},
+			ops: func(*testing.T, *Service, string) []model.EditOp {
+				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			},
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				editWorkCausedRenders(t, "the edit on an unstamped latest version", work, "other renderer", 1)
+			},
+		},
+		{
+			// The same for a latest version an older renderer version stamped.
+			name: "the re-read cache/an edit on an older-stamped latest version",
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
 				service, artifactID := editCostRoom(t, body)
-				if _, err := service.store.Pool.Exec(context.Background(), `
-					update artifact_versions set renderer_version = $2 where artifact_id = $1
-				`, artifactID, pmdoc.RendererVersion+1); err != nil {
-					t.Fatalf("store the latest version under another renderer: %v", err)
-				}
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion-1)
 				return service, artifactID
 			},
 			ops: func(*testing.T, *Service, string) []model.EditOp {
 				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
 			},
-			before: []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
-				renders := 0
-				for _, whole := range work.Whole {
-					if whole.Cause == "other renderer" {
-						renders++
-					}
-				}
-				if renders != 1 {
-					t.Errorf("the two edits recorded %d whole renders with the cause `other renderer` (%v), want one across both", renders, work.Whole)
-				}
+				editWorkCausedRenders(t, "the edit on an older-stamped latest version", work, "other renderer", 1)
 			},
 		},
+		{
+			// A version that is both the latest and the approved one is rendered once, at the
+			// latest compare, and the approval compare that follows is a hit (the plan's
+			// section 6, raw lines 228 and 230).
+			name: "the re-read cache/an approved latest version another renderer stored",
+			room: editWorkApprovedUnderAnotherRenderer(body),
+			ops: func(*testing.T, *Service, string) []model.EditOp {
+				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			},
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				const what = "the edit under an approved latest version another renderer stored"
+				editWorkCausedRenders(t, what, work, "other renderer", 1)
+				editWorkCausedRenders(t, what, work, "approved version", 0)
+			},
+		},
+		{
+			// Two edits under that same approval: the version is rendered at the first edit's
+			// latest compare, and every approval compare after it is a hit, whatever version
+			// each edit's own latest compare meets.
+			name:   "the re-read cache/two edits under an approved version another renderer stored",
+			room:   editWorkApprovedUnderAnotherRenderer(body),
+			ops:    func(*testing.T, *Service, string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}} },
+			before: []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
+			across: true,
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				editWorkCausedRenders(t, "the two edits under an approved version another renderer stored", work, "approved version", 0)
+			},
+		},
+	}
+}
+
+// editWorkCausedRenders fails unless the edit recorded want whole renders with the cause cause:
+// the re-read rows count the renders of the stored version their compare reads, and leave the
+// whole work of the paths this round has not taken yet to the rows that own it.
+func editWorkCausedRenders(t *testing.T, what string, work blockWork, cause string, want int) {
+	t.Helper()
+	renders := 0
+	for _, whole := range work.Whole {
+		if whole.Cause == cause {
+			renders++
+		}
+	}
+	if renders != want {
+		t.Errorf("%s recorded %d whole renders with the cause %q (%v), want %d", what, renders, cause, work.Whole, want)
+	}
+}
+
+// editWorkApprovedUnderAnotherRenderer is a room whose document holds markdown, whose settled
+// version alice approved, and whose every stored version another renderer version stamped: an
+// edit of it reaches the carry over an approved version this build must render to compare.
+func editWorkApprovedUnderAnotherRenderer(markdown string) func(t *testing.T) (*Service, string) {
+	return func(t *testing.T) (*Service, string) {
+		t.Helper()
+		service, artifactID := editCostRoom(t, markdown)
+		settleNow(service, artifactID)
+		approveStoredVersion(t, serviceStore(service), artifactID, editCostVersions(t, service, artifactID), "alice")
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion-1)
+		return service, artifactID
+	}
+}
+
+// editWorkApprovedBeforeTheLatest is a fresh room whose document holds markdown, whose approved
+// version another renderer version stored, and whose latest version is a later one this
+// renderer version wrote, stored before the room opened: an edit of it compares its own latest
+// version byte for byte and renders the approved version for the carry. The room is opened
+// again after the setup, so the settlement that wrote the later version leaves its own re-read
+// of the approved version in a room nothing of the rows meets.
+func editWorkApprovedBeforeTheLatest(markdown string) func(t *testing.T) (*Service, string) {
+	return func(t *testing.T) (*Service, string) {
+		t.Helper()
+		service, artifactID := editCostRoom(t, markdown)
+		settleNow(service, artifactID)
+		approved := editCostVersions(t, service, artifactID)
+		approveStoredVersion(t, serviceStore(service), artifactID, approved, "alice")
+		stampVersionRenderer(t, service, artifactID, approved, pmdoc.RendererVersion-1)
+		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children = append(tree.Children, &pmdoc.Node{
+				Type:     "paragraph",
+				Children: []*pmdoc.Node{{Type: "text", Text: "A paragraph the browser wrote after the approval."}},
+			})
+			return tree
+		})
+		settleNow(service, artifactID)
+		if latest := editCostVersions(t, service, artifactID); latest <= approved {
+			t.Fatalf("the document's latest version is %d, want one past the approved version %d", latest, approved)
+		}
+		closeDocumentRoom(t, service, artifactID)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("open the document's room again: %v", err)
+		}
+		return service, artifactID
+	}
+}
+
+// stampVersionRenderer writes renderer as the renderer version of version number alone.
+func stampVersionRenderer(t *testing.T, service *Service, artifactID string, number, renderer int) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2
+	`, artifactID, number, renderer); err != nil {
+		t.Fatalf("stamp version %d with renderer version %d: %v", number, renderer, err)
 	}
 }
 

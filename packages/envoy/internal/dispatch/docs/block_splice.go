@@ -30,89 +30,28 @@ const wholeCauseNoRendering = "no rendering"
 // longer describes those blocks and no splice may keep them.
 const wholeCauseIDRepair = "id repair"
 
-// wholeCauseUnreadableChange marks the whole render an operation makes where what its batch left
-// is no change of top-level blocks the runs can describe (blockRuns): a block of either tree
-// carrying no id, or one id carried by two of them.
-const wholeCauseUnreadableChange = "the change names no blocks"
-
-// blockRuns is the change from before's top-level blocks to after's, in document order
-// (pmdoc.BlockRun), and false where after is no change of before that runs describe.
-//
-// The two sides are matched by block id, which every block of both carries by the time a batch
-// has run (stampAskBlockIDs before it, pmdoc.EnsureBlockIDs after it): a block whose id stands in
-// both is that same block, kept where the two trees share its node - an operation copies the path
-// to its change and shares every other block (the plan's P5) - and changed otherwise; an id only
-// after holds is an insertion and one only before holds a deletion. A block that moved is a
-// deletion and an insertion, as pmdoc.BlockRun has it, so the runs take each old block once and
-// in order.
-func blockRuns(before, after *pmdoc.Node) ([]pmdoc.BlockRun, bool) {
-	if before == nil || after == nil {
-		return nil, false
-	}
-	old := before.Children
-	at := make(map[string]int, len(old))
-	for index, block := range old {
-		id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-		if id == "" {
-			return nil, false
-		}
-		if _, repeated := at[id]; repeated {
-			return nil, false
-		}
-		at[id] = index
-	}
-	var runs []pmdoc.BlockRun
-	taken := 0
-	deleteThrough := func(end int) {
-		if end > taken {
-			runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockDeleted, end-taken)
-			taken = end
-		}
-	}
-	for _, block := range after.Children {
-		id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-		index, held := at[id]
-		if id == "" || !held || index < taken {
-			runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockInserted, 1)
-			continue
-		}
-		deleteThrough(index)
-		taken = index + 1
-		edit := pmdoc.BlockChanged
-		if old[index] == block {
-			edit = pmdoc.BlockKept
-		}
-		runs = pmdoc.AppendBlockRun(runs, edit, 1)
-	}
-	deleteThrough(len(old))
-	return runs, true
-}
-
 // spliceWritten is the rendering of after, the document an operation's batch left, spliced into
 // held, the rendering the write holds of the document that batch started from, or nil and the
 // cause the splice declined for. repaired says the operation's block-id stamp wrote into the
 // blocks held describes, where no block may be kept.
 //
+// sparse is the sparse document the batch ran on: the change is read from the stand-ins each
+// tree of the batch shares (pmdoc.SparseRuns), so a block the batch never read is kept by
+// pointer and never matched by id, and a block the splice asks for that the batch never read is
+// read then (sparseBatch.spliceRead).
+//
 // The blocks the splice rendered are recorded by id (the recorder's `rendered`), the change's
 // changed and inserted ones and the later lists AgentSplice rendered again beside them, so a path
 // that renders a block it did not touch shows.
-func spliceWritten(held *layoutRendering, before, after *pmdoc.Node, repaired bool) (*renderedTree, string) {
+func spliceWritten(held *layoutRendering, sparse *sparseBatch, after *pmdoc.Node, repaired bool) (*renderedTree, string) {
 	if held == nil || held.layout == nil {
 		return nil, wholeCauseNoRendering
 	}
 	if repaired {
 		return nil, wholeCauseIDRepair
 	}
-	runs, ok := blockRuns(before, after)
-	if !ok {
-		return nil, wholeCauseUnreadableChange
-	}
-	read := func(index int) (*pmdoc.Node, error) {
-		if index < 0 || index >= len(after.Children) {
-			return nil, pmdoc.ErrSchema
-		}
-		return after.Children[index], nil
-	}
+	runs, _ := sparse.runs(after)
+	read := sparse.spliceRead(after)
 	markdown, offsets, layout, ok, cause, again := held.layout.AgentSplice(held.markdown, held.offsets, runs, read)
 	if !ok {
 		return nil, cause

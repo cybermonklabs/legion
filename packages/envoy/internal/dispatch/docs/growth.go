@@ -213,19 +213,64 @@ const maxAnchorBytes = maxMarginBytes
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks
 // are weighed as a new document's would be: against none.
-type anchorWatch struct{ before, after *pmdoc.Node }
+//
+// An agent edit reads only the blocks it touches, so a walk of its trees would see the marks of
+// those blocks alone. Such a batch hands the two sums its token passes read instead
+// (anchorMarkSum, pmdoc.StreamDocumentTokenAndMarks), which are the sums anchorText takes of the
+// whole document, and leaves the trees nil.
+type anchorWatch struct {
+	before, after *pmdoc.Node
+	// beforeSum and afterSum are the sums the token passes read, and summed says they are the
+	// ones to weigh.
+	beforeSum, afterSum int
+	summed              bool
+}
+
+// text is the anchor-mark text of the document tree stands for: the sum the token pass read for
+// a sparse batch, and a walk of the tree otherwise.
+func (w anchorWatch) text(tree *pmdoc.Node, sum int) int {
+	if w.summed {
+		return sum
+	}
+	return anchorText(tree)
+}
 
 func (w anchorWatch) refusal() error {
-	held := anchorText(w.after)
+	held := w.text(w.after, w.afterSum)
 	if held <= maxAnchorBytes {
 		return nil
 	}
-	was := anchorText(w.before)
+	was := w.text(w.before, w.beforeSum)
 	if held <= was {
 		return nil
 	}
 	return fmt.Errorf("%w: the marks a document's comments, suggestions and asks hold on its text carry at most %s (%d bytes) of ids and authors, and this change would make them carry %d bytes (they carried %d); anchor fewer, or split the document",
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
+}
+
+// anchorMarkSum is a visitor for the document token's streaming pass that sums what anchorText
+// sums over a tree: the text of the attributes of the first occurrence of each comment, ask and
+// suggestion mark identity. It keeps a key for each identity it has seen and nothing of the
+// document's text.
+func anchorMarkSum() (visit pmdoc.MarkVisitor, sum func() int) {
+	seen := map[string]bool{}
+	text := 0
+	return func(markType string, attrs pmdoc.Attrs) {
+			switch MarkKind(markType) {
+			case MarkAsk, MarkComment, MarkSuggestion:
+			default:
+				return
+			}
+			id, _ := attrs["id"].(string)
+			key := markType + "\x00" + id
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			text += textIn(map[string]any(attrs))
+		}, func() int {
+			return text
+		}
 }
 
 func anchorText(tree *pmdoc.Node) int {

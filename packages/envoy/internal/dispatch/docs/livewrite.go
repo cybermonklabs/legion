@@ -130,10 +130,16 @@ type liveWrite struct {
 	// layout is what that render recorded of markdown's top-level blocks, nil where the
 	// rendering came from no render of this build's layout: the next operation splices its own
 	// blocks into it rather than rendering the document again (spliceWritten).
+	// token is the document token of tree, streamed from the transaction once that operation's
+	// write landed in it (finishBatch), and "" where the operation encoded none: a version
+	// write of tree stamps its row with it (renderStampOf), which an agent edit's sparse tree
+	// can be given no other way - its untouched blocks hold none of their content, so no encode
+	// of that tree answers a token.
 	tree     *pmdoc.Node
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	token    string
 	// batch is what the agent edit running now already computed of the document its change left
 	// (batchResult), which the operation recording it takes rather than computing again. It is
 	// the operation's own: each operation starts with none (openLiveOperation) and takes it
@@ -785,7 +791,7 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 	if w.tree == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, token: w.token}, true
 }
 
 // spliceInto is the rendering an operation of this write splices its own blocks into: the one

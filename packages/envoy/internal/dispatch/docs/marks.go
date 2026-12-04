@@ -381,7 +381,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// naming a block nobody can name.
 		write := func(next *pmdoc.Node) (pmdoc.ValidDocument, error) {
 			written := editBatch{tree: next, operations: 1}
-			if err := recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
+			if err := recordInsertedText(ctx, artifactID, id, fragment, since, nil, written.writes, func() error {
 				return pmdoc.Update(txn, fragment, next)
 			}); err != nil {
 				return pmdoc.ValidDocument{}, err

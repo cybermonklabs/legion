@@ -3,6 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -144,14 +145,21 @@ const carriedChainReasonEnd = ", were the whole change since version %d, which t
 var askServerAttributeNames = [...]string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
 
 // carryCase is one kind of difference between an approved version and a later one that carries
-// the approval: what its reason says the change was, and neutral, a copy of a tree with what the
-// case may change taken out of it, with whether it took anything out. Two versions that differ by
-// such changes alone are the same once both are taken through it. neutral reads the tree beside
-// what carryNewestApproval read of the two versions (carryInput); approved says whether the tree
-// is the approved version's, A's, or the new one's, N's.
+// the approval: what its reason says the change was, neutral, a copy of the new version's tree
+// with what the case may change taken out of it, with whether it took anything out, and whether
+// the case takes something out of the approved version too. Two versions that differ by such
+// changes alone are the same once both are taken through it. neutral reads what the approved
+// version's one render left (rereadEntry) beside the tree it is given, never that version's own
+// tree, so a carry on a cache hit reads the approved version not at all.
 type carryCase struct {
 	change  string
-	neutral func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool)
+	neutral func(tree *pmdoc.Node, approved *rereadEntry) (*pmdoc.Node, bool)
+	// takesFromApproved says the case takes something out of the approved version as well, so
+	// that a comparison made with it compares that version's other form
+	// (rereadEntry.withoutAsks) in place of its own rendering. R5's case is the one that does,
+	// which is why an entry holds two forms and no more: a second such case would compose with
+	// it into a form no entry holds, and would have to be held there itself.
+	takesFromApproved bool
 }
 
 // attributeRemovalCase is R5's: the server-owned attributes of every ask block
@@ -160,29 +168,29 @@ type carryCase struct {
 // which a write while two builds serve keeps in step with an answer given since.
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
-	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
+	neutral: func(tree *pmdoc.Node, _ *rereadEntry) (*pmdoc.Node, bool) {
 		return withoutAskServerAttributes(tree)
 	},
+	takesFromApproved: true,
 }
 
-// checkMarkNames are the marks of a check block (schema/blocks.json): subject, what the check
-// reads - code, production or the graph - and program, the deployed program it reads.
-var checkMarkNames = [...]string{"subject", "program"}
+// checkMarkNames are the marks of a check block, which the renderer's own record of them spells
+// once for the fleet (pmdoc.CheckMarkNames): subject, what the check reads - code, production or
+// the graph - and program, the deployed program it reads.
+var checkMarkNames = pmdoc.CheckMarkNames
 
 // checkMarksCase is the Decision that an edit that only adds the marks does not reword a check: a
 // check block the approved version holds with neither of its marks (checkMarkNames) gains one or
 // both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
-// check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
-// nothing off A. A check block whose approved block holds a mark keeps its marks, and every other
-// block, a check's words and its other attributes are left as they are, so a mark changed, or
-// anything changed beside the marks gained, still differs.
+// check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks, over
+// the unmarked ids the approved version's render left), and nothing off A. A check block whose
+// approved block holds a mark keeps its marks, and every other block, a check's words and its
+// other attributes are left as they are, so a mark changed, or anything changed beside the marks
+// gained, still differs.
 var checkMarksCase = carryCase{
 	change: "the marks its check blocks gained, subject or program, where the approved blocks held neither",
-	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if approved {
-			return tree, false
-		}
-		return withoutGainedCheckMarks(tree, input.approved)
+	neutral: func(tree *pmdoc.Node, approved *rereadEntry) (*pmdoc.Node, bool) {
+		return withoutGainedCheckMarks(tree, approved.unmarked)
 	},
 }
 
@@ -217,19 +225,36 @@ func (s *Service) gate() FormGate {
 	return nil
 }
 
-// carryInput is what carryVerdict decides on: A's tree, the markdown it is stored with and whether
-// another renderer version stored that markdown or none stamped it (pmdoc.OtherRenderer), and N's
-// tree, each as its own read gives it. Every ask block of N agrees with its node
-// (asksAgreeWithTheirNodes), which each caller holds before it builds one. carriedTo is A's
-// version where the approval of A is one Dispatch carried to A from the approval of an earlier
-// version (approvalOrigin), so that the reason the verdict closes names A as the version its
-// changes are since (carriedChainReasonEnd), and 0 where the person approved A.
+// carryInput is what carryVerdict decides on: what one whole render of A left (facts), the
+// markdown A is stored with and whether another renderer version stored that markdown or none
+// stamped it (pmdoc.OtherRenderer), and N's tree, each as its own read gives it. Every ask block
+// of N agrees with its node (asksAgreeWithTheirNodes), which each caller holds before it builds
+// one. carriedTo is A's version where the approval of A is one Dispatch carried to A from the
+// approval of an earlier version (approvalOrigin), so that the reason the verdict closes names A
+// as the version its changes are since (carriedChainReasonEnd), and 0 where the person approved
+// A.
+//
+// facts is the re-read cache's entry for A where a compare of this room made one already, and
+// otherwise the render this verdict makes, which the room keeps (approvedVersion). approved is
+// A's tree, which the verdict needs only where facts is nil - a caller that parsed A itself and
+// keeps nothing - and nil on a cache hit, where A is read not at all.
 type carryInput struct {
 	approved              *pmdoc.Node
 	approvedText          string
 	approvedOtherRenderer bool
 	version               *pmdoc.Node
 	carriedTo             int
+	facts                 func() (*rereadEntry, error)
+}
+
+// approvedSide is what the verdict compares A by (rereadEntry): the entry its caller gave it,
+// and otherwise one made here from A's tree, which keeps nothing and counts its render with no
+// cause of its own.
+func (input carryInput) approvedSide() (*rereadEntry, error) {
+	if input.facts != nil {
+		return input.facts()
+	}
+	return rereadFactsOf(0, input.approvedText, input.approved, "")
 }
 
 // errApprovalCarriedTwice is the refusal a carry returns when the transaction it runs in has
@@ -298,7 +323,7 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 // carryStandingApproval is carryApproval once newest, the document's newest review, is known to be
 // an approval (carryNewestApproval). It hands sink the events it appends, as carryApproval does.
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, newest, s.origins, sink)
 }
 
 // CarryUploadedApproval is carryApproval for the route that writes a document version itself
@@ -329,7 +354,9 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, eventSink(ctx))
+	// The upload holds no layout of what it stored, so the carry's edit side is rendered whole
+	// for each set it compares, as the base renders it (carryInput.versionSum).
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, renderedTree{tree: tree, markdown: markdown}, *newest, origins, eventSink(ctx))
 }
 
 // carryNewestApproval carries newest, the document's newest review and an approval of version A,
@@ -348,12 +375,13 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // approvalOrigin is read before the verdict, which closes the reason; it reads the reviews only
 // where newest's reason is a carried one. gate is the form gate every carry asks
 // (writeCarriedReview), and logger the carrying service's, which its lines go to (logTo).
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, origins text.Origins, sink func(model.Event)) error {
+	tree := rendered.tree
 	held, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
+	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
 	if err != nil {
 		return err
 	}
@@ -584,12 +612,12 @@ func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) 
 }
 
 // withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with the
-// marks (checkMarkNames) taken off each check block whose block of the same id in approved, A's
-// tree, is a check block holding neither (unmarkedCheckIDs), and whether any block held one.
-// Each container on the way and each such block is a fresh node; every other node is the tree's
-// own, which nothing here changes (withBlocksOfTypeChanged).
-func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	unmarked := unmarkedCheckIDs(approved)
+// marks (checkMarkNames) taken off each check block whose block of the same id in A is a check
+// block holding neither, and whether any block held one. unmarked is the id of each such block
+// of A, which A's one render left (rereadEntry.unmarked, unmarkedCheckIDs), so N's side of the
+// case reads nothing of A's tree. Each container on the way and each such block is a fresh node;
+// every other node is the tree's own, which nothing here changes (withBlocksOfTypeChanged).
+func withoutGainedCheckMarks(version *pmdoc.Node, unmarked map[string]struct{}) (*pmdoc.Node, bool) {
 	if len(unmarked) == 0 {
 		return version, false
 	}
@@ -777,7 +805,11 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if err != nil {
 		return false, fmt.Errorf("read document version %d: %w", earlier, err)
 	}
-	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
+	if stored == nil {
+		return false, nil
+	}
+	version := rereadVersion{artifactID: artifactID, number: earlier, stored: *stored, cause: wholeCauseApprovedVersion, approved: true}
+	return holdsRendering(ctx, tx, version, stamp, markdown), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open
@@ -838,22 +870,28 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 
 // carryVerdict is the rule over the two versions, every ask block of N agreeing with its node
 // (asksAgreeWithTheirNodes, which its callers hold first): N, input.version, carries the approval
-// of A, input.approved, when A's stored text, input.approvedText, holds what this build renders
+// of A when A's stored text, input.approvedText, holds what this build renders
 // A's tree to by the rule a version holds a rendering by (holdsRendering) - byte for byte where
 // this renderer version stored it, so that what is compared is the bytes the person approved, and
 // as this build renders it where another renderer version stored it or none stamped it
 // (input.approvedOtherRenderer), since a renderer change leaves every version stored before it in
-// its renderer's spelling of its tree, which is no difference a case need carry; both trees, taken
+// its renderer's spelling of its tree, which is no difference a case need carry; both sides, taken
 // through every carry case (carryCases), render byte for byte the same; at least one case is one
-// the two trees render apart without, since a version that equals A without any is the restore's
+// the two sides render apart without, since a version that equals A without any is the restore's
 // to carry (restoresApprovedText), or a change nobody approved; and every block id A holds still
-// stands in N (blockIDsStand over the two trees each case left). It answers what the carried
-// reason says the change was: the change of each case the two trees render apart without, in
+// stands in N (blockIDsStand). It answers what the carried
+// reason says the change was: the change of each case the two sides render apart without, in
 // carryCases' order, joined and closed by carriedReasonEnd, or by carriedChainReasonEnd naming A
 // where the approval of A is itself a carry (input.carriedTo). Each case is skipped in turn, beside
-// every case before it that the trees rendered the same without, at two renders a case. A case
-// that took out of both trees only what stands the same in each changed nothing, and is not named.
-// Its error is a refusal of this renderer.
+// every case before it that the sides rendered the same without, at one render of N a case.
+// A case that took out of both sides only what stands the same in each changed nothing, and is
+// not named.
+//
+// A's side of every such comparison is a sum the approved version's one render left
+// (rereadEntry): its own rendering, and its rendering with the server-owned ask attributes off,
+// which are every form the cases make of it. So A is rendered once for a resident room, whatever
+// the set, and on a cache hit not at all, while N is rendered for each set as the base renders
+// it. Its error is a refusal of this renderer.
 func carryVerdict(input carryInput) (string, bool, error) {
 	return carryVerdictOver(input, carryCases[:])
 }
@@ -865,31 +903,35 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	// none stamped it, what this build renders the tree to is that text as this build reads and
 	// renders it again (readsAs), which holdsRendering takes as held: only a text this renderer
 	// version stored is held to its rendering byte for byte, and no second read of it is made.
-	approvedText, err := pmdoc.Render(input.approved)
-	if err != nil || !input.approvedOtherRenderer && approvedText != input.approvedText {
+	approved, err := input.approvedSide()
+	if err != nil || !input.approvedOtherRenderer && !approved.rendersAsStored {
 		return "", false, err
 	}
 	// skipped names the cases a comparison is made without: none, for the verdict itself.
 	skipped := make([]bool, len(cases))
-	approved, version, took := input.neutral(cases, skipped)
-	if !took {
-		return "", false, nil
-	}
-	if same, err := renderSame(approved, version); err != nil || !same {
+	approvedSum, tookApproved := approved.sumUnder(cases, skipped)
+	versionSum, tookVersion, err := input.versionSum(cases, skipped, approved)
+	if err != nil {
 		return "", false, err
 	}
-	if !blockIDsStand(approved, version) {
+	if !tookApproved && !tookVersion {
+		return "", false, nil
+	}
+	if versionSum != approvedSum {
+		return "", false, nil
+	}
+	if !blockIDsStand(approved.typed, input.version) {
 		return "", false, nil
 	}
 	var changes []string
 	for index, carried := range cases {
 		skipped[index] = true
-		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
-		same, err := renderSame(approvedWithout, versionWithout)
+		approvedWithout, _ := approved.sumUnder(cases, skipped)
+		versionWithout, _, err := input.versionSum(cases, skipped, approved)
 		if err != nil {
 			return "", false, err
 		}
-		if !same {
+		if versionWithout != approvedWithout {
 			skipped[index] = false
 			changes = append(changes, carried.change)
 		}
@@ -903,20 +945,50 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	return strings.Join(changes, ", and ") + carriedReasonEnd, true, nil
 }
 
-// neutral is input's two trees, A's and N's, each taken through every case of cases in their
-// order but those skipped names, and whether any of those cases took something out of either.
-func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, version *pmdoc.Node, took bool) {
-	approved, version = input.approved, input.version
+// sumUnder is the SHA-256 over the exact bytes of A's rendering under cases, those skipped left
+// out, and whether any of them took something out of A: its own rendering, and the one with the
+// server-owned attributes of its ask blocks off where a case that takes something out of A
+// stands among them (carryCase.takesFromApproved), which is every form carryCases makes of it.
+func (e *rereadEntry) sumUnder(cases []carryCase, skipped []bool) ([sha256.Size]byte, bool) {
+	for index, carried := range cases {
+		if !skipped[index] && carried.takesFromApproved {
+			return e.withoutAsks, e.tookAskAttrs
+		}
+	}
+	return e.rendered, false
+}
+
+// neutral is N's tree taken through every case of cases in their order but those skipped names,
+// and whether any of those cases took something out of it. approved is what A's one render left,
+// which a case reads of A in place of its tree.
+func (input carryInput) neutral(cases []carryCase, skipped []bool, approved *rereadEntry) (version *pmdoc.Node, took bool) {
+	version = input.version
 	for index, carried := range cases {
 		if skipped[index] {
 			continue
 		}
-		var tookApproved, tookVersion bool
-		approved, tookApproved = carried.neutral(approved, input, true)
-		version, tookVersion = carried.neutral(version, input, false)
-		took = took || tookApproved || tookVersion
+		var tookOne bool
+		version, tookOne = carried.neutral(version, approved)
+		took = took || tookOne
 	}
-	return approved, version, took
+	return version, took
+}
+
+// versionSum is the SHA-256 over the exact bytes N renders to under cases, those skipped left
+// out, and whether any of them took something out of N: the trees the cases leave, rendered
+// whole, as the base renders them for each set it compares.
+//
+// The plan's section 6, raw line 228, has this side spliced instead: N's own rendering with the
+// blocks the cases neutralise differently re-rendered neutralised and spliced into it
+// (pmdoc.Layout.SpliceSum over Layout.AskAttributeBlocks and Layout.MarkedCheckBlocks, which
+// name those blocks without walking N). That splice was written and is not kept: with it, api's
+// TestARestoredTextAroundTheApproversOwnAnswerIsTheApprovedText carried nothing and api's
+// TestAnAgentEditBesideAnAnswerSupersedesTheApprovalAndItsVersionHoldsNoAnswer failed its
+// write, so the side that stands here is the base's until that is understood.
+func (input carryInput) versionSum(cases []carryCase, skipped []bool, approved *rereadEntry) ([sha256.Size]byte, bool, error) {
+	version, took := input.neutral(cases, skipped, approved)
+	sum, err := renderSum(version)
+	return sum, took, err
 }
 
 // turnCases is the one case a version's change may be for an approval request to keep the person's
@@ -964,34 +1036,40 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	return alone, nil
 }
 
-// renderSame reports whether the trees a and b render byte for byte the same.
+// renderSum is the SHA-256 over the exact bytes tree renders to, the sum a carry verdict
+// compares one side of a comparison by (carryVerdictOver, rereadEntry).
+func renderSum(tree *pmdoc.Node) ([sha256.Size]byte, error) {
+	rendering, err := pmdoc.Render(tree)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256([]byte(rendering)), nil
+}
+
+// renderSame reports whether the trees a and b render byte for byte the same, which is what
+// equal sums say (renderSum).
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+	aSum, err := renderSum(a)
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
-	return err == nil && aText == bText, err
+	bSum, err := renderSum(b)
+	return err == nil && aSum == bSum, err
 }
 
 // blockIDsStand reports whether every typed block id approved holds - the ids a stored version
-// writes, its other blocks' being minted afresh by every read - is a typed block's id in version
-// too. A stored version's read-back repairs an id it holds twice by minting the second block a
-// fresh one (pmdoc.ParseRendering), which no later version holds, so such a version carries
-// nothing.
-func blockIDsStand(approved, version *pmdoc.Node) bool {
+// writes, its other blocks' being minted afresh by every read, which the approved version's one
+// render left (rereadEntry.typed) - is a typed block's id in version too. A stored version's
+// read-back repairs an id it holds twice by minting the second block a fresh one
+// (pmdoc.ParseRendering), which no later version holds, so such a version carries nothing.
+func blockIDsStand(approved map[string]struct{}, version *pmdoc.Node) bool {
 	standing := typedBlockIDs(version)
-	stands := true
-	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
-		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			if _, held := standing[id]; !held {
-				stands = false
-			}
+	for id := range approved {
+		if _, held := standing[id]; !held {
+			return false
 		}
-		return stands
-	})
-	return stands
+	}
+	return true
 }
 
 // typedBlockIDs is the id of every typed block of tree.
@@ -1008,8 +1086,9 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 }
 
 // approvedVersion is the stored version number of artifactID as carryVerdict reads it (carryInput,
-// all but the version written): its tree, the markdown it is stored with and whether another
-// renderer version stored that markdown or none stamped it (renderer_version, pmdoc.OtherRenderer);
+// all but the version written): what one whole render of it left, through the room's re-read
+// cache, the markdown it is stored with and whether another renderer version stored that markdown
+// or none stamped it (renderer_version, pmdoc.OtherRenderer);
 // and whether that version could be read: a version outside the Proof schema is logged, to logger,
 // and not readable, a number below 1, before the document's first version, is no version and not
 // readable either, and a version holding an element this build does not know is an error
@@ -1017,23 +1096,40 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // from before an upload made a file or an image that document (the api package's storeArtifact),
 // and an approval of it - a plan review of a plan stored as a file - approved no text, so it
 // carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (carryInput, bool, error) {
+//
+// A version a compare of this room has rendered already is read no further: its entry stands for
+// it, and the carry reads neither its markdown as a tree nor any of its blocks. One it has not is
+// read here, where the read's own refusal is reported, and rendered by the verdict, where the
+// render's is (carryInput.facts).
+func approvedVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
 	var markdown *string
 	var stamp *int
-	if err := q.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&markdown, &stamp); err != nil {
+	if err := tx.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&markdown, &stamp); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	if markdown == nil {
 		return carryInput{}, false, nil
 	}
+	stored := rereadVersion{artifactID: artifactID, number: number, stored: *markdown, cause: wholeCauseApprovedVersion, approved: true}
+	input := carryInput{approvedText: *markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}
+	if entry := rereadEntryOf(ctx, tx, stored); entry != nil {
+		// The entry a latest compare of this room made stands for the approved version too,
+		// and keeping it in the approved slot leaves it there when the next version written
+		// takes the latest one (rereadCache.keep).
+		rereadKeep(ctx, tx, stored, entry)
+		input.facts = func() (*rereadEntry, error) { return entry, nil }
+		return input, true, nil
+	}
 	tree, err := pmdoc.ParseRendering(*markdown)
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return carryInput{approved: tree, approvedText: *markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}, true, nil
+	input.approved = tree
+	input.facts = func() (*rereadEntry, error) { return rereadFactsFrom(ctx, tx, stored, tree) }
+	return input, true, nil
 }
 
 // answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's

@@ -129,6 +129,36 @@ func readBlockWork(tb testing.TB, service *Service) (blockWork, bool) {
 	return work, true
 }
 
+// plus is what two records of the recorder counted together, in the order they were read: the
+// recorder starts afresh at each agent edit (startBlockWork), so a row whose subject is what
+// two edits of one document did between them sums them (editWorkRow.across). The zero record
+// adds nothing.
+func (w blockWork) plus(later blockWork) blockWork {
+	sum := blockWork{
+		Rendered: append(append([]blockWorkRender(nil), w.Rendered...), later.Rendered...),
+		Whole:    append(append([]blockWorkWhole(nil), w.Whole...), later.Whole...),
+		Streamed: append(append([]blockWorkPass(nil), w.Streamed...), later.Streamed...),
+		Loaded:   append(append([]blockWorkLoad(nil), w.Loaded...), later.Loaded...),
+	}
+	for _, counts := range []map[string]int{w.Read, later.Read} {
+		for id, count := range counts {
+			if sum.Read == nil {
+				sum.Read = map[string]int{}
+			}
+			sum.Read[id] += count
+		}
+	}
+	for _, counts := range []map[string]int{w.Copied, later.Copied} {
+		for id, count := range counts {
+			if sum.Copied == nil {
+				sum.Copied = map[string]int{}
+			}
+			sum.Copied[id] += count
+		}
+	}
+	return sum
+}
+
 // callServiceHookForTest calls the test method name on service with args and returns what it
 // returned, and false where this tree's service holds no such method, which is the base. It is
 // how a test reaches a hook only the head has - `afterSpeculativeMutation` and

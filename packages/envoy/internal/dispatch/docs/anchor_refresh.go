@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -164,7 +165,10 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			keys = append(keys, mark.markRef())
 		}
 	}
-	found := pmdoc.FindMarks(tree, keys)
+	found, err := s.anchorMarks(ctx, artifactID, tree, keys)
+	if err != nil {
+		return err
+	}
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		if skipped(mark) {
@@ -259,6 +263,75 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 		return nil
 	})
+}
+
+// anchorMarks is where each of keys stands in the document a refresh judges: its quote, its
+// range and its attributes, as pmdoc.FindMarks reads them over a whole tree. A key no text run
+// carries is absent, which the refresh reads as orphaned.
+//
+// tree answers it wherever the caller holds the document whole, which is every refresh outside
+// an agent edit's write. An agent edit's batch runs on a sparse document - every top-level block
+// it never read is a stand-in holding none of that block's content (pmdoc.StandIn) - and a walk
+// of that tree would find a mark in no untouched block and orphan it. The keys are read before
+// the speculation this opens (openAnchoredMarks, under the owner's lock the write holds, so the
+// set is the one the base reads), and the answer comes from one streamed pass over the write's
+// own state instead (streamAnchorMarks), at a cost in proportion to the anchored text and with
+// no block read.
+func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdoc.Node, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+	if len(keys) == 0 {
+		// Nothing runs where no anchor is open, whatever tree the caller holds.
+		return nil, nil
+	}
+	if !holdsUnreadBlock(tree) {
+		return pmdoc.FindMarks(tree, keys), nil
+	}
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		return nil, fmt.Errorf("refresh the document's anchors: the tree holds a block no read of this transaction filled, and the transaction holds no write of %s", artifactID)
+	}
+	return s.streamAnchorMarks(write, keys)
+}
+
+// streamAnchorMarks is where each of keys stands in the state write's operations left, read in
+// one speculation on the document they ran on with the write's own updates as priors, which
+// restores that document: the pass walks the live text item by item and builds each key's quote
+// by pmdoc.FindMarks' rule (pmdoc.StreamAnchorQuotes), so it reads no block, holds no tree and
+// allocates only in proportion to the anchored text. A key no text item holds is absent, as
+// FindMarks leaves an orphan out.
+func (s *Service) streamAnchorMarks(write *liveWrite, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	doc, err := s.speculationDocument(write)
+	if err != nil {
+		return nil, err
+	}
+	var found map[pmdoc.MarkRef]pmdoc.MarkFound
+	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+		currentBlockWork().streamedPass("anchors")
+		var streamErr error
+		found, streamErr = pmdoc.StreamAnchorQuotes(txn, txn.GetXmlFragment(fragmentName), keys)
+		return streamErr
+	}); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// holdsUnreadBlock reports whether tree is a sparse document holding a top-level block no read
+// filled (pmdoc.StandIn): a walk of such a tree reads none of that block's content. A stand-in
+// stands nowhere but a document's own children, so this reads those children and nothing under
+// them, and every tree outside an agent edit's batch answers false in one pass over them.
+func holdsUnreadBlock(tree *pmdoc.Node) bool {
+	if tree == nil {
+		return false
+	}
+	for _, child := range tree.Children {
+		if child.Unfilled() {
+			return true
+		}
+	}
+	return false
 }
 
 // anchorRefreshEvent builds the anchor-refresh event of anchor's row as its update leaves it: the

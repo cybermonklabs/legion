@@ -53,6 +53,11 @@ type editWorkRow struct {
 	refused bool
 	// before is a committed edit the row makes before the one it reads the recorder for.
 	before []model.EditOp
+	// across says the row's assertion is over its `before` edit and its own edit together: the
+	// recorder starts afresh at each edit (startBlockWork), so a row whose subject is what two
+	// edits did between them - one whole render of a stored version across both, and none at
+	// the second - reads the recorder after each and sums the two (blockWork.plus).
+	across bool
 	// between runs between the row's first operation, committed on its own, and the rest.
 	between func(t *testing.T, service *Service, artifactID string)
 	// after runs after the row's edit and before the recorder is read.
@@ -73,9 +78,17 @@ func (row editWorkRow) run(t *testing.T) {
 		row.between(t, service, artifactID)
 		ops = ops[1:]
 	}
+	var before blockWork
 	if len(row.before) > 0 {
 		if _, err := editCostApply(service, artifactID, row.before, nil); err != nil {
 			t.Fatalf("the edit before the row's own answered %v, want it taken", err)
+		}
+		if row.across {
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatalf("this tree's document service records no block work: the recorder is the head's (dispatch://INFRA-7453, section 4)")
+			}
+			before = work
 		}
 	}
 	if row.cold {
@@ -88,13 +101,14 @@ func (row editWorkRow) run(t *testing.T) {
 			closeDocumentRoom(t, service, artifactID)
 		}
 	}
-	_, err := editCostApply(service, artifactID, ops, precondition)
+	outcome, err := editCostApply(service, artifactID, ops, precondition)
 	if err != nil && !row.refused {
 		t.Fatalf("the row's edit answered %v, want it taken", err)
 	}
 	if err == nil && row.refused {
 		t.Fatal("the row's edit was taken, and the row is one the service refuses")
 	}
+	t.Logf("the row's edit answered changed=%t applied=%d unchanged=%d", outcome.Changed, outcome.Applied, outcome.Unchanged)
 	if row.after != nil {
 		row.after(t, service, artifactID)
 	}
@@ -102,7 +116,7 @@ func (row editWorkRow) run(t *testing.T) {
 	if !held {
 		t.Fatalf("this tree's document service records no block work: the recorder is the head's, and this test runs there (dispatch://INFRA-7453, section 4)")
 	}
-	row.check(t, service, artifactID, work)
+	row.check(t, service, artifactID, before.plus(work))
 }
 
 // editWorkNoWhole fails for every whole read or whole render the edit made, the cold load's own

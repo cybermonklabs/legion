@@ -75,23 +75,41 @@ func withoutFinalLineFeeds(rendering string) string {
 }
 
 // readsAsRendering reports whether stored, markdown that any build of the store may have written,
-// reads as rendering, each read alone: this build reads stored and renders it again (RenderingOf),
-// and that is one rendering (SameRendering) with rendering as given or, where it is not, with what
-// this build reads rendering as and renders again. The first comparison reads stored alone; only
-// stored text that renders otherwise than rendering pays for reading rendering too. A side that
-// reads as no document, or whose tree does not render, reads as nothing. It is
-// the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why both sides
-// are read alone.
+// reads as rendering, each read alone: this build reads stored and renders it again
+// (fragmentRenderingOf), and that is one rendering (SameRendering) with rendering as given or,
+// where it is not, with what this build reads rendering as and renders again. The first
+// comparison reads stored alone; only stored text that renders otherwise than rendering pays for
+// reading rendering too. A side that reads as no document, or whose tree does not render, reads
+// as nothing. It is the rule FragmentReadsAs applies to a fragment that holds no `[^`, which
+// says why both sides are read alone.
 func readsAsRendering(stored, rendering string) bool {
-	again, _, err := RenderingOf(stored)
+	again, _, err := fragmentRenderingOf(stored)
 	if err != nil {
 		return false
 	}
 	if SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := RenderingOf(rendering)
+	renderingAgain, _, err := fragmentRenderingOf(rendering)
 	return err == nil && SameRendering(again, renderingAgain)
+}
+
+// fragmentRenderingOf is RenderingOf for a fragment cut from a document - a block, a decision -
+// read alone (FragmentReadsAs): the same reading of it and the same rendering of what it reads
+// as, made as the read-back of one block alone is made, which is no render of a whole document
+// (renderBlockAlone). What a fragment costs is the fragment's: a version's index decides a
+// block it holds respelled from that block's own text (refs' KeepRespelled), and a path that
+// renders no whole document must record none.
+func fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
+	tree, err := ParseRendering(stored)
+	if err != nil {
+		return "", false, err
+	}
+	r, err := renderBlockAlone(tree, maxSpanCells)
+	if err != nil {
+		return "", true, err
+	}
+	return r.b.String(), true, nil
 }
 
 // FragmentReadsAs reports whether stored reads as rendering where both are cut from documents - a

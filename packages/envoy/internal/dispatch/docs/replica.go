@@ -103,6 +103,11 @@ type roomRendering struct {
 	notes [][]byte
 	// resident holds the live room's read entry, by fragment generation (residentRead).
 	resident residentRendering
+	// reread is the room's re-read cache: what the version compares of this document made of
+	// the stored versions they render again (rereadCache). It stands beside the rendering
+	// rather than in it because a version is not the room's state: the entries outlive every
+	// commit, and a commit changes none of them.
+	reread rereadCache
 	// verdict is what the room's rendering said of its document against the Proof schema
 	// (schemaVerdict), written by the load and by the note. A socket's admission reads it without
 	// the lock (residentVerdict), so admitting a socket to a warm room renders nothing. A

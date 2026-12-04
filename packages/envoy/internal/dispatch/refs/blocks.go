@@ -60,8 +60,21 @@ const TupleInDocument = "in_document"
 // has queued and not written, the far end that indexing gave each block's part_of, by block id,
 // which the store holds only once the write phase has run; it is nil for an index read from the
 // tables, whose placements the plan reads from the store.
+//
+// A whole read holds the row of every block of the document (ReadBlockIndex). A derived read
+// (DeriveBlockIndex) holds the rows of the blocks a version changed, dropped or holds no node
+// for alone, with what the comparison found beside them (derivation): a block it holds no row
+// for stands as the index holds it, and the pass reads nothing of it. The Held of an indexing
+// the transaction has queued holds the rows that indexing wrote (blocks) and the ids it deleted
+// (dropped), the overlay a later indexing of the same document compares against first.
 type BlockIndex struct {
-	blocks      map[string]storedBlock
+	blocks  map[string]storedBlock
+	dropped map[string]struct{}
+	derived *derivation
+	// overlay says the index is what an earlier indexing of this transaction left (Held), whose
+	// writes are queued: the links, the stand and the placements it holds are the document's,
+	// and a pass reading it reads none of them from the tables.
+	overlay     bool
 	respellable map[string]int
 	links       []indexedLink
 	stand       blockStand
@@ -85,19 +98,36 @@ type indexedLink struct {
 // ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
 // the predicate the reconciling delete visits them by, each with the block types it points at, so
 // a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+// at, all in the read phase of the write that plans the indexing (PlanBlocks). It reads a row
+// per block of the document: a pass that holds the version's blocks derives what it needs of
+// them instead (DeriveBlockIndex).
 func ReadBlockIndex(ctx context.Context, q Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
 		return BlockIndex{}, err
 	}
+	links, err := readBlockLinks(ctx, q, artifactID)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	stand, err := readBlockStand(ctx, q, artifactID)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
+}
+
+// readBlockLinks is each block_refs row of the document the index holds, read with the predicate
+// the reconciling delete visits them by: one row per link the document's blocks hold, which both
+// the whole read and the derived one read in proportion to those links.
+func readBlockLinks(ctx context.Context, q Queryer, artifactID string) ([]indexedLink, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq,
 		       node_kind is not null and node_address is not null
 		from block_refs where artifact_id = $1
 	`, artifactID)
 	if err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
 	}
 	defer rows.Close()
 	var links []indexedLink
@@ -105,18 +135,14 @@ func ReadBlockIndex(ctx context.Context, q Queryer, artifactID string) (BlockInd
 		var link indexedLink
 		if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
 			&link.createdAt, &link.sourceSeq, &link.named); err != nil {
-			return BlockIndex{}, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
+			return nil, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
 		}
 		links = append(links, link)
 	}
 	if err := rows.Err(); err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
 	}
-	stand, err := readBlockStand(ctx, q, artifactID)
-	if err != nil {
-		return BlockIndex{}, err
-	}
-	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
+	return links, nil
 }
 
 // IndexedVersion is what a version's own row says of its block index: the document's ref_key,
@@ -325,8 +351,28 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
+	indexing.held = BlockIndex{
+		blocks: texts.held, dropped: droppedWith(index.dropped, indexing.deleted), overlay: true,
+		respellable: texts.respellable, links: heldLinks,
+		stand: index.stand.indexedAt(version.Number, rule), placed: placed,
+	}
 	return indexing, nil
+}
+
+// droppedWith is the ids an indexing of the document leaves deleted for a later indexing of it
+// in the same transaction (Held): the ids an earlier one deleted and the ids this one deletes.
+// Their rows stand in the tables until the write phase runs, so a later indexing reads them
+// there and would take them for blocks the version dropped again (DeriveBlockIndex).
+func droppedWith(dropped map[string]struct{}, deleted []string) map[string]struct{} {
+	if len(dropped) == 0 && len(deleted) == 0 {
+		return nil
+	}
+	with := make(map[string]struct{}, len(dropped)+len(deleted))
+	maps.Copy(with, dropped)
+	for _, id := range deleted {
+		with[id] = struct{}{}
+	}
+	return with
 }
 
 // indexedNodes is the step of a pass that reads the version's render (blocks): it answers the
@@ -356,16 +402,22 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored := maps.Clone(index.blocks)
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = !index.holdsRows()
 	// The blocks whose text this version changed (new, changed or restored), and those it
 	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
 	// document in this transaction plans against (Held): a row the pass writes names its node
-	// wherever its address fits, since the parents' projection names it on every placed row.
+	// wherever its address fits, since the parents' projection names it on every placed row. A
+	// derived index holds the rows an earlier indexing of this transaction wrote beside the ones
+	// this pass reads, and this pass carries both forward; a whole one holds every stored row,
+	// and the loop below writes each of them again.
 	// A block the index holds whose changed version another renderer version stored, or none
 	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
 	// KeepRespelled; every other block whose text moved takes this version, which this build
 	// renders, so the index holds it as respellable no longer.
-	held := make(map[string]storedBlock, len(nodes))
+	held := maps.Clone(index.blocks)
+	if held == nil {
+		held = make(map[string]storedBlock, len(nodes))
+	}
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
 	// written: a pre-store row, which the node step (planBlockNodes) gives its node and its
@@ -378,20 +430,27 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// A block whose text no version moved needs no string of its sum: the comparison against
 	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
 	// block this version writes a row for takes a string of its own.
-	var sum blockSumHex
+	var sums blockSummer
 	for position, block := range nodes {
-		body := markdown[block.From:block.To]
-		blockTextSum(&sum, body)
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
+		// A derived index compared every block of the version with the row it holds for it
+		// already, so a block it names none of stands as the index holds it: its text, its node
+		// and its place are the ones the index already has, and the pass reads none of it
+		// (DeriveBlockIndex). A whole index compared nothing, and every block is read here.
+		if !index.derives(block.ID) {
+			continue
+		}
+		body := markdown[block.From:block.To]
+		sum := sums.of(body)
 		if kept && !previous.named {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, joined: previous.joined, fits: fits[position]})
 		}
-		if kept && previous.sum == string(sum[:]) {
+		if kept && previous.sum == string(sum) {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits[position]}
 			continue
 		}
-		hexSum := string(sum[:])
+		hexSum := string(sum)
 		joined := now
 		if kept {
 			joined = previous.joined
@@ -408,11 +467,18 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		written = append(written, writtenBlock{fits: fits[position], inserted: !kept})
 	}
 	// In id order, so the rows this pass writes and the facts it states come in an order a
-	// reader of the log can predict, which a map's iteration would not give.
-	b.deleted = slices.Sorted(maps.Keys(stored))
+	// reader of the log can predict, which a map's iteration would not give. A derived index
+	// knows the ids the version dropped from its own comparison; a whole one is left holding
+	// them once every block of the version has been taken out of it.
+	if dropped, derived := index.droppedBlocks(); derived {
+		b.deleted = dropped
+	} else {
+		b.deleted = slices.Sorted(maps.Keys(stored))
+	}
 	for _, id := range b.deleted {
 		b.textIDs, b.texts = append(b.textIDs, id), append(b.texts, nil)
 		delete(respellable, id)
+		delete(held, id)
 	}
 	// The same changed blocks by id, which the node step and the link step look a block up in.
 	changed := make(map[string]struct{}, len(b.ids))
@@ -1047,18 +1113,18 @@ func citedBlocks(ctx context.Context, q Queryer, artifactID string, ids []string
 // allocates nothing).
 type blockSumHex [2 * sha256.Size]byte
 
-// blockTextSum writes the sha256 (hex) of a block's text (markdown[From:To]) into sum.
-func blockTextSum(sum *blockSumHex, body string) {
-	hashed := sha256.Sum256([]byte(body))
+// blockTextSumOf writes the sha256 (hex) of a block's text, which a caller holds in a buffer of
+// its own so that hashing a document's blocks allocates nothing (blockSummer), into sum.
+func blockTextSumOf(sum *blockSumHex, body []byte) {
+	hashed := sha256.Sum256(body)
 	hex.Encode(sum[:], hashed[:])
 }
 
 // BlockTextSum is the sha256 (hex) of a block's text (markdown[From:To]), as document_blocks
 // stores it in text_sha256.
 func BlockTextSum(body string) string {
-	var sum blockSumHex
-	blockTextSum(&sum, body)
-	return string(sum[:])
+	var sums blockSummer
+	return string(sums.of(body))
 }
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text,
@@ -1353,29 +1419,29 @@ type DocumentAddress struct {
 
 // BlockTargets is where a write to document artifactID, which sits at address, lands and the
 // block each of targets names, by node id (text.TargetID), as the block index would hold it once
-// that write, leaving the blocks written (rendered, in document order, each parent before its
-// children), is indexed, read through q: a block of that document as written's node for its id
-// (uniqueBlocks: the first holder of a repeated id, and no id the index cannot key), any other as
-// its document's current blocks (document_blocks) hold it, with one query for every such target.
-// A target no block has is absent. The issue's ancestors are read only once a target turns out to
-// sit in another document (IssueAncestors, walked from DocumentAddress.PendingParent when the
-// address names one), since a pointer inside the writing document - a plan task's `needs`, the
-// common case - is held to nothing above it (pmdoc.CheckBlockPointers), and this runs inside the
-// write's transaction.
+// that write, leaving the blocks written (the offsets of its rendering, in document order, each
+// parent before its children), is indexed, read through q: a block of that document as written's
+// node for its id (writtenBlockType: the first holder of a repeated id, and no id the index
+// cannot key), any other as its document's current blocks (document_blocks) hold it, with one
+// query for every such target. A target no block has is absent. The issue's ancestors are read
+// only once a target turns out to sit in another document (IssueAncestors, walked from
+// DocumentAddress.PendingParent when the address names one), since a pointer inside the writing
+// document - a plan task's `needs`, the common case - is held to nothing above it
+// (pmdoc.CheckBlockPointers), and this runs inside the write's transaction.
+//
+// It builds nothing per block of the write: each target of the writing document is resolved by
+// reading the offsets in place, so a pointer checked on a document of ten thousand blocks costs
+// what a pointer checked on a document of a hundred costs (dispatch://INFRA-7453, section 6, the
+// CI and pointer checks).
 func BlockTargets(
 	ctx context.Context,
 	q Queryer,
 	artifactID string,
 	address DocumentAddress,
-	written []model.ArtifactBlock,
+	written []pmdoc.BlockOffset,
 	targets []text.Ref,
 ) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 	writing := pmdoc.BlockWriting{Document: address.RefKey, Issue: address.IssueKey}
-	nodes, _, _ := uniqueBlocks(written)
-	own := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		own[node.ID] = node.Type
-	}
 	found := make(map[string]pmdoc.BlockTarget, len(targets))
 	var elsewhere []string
 	for _, target := range targets {
@@ -1383,7 +1449,7 @@ func BlockTargets(
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
-		} else if typ, ok := own[target.Block]; ok {
+		} else if typ, ok := writtenBlockType(written, target.Block); ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
 		}
 	}
@@ -1528,21 +1594,45 @@ func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, 
 	}, nil
 }
 
+// blockIDIndexable reports whether the block index can key id: an id a Postgres text[] can hold
+// (text.Storable: valid UTF-8, no NUL) and one a B-tree key of the index can fit
+// (text.MaxBlockIDBytes). One rule decides it for the two readers that ask: uniqueBlocks, over
+// every block of a version's render, and writtenBlockType, over the one id a pointer names.
+func blockIDIndexable(id string) bool {
+	return id != "" && text.Storable(id) && len(id) <= text.MaxBlockIDBytes
+}
+
+// writtenBlockType is the type of the block a write leaves under id, read off written, the
+// offsets of its rendering in document order: the first offset carrying the id, which is the node
+// uniqueBlocks keeps for it, and none for an id the index cannot key (blockIDIndexable) or no
+// offset carries. It reads the offsets in place, so the block each pointer of a write names costs
+// no map and no slice of the document's blocks (BlockTargets).
+func writtenBlockType(written []pmdoc.BlockOffset, id string) (string, bool) {
+	if !blockIDIndexable(id) {
+		return "", false
+	}
+	for _, offset := range written {
+		if offset.ID == id {
+			return offset.Type, true
+		}
+	}
+	return "", false
+}
+
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by
 // that id: a rendered version can repeat an id (pmdoc/block_ids.go), and document_blocks holds one
-// row per id. It skips an empty id, and one that is not valid UTF-8 or holds a NUL, which a
-// Postgres text[] cannot hold. It skips an id longer than text.MaxBlockIDBytes too, which a
-// B-tree key of the index cannot hold, and reports how many blocks it skipped for that and the
-// longest such id's bytes.
+// row per id. It skips an id the index cannot key (blockIDIndexable), and reports how many blocks
+// it skipped for an id longer than text.MaxBlockIDBytes and the longest such id's bytes.
 func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, long, longest int) {
 	nodes = make([]model.ArtifactBlock, 0, len(blocks))
 	seen := make(map[string]struct{}, len(blocks))
 	for _, block := range blocks {
-		if block.ID == "" || !text.Storable(block.ID) {
-			continue
-		}
-		if len(block.ID) > text.MaxBlockIDBytes {
-			long, longest = long+1, max(longest, len(block.ID))
+		if !blockIDIndexable(block.ID) {
+			// An id past the key's bound is reported, so the plan can log it; an empty one and
+			// one a Postgres text[] cannot hold are skipped in silence.
+			if block.ID != "" && text.Storable(block.ID) {
+				long, longest = long+1, max(longest, len(block.ID))
+			}
 			continue
 		}
 		if _, dup := seen[block.ID]; dup {

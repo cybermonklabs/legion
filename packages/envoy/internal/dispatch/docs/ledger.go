@@ -129,6 +129,11 @@ type Ledger struct {
 	numbers map[string]int
 	latest  map[string]latestVersionRow
 	now     *time.Time
+	// rereads are the re-read cache entries this transaction made for versions it has queued
+	// and not written (rereadKeep), in the order it made them: a version a rollback frees the
+	// number of must leave no entry in a room, so each waits here until the commit joins it to
+	// its room (joinRereads) and Discard drops what is left.
+	rereads []ledgerReread
 	// anchors holds, per document, the anchored ask and comment rows this transaction writes, as
 	// they will stand (RegisterPendingAnchor), in the order they were first registered.
 	anchors map[string][]*PendingAnchor
@@ -489,6 +494,71 @@ func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	l.latest[artifactID] = pending
 }
 
+// ledgerReread is one re-read cache entry this transaction made for a version it queued and has
+// not written: the document it is a version of, the entry, and the slot of that document's room
+// it joins (rereadCache.keep).
+type ledgerReread struct {
+	artifactID string
+	entry      *rereadEntry
+	approved   bool
+}
+
+// keepReread records entry, which a compare of a version this transaction queued and has not
+// written made (rereadKeep). It is answered to the compares of this transaction alone (reread)
+// until the commit joins it to the document's room (joinRereads). A ledger that queues nothing
+// keeps nothing: its writes run at once, so no version of it is queued and unwritten.
+func (l *Ledger) keepReread(artifactID string, entry *rereadEntry, approved bool) {
+	if l == nil {
+		return
+	}
+	for _, kept := range l.rereads {
+		if kept.artifactID == artifactID && kept.entry == entry && kept.approved == approved {
+			return
+		}
+	}
+	l.rereads = append(l.rereads, ledgerReread{artifactID: artifactID, entry: entry, approved: approved})
+}
+
+// reread is the entry this transaction made for version number of artifactID (keepReread), and
+// nil where it made none. The last entry kept for a number is the one answered: a transaction
+// that queued several versions of one document holds the newest.
+func (l *Ledger) reread(artifactID string, number int) *rereadEntry {
+	if l == nil {
+		return nil
+	}
+	for index := len(l.rereads) - 1; index >= 0; index-- {
+		kept := l.rereads[index]
+		if kept.artifactID == artifactID && kept.entry.version == number {
+			return kept.entry
+		}
+	}
+	return nil
+}
+
+// rereadService is the service whose rooms this ledger's re-read compares reach, nil for a
+// ledger of no service (queueWrites) and for no ledger: such a compare renders as a cold edit
+// does and keeps nothing.
+func (l *Ledger) rereadService() *Service {
+	if l == nil {
+		return nil
+	}
+	return l.service
+}
+
+// joinRereads gives each entry this transaction made for a version it queued to that document's
+// room, now that the version is durable (rereadCache.keep). It runs in the commit's after-commit
+// step, beside the publish, so an entry of a transaction that rolled back reaches no room:
+// Discard drops the list as it stands.
+func (l *Ledger) joinRereads() {
+	kept := l.rereads
+	l.rereads = nil
+	for _, one := range kept {
+		if cache := l.rereadService().rereadRoom(one.artifactID); cache != nil {
+			cache.keep(one.entry, one.approved)
+		}
+	}
+}
+
 // queuedAuthors records authors as pending authors of artifactID this transaction has queued the
 // write of: until its write phase has run, doc_pending_authors holds no row of theirs, and the
 // versions this transaction writes read them from here instead (transactionPendingAuthors). Its
@@ -701,6 +771,27 @@ func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
 	}
 	pending, queued := l.latest[artifactID]
 	return pending.markdown, queued
+}
+
+// PendingQuestionBlocks is what the version of artifactID this transaction has queued declares,
+// as the write that rendered it recorded block by block while it wrote them
+// (pmdoc.Layout.QuestionBlocks), so the reader of the queued text reads no block of it again
+// (refs.Pending). It answers false where the transaction queued no version of the document,
+// where the write that left the rendering recorded no layout, and where that rendering is not
+// the queued version's markdown, and its caller reads the markdown itself.
+func (l *Ledger) PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock, bool) {
+	if l == nil || l.sealed {
+		return nil, false
+	}
+	pending, queued := l.latest[artifactID]
+	if !queued {
+		return nil, false
+	}
+	write := l.liveWriteFor(artifactID)
+	if write == nil || write.layout == nil || write.markdown != pending.markdown {
+		return nil, false
+	}
+	return write.layout.QuestionBlocks(), true
 }
 
 // PendingBlockAsks is every question block's ask of artifactID this transaction has queued a
@@ -1101,6 +1192,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 		return err
 	}
 	l.publish()
+	l.joinRereads()
 	l.publishEvents()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
@@ -1429,6 +1521,9 @@ func (l *Ledger) Discard() {
 	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
 	// same pooled context would otherwise keep alive.
 	l.latest = nil
+	// A re-read entry still here is one of a version that never became durable, whose number
+	// the next transaction takes: it reaches no room (joinRereads took the committed ones).
+	l.rereads = nil
 	l.blockIndexes = nil
 	l.referenced = nil
 	l.askParts = nil

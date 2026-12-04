@@ -182,6 +182,8 @@ var readsWithoutAViewer = map[string]string{
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
+	"DeriveBlockIndex": serverWork + " - a version write's read phase streams the document's block index it plans against, " +
+		"keeping the rows of the blocks its version changed",
 	"DocumentCopiedFrom": serverWork + " - settlement's claimCopies reads the copied_from each block node of its document holds, " +
 		"to retract it from a block that is no longer an ask copy",
 	"DocumentIsCited":      noNode,
@@ -221,11 +223,13 @@ var readsWithoutAViewer = map[string]string{
 	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
-	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"PlanBlocks":      serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanItemIfOwed":  serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanReplace":     serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"QueueAskPartIDs": nodeDetail,
+	"ReadBlockIndex":  serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadBlockIndexOver": serverWork + " - a version write with no block of its own to compare reads that index whole, " +
+		"over what an earlier indexing of its transaction left",
 	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
 	"RecordExcerpts":     serverWork,
