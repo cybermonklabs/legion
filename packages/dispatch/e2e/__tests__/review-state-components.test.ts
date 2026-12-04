@@ -155,17 +155,43 @@ function hasLiteralAttribute(
   });
 }
 
-/** The JSX elements of `source` whose opening tag or own text holds `text`: the opening tag of a
- *  self-closing element, and the opening tag, each text child and each string child of another. */
+/** The text of `opening` with every JSX element nested inside its attributes (such as
+ *  `<ControlRow trigger={<PanelTrigger …>}>`) taken out, so a trigger passed through a prop
+ *  belongs only to its own element and not to the outer component's opening tag as well. */
+function ownOpeningText(opening: ts.JsxOpeningLikeElement, source: ts.SourceFile): string {
+  const nested: { readonly end: number; readonly start: number }[] = [];
+  const collect = (node: ts.Node): void => {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
+      nested.push({ end: node.getEnd(), start: node.getStart(source) });
+      return;
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(opening.attributes);
+  const start = opening.getStart(source);
+  const end = opening.getEnd();
+  if (nested.length === 0) return source.text.slice(start, end);
+  let own = "";
+  let cursor = start;
+  for (const span of nested) {
+    own += source.text.slice(cursor, span.start);
+    cursor = span.end;
+  }
+  return own + source.text.slice(cursor, end);
+}
+
+/** The JSX elements of `source` whose own opening tag (nested JSX inside an attribute's value
+ *  excluded) or own text holds `text`: a self-closing element's opening tag, and another's
+ *  opening tag, text children and string-literal children. */
 function elementsHolding(source: ts.SourceFile, text: string): ts.JsxOpeningLikeElement[] {
   const holders: ts.JsxOpeningLikeElement[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isJsxSelfClosingElement(node) && node.getText(source).includes(text)) {
+    if (ts.isJsxSelfClosingElement(node) && ownOpeningText(node, source).includes(text)) {
       holders.push(node);
     }
     if (ts.isJsxElement(node)) {
       const own = [
-        node.openingElement.getText(source),
+        ownOpeningText(node.openingElement, source),
         ...node.children.flatMap((child) =>
           ts.isJsxText(child)
             ? [child.getText(source)]

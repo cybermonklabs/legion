@@ -6,15 +6,26 @@
  *  through `e2e/two-builds-routes.ts`: a page the router adds is reviewed or excluded with a
  *  reason, never silently unreviewed.
  *
- *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from: `listedRequests`, Playwright's own list, and
- *  `trackDocumentRequests`, which opens a CDP session on the test's own page. The visual review
- *  runs in a container that carries no `psql` binary, so nothing here may reach `./psql`,
- *  `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its types and
- *  `expect`, which `waitForRouteSettled` asserts with - and `./two-builds-routes`'s route paths,
- *  and that module imports nothing at all. */
+ *  Each reviewed entry also names its review states (R2 of dispatch://INFRA-7681/spec): each
+ *  dialog, menu, drawer, picker or disclosure a person opens on the page, with the presses that
+ *  open it, the element that shows it open and the openers it stands for, or the reason the page
+ *  has none. `scannedRouteStates` lists the settled page and each state of every scanned entry,
+ *  one row of the scan each (`e2e/accessibility.e2e.ts`), and `e2e/review-state-open.ts` opens
+ *  them.
+ *
+ *  This module holds data, locators, the states and the presses they make, the one wait built
+ *  from the locators, and the two sources that wait reads requests in flight from:
+ *  `listedRequests`, Playwright's own list, and `trackDocumentRequests`, which opens a CDP session
+ *  on the test's own page. The visual review runs in a container that carries no `psql` binary,
+ *  and a bun unit test imports this module, so it imports only modules that reach no `./psql`,
+ *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
+ *  `waitForRouteSettled` and the states assert with - `./two-builds-routes`'s route paths, and the
+ *  Inbox's locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's
+ *  writes to the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements,
+ *  so no module that writes is imported here. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow } from "./inbox-pane";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the review layers' seed makes, which a route's path is built from. */
@@ -66,6 +77,122 @@ export interface VisualSeed extends ReviewSeed {
  *  (`phoneShotRoutes` below). */
 export type ReviewLayer = "scan" | "shoot" | "shoot-phone";
 
+/** What a state's `open` may ask of the server: written through the server's interfaces by
+ *  `e2e/review-state-open.ts`, so this module still reaches no `./psql`, `./seed` or
+ *  `./delivery-seed`. */
+export interface ReviewWrites {
+  /** Creates an issue of priority 0 and an ask on it as an agent session, which the Inbox
+   *  bands above every row of the corpus (`inbox-stability.e2e.ts:254-288`). */
+  askAboveTheCorpus(question: string): Promise<{ readonly askId: string }>;
+  /** Requests an approval of the issue's primary document (`api.ts` `requestApproval`). */
+  requestSpecApproval(issueKey: string): Promise<void>;
+  /** The extra data one entry needs: see `prepare` below. */
+  prepareAgentLive(): Promise<void>;
+  prepareAgentArtifact(): Promise<void>;
+  prepareArchitecture(): Promise<void>;
+  /** A picture in the seeded spec, so the Spec tab's editor draws one that opens the lightbox. */
+  specPicture(seed: ReviewSeed): Promise<void>;
+  /** A second version of the seeded issue artifact, so its page draws "Show comparison". */
+  secondArtifactVersion(seed: ReviewSeed): Promise<void>;
+  /** A session watching the seeded issue (fake Envoy's interests, `agents.ts` `setInterests`,
+   *  as `followers.e2e.ts:109-150` does), so an ask card's Recipients list holds a
+   *  "Via issue subscription" row with its Unsubscribe. */
+  issueWatcher(seed: ReviewSeed): Promise<void>;
+  /** A session following the seeded issue's margin ask (`followAsk`, `e2e/api.ts`), which a
+   *  person asked, so its Recipients list holds a session follower with its "Unfollow". */
+  askFollower(seed: ReviewSeed): Promise<void>;
+  /** A root comment and a reply on the seeded issue (`createComment`, as `workspace.ts` writes
+   *  them on another issue). */
+  commentThread(seed: ReviewSeed): Promise<void>;
+  /** One `implement` handoff on the seeded issue (`createHandoff`, as `e2e/handoffs.e2e.ts`). */
+  handoff(seed: ReviewSeed): Promise<void>;
+  /** A comment anchored to the seeded spec, so the margin draws its card and its Reply box
+   *  (`createComment` with `anchor`, as `e2e/margin-composer-hold.e2e.ts:283-286`). */
+  marginComment(seed: ReviewSeed): Promise<void>;
+  /** Two epics of CORE, "Source epic" and "Target epic", each labelled `epic`, and an open child
+   *  under "Source epic", written as `e2e/issues-table.e2e.ts:290-294` writes them, so the issues
+   *  table draws epic groups, "Epic actions ▾" and a target for "Move" that is not in work. */
+  epics(seed: ReviewSeed): Promise<void>;
+  /** Answers `GET /api/v1/dashboard/builds` with another build's entry chunk on `page`, as
+   *  `foot-floats.ts`'s `routeFloats` does, so a window focus shows the update notice. */
+  anotherBuildLive(page: Page): Promise<void>;
+  /** A session watching the seeded project document (fake Envoy's interests on
+   *  `notifications.dispatch.document.CORE.<slug>.>`, `subscribers.go`), so its page draws
+   *  `SubscribedAgents` with an "Unsubscribe". */
+  documentWatcher(seed: ReviewSeed): Promise<void>;
+}
+
+export interface ReviewState {
+  /** Unique within its entry, never "settled"; a row's title and an `A11Y` line carry it. */
+  readonly name: string;
+  /** Data this state alone needs (a watcher, epics, a picture), written through the server's
+   *  interfaces before the page loads and after the entry's `prepare`, in this state's row only
+   *  (each row starts from a fresh database). */
+  readonly prepare?: (writes: ReviewWrites, seed: ReviewSeed) => Promise<void>;
+  /** Opens the state from the settled page with key presses and clicks, and with server writes
+   *  only where the state is about data that arrives (the live row, the approval request). */
+  readonly open: (page: Page, context: { seed: ReviewSeed; writes: ReviewWrites }) => Promise<void>;
+  /** The element whose presence shows the state open, read before each scheme's scan. */
+  readonly opened: (page: Page) => Locator;
+  /** CSS selectors of the openers this state stands for: the one it presses, and others of the
+   *  same component, each with a comment that says why it is the same. `{ none }` for a state
+   *  that presses no element the opener inventory reads (a server write, a window event, a key,
+   *  typed text, a click on a row, a canvas or a picture, a choice in a native select, a drag):
+   *  the reason says how it opens, and the state credits no opener. */
+  readonly covers: readonly [string, ...string[]] | { readonly none: string };
+  /** Entries on which `covers` also counts, for a state of a part every one of them draws.
+   *  Absent: its own entry only. */
+  readonly coversOn?: "every-route" | readonly string[];
+  /** The state's popup closes when the focus leaves it (a field's picker, a link's hover card, a
+   *  select's list), so its witness is the focused element while the popup shows and
+   *  `openRouteState` checks that the focus is inside the witness. */
+  readonly focusInWitness?: true;
+  /** Opened again before the dark scan, where the measured state closes when the scheme changes
+   *  (the native select may). `open` must then be safe to run from the open state. */
+  readonly reopenPerScheme?: true;
+  /** The popup components this state opens, by their path under `web/src` (for example
+   *  `features/ask-body/DeclineControl.tsx`), read by `review-state-components.test.ts`. */
+  readonly opens: readonly string[];
+  /** The button this state presses to open a dialog of `opens`: a trigger whose `dialogTriggers`
+   *  entry is a `button` or `submit` that `presses`, so it carries `aria-haspopup="dialog"`.
+   *  `open` presses it through `pressTrigger`, which reads that mark before the press. Absent for
+   *  a state that opens no dialog, or that presses an unmarked trigger (a row, a canvas, a
+   *  picture, a select, a drag), whose entry says why. */
+  readonly trigger?: (page: Page) => Locator;
+}
+
+/** One trigger of a dialog that a state opens (W2, "Dialog triggers"), read by
+ *  `review-state-components.test.ts`. */
+export interface DialogTrigger {
+  /** The dialog component, by its path under `web/src`, as a state's `opens` names it. */
+  readonly dialog: string;
+  /** The file under `web/src` that draws the trigger, or binds its key. */
+  readonly file: string;
+  /** A literal of the trigger in `file` (its label, its key binding, or its handler's name):
+   *  for a `button` or `submit`, the one JSX element of `file` whose opening tag or text holds it. */
+  readonly text: string;
+  /** A `button` or `submit` carries `aria-haspopup="dialog"`; every other kind carries none. */
+  readonly kind:
+    | "button"
+    | "submit"
+    | "key"
+    | "palette-option"
+    | "row"
+    | "canvas"
+    | "picture"
+    | "select"
+    | "drag"
+    | "preference";
+  /** `<entry>/<state>` keys of `scannedRouteStates`: one state for each container that draws
+   *  this trigger's dialog from it. */
+  readonly states: readonly [string, ...string[]];
+  /** Each of `states` presses this trigger. */
+  readonly presses: boolean;
+  /** Why the trigger carries no mark, or why its states open the dialog another way. Required
+   *  where `kind` is neither `button` nor `submit`, or `presses` is false. */
+  readonly reason?: string;
+}
+
 export type ReviewRoute =
   | {
       readonly kind: "reviewed";
@@ -83,6 +210,20 @@ export type ReviewRoute =
        *  `waitForRouteSettled` is what both layers wait on, never one of these alone. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
+      /** Whether the settled page draws a fixed or sticky part of its own: one inside the
+       *  route's content (`#main-content`) or its margin column (`#review-margin`), with a box
+       *  that is not empty, measured on 2026-12-04 (each `issue-*` page's sticky margin,
+       *  `issue-conversation`'s sticky composer, `project-document`'s margin and the pinned cells
+       *  of the five table pages). The scan's settled row reads it off the page and fails where
+       *  it differs, and a shared state is named on an entry that has one wherever an entry it
+       *  covers has one. */
+      readonly ownFixedParts: boolean;
+      /** Data this entry alone needs, written through the server's interfaces after the corpus
+       *  is seeded and before the page loads, in each of its rows. */
+      readonly prepare?: (writes: ReviewWrites, seed: ReviewSeed) => Promise<void>;
+      /** The page's review states, each a row of the scan of its own (`scannedRouteStates`), or
+       *  why the page has none, in a sentence a reviewer can judge. */
+      readonly states: readonly [ReviewState, ...ReviewState[]] | { readonly none: string };
     }
   | {
       readonly kind: "excluded";
@@ -118,11 +259,262 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
+/** Presses `trigger`, a button that opens a dialog, once it is drawn and carries
+ *  `aria-haspopup="dialog"`. The mark is read before the press, so a trigger that lost it fails
+ *  its state before anything opens (W2, "Dialog triggers"): the opener rows read the mark to know
+ *  the button opens a dialog. Every state that names a `trigger` presses it through this. */
+async function pressTrigger(trigger: Locator): Promise<void> {
+  await expect(trigger, "a button that opens a dialog says so").toHaveAttribute(
+    "aria-haspopup",
+    "dialog"
+  );
+  await trigger.click();
+}
+
+/** The top of `locator`'s box in the viewport, as `getBoundingClientRect()` reads it. */
+function topOf(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => element.getBoundingClientRect().top);
+}
+
+/** The question `inbox/live-row-above`'s write asks: words no row of the corpus holds, so its
+ *  witness finds the row by them before each scheme's scan. */
+const LIVE_QUESTION = "Hold the release until the late fix lands?";
+
+/** The list element `inbox/live-row-above` saw before its write, kept on the page's window: a
+ *  reload loses the window's value, and a list drawn again is another element. */
+type LiveListMark = { reviewLiveList?: Element };
+
+/** The band toggle `inbox/band-folded` folded on each page, by its accessible name: the state
+ *  reads it off the page as it folds the band, and its witness reads it again before each
+ *  scheme's scan. */
+const foldedBands = new WeakMap<Page, string>();
+
+/** The toggle of the band `inbox/band-folded` folded on `page`, while it reads folded. */
+function foldedBandToggle(page: Page): Locator {
+  const name = foldedBands.get(page);
+  if (name === undefined) throw new Error("inbox/band-folded: no band was folded on this page");
+  return inboxList(page).getByRole("button", { exact: true, expanded: false, name });
+}
+
+/** The question of the reviewer's ask on the OPS issue `e2e/workspace.ts` writes, a session's
+ *  open question with no options, so its card answers in a text box. */
+const ROTATION_QUESTION = "Rotate the token before or after the deploy?";
+
+/** The draft `inbox/answer-box-with-text` types, which holds no `@`, `#` or `[[`, so no picker
+ *  opens over it. */
+const ANSWER_DRAFT = "After the deploy, once the new build is serving.";
+
+/** The reading column's answer box. */
+function answerBox(page: Page): Locator {
+  return inboxPane(page).getByRole("textbox", { exact: true, name: "Your answer" });
+}
+
+/** The Inbox's states: the four R2 names. */
+const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened by a server write: an ask that arrives over the live socket, which no element of the page presses.",
+    },
+    name: "live-row-above",
+    // The reader's row, then the write, then the row it lands: above the reader's, in the same
+    // list element of the same document, with the reader's row still the selected one.
+    open: async (page, { writes }) => {
+      const reading = selectedRow(page);
+      await expect(reading).toBeVisible();
+      const readingId = await reading.getAttribute("data-inbox-row");
+      await inboxList(page).evaluate((list) => {
+        (window as unknown as LiveListMark).reviewLiveList = list;
+      });
+      const { askId } = await writes.askAboveTheCorpus(LIVE_QUESTION);
+      const arrived = inboxRow(page, askId);
+      await expect(arrived).toBeAttached();
+      await expect
+        .poll(async () => (await topOf(arrived)) < (await topOf(selectedRow(page))), {
+          message: "the live row lands above the reader's row",
+        })
+        .toBe(true);
+      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", readingId ?? "");
+      await expect
+        .poll(
+          () =>
+            inboxList(page).evaluate(
+              (list) => (window as unknown as LiveListMark).reviewLiveList === list
+            ),
+          { message: "the Inbox list the live row landed in is the one the reader read" }
+        )
+        .toBe(true);
+    },
+    opened: (page) =>
+      inboxList(page).locator("[data-inbox-row]").filter({ hasText: LIVE_QUESTION }),
+    opens: [],
+  },
+  {
+    // Every band toggle of the list is the one `DisclosureToggle` `InboxGroups.tsx` draws over
+    // each band, so folding one stands for each.
+    covers: ['[data-testid="inbox-list"] h2 button[aria-expanded]'],
+    name: "band-folded",
+    // The first open band, read by its toggle's name and by the band its rows carry
+    // (`data-inbox-group`); Enter on that toggle folds it, and its rows leave the list.
+    open: async (page) => {
+      const toggle = inboxList(page).locator('h2 button[aria-expanded="true"]').first();
+      await expect(toggle).toBeVisible();
+      const name = ((await toggle.textContent()) ?? "").trim();
+      const band = await toggle.evaluate(
+        (button) => button.closest("li")?.nextElementSibling?.getAttribute("data-inbox-group") ?? ""
+      );
+      const rows = inboxList(page).locator(`[data-inbox-group="${band}"]`);
+      await expect(
+        rows.first(),
+        `the band ${name} draws its rows before it is folded`
+      ).toBeVisible();
+      foldedBands.set(page, name);
+      await inboxList(page).getByRole("button", { exact: true, name }).press("Enter");
+      await expect(foldedBandToggle(page)).toBeVisible();
+      await expect(rows).toHaveCount(0);
+    },
+    opened: foldedBandToggle,
+    opens: [],
+  },
+  {
+    covers: {
+      none: "Opened with the keys j and l, which move the selection and the focus and press no element.",
+    },
+    name: "reading-pane-open",
+    // `j` selects the next row, which the column then shows (the address names what it shows,
+    // `?item=`), and `l` hands the column's scroller the focus.
+    open: async (page) => {
+      const before = await selectedRow(page).getAttribute("data-inbox-row");
+      await page.keyboard.press("j");
+      await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", before ?? "");
+      const moved = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("item"), {
+          message: "the reading column shows the row j selected",
+        })
+        .toBe(moved);
+      await page.keyboard.press("l");
+      await expect(paneScroller(page)).toBeFocused();
+    },
+    opened: (page) => inboxPane(page).locator('[data-testid="inbox-pane-scroller"]:focus'),
+    opens: [],
+  },
+  {
+    covers: {
+      none: "Opened with a click on a row, Enter and typed text, none of which presses an opener.",
+    },
+    name: "answer-box-with-text",
+    // The row is picked by its words, as `selectRow` (`e2e/inbox-pane.ts`) picks one by its id: a
+    // click on its age. Enter then puts the focus in the column's answer box.
+    open: async (page) => {
+      const row = inboxList(page)
+        .locator("[data-inbox-row]")
+        .filter({ hasText: ROTATION_QUESTION });
+      await row.locator("time").first().click();
+      await expect(row).toHaveAttribute("data-inbox-selected", "true");
+      await page.keyboard.press("Enter");
+      await expect(answerBox(page)).toBeFocused();
+      await page.keyboard.type(ANSWER_DRAFT);
+      await expect(answerBox(page)).toHaveValue(ANSWER_DRAFT);
+    },
+    opened: (page) => answerBox(page).and(page.locator(":focus")),
+    opens: [],
+  },
+];
+
+/** The issue header's "Request changes", drawn beside its approval chip once an approval is
+ *  requested (`ApprovalChip.tsx`, `IssueHeader.tsx`). */
+function requestChangesButton(page: Page): Locator {
+  return page
+    .getByTestId("issue-state")
+    .getByRole("button", { exact: true, name: "Request changes" });
+}
+
+/** The words of the spec block the seeded decision shaped (`e2e/review-seed.ts`), which its
+ *  card in the margin names once the reference graph has answered. */
+const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
+
+/** The Spec tab's states: the three R2 names. */
+const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The select it presses. The opener rows read no native select, so it credits nothing there.
+    covers: ['select[aria-label="Version"]'],
+    // The select keeps the focus while the browser draws its list, so the witness is the select
+    // itself, matched only while that list shows (measured to match in the pinned Chromium).
+    focusInWitness: true,
+    name: "version-picker-open",
+    open: async (page) => {
+      await page.locator('select[aria-label="Version"]').focus();
+      await page.keyboard.press("Alt+ArrowDown");
+    },
+    opened: (page) => page.locator('select[aria-label="Version"]:open'),
+    opens: [],
+  },
+  {
+    // The header's Request changes: the dialog trigger that follows the approval chip, itself a
+    // dialog trigger (of "Reviews", `issue-spec/header-reviews-open`), among the chip's buttons.
+    covers: [
+      '[data-testid="issue-state"] button[aria-haspopup="dialog"] ~ button[aria-haspopup="dialog"]',
+    ],
+    name: "request-changes-open",
+    // The request is data that arrives: the header draws the chip and its actions once the
+    // approval is requested. The dialog is left open with nothing submitted.
+    open: async (page, { seed, writes }) => {
+      await writes.requestSpecApproval(seed.issue);
+      await expect(requestChangesButton(page)).toBeVisible();
+      await pressTrigger(requestChangesButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Request changes" }),
+    opens: ["features/doc/ApprovalChip.tsx"],
+    trigger: requestChangesButton,
+  },
+  {
+    covers: [
+      'button[aria-label="Hide margin"]',
+      '[data-testid="margin-rail"] button[aria-label="Show margin"]',
+    ],
+    name: "margin-open",
+    // Hidden, then shown again: the margin drawn anew with the Spec tab's own Decisions card.
+    open: async (page) => {
+      await page.getByRole("button", { exact: true, name: "Hide margin" }).click();
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Review margin" })
+      ).toBeHidden();
+      await page
+        .getByTestId("margin-rail")
+        .getByRole("button", { exact: true, name: "Show margin" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .getByRole("complementary", { exact: true, name: "Review margin" })
+        .locator("[data-margin-item] [data-decision-statements]")
+        .getByText(SHAPED_BLOCK_WORDS),
+    opens: [],
+  },
+];
+
+/** Which entries' states stand for the shared parts a page with no opener of its own draws: the
+ *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
+ *  states are named"). */
+const GENERIC_PARTS =
+  'The shell it draws is `project-issues`\'s states (`coversOn: "every-route"`), its palette ' +
+  "`priority`'s `search-open` and its shortcut list `answers`'s `shortcuts-open`.";
+
+/** The same for an issue tab with no opener of its own. */
+const ISSUE_PARTS =
+  "The issue header, the issue margin and the issue palette it draws are `issue-conversation`'s " +
+  "states, which name every `issue-*` entry in their `coversOn`";
+
+/** What the opener read of 2026-12-04 found on a page with no opener of its own. */
+const NO_OPENER_OF_ITS_OWN =
+  "No opener of its own at 1280 px in the review corpus (the opener read of 2026-12-04).";
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "inbox",
+    ownFixedParts: false,
     path: () => "/",
     pattern: "/",
     // The page's own heading, and - where the reader's column is drawn at all - the control
@@ -151,45 +543,55 @@ export const reviewRoutes: readonly ReviewRoute[] = [
               .first(),
           ];
     },
+    states: inboxStates,
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "answers",
+    ownFixedParts: false,
     path: () => "/answers",
     pattern: "/answers",
     ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "agents",
+    ownFixedParts: false,
     path: () => "/agents",
     pattern: "/agents",
     // Exact: the page draws `<section aria-label="Agents empty state">` inside the region when
     // the registry holds nobody, and a substring match would then find two.
     ready: (page) => [page.getByRole("region", { exact: true, name: "Agents" })],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "broadcasts",
+    ownFixedParts: false,
     path: () => "/agents/broadcasts",
     pattern: "/agents/broadcasts",
     ready: (page) => [page.getByRole("region", { name: "Broadcasts" })],
+    states: { none: `No opener of its own: BroadcastsPage imports none. ${GENERIC_PARTS}` },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "broadcast",
+    ownFixedParts: false,
     path: (seed) => `/agents/broadcasts/${seed.broadcast}`,
     pattern: "/agents/broadcasts/:id",
     ready: (page) => [page.getByRole("region", { name: "Broadcast" })],
+    states: { none: `No opener of its own: BroadcastPage imports none. ${GENERIC_PARTS}` },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-dashboard",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/dashboard`,
     pattern: "/issues/:key/*",
     // Inside the tab's panel, which the page draws only once a reader opens the tab
@@ -206,11 +608,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         panel.locator('[role="meter"][aria-label="Checks passed"]:not([aria-valuemax="0"])'),
       ];
     },
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "issue-spec",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/spec`,
     pattern: "/issues/:key/*",
     // Two facts, each of which one run of the drift probe caught this page without.
@@ -248,6 +652,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
           ]
         : [connected];
     },
+    states: issueSpecStates,
   },
   {
     kind: "reviewed",
@@ -262,41 +667,54 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // reads the DOM and does not care which turns have landed, so this page keeps that layer.
     layers: ["scan"],
     name: "issue-conversation",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByRole("list", { name: "Conversation turns" })],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-children",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
     // The child's own row, not the panel: the panel is in the DOM while another tab is open.
     ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    states: {
+      none: `${NO_OPENER_OF_ITS_OWN} ${ISSUE_PARTS}, and so is the issue tabs' shortcut list.`,
+    },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-artifacts",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/artifacts`,
     pattern: "/issues/:key/*",
     // The primary document's row. An issue's spec is `spec.md` under the slug `spec`
     // (`issue_create.go`), so the row's test id is `artifact-spec`.
     ready: (page) => [page.getByTestId("artifact-spec")],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-activity",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/activity`,
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByRole("list", { name: "Issue activity" })],
+    states: {
+      none: `${NO_OPENER_OF_ITS_OWN} ${ISSUE_PARTS}, and so is the issue tabs' shortcut list.`,
+    },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-plan",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/plan`,
     pattern: "/issues/:key/*",
     // The Needs pointer of the second task, drawn as the block's own words once the reference
@@ -311,11 +729,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByTestId("plan-task-needs").getByRole("link", { name: "Write the route table." }),
       page.getByTestId("plan-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-verification",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/verification`,
     pattern: "/issues/:key/*",
     // The status mark the editor draws, with the key, over the bare issue key its document's
@@ -328,6 +748,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ready: (page) => [
       page.getByTestId("verification-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
+    states: {
+      none:
+        `${NO_OPENER_OF_ITS_OWN} ${ISSUE_PARTS}; its Referenced by is \`issue-plan\`'s ` +
+        "`document-referenced-by-open`, and its shortcut list `issue-spec`'s `shortcuts-open`.",
+    },
   },
   {
     kind: "reviewed",
@@ -340,6 +765,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // scan reads the DOM and does not care, so this page is reviewed by that layer alone.
     layers: ["scan"],
     name: "issue-decisions",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/decisions`,
     pattern: "/issues/:key/*",
     // The panel's region, and the link to the spec block the decision shaped once the
@@ -355,11 +781,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .locator("[data-decision-statements]")
         .getByRole("link", { name: "One command, a seeded corpus, a signed-in browser." }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "issue-artifact",
+    ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/artifacts/${seed.issueArtifactSlug}`,
     pattern: "/issues/:key/*",
     // Two facts. The document's connection dot, as the issue-spec row reads it and for the same
@@ -373,6 +801,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("status", { name: "connected" }),
       page.locator('[data-testid="artifact-header"]:not([data-highlighted])'),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
@@ -387,16 +816,19 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priorities",
+    ownFixedParts: true,
     path: () => "/priorities",
     pattern: "/priorities",
     ready: (page) => [
       page.getByRole("table", { name: "Priorities table" }).getByRole("row", { name: /^#1 / }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priorities-in-flight",
+    ownFixedParts: true,
     path: () => "/priorities?tab=none",
     pattern: "/priorities",
     ready: (page) => [
@@ -404,11 +836,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { exact: true, name: "Active under no priority table" })
         .getByRole("row", { name: /Broadcast recipients keep their send order/ }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priorities-backlog",
+    ownFixedParts: true,
     path: () => "/priorities?tab=backlog",
     pattern: "/priorities",
     ready: (page) => [
@@ -416,11 +850,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { exact: true, name: "Priority work in backlog or icebox table" })
         .getByRole("row", { name: /Agents page freshness folds/ }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priority",
+    ownFixedParts: true,
     path: (seed) => `/priorities/${seed.priority}`,
     pattern: "/priorities/:id",
     // The title's heading in the page's header, which is drawn with the priority itself and not
@@ -435,6 +871,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("table", { name: "Priority issues table" })
         .getByRole("row", { name: /Local testing workflow for Dispatch/ }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
@@ -449,22 +886,27 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // it keeps its scan, which reads the DOM and does not care.
     layers: ["scan"],
     name: "project-issues",
+    ownFixedParts: true,
     path: (seed) => `/projects/${seed.project}/issues`,
     pattern: "/projects/:key/issues",
     ready: (page) => [page.locator("#project-issues-panel tr[data-issue-row]").first()],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "project-documents",
+    ownFixedParts: false,
     path: (seed) => `/projects/${seed.project}/documents`,
     pattern: "/projects/:key/documents",
     ready: (page) => [page.locator("#project-documents-panel").getByRole("listitem").first()],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "project-document",
+    ownFixedParts: true,
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,
     pattern: "/projects/:key/documents/:slug",
     // The document's connection dot, as the issue-artifact row reads it: this page draws the
@@ -472,11 +914,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // which says its socket was up both times, not that it must be - the race is the one the
     // other two rows lost, so the row is held to the same proof rather than to its luck.
     ready: (page) => [page.getByRole("status", { name: "connected" })],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "settings",
+    ownFixedParts: false,
     path: () => "/settings",
     pattern: "/settings",
     // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
@@ -487,11 +931,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByRole("checkbox", { name: "Set P0 (new token)" }),
     ],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "delivery",
+    ownFixedParts: false,
     path: (seed) => `/delivery?${seed.deliveryQuery}`,
     pattern: "/delivery",
     // The chart's own canvas, which ECharts creates only once the timeline query has answered
@@ -501,14 +947,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // probe found missing in one run: the measure cards, the facets and the chart all wait on
     // the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
+    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "pipeline",
+    ownFixedParts: false,
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
     ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
     kind: "reviewed",
@@ -518,6 +967,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // container, the only renderer whose pixels this comparison is ever against.
     layers: bothLayers,
     name: "person",
+    ownFixedParts: false,
     path: (seed) => `/people/${encodeURIComponent(seed.person)}`,
     pattern: "/people/:login",
     // The page's own region, exact because the empty state draws
@@ -533,14 +983,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("list", { name: "Person nodes" })
         .getByText("Thanks - the order the sender ticked is the whole point."),
     ],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
     kind: "reviewed",
     layers: bothLayers,
     name: "not-found",
+    ownFixedParts: false,
     path: () => "/no-such-page",
     pattern: "*",
     ready: (page) => [page.getByRole("heading", { name: "Page not found" })],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
     kind: "excluded",
@@ -548,7 +1001,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/projects/:key",
     reason:
       "With no architecture source it redirects to /projects/:key/issues, which the " +
-      "project-issues entry already reviews (e2e/architecture.e2e.ts).",
+      "`project-issues` entry already reviews (e2e/architecture.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -586,9 +1039,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (e2e/workspace.ts's note on which sessions age).
     layers: ["scan"],
     name: "machines",
+    ownFixedParts: false,
     path: () => "/machines",
     pattern: "/machines",
     ready: (page) => [page.getByTestId("machines-page")],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
     kind: "reviewed",
@@ -596,15 +1051,23 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // carries none, so what it draws is the line that says so (e2e/machines.e2e.ts).
     layers: ["scan"],
     name: "machine",
+    ownFixedParts: false,
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
     ready: (page) => [page.getByRole("heading", { level: 1 })],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
     kind: "excluded",
     name: "credentials",
     pattern: "/credentials/*",
-    reason: "It draws InboxPage, the same component as / (web/src/app.tsx).",
+    reason: "It draws InboxPage, the same component as `inbox` (web/src/app.tsx).",
+  },
+  {
+    kind: "excluded",
+    name: "replies",
+    pattern: "/replies",
+    reason: "It redirects to the Inbox's Reply rows, which `inbox` draws (web/src/app.tsx).",
   },
   {
     kind: "reviewed",
@@ -612,9 +1075,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // what a comparison would flake on (e2e/machine-login.e2e.ts).
     layers: ["scan"],
     name: "credentials-machine",
+    ownFixedParts: false,
     path: () => "/credentials/machine",
     pattern: "/credentials/machine",
     ready: (page) => [page.getByLabel("Code shown on the machine")],
+    states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
 ];
 
@@ -661,6 +1126,666 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
 export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
   route.layers.includes("shoot-phone")
 );
+
+/** One row of the scan: an entry's settled page (no `state`) or one of its states, keyed
+ *  `<entry>` or `<entry>/<state>`, the key a row's attachment, an exclusion's route state and the
+ *  stale check name it by. */
+export interface ScannedRouteState {
+  readonly route: ReviewedRoute;
+  readonly state?: ReviewState;
+  readonly key: string;
+}
+
+/** The states `route` names: none where it says why it has none. */
+function statesOf(route: ReviewedRoute): readonly ReviewState[] {
+  return "none" in route.states ? [] : route.states;
+}
+
+/** The route states the scan reads, one row each: every scanned entry's settled page, then each
+ *  of its states. */
+export const scannedRouteStates: readonly ScannedRouteState[] = scannedRoutes.flatMap((route) => [
+  { key: route.name, route },
+  ...statesOf(route).map((state) => ({ key: `${route.name}/${state.name}`, route, state })),
+]);
+
+/** The selectors of the openers that count on `route`: those of its own states, and those of
+ *  every other entry's state whose `coversOn` names it or is `"every-route"`. A `{ none }` state
+ *  credits none. The opener rows read each in the browser, where one that does not parse throws
+ *  and fails the row. */
+export function routeStateCovers(route: ReviewedRoute): readonly string[] {
+  return reviewed.flatMap((host) =>
+    statesOf(host)
+      .filter(
+        ({ coversOn }) =>
+          host === route || coversOn === "every-route" || (coversOn ?? []).includes(route.name)
+      )
+      .flatMap(({ covers }) => ("none" in covers ? [] : covers))
+  );
+}
+
+/** The popup components under `web/src` that no state opens, each with why: test 7 of W1
+ *  (`e2e/__tests__/review-state-components.test.ts`) holds every file that draws a popup to a
+ *  state's `opens` or to this list. */
+export const notReviewedPopups: Readonly<Record<string, string>> = {
+  "app.tsx":
+    "Its dialog is the Navigation drawer, drawn only below 1280 px or on the opt-in new issue " +
+    "page, and the scan's `chromium` project is 1280 px wide.",
+  "components/ControlRow.tsx":
+    'Its dialog opens from the "+N" chip, drawn only where a control row\'s chips overflow the ' +
+    "row, which no scanned page draws at 1280 px in the review corpus (the opener read of " +
+    '2026-12-04); the chip carries `aria-haspopup="dialog"`, so the opener rows fail on the ' +
+    "page that first draws it.",
+  "features/conversation/ConversationTab.tsx":
+    "Its dialog is the phone's thread view (`phoneThread`), drawn only below 1280 px.",
+  "features/issue-page/IssueAddMenu.tsx":
+    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
+    "route of the review table draws.",
+  "features/issue-page/IssuePresets.tsx":
+    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
+    "route of the review table draws.",
+  "features/issue-page/contents-frame.tsx":
+    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
+    "route of the review table draws.",
+  "features/issue-page/threads/NewThread.tsx":
+    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
+    "route of the review table draws.",
+  "features/margin/Margin.tsx":
+    "Its `aria-modal` holds only on the phone's Details sheet, drawn only below 1280 px.",
+  "features/margin/MarginSheet.tsx":
+    "Its dialogs are the compact sheet and the phone's thread view, drawn only below 1280 px.",
+};
+
+/** Every `search-open`: the palette as each page that draws it its own way draws it (W2, "Where
+ *  each shared part's states are named"). Each presses the rail's Search. */
+const SEARCH_OPEN_STATES: readonly [string, ...string[]] = [
+  "inbox/search-open",
+  "agents/search-open",
+  "issue-conversation/search-open",
+  "project-issues/search-open",
+  "priority/search-open",
+  "project-documents/search-open",
+  "project-document/search-open",
+  "project-architecture/search-open",
+];
+
+/** Every `shortcuts-open`: the shortcut list as each page that draws it its own way draws it.
+ *  `agents` names one where its list differs from the generic one (W2). */
+const SHORTCUTS_OPEN_STATES: readonly [string, ...string[]] = [
+  "answers/shortcuts-open",
+  "inbox/shortcuts-open",
+  "agents/shortcuts-open",
+  "issue-conversation/shortcuts-open",
+  "issue-spec/shortcuts-open",
+  "priorities/shortcuts-open",
+  "priority/shortcuts-open",
+  "project-issues/shortcuts-open",
+  "project-documents/shortcuts-open",
+  "project-document/shortcuts-open",
+  "project-architecture/shortcuts-open",
+];
+
+/** The reason of a trigger whose dialog `project-issues/move-to-epic-open` opens from "Move". */
+const SAME_CONFIRM_AS_MOVE =
+  'No: the same dialog in the same mount (`IssuesTable.tsx`) as "Move"; ' +
+  "`project-issues/move-to-epic-open`'s `covers` names it as an opener of the same component.";
+
+/** Every trigger of each dialog that a state opens, one entry each (W2, "Dialog triggers"),
+ *  traced from the code at main `6fe28d84` on 2026-12-04. A dialog of `notReviewedPopups` has
+ *  none. A `button` or `submit` carries `aria-haspopup="dialog"`, which test 7 of W1 reads on its
+ *  JSX element and the opener rows read on the page; every other kind is no button and says why
+ *  it carries none. */
+export const dialogTriggers: readonly DialogTrigger[] = [
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "components/ColumnFilter.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "project-issues/column-filter-dialog-open",
+      "priorities/column-filter-dialog-open",
+      "priority/column-filter-dialog-open",
+      "priorities-in-flight/column-filter-dialog-open",
+      "priorities-backlog/column-filter-dialog-open",
+    ],
+    text: "title={`Filter ",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "components/ColumnsMenu.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "project-issues/columns-open",
+      "priorities/columns-open",
+      "priority/columns-open",
+      "priorities-in-flight/columns-open",
+      "priorities-backlog/columns-open",
+    ],
+    text: 'label="Columns"',
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "components/DisplayMenu.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/view-open", "priorities/view-open"],
+    text: "control={CONTROL.displayMenu}",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/project/issues-table-page.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/filters-open"],
+    text: 'label="Filters"',
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/project/issues-table-rows.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/epic-actions-open"],
+    text: 'label="Epic actions ▾"',
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/project/IssueBoard.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/board-filters-open"],
+    text: "onOpenChange={openFilterPanel}",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/project/IssueBoard.tsx",
+    kind: "preference",
+    presses: false,
+    reason:
+      "No: the panel opens itself, without the focus, where a filter is active and the stored " +
+      'preference is not "collapsed"; it is the same panel the board\'s button opens.',
+    states: ["project-issues/board-filters-open"],
+    text: '"project.issue-filters"',
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/agents/AgentsPage.tsx",
+    kind: "button",
+    presses: true,
+    states: ["agents/filter-open"],
+    text: "onOpenChange={setFilterOpen}",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/delivery/DeliveryPage.tsx",
+    kind: "button",
+    presses: true,
+    states: ["delivery/filter-open"],
+    text: "onOpenChange={setPanelOpen}",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/search/SearchPalette.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/search-filter-open"],
+    text: 'label="Filter"',
+  },
+  {
+    dialog: "components/ContextRing.tsx",
+    file: "components/ContextRing.tsx",
+    kind: "button",
+    presses: true,
+    states: ["agent-live/context-open"],
+    text: 'data-testid="agent-context-ring"',
+  },
+  {
+    dialog: "features/agent-view/MessageBoxHelp.tsx",
+    file: "features/agent-view/MessageBoxHelp.tsx",
+    kind: "button",
+    presses: true,
+    states: ["agent-live/help-open"],
+    text: 'data-testid="agent-help"',
+  },
+  {
+    dialog: "features/ask-body/DeclineControl.tsx",
+    file: "features/ask-body/DeclineControl.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "inbox/decline-open",
+      "project-issues/drawer-decline-open",
+      "issue-conversation/margin-decline-open",
+      "issue-conversation/turn-decline-open",
+      "issue-spec/doc-decline-open",
+      "project-document/decline-open",
+      "issue-dashboard/waiting-decline-open",
+    ],
+    text: "onClick={() => setOpen(true)}",
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/PRList.tsx",
+    kind: "row",
+    presses: true,
+    reason:
+      "Pressed: a click on the first row. No mark: a table row is no button (WAI-ARIA 1.2 gives " +
+      "`row` no `aria-haspopup`), and it takes no Tab stop (`tabIndex={-1}`).",
+    states: ["delivery/pr-details-open"],
+    text: "data-pr-row={row.original.pr.id}",
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/PRList.tsx",
+    kind: "key",
+    presses: false,
+    reason:
+      "No: a key, no element; it clicks the row's `data-pr-open` cell, which opens the same " +
+      "dialog as the row.",
+    states: ["delivery/pr-details-open"],
+    text: 'keys: "o"',
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/PRList.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: a key on a focused row, no element; the same dialog as the row.",
+    states: ["delivery/pr-details-open"],
+    text: 'keys: "Enter"',
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/PRList.tsx",
+    kind: "button",
+    presses: true,
+    states: ["delivery/deploy-details-open"],
+    text: "onSelectRun(runId)",
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/Timeline.tsx",
+    kind: "canvas",
+    presses: false,
+    reason:
+      'No: a canvas has no element to mark; the list\'s row and "Open deploy run #N" open the ' +
+      "same dialog in the same mount (`DeliveryPage.tsx`).",
+    states: ["delivery/pr-details-open", "delivery/deploy-details-open"],
+    text: 'instance.on("click"',
+  },
+  {
+    dialog: "features/delivery/DrillDown.tsx",
+    file: "features/delivery/Timeline.tsx",
+    kind: "canvas",
+    presses: true,
+    reason:
+      "Pressed: `clickShape` on the failure of run 501. No mark: a canvas has no element, and " +
+      "the list draws no failure.",
+    states: ["delivery/failure-details-open"],
+    text: 'instance.on("click"',
+  },
+  {
+    dialog: "features/delivery/SessionGroupsEditor.tsx",
+    file: "features/delivery/DeliveryPage.tsx",
+    kind: "button",
+    presses: true,
+    states: ["delivery/groups-editor-open"],
+    text: "onClick={() => setEditingGroups(true)}",
+  },
+  {
+    dialog: "features/doc/ApprovalChip.tsx",
+    file: "features/doc/ApprovalChip.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "issue-plan/reviews-open",
+      "issue-artifacts/reviews-open",
+      "issue-spec/header-reviews-open",
+    ],
+    text: "onClick={() => setReviewsOpen(true)}",
+  },
+  {
+    dialog: "features/doc/ApprovalChip.tsx",
+    file: "features/doc/ApprovalChip.tsx",
+    kind: "button",
+    presses: true,
+    states: ["issue-spec/request-changes-open"],
+    text: "setRequestChangesOpen(true)",
+  },
+  {
+    dialog: "features/doc/NameVersionDialog.tsx",
+    file: "features/issue/SpecToolbar.tsx",
+    kind: "button",
+    presses: true,
+    states: ["issue-spec/name-version-open"],
+    text: 'aria-label="Name version"',
+  },
+  {
+    dialog: "features/doc/NameVersionDialog.tsx",
+    file: "features/artifacts/ArtifactHeader.tsx",
+    kind: "button",
+    presses: true,
+    states: ["issue-artifact/name-version-open", "project-document/name-version-open"],
+    text: "toolbar.requestNamedVersion",
+  },
+  {
+    dialog: "features/inbox/InboxDrawer.tsx",
+    file: "features/sidebar/Sidebar.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/inbox-drawer-open"],
+    text: 'aria-label="Peek at the inbox without leaving this page"',
+  },
+  {
+    dialog: "features/inbox/InboxDrawer.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: false,
+    reason: 'No: a key and an option of the palette, no button; the same dialog as "Peek".',
+    states: ["project-issues/inbox-drawer-open"],
+    text: 'keys: "i"',
+  },
+  {
+    dialog: "features/inbox/InboxDrawer.tsx",
+    file: "app.tsx",
+    kind: "button",
+    presses: false,
+    reason:
+      "No: the compact header's Peek is drawn only below 1280 px, where no scan row runs; the " +
+      "same dialog as the rail's Peek.",
+    states: ["project-issues/inbox-drawer-open"],
+    text: 'aria-label="Peek at the inbox without leaving this page"',
+  },
+  {
+    dialog: "features/issue/CreateIssueDialog.tsx",
+    file: "app.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/create-issue-open"],
+    text: 'label="New issue"',
+  },
+  {
+    dialog: "features/issue/CreateIssueDialog.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: false,
+    reason: 'No: a key and an option of the palette, no button; the same dialog as "New issue".',
+    states: ["project-issues/create-issue-open"],
+    text: 'keys: "c"',
+  },
+  {
+    dialog: "features/issue/UnsubscribeDialog.tsx",
+    file: "features/inbox/AskRecipients.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "inbox/unfollow-open",
+      "project-issues/drawer-unfollow-open",
+      "issue-conversation/margin-unfollow-open",
+      "project-document/unfollow-open",
+    ],
+    text: 'setConfirming({ kind: "follower"',
+  },
+  {
+    dialog: "features/issue/UnsubscribeDialog.tsx",
+    file: "features/inbox/AskRecipients.tsx",
+    kind: "button",
+    presses: true,
+    states: ["inbox/unsubscribe-open"],
+    text: 'setConfirming({ kind: "subscriber"',
+  },
+  {
+    dialog: "features/issue/UnsubscribeDialog.tsx",
+    file: "features/issue/SubscribedAgents.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "issue-conversation/header-unsubscribe-open",
+      "project-document/document-unsubscribe-open",
+    ],
+    text: "onClick={() => setConfirming(subscriber)}",
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/issue/IssueHeader.tsx",
+    kind: "button",
+    presses: true,
+    states: ["issue-conversation/parent-status-open"],
+    text: 'aria-label="Close issue"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/issue/IssueHeader.tsx",
+    kind: "button",
+    presses: false,
+    reason:
+      "No: drawn only on a closed issue, and no scanned issue page is closed; the same dialog " +
+      'in the same mount as "Close issue".',
+    states: ["issue-conversation/parent-status-open"],
+    text: 'aria-label="Reopen issue"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/issue/IssueHeader.tsx",
+    kind: "select",
+    presses: false,
+    reason:
+      "No: a native select, whose own popup is its list, and it asks only where Dispatch's dry " +
+      'run refuses the move, in the same dialog as "Close issue".',
+    states: ["issue-conversation/parent-status-open"],
+    text: 'aria-label="Status"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/issue/IssueHeader.tsx",
+    kind: "palette-option",
+    presses: false,
+    reason:
+      "No: an option of the palette's listbox, no button, which asks only where the dry run " +
+      'refuses the move, in the same dialog as "Close issue".',
+    states: ["issue-conversation/parent-status-open"],
+    text: 'label: "Close issue"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/issue/IssueHeader.tsx",
+    kind: "palette-option",
+    presses: false,
+    reason:
+      "No: an option of the palette's listbox, offered only on a closed issue, which no " +
+      'scanned issue page is; the same dialog as "Close issue".',
+    states: ["issue-conversation/parent-status-open"],
+    text: 'label: "Reopen issue"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/project/IssueBoard.tsx",
+    kind: "drag",
+    presses: true,
+    reason:
+      'Pressed: from `board-view`, the seeded parent\'s card dragged to "Done (collapsed)". No ' +
+      "mark: a drag, which asks only where the dry run refuses; the board mounts its own dialog, " +
+      "another container than the header's, so the state is its own.",
+    states: ["project-issues/board-parent-status-open"],
+    text: "onDragEnd={onDragEnd}",
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/project/IssueBoard.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: a key on a focused card, no element; the same dialog as the drag.",
+    states: ["project-issues/board-parent-status-open"],
+    text: 'keys: "Shift+L"',
+  },
+  {
+    dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
+    file: "features/project/IssueBoard.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: a key on a focused card, no element; the same dialog as the drag.",
+    states: ["project-issues/board-parent-status-open"],
+    text: 'keys: "Shift+H"',
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/issues-table-rows.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/merge-epic-confirm-open"],
+    text: "onMerge(target, actionsRef.current)",
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/issues-table-page.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/move-to-epic-open"],
+    text: "void moveTo(selectedKeys, into)",
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/issues-table-page.tsx",
+    kind: "button",
+    presses: false,
+    reason: SAME_CONFIRM_AS_MOVE,
+    states: ["project-issues/move-to-epic-open"],
+    text: "startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)",
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/IssuesTable.tsx",
+    kind: "submit",
+    presses: false,
+    reason: SAME_CONFIRM_AS_MOVE,
+    states: ["project-issues/move-to-epic-open"],
+    text: 'submitLabel="Create epic"',
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/IssuesTable.tsx",
+    kind: "button",
+    presses: false,
+    reason: SAME_CONFIRM_AS_MOVE,
+    states: ["project-issues/move-to-epic-open"],
+    text: "void newEpic(duplicateEpic.keys",
+  },
+  {
+    dialog: "features/project/ConfirmDialog.tsx",
+    file: "features/project/IssuesTable.tsx",
+    kind: "button",
+    presses: false,
+    reason: SAME_CONFIRM_AS_MOVE,
+    states: ["project-issues/move-to-epic-open"],
+    text: "onClick={finish}",
+  },
+  {
+    dialog: "features/project/EpicNameDialog.tsx",
+    file: "features/project/issues-table-page.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/new-epic-open"],
+    text: "void newEpic(selectedKeys)",
+  },
+  {
+    dialog: "features/project/EpicNameDialog.tsx",
+    file: "features/project/issues-table-rows.tsx",
+    kind: "button",
+    presses: true,
+    states: ["project-issues/rename-epic-open"],
+    text: "onRename();",
+  },
+  {
+    dialog: "features/search/SearchPalette.tsx",
+    file: "app.tsx",
+    kind: "button",
+    presses: true,
+    states: SEARCH_OPEN_STATES,
+    text: 'ariaKeyshortcuts="Control+K Meta+K"',
+  },
+  {
+    dialog: "features/search/SearchPalette.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: a key, no element; it opens the same bar as the rail's Search (`setBarOpen`).",
+    states: SEARCH_OPEN_STATES,
+    text: 'keys: "$mod+k"',
+  },
+  {
+    dialog: "features/search/SearchPalette.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: a key, no element; it opens the same bar as the rail's Search (`setBarOpen`).",
+    states: SEARCH_OPEN_STATES,
+    text: 'keys: "/"',
+  },
+  {
+    dialog: "features/search/SearchPalette.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: false,
+    reason: "No: keys, no element; they open the same bar as the rail's Search (`setBarOpen`).",
+    states: SEARCH_OPEN_STATES,
+    text: 'keys: "g p"',
+  },
+  {
+    dialog: "features/shell/ShortcutHelp.tsx",
+    file: "app.tsx",
+    kind: "key",
+    presses: true,
+    reason: "Pressed: a key, `?`, which no button stands for.",
+    states: SHORTCUTS_OPEN_STATES,
+    text: 'keys: "?"',
+  },
+  {
+    dialog: "features/shell/ShortcutHelp.tsx",
+    file: "features/search/SearchPalette.tsx",
+    kind: "palette-option",
+    presses: false,
+    reason:
+      'No: the palette option "Keyboard shortcuts", an option of a listbox and no button; the ' +
+      "same dialog as `?`.",
+    states: SHORTCUTS_OPEN_STATES,
+    text: "search-option-action-",
+  },
+  {
+    dialog: "features/refs/picture-lightbox.ts",
+    file: "features/doc/picture-view.ts",
+    kind: "picture",
+    presses: true,
+    reason: "Pressed: a click on the picture in the editor. No mark: a picture, no button.",
+    states: ["issue-spec/picture-open"],
+    text: "openPictureLightbox(document, src, picture.caption)",
+  },
+  {
+    dialog: "features/refs/picture-lightbox.ts",
+    file: "features/refs/DispatchPicture.tsx",
+    kind: "picture",
+    presses: false,
+    reason:
+      "No: a picture, no button; `openPictureLightbox` builds the same `<dialog>` on " +
+      "`document.body` whoever calls it.",
+    states: ["issue-spec/picture-open"],
+    text: "openPictureLightbox(element.ownerDocument, src, caption)",
+  },
+];
+
+/** The agent session the entries `agent-live` and `agent-artifact` open, which
+ *  `ReviewWrites.prepareAgentLive` and `prepareAgentArtifact` write: a UUID, which Dispatch's
+ *  agent routes require, of its own, since the relay's replay is process-global and a session
+ *  another spec seeded would carry that spec's frames. */
+export const REVIEW_AGENT_SESSION = "01a07681-0a07-7000-8000-000000000001";
+
+/** The words the replay `prepareAgentLive` publishes opens its assistant message with. */
+export const REVIEW_AGENT_REPLY = "Reading the route table before the scan.";
+
+/** The picture `prepareAgentArtifact` uploads to that session, and the slug it lands at. */
+export const REVIEW_AGENT_PICTURE = "review-shot.png";
+export const REVIEW_AGENT_PICTURE_SLUG = "review-shot-png";
+
+/** The fake GitHub repository `prepareArchitecture` serves CORE's architecture model from. */
+export const REVIEW_ARCHITECTURE_REPO = "legion/review-architecture";
 
 /** Waits until `route`'s page has settled, which is more than drawn.
  *

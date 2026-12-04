@@ -1,24 +1,31 @@
-/** The accessibility layer: every page of `e2e/review-routes.ts`'s scanned set, in light and in
- *  dark, read by axe at WCAG 2.0 and 2.1 level A and AA. The rows are untagged, so only the
- *  `chromium` project runs them and the pass reaches every pull request
- *  (e2e/playwright.config.ts).
+/** The accessibility layer: every route state of `e2e/review-routes.ts`'s `scannedRouteStates` -
+ *  each scanned entry's settled page and each of its review states - in light and in dark, read
+ *  by axe at WCAG 2.0, 2.1 and 2.2 level A and AA (R1 and R2 of dispatch://INFRA-7681/spec).
+ *  The rows are untagged, so they run in the full browser lane only (`chromium` project,
+ *  `e2e/playwright.config.ts`) and never in the pull-request lane.
  *
- *  A row fails on any serious or critical violation `e2e/accessibility-exclusions.ts` does not
- *  cover, and each (route, scheme) prints one `A11Y …` line to stdout, so the shard legs' own job
- *  logs carry the counts and the run's report carries the whole axe result as an attachment. */
+ *  A row fails on any axe violation of any impact (and on a node to which axe gives no impact)
+ *  that `e2e/accessibility-exclusions.ts` does not cover, on any visible opener or picker field
+ *  in either scheme that no selector of `routeStateCovers` matches, and - on a settled page -
+ *  where the page's own fixed or sticky parts disagree with the entry's `ownFixedParts`. Each
+ *  `(route state, scheme)` prints one `A11Y …` line to stdout and attaches the whole axe result,
+ *  and `test.afterAll` fails on any exclusion whose exact route state this worker scanned and
+ *  which matched nothing there. */
 import AxeBuilder from "@axe-core/playwright";
 
-import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
+import { accessibilityExclusions } from "./accessibility-exclusions";
+import { exclusionKey, judgeAxe, SETTLED, staleExclusions } from "./accessibility-gate";
 import { expectTimeout } from "./expect-timeout";
-import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
+import { routeStateCovers, scannedRouteStates } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { expect, test } from "./test";
+import { holdRouteState, openRouteState } from "./review-state-open";
+import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-/** WCAG 2.0 and 2.1, levels A and AA: the tags the plan names, and the ones a reviewer of this
- *  dashboard is held to. Axe's best-practice rules are not in it, since a best practice is not a
- *  conformance failure and this gate refuses a pull request. */
-const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+/** WCAG 2.0, 2.1 and 2.2, levels A and AA (R1 of dispatch://INFRA-7681/spec#b-tags-impacts).
+ *  Axe's best-practice rules stay out of the gate, since a best practice is not a conformance
+ *  failure and this gate refuses a pull request. */
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /** Both schemes are read inside one row rather than in a row each. Measured on three routes of
  *  differing weight, one row per route costs 15.0 s against 19.2 s for one row per route and
@@ -26,130 +33,248 @@ const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
  *  since every report line and every failure names its scheme. */
 const SCHEMES = ["light", "dark"] as const;
 
-/** The four impacts axe reports, worst first. */
-type Impact = "critical" | "serious" | "moderate" | "minor";
-
-/** What this worker process scanned, and which entries its scans matched. `test.afterAll` reads
- *  both: an entry whose route this process scanned, and which nothing matched, is stale, and a
- *  stale entry would hide the regression it once accepted.
+/** What this worker process scanned, and which exclusions its scans matched. `test.afterAll`
+ *  passes both to `staleExclusions`: an entry whose exact route state this process scanned, and
+ *  which nothing matched, is stale, and a stale entry would hide the regression it once accepted.
  *
  *  The check is a hook and not a final row because no row can see the run. The shard job
  *  (.github/workflows/dispatch-browser.yaml) places this file's rows one by one, as it places
  *  every row of a fully parallel project (e2e/shard-split.ts), so they may land on any of its
  *  machines, and each machine's workers split its rows again: a final row would sit in one
- *  process and judge entries whose routes another process ran. `afterAll` runs once in each
+ *  process and judge entries whose route states another process ran. `afterAll` runs once in each
  *  worker, after the rows that worker ran, which is exactly the set it can judge - and judging
- *  only the routes this process scanned is what keeps a worker that ran none of an entry's route
- *  from failing for it. */
+ *  only the exact route states this process scanned is what keeps a worker that ran another state
+ *  or another shard from failing for it. */
 const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
-/** The key a finding and an entry meet on: the axe rule, the route, and the node's selector.
- *  One spelling of it, because the stale check below reads the joined string as the entry's
- *  identity and a finding that matched has to have written that same string. */
-function keyOf(rule: string, route: string, selector: string): string {
-  return `${rule} ${route} ${selector}`;
+/** Whether the page draws a fixed or sticky part of its own: inside `#main-content` or inside
+ *  its margin column (`#review-margin`), with a non-empty border box, wherever it lies (a sticky
+ *  table header below the fold counts). The shell's own parts outside those two - the rail's
+ *  sticky container, the fixed status corner - are not the page's. */
+function hasOwnFixedParts(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const roots = [
+      document.getElementById("main-content"),
+      document.getElementById("review-margin"),
+    ].filter((root): root is HTMLElement => root !== null);
+    for (const root of roots) {
+      for (const element of [root, ...root.querySelectorAll("*")]) {
+        const style = getComputedStyle(element);
+        if (style.position !== "fixed" && style.position !== "sticky") continue;
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        const rect = element.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return true;
+      }
+    }
+    return false;
+  });
 }
 
-/** An entry's own key, which is what `matchedHere` holds and what the stale check looks for. */
-function exclusionKey(exclusion: AccessibilityExclusion): string {
-  return keyOf(exclusion.rule, exclusion.route, exclusion.selector);
+/** The visible openers and picker fields drawn in `page` that no selector of `covers` matches.
+ *  An opener is any visible element (not a native `<select>`) with `aria-haspopup` other than
+ *  `false`, with `aria-expanded`, or a `<summary>`; a picker field is any visible element with
+ *  `data-picker-field`, read once per picker token its value lists, covered only by a selector
+ *  naming `data-picker-field` and that token. Every selector of `covers` is parsed first through
+ *  `Element.matches`, so a malformed selector throws and fails the row. */
+function uncoveredOpeners(page: Page, covers: readonly string[]): Promise<readonly string[]> {
+  return page.evaluate((selectors) => {
+    for (const selector of selectors) {
+      document.documentElement.matches(selector);
+    }
+
+    const visible = (element: Element): boolean => {
+      if (!element.checkVisibility({ checkVisibilityCSS: true })) return false;
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    const roleOf = (element: Element): string => {
+      const explicit = element.getAttribute("role");
+      if (explicit !== null && explicit.trim() !== "") return explicit.trim();
+      const tag = element.tagName.toLowerCase();
+      if (tag === "button" || tag === "summary") return tag;
+      if (tag === "a" && element.hasAttribute("href")) return "link";
+      if (tag === "textarea") return "textbox";
+      if (tag === "input") return element.getAttribute("type") ?? "textbox";
+      if (element.getAttribute("contenteditable") === "true") return "textbox";
+      return tag;
+    };
+
+    const nameOf = (element: Element): string => {
+      const label = element.getAttribute("aria-label");
+      if (label !== null && label.trim() !== "") return label.trim();
+      const labelledBy = element.getAttribute("aria-labelledby");
+      if (labelledBy !== null && labelledBy.trim() !== "") {
+        const joined = labelledBy
+          .trim()
+          .split(/\s+/u)
+          .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+          .filter((text) => text !== "")
+          .join(" ");
+        if (joined !== "") return joined;
+      }
+      if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+        const fromLabels = [...(element.labels ?? [])]
+          .map((item) => item.textContent?.trim() ?? "")
+          .filter((text) => text !== "")
+          .join(" ");
+        if (fromLabels !== "") return fromLabels;
+      }
+      const text = (
+        element instanceof HTMLElement ? element.innerText : (element.textContent ?? "")
+      )
+        .replace(/\s+/gu, " ")
+        .trim();
+      if (text !== "") return text.slice(0, 80);
+      return element.getAttribute("title")?.trim() ?? "";
+    };
+
+    const selectorOf = (element: Element): string => {
+      const parts: string[] = [];
+      let current: Element | null = element;
+      for (let depth = 0; current !== null && depth < 4; depth += 1) {
+        const tag = current.tagName.toLowerCase();
+        if (current.id !== "") {
+          parts.unshift(`${tag}#${CSS.escape(current.id)}`);
+          break;
+        }
+        const testId = current.getAttribute("data-testid");
+        if (testId !== null) {
+          parts.unshift(`${tag}[data-testid="${CSS.escape(testId)}"]`);
+          break;
+        }
+        let step = tag;
+        if (depth === 0) {
+          const ariaLabel = current.getAttribute("aria-label");
+          const haspopup = current.getAttribute("aria-haspopup");
+          const picker = current.getAttribute("data-picker-field");
+          if (ariaLabel !== null) step += `[aria-label="${CSS.escape(ariaLabel)}"]`;
+          else if (haspopup !== null) step += `[aria-haspopup="${CSS.escape(haspopup)}"]`;
+          if (picker !== null) step += `[data-picker-field="${CSS.escape(picker)}"]`;
+        }
+        const parentEl: Element | null = current.parentElement;
+        if (parentEl !== null) {
+          const sameTag = [...parentEl.children].filter(
+            (child) => child.tagName === current?.tagName
+          );
+          if (sameTag.length > 1) {
+            step += `:nth-of-type(${sameTag.indexOf(current) + 1})`;
+          }
+        }
+        parts.unshift(step);
+        current = parentEl;
+      }
+      return parts.join(" > ");
+    };
+
+    const missing: string[] = [];
+
+    for (const element of document.querySelectorAll(
+      '[aria-haspopup]:not([aria-haspopup="false"]), [aria-expanded], summary'
+    )) {
+      if (element.tagName === "SELECT" || !visible(element)) continue;
+      if (selectors.some((selector) => element.matches(selector))) continue;
+      const role = roleOf(element);
+      const name = nameOf(element);
+      const selector = selectorOf(element);
+      missing.push(`opener ${role} ${JSON.stringify(name)} at ${selector}`);
+    }
+
+    for (const element of document.querySelectorAll("[data-picker-field]")) {
+      if (!visible(element)) continue;
+      const pickers = (element.getAttribute("data-picker-field") ?? "")
+        .trim()
+        .split(/\s+/u)
+        .filter((token) => token !== "");
+      for (const picker of pickers) {
+        const covered = selectors.some(
+          (selector) =>
+            selector.includes("data-picker-field") &&
+            selector.includes(picker) &&
+            element.matches(selector)
+        );
+        if (covered) continue;
+        const role = roleOf(element);
+        const name = nameOf(element);
+        const selector = selectorOf(element);
+        missing.push(`picker field (${picker}) ${role} ${JSON.stringify(name)} at ${selector}`);
+      }
+    }
+
+    return missing;
+  }, covers);
 }
 
-/** Every entry's key, built once: a serious or critical finding is excluded exactly when its
- *  own key is in here. */
-const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
+for (const item of scannedRouteStates) {
+  const { key, route, state } = item;
+  const stateName = state?.name ?? SETTLED;
+  const title =
+    state === undefined
+      ? `${route.name} has no accessibility violation in light or dark`
+      : `${route.name} in state ${state.name} has no accessibility violation in light or dark`;
+  const covers = routeStateCovers(route);
 
-for (const route of scannedRoutes) {
-  // SLOW(>=2s): a database reset, the review corpus, a sign-in and two axe scans of a drawn page.
-  test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
-    browser,
-  }, testInfo) => {
+  // SLOW(>=2s): a database reset, the review corpus, a sign-in, opening the route state and two
+  // axe scans of a drawn page.
+  test(title, async ({ browser }, testInfo) => {
     // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
     const seed = await seedReviewRoutes({ boundMs: expectTimeout });
     await withAlice(browser, async (page) => {
-      await page.goto(route.path(seed));
-      // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
-      // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
-      // that starts right after the scheme switch below reads colours part-way through the
-      // ease: a real dark-mode contrast regression passes on one run and a false serious
-      // finding appears on the next. Measured on `issue-spec`, the page's colours keep moving
-      // for ~150ms after the switch while `waitForRouteSettled` returns in 60-140ms, so the
-      // scan lands inside the ease; with this sheet the first frame after a switch already
-      // holds the settled colours. It is the same answer the visual layer gets from
-      // `toHaveScreenshot`'s own `animations: "disabled"` (`e2e/visual.e2e.ts`). Waiting for
-      // `document.getAnimations()` to empty was the other way, and is not this one: it pays
-      // the full ease on every scheme of every route, and it never empties on a page holding
-      // an `animate-pulse` skeleton, which runs forever. `e2e/theme.e2e.ts` polls the one
-      // colour it asserts, which a scan of every colour on the page cannot do.
-      await page.addStyleTag({
-        content: "*, *::before, *::after { transition: none !important; }",
-      });
-      const failures: string[] = [];
+      await openRouteState(page, item, seed);
+      const axeFailures: string[] = [];
       for (const colorScheme of SCHEMES) {
         await page.emulateMedia({ colorScheme });
-        // Before the scan, so axe reads the page a reader reads and never a loading skeleton,
-        // a 404 or a page still resolving itself: the first two would pass with no findings at
-        // all, and the third would report findings about a state no reader sees
-        // (`waitForRouteSettled`).
-        await waitForRouteSettled(page, route, listedRequests(page));
+        await holdRouteState(page, item, seed, { reopen: colorScheme === "dark" });
         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
-        await testInfo.attach(`axe ${route.name} ${colorScheme}.json`, {
+        await testInfo.attach(`axe ${key} ${colorScheme}.json`, {
           body: JSON.stringify(results, null, 2),
           contentType: "application/json",
         });
 
-        // One count per impact, counted by node and not by rule: a rule that fires in twelve
-        // places is twelve things to fix, and a regression that adds one place moves the number.
-        const counts: Record<Impact, number> = { critical: 0, minor: 0, moderate: 0, serious: 0 };
-        for (const violation of results.violations) {
-          for (const node of violation.nodes) {
-            // A node's own impact where axe gave it one, else its rule's. Axe leaves both unset
-            // only where it cannot judge the node, and such a node is counted minor rather than
-            // gated on: this layer refuses a pull request, so a finding whose impact axe does
-            // not name is reported, never enforced.
-            const impact = node.impact ?? violation.impact ?? "minor";
-            counts[impact] += 1;
-            if (impact !== "serious" && impact !== "critical") continue;
-            // `target` is one selector per frame, outermost first; the dashboard's pages hold no
-            // frame, so this is one selector in practice and a nested one reads as its path.
-            const selector = node.target
-              .map((part) => (Array.isArray(part) ? part.join(" ") : String(part)))
-              .join(" ");
-            const key = keyOf(violation.id, route.name, selector);
-            if (excludedKeys.has(key)) {
-              matchedHere.add(key);
-            } else {
-              failures.push(
-                `${violation.id} (${impact}) on ${route.name} in ${colorScheme} at ${selector}`
-              );
-            }
-          }
-        }
+        const judged = judgeAxe(results, key, accessibilityExclusions);
+        for (const matched of judged.matchedKeys) matchedHere.add(matched);
+        for (const failure of judged.failures) axeFailures.push(`${failure} [${colorScheme}]`);
         console.log(
-          `A11Y route=${route.name} scheme=${colorScheme} critical=${counts.critical} ` +
-            `serious=${counts.serious} moderate=${counts.moderate} minor=${counts.minor}`
+          `A11Y route=${route.name} state=${stateName} scheme=${colorScheme} ` +
+            `critical=${judged.counts.critical} serious=${judged.counts.serious} ` +
+            `moderate=${judged.counts.moderate} minor=${judged.counts.minor} ` +
+            `accepted=${judged.accepted}`
         );
+
+        const uncovered = await uncoveredOpeners(page, covers);
+        expect
+          .soft(
+            uncovered,
+            `openers of ${key} in ${colorScheme} covered by no selector of routeStateCovers(${route.name})`
+          )
+          .toEqual([]);
       }
-      // After both scans, so an entry is judged stale only against a route this process really
-      // read, and a row that failed before it scanned leaves nothing behind to judge.
-      scannedHere.add(route.name);
-      expect(
-        failures,
-        "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
-      ).toEqual([]);
+      // After both scans, so an entry is judged stale only against a route state this process
+      // really read, and a row that failed before it scanned leaves nothing behind to judge.
+      scannedHere.add(key);
+
+      if (state === undefined) {
+        expect
+          .soft(
+            await hasOwnFixedParts(page),
+            `${route.name}: ownFixedParts in e2e/review-routes.ts matches the page's fixed or sticky parts`
+          )
+          .toBe(route.ownFixedParts);
+      }
+      expect
+        .soft(axeFailures, "axe violations no entry of e2e/accessibility-exclusions.ts covers")
+        .toEqual([]);
     });
   });
 }
 
 test.afterAll(() => {
-  const stale = accessibilityExclusions
-    .filter(
-      (exclusion) => scannedHere.has(exclusion.route) && !matchedHere.has(exclusionKey(exclusion))
-    )
-    .map(exclusionKey);
+  const stale = staleExclusions(accessibilityExclusions, scannedHere, matchedHere).map(
+    exclusionKey
+  );
   expect(
     stale,
-    "entries of e2e/accessibility-exclusions.ts whose route was scanned and which matched nothing"
+    "entries of e2e/accessibility-exclusions.ts whose route state was scanned and which matched nothing"
   ).toEqual([]);
 });

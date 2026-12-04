@@ -319,6 +319,8 @@ function visits(seed: Seeded): readonly Visit[] {
       ],
       url: "/answers",
     },
+    // The router's redirect to the Inbox's Reply rows (`app.tsx`): it loads the Inbox's page.
+    { route: "/replies", shows: (page) => [heading(page, "Inbox")], url: "/replies" },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       // The preview is the headless renderer's: without it the bold is literal asterisks.
