@@ -4718,6 +4718,59 @@ The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it pr
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.
 
+### Focused Claude Code attachment proof
+
+Use the same setup above, but no model key or gateway is needed for these four commands.
+Run them in sequence: each starts one Chromium browser and a fresh loopback stack.
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments plan --baseline    # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments plan               # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments normal --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments normal             # expect exit 0
+```
+
+Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
+The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
+The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.
+The regular proof above keeps its own inputs and cases.
+
+| Profile | Native append | What makes Claude Code write it |
+| --- | --- | --- |
+| `plan` | `plan_mode` | `--permission-mode plan` and the bridge's startup prompt |
+| `plan` | `todo_reminder` | A real `TodoWrite` and more than ten subsequent steps without another write |
+| `normal` | `nested_memory` | Two `Read` calls on files next to different synthetic `CLAUDE.md` files |
+| `normal` | `hook_blocking_error` | A Bash call with a PostToolUse hook that writes fixture text to stderr and exits 2 |
+| `normal` | `async_hook_response` | A Bash call with an asynchronous PostToolUse hook and a later prompt that admits `additionalContext` |
+| `normal` | `diagnostics` | A `Write` call, a diagnostic from a test language server, and a later prompt that admits it |
+| `normal` | `relevant_memories` | A `Read` call and a native memory selector request that chooses `rehearsal-color.md` |
+
+One nested memory row fits exactly in 16,000 characters after the path is removed.
+The other keeps its first marker and ends with `… truncated` before its native tail marker.
+The blocking hook row shows stderr but does not show the hook name or command.
+The memory row shows the selected memory, not the index.
+
+The driver joins each case to `e:<append UUID>`, compares the exact public words and sender on the page and its socket, and checks the append order against neighboring assistant replies.
+It checks live delivery before reload, except for the startup plan, and checks each case again after reload.
+The baseline must omit these rows even though the same native appends exist.
+Both profiles also require a real `prompt_snapshot` append and check that it stays off the wire and page.
+Private path fields stay out of the public text.
+
+Each run prints the directory holding `<head|baseline>-native-<plan|normal>-trace.zip` and `<head|baseline>-native-<plan|normal>-receipt.json`.
+The receipt records the reported binary version, whether it matches the exact pin, and whether the exact append UUIDs were observed.
+Its inventory records other real attachment IDs without claiming that Chromium checked their bodies.
+The startup kinds already covered by the regular proof use that proof's assertions.
+A separate exploratory auto-memory setup wrote `instructions` (UUID `a850a151-6d5b-4404-80c7-74b1baa2c9f9`) for its `MEMORY.md` index; that is not browser evidence for `relevant_memories`.
+See the [release census](dispatch://LINUX-2406/artifact/claude-code-native-conversation-census-md@v1) and [direct runtime witnesses](dispatch://LINUX-2406/artifact/claude-code-native-probe-witnesses-json) for the release branches and the observed append IDs.
+
+`mcp_resource` is not an assertion of these two bridge profiles.
+The native stdio MCP server exposed `ReadMcpResourceTool` to the headless client, but submitting `@nativefixture:test://conversation/readme` through stream-json produced no `mcp_resource` append.
+Calling that tool returns a tool result, not the attachment.
+The 2.1.311 executable's interactive resource lookup at byte offsets 251746710–251748622 needs the terminal's populated resource catalog.
+A separate real terminal probe populated that catalog with `resources/list` and typed the same reference.
+It produced native UUID `363620b0-0c1e-4eeb-b171-d9c9c1c39d7e` and sent the resource words to the model.
+That append is terminal evidence, not a browser result from either command above.
+
 ## envoy-session-delivery.sh
 
 INFRA-594's live proof: every Envoy event reaches a real Oh My Pi session and a real Claude Code session exactly once, also when it was published while the session, its NATS connection, either listener or Dispatch was down, and when it was stored for a session before that session first registered (INFRA-771).

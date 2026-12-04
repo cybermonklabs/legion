@@ -1,4 +1,10 @@
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/conversation";
+import {
+  type AttachmentExpectation,
+  type AttachmentReceipt,
+  type ExpectedClaudeAttachment,
+  expectedClaudeAttachment,
+} from "./live-conversation-attachments";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   blocks,
@@ -73,6 +79,7 @@ export type Check = {
   id?: string | ((row: TranscriptRow) => string);
   baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
   eventBody?: (row: TranscriptRow) => string[] | undefined;
+  attachment?: AttachmentExpectation;
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
   source?: string;
   piCard?: boolean;
@@ -95,6 +102,7 @@ type Selected = {
   hook?: HookWitness;
   tool?: Tool;
   body?: string[];
+  attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
@@ -177,6 +185,8 @@ function assess(
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const marker = check.marker;
+  const attachmentWords =
+    check.attachment?.version !== undefined ? check.attachment.first : undefined;
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
@@ -198,6 +208,9 @@ function assess(
       (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
       (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
       (!modeEnd && expected === "missing" && label !== undefined && parts[0]?.text === label) ||
+      (attachmentWords !== undefined &&
+        message.role === "user" &&
+        asText(parts).some((part) => part.includes(attachmentWords))) ||
       (dispatch &&
         (message.dispatchMessageId === dispatch.id ||
           (message.role === "user" &&
@@ -234,6 +247,15 @@ function assess(
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     if (dispatch && shown.id === `dispatch:${dispatch.id}`) return [index];
+    if (
+      attachmentWords !== undefined &&
+      (shown.testId === eventRow ||
+        shown.testId === personRow ||
+        shown.testId === "agent-message-other") &&
+      [shown.event.body, ...shown.text].some((part) => part?.includes(attachmentWords))
+    ) {
+      return [index];
+    }
     if (
       modeEnd &&
       !modeIds.has(shown.id) &&
@@ -437,6 +459,7 @@ export type Report = {
   beforeReload?: Result;
   afterReload?: Result;
   witness?: NativeWitness | HookWitness;
+  nativeAttachment?: AttachmentReceipt & { beforeReloadMode: Wire["mode"] };
   nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
@@ -512,11 +535,14 @@ export async function checkPhase({
             const row = check.select?.(rows);
             const bodyRow = row && check.bodyRow?.(row, rows);
             const bodyInput = check.bodyRow ? bodyRow : row;
+            const attachment =
+              row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
             return {
               hook: await check.hook?.(rows),
               row,
               tool: row && check.tool?.(row, rows),
-              body: bodyInput && check.eventBody?.(bodyInput),
+              body: attachment?.body ?? (bodyInput && check.eventBody?.(bodyInput)),
+              attachment,
               bodyRow,
             };
           })
@@ -537,8 +563,16 @@ export async function checkPhase({
     if (!(error instanceof WaitTimeout)) throw error;
   }
 
+  const privateByUuid = new Map(
+    selected.flatMap(({ row, attachment }) =>
+      row && attachment?.privateValues.length
+        ? [[text(row.uuid), attachment.privateValues] as const]
+        : []
+    )
+  );
   const exposes = (id: string, value: string, event: boolean) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
+    privateByUuid.get(id.slice(id.lastIndexOf(":") + 1))?.some((field) => value.includes(field)) ||
     excludedMarkers.some((marker) => value.includes(marker)) ||
     (!event &&
       eventOnlyMarkers.some(
@@ -606,6 +640,12 @@ export async function checkPhase({
             const id = text(message.id);
             const raw = JSON.stringify(message);
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
+            if (
+              privateByUuid
+                .get(id.slice(id.lastIndexOf(":") + 1))
+                ?.some((field) => raw.includes(JSON.stringify(field).slice(1, -1)))
+            )
+              return true;
             return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
           });
           if (
@@ -654,12 +694,13 @@ export async function checkPhase({
   view.clearCapture();
 
   const reports = cases.map((check, index): Report => {
-    const { row, hook, tool, bodyRow } = selected[index] ?? {};
+    const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
     const before = live.results[index];
     const after = replay?.results[index];
     const wants = expected[index] ?? "shown";
     const failures: string[] = [];
     if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
+    if (attachment) failures.push(...attachment.failures);
     if (check.hook && !hook) {
       failures.push(
         isPiModeKind(check.kind)
@@ -716,6 +757,12 @@ export async function checkPhase({
       failures,
       kind: check.kind,
       nativeOrder: check.nativeOrder,
+      nativeAttachment: check.attachment && {
+        kind: check.attachment.kind,
+        exactUuidObserved: false,
+        beforeReloadMode: mode,
+        ...attachment?.receipt,
+      },
       operation: check.operation,
       phase,
       queue: check.queue,

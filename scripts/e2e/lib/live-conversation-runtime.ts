@@ -21,6 +21,7 @@ export type Rig = {
   plugins: string;
   web: string;
   ccInbox: string;
+  claudeReported: string;
   pi: Runtime;
   cc: Runtime;
 };

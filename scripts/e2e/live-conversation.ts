@@ -3,6 +3,11 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { Report } from "./lib/live-conversation-check";
+import {
+  type NativeAttachmentInventoryEntry,
+  nativeAttachmentScenarios,
+} from "./lib/live-conversation-native";
+import { nativeClaudePin } from "./lib/live-conversation-native-inputs";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
 const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
@@ -13,21 +18,31 @@ async function drive(): Promise<number> {
       baseline: { type: "boolean" },
       chromium: { type: "string" },
       help: { short: "h", type: "boolean" },
+      "native-attachments": { type: "string" },
       "plugins-from": { type: "string" },
       "web-dist": { type: "string" },
     },
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
+                                       [--native-attachments plan|normal]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 2: invalid proof.`);
     return 0;
   }
+  const profile = values["native-attachments"];
+  if (profile !== undefined && profile !== "plan" && profile !== "normal") {
+    throw new Error("--native-attachments needs plan or normal");
+  }
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
   const label = values.baseline ? "baseline" : "head";
+  const evidenceName = profile === undefined ? label : `${label}-native-${profile}`;
   const temp = await realpath(scratch);
   const rev = values["plugins-from"] ?? (values.baseline ? mainRevision : undefined);
+  if (profile !== undefined && values.baseline && rev !== mainRevision) {
+    throw new Error(`The native attachment baseline uses ${mainRevision}`);
+  }
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
@@ -46,7 +61,11 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
       join(import.meta.dir, "envoy-session-delivery.sh"),
       "--serve",
       "--conversation-fixtures",
-      ...(process.env.ANTHROPIC_BASE_URL ? ["--log-model-requests"] : []),
+      ...(profile !== undefined
+        ? ["--native-attachments", profile]
+        : process.env.ANTHROPIC_BASE_URL
+          ? ["--log-model-requests"]
+          : []),
       ...(rev === undefined ? [] : ["--plugins-from", rev]),
       ...(web === undefined ? [] : ["--web-dist", web]),
     ],
@@ -85,6 +104,8 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
   let webDigest: string | undefined;
   let cases: Report[] = [];
   let browserErrors: string[] = [];
+  let nativeInventory: NativeAttachmentInventoryEntry[] = [];
+  let observedNativePin = false;
   const failures: string[] = [];
   try {
     const manifest = join(work, "conversation.json");
@@ -101,6 +122,11 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
       900000,
       signal
     );
+    if (profile !== undefined) {
+      observedNativePin = rig.claudeReported === `${nativeClaudePin} (Claude Code)`;
+      if (!observedNativePin)
+        throw new Error(`The native attachment proof requires Claude Code ${nativeClaudePin}`);
+    }
     for (const url of [rig.url, rig.listener]) {
       const parsed = new URL(url);
       if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || parsed.origin !== url)
@@ -129,17 +155,25 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
       throw new Error("The Claude Code inbox is not a Unix socket in this run's scratch directory");
     }
     const checkedRig = { ...rig, ccInbox: inbox };
-    ({ cases, browserErrors } = await withBrowser(
+    cases = await withBrowser(
       rig.url,
       rig.person,
       values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM,
-      join(evidence, `${label}-trace.zip`),
+      join(evidence, `${evidenceName}-trace.zip`),
       signal,
-      async (view) => ({
-        cases: await scenarios(view, checkedRig, values.baseline === true),
-        browserErrors: view.errors,
-      })
-    ));
+      async (view) => {
+        browserErrors = view.errors;
+        if (profile === undefined) return scenarios(view, checkedRig, values.baseline === true);
+        const result = await nativeAttachmentScenarios(
+          view,
+          checkedRig.cc,
+          values.baseline === true,
+          profile
+        );
+        nativeInventory = result.nativeInventory;
+        return result.cases;
+      }
+    );
     signal.throwIfAborted();
     webDigest = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
@@ -184,8 +218,9 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
     : values.baseline
       ? "negative control proved"
       : "head passed";
+  const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
   await Bun.write(
-    join(evidence, "report.json"),
+    join(evidence, profile === undefined ? "report.json" : `${evidenceName}-receipt.json`),
     `${JSON.stringify(
       {
         browserErrors,
@@ -193,6 +228,21 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
         failures,
         label,
         plugins: rig?.plugins,
+        ...(profile !== undefined && {
+          nativeAttachments: {
+            profile,
+            pin: {
+              expected: nativeClaudePin,
+              reported: rig?.claudeReported,
+              observed: observedNativePin,
+            },
+            exactNativeIdsObserved:
+              attachmentCases.length > 0 &&
+              attachmentCases.every((receipt) => receipt.exactUuidObserved) &&
+              new Set(attachmentCases.map(({ wireId }) => wireId)).size === attachmentCases.length,
+            inventory: nativeInventory,
+          },
+        }),
         verdict,
         web: rig?.web,
         webDigest,

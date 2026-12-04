@@ -166,15 +166,6 @@ function fileBody(row: TranscriptRow): string[] {
   ]);
 }
 
-/** Claude writes rendered attachment words separately from the attachment metadata. */
-function attachmentBody(row: TranscriptRow): string[] {
-  const words = blocks(row.rendered)
-    .flatMap((part) => nonempty(part.content))
-    .join("\n");
-  const { type, text: fallback } = fields(row.attachment);
-  return nonempty(words || (type === "model" || type === "total_tokens_reminder" ? fallback : ""));
-}
-
 const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join("\n"));
 const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
 const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
@@ -185,7 +176,7 @@ function event(
   operation: string,
   source: string,
   test: Selector,
-  eventBody: NonNullable<Check["eventBody"]>,
+  eventBody: Check["eventBody"],
   id: Check["id"] = piSource
 ): Check {
   return {
@@ -201,14 +192,10 @@ function event(
 }
 
 function claudeAttachment(kind: string, operation: string, source: string, type: string): Check {
-  return event(
-    kind,
-    operation,
-    `Claude Code ${source}`,
-    attachment(type),
-    attachmentBody,
-    claudeSource
-  );
+  return {
+    ...event(kind, operation, `Claude Code ${source}`, attachment(type), undefined, claudeSource),
+    attachment: { kind: type },
+  };
 }
 
 function words(
@@ -1666,16 +1653,20 @@ export async function scenarios(
       "CONVERSATION-CLAUDE-TASK-ACK",
       textFrom("assistant", "CONVERSATION-CLAUDE-TASK-ACK")
     ),
-    event(
-      "third-party plug-in hook context",
-      "Claude Code UserPromptSubmit hook",
-      "Claude Code UserPromptSubmit hook context",
-      (row) =>
-        attachment("hook_additional_context")(row) &&
-        render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE"),
-      attachmentBody,
-      claudeSource
-    ),
+    {
+      ...claudeAttachment(
+        "third-party plug-in hook context",
+        "Claude Code UserPromptSubmit hook",
+        "UserPromptSubmit hook context",
+        "hook_additional_context"
+      ),
+      select: (rows) =>
+        rows.find(
+          (row) =>
+            attachment("hook_additional_context")(row) &&
+            render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE")
+        ),
+    },
     event(
       "engine or plug-in meta note",
       "Claude Code native plug-in note",
