@@ -26,23 +26,23 @@ const spec = JSON.parse(readFileSync(new URL("answers/spec-twice.equal.json", fi
 
 const pageSubjects: PageSubjects = {
   lastCommentId: "c-last",
-  oldTabsPage: true,
   projectKey: subjects.project,
-  rosterSession: subjects.roster_sessions[0],
   specLastLine: lastProseLine(spec.first.body.markdown),
   subjectAskId: subjects.subject_ask_id,
   subjectIssue: subjects.subject_issue,
 };
 
-/** Every source file of the web app, read once. */
+/** Every source file of the web app, read once: no test and no test's helper under `__tests__`, so
+ *  a mark only a test still draws is no mark the app draws. */
 const appSource = (() => {
   const root = fileURLToPath(new URL("../../web/src/", import.meta.url));
   const texts: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (/\.tsx?$/u.test(name) && !/\.test\.tsx?$/u.test(name))
+      if (statSync(path).isDirectory()) {
+        if (name !== "__tests__") walk(path);
+      } else if (/\.tsx?$/u.test(name) && !/\.test\.tsx?$/u.test(name))
         texts.push(readFileSync(path, "utf8"));
     }
   };
@@ -58,10 +58,8 @@ test("the pages are issue, inbox, board, agents and spec, opened at the reading 
 });
 
 test("each page's address rule", () => {
-  const address = (page: keyof typeof TAB_WORK_PAGES, given: Partial<PageSubjects> = {}) =>
-    TAB_WORK_PAGES[page].address({ ...pageSubjects, ...given });
+  const address = (page: keyof typeof TAB_WORK_PAGES) => TAB_WORK_PAGES[page].address(pageSubjects);
   expect(address("issue")).toBe("/issues/SHAPE-1/conversation");
-  expect(address("issue", { oldTabsPage: false })).toBe("/issues/SHAPE-1");
   // Bare `/` lists the asks that wait on the reader, and every ask of A waits on bob.
   expect(address("inbox")).toBe(`/?assignee=everyone&item=${subjects.subject_ask_id}`);
   expect(address("board")).toBe("/projects/SHAPE");

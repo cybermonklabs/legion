@@ -537,9 +537,11 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 - `--web <dir>` serves an already built `web/dist`, the base's for instance, and skips `build:web`.
 
 The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
-It exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), on a usage error, and under `DISPATCH_E2E_PROCESSES=2`.
+It exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), and on a usage error, which includes a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`.
 The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
 The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
+A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 A run at `production-10x` may not fit an issue pod's shared memory.

@@ -14,6 +14,7 @@ import {
   type EventReading,
   gridTime,
   heldCounts,
+  isPlaceableView,
   learnTimers,
   MAX_FLUSH_STEPS,
   nextMove,
@@ -29,7 +30,6 @@ import {
   subscriptionsOf,
   type TabLogEntry,
   type TimerRead,
-  unplaceableViews,
   WINDOW_GUARD_STEPS,
   type WindowState,
 } from "../tab-work/window";
@@ -146,12 +146,12 @@ describe("the captured frames", () => {
 
   test("subscriptions are held per open socket: an ended or refused view leaves, a closed socket takes its views", () => {
     const log = capturedLog();
-    // After the first socket's subscribes, its `ended` agent view, its refused one and its unsubscribe.
-    const beforeRotation =
-      Math.min(
-        ...log.filter((entry) => entry.entry === "socket-closed").map((entry) => entry.seq)
-      ) - 1;
-    const first = subscriptionsOf(log, "issue", beforeRotation);
+    // Before the rotation's close: the first socket's subscribes, its `ended` agent view, its
+    // refused one and its unsubscribe.
+    const rotation = Math.min(
+      ...log.filter((entry) => entry.entry === "socket-closed").map((entry) => entry.seq)
+    );
+    const first = subscriptionsOf(log, "issue", rotation);
     expect([...first.keys()]).toEqual([1]);
     expect([...(first.get(1)?.keys() ?? [])]).toEqual(["events"]);
     expect(receivesEvents(first)).toBe(true);
@@ -159,10 +159,10 @@ describe("the captured frames", () => {
     // the second socket holds its own, started by its own `events_start`.
     const end = subscriptionsOf(log, "issue");
     expect([...end.keys()]).toEqual([]);
-    const secondOpen =
-      log.filter((entry) => entry.entry === "frame-received" && entry.socket === 2).at(-1)?.seq ??
-      0;
-    const second = subscriptionsOf(log, "issue", secondOpen);
+    const afterSecondOpen =
+      (log.filter((entry) => entry.entry === "frame-received" && entry.socket === 2).at(-1)?.seq ??
+        0) + 1;
+    const second = subscriptionsOf(log, "issue", afterSecondOpen);
     expect([...second.keys()]).toEqual([2]);
     expect(heldCounts(second)).toEqual({ agentStreams: 0, views: 1 });
     // Counted from every frame sent instead, the events view would be held twice.
@@ -173,6 +173,29 @@ describe("the captured frames", () => {
         entry.frameText.includes('"events"')
     );
     expect(sentSubscribes).toHaveLength(2);
+  });
+
+  test("the views held at a point of the log are those of the entries before it, as a span's end is", () => {
+    const log: TabLogEntry[] = [
+      { entry: "socket-opened", page: "agents", seq: 0, socket: 3, url: "ws://h/ws/live" },
+      {
+        entry: "frame-sent",
+        frameText: '{"type":"subscribe","sub":"a1","view":{"kind":"agent","session_id":"s1"}}',
+        page: "agents",
+        seq: 1,
+        socket: 3,
+      },
+      // The hidden step's five minutes end here: a tab shown again subscribes at once.
+      {
+        entry: "frame-sent",
+        frameText: '{"type":"subscribe","sub":"a2","view":{"kind":"agent","session_id":"s1"}}',
+        page: "agents",
+        seq: 2,
+        socket: 3,
+      },
+    ];
+    expect(heldCounts(subscriptionsOf(log, "agents", 2))).toEqual({ agentStreams: 1, views: 1 });
+    expect(heldCounts(subscriptionsOf(log, "agents", 3))).toEqual({ agentStreams: 2, views: 2 });
   });
 
   test("a view the contract does not name cannot be placed; one sent no events_start receives nothing", () => {
@@ -194,7 +217,10 @@ describe("the captured frames", () => {
       },
     ];
     const held = subscriptionsOf(log, "board");
-    expect(unplaceableViews(held)).toEqual(["board_rows"]);
+    const kinds = [...held.values()].flatMap((views) =>
+      [...views.values()].map((view) => view.viewKind)
+    );
+    expect(kinds.filter((kind) => !isPlaceableView(kind))).toEqual(["board_rows"]);
     expect(receivesEvents(held)).toBe(false);
     // A document socket holds no live view.
     const doc = subscriptionsOf(

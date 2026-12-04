@@ -27,9 +27,9 @@
  * Every other field compares: two `/auth/whoami` answers that differ only in `event_head` are
  * one answer, and two that name different logins are two. An answer is kept as the digest of its
  * normalized form, never whole, so a run at ten times production's counts does not hold every
- * answer. The double read after the load (`doubleRead`) proves which volatile fields do change,
- * and a field that changed there and is on neither list is UNKNOWN for the run, naming the read and
- * the field, so a new volatile field is added to the list with its reason rather than passed over.
+ * answer. The double read after the load (`doubleRead`) holds each field that changed there to
+ * the two lists: a field on neither list is UNKNOWN for the run, naming the read and the field, so
+ * a new volatile field is added to the list with its reason rather than passed over.
  */
 
 import { createHash } from "node:crypto";
@@ -52,7 +52,7 @@ export interface ApiOperation {
 
 /** A request a tab sent, as the measure sorts it. */
 export type RequestKind =
-  /** A route under `/api/` other than the GitHub reads: an operation of the documents. */
+  /** A route under `/api/` other than the GitHub reads, whether or not a document names it. */
   | "dispatch"
   /** A sign-in route (`/auth/`), outside the documents. */
   | "auth"
@@ -68,15 +68,16 @@ export type RequestKind =
 /** The sign-in routes' prefix, beside the API and outside its documents. */
 export const AUTH_PREFIX = "/auth/";
 /** The GitHub reads' prefix: the server's proxy to GitHub's REST API as the App. */
-export const GITHUB_PREFIX = "/api/github/";
+const GITHUB_PREFIX = "/api/github/";
 /** The API's prefix, under which every route of the documents lies. */
-export const API_PREFIX = "/api/";
+const API_PREFIX = "/api/";
 /** The sockets' prefix: `/ws/live` and `/ws/doc`. */
 export const SOCKET_PREFIX = "/ws/";
 
 const DOCUMENTS = ["dispatch-openapi.json", "dispatch-openapi-v2.json"] as const;
 
-function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
+/** `value` as an object's fields, or undefined where it is no object, or an array. */
+export function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
     : undefined;
@@ -135,6 +136,10 @@ export interface RouteMatch {
   readonly pathValues: Readonly<Record<string, string>>;
 }
 
+/** `routeOf`'s answer for each `${method} ${pathname}` asked: a run asks it of every request a tab
+ *  sends, and each answer walks every operation of both documents. */
+const routes = new Map<string, RouteMatch | undefined>();
+
 /**
  * The operation that serves `method` at `pathname`, or undefined for none: of the templates whose
  * segments match the path's, a literal its own segment and a `{name}` any one, the most specific,
@@ -142,6 +147,14 @@ export interface RouteMatch {
  * route table (`/api/v1/asks/open` serves that path, `/api/v1/asks/{id}` every other).
  */
 export function routeOf(method: string, pathname: string): RouteMatch | undefined {
+  const asked = `${method} ${pathname}`;
+  if (routes.has(asked)) return routes.get(asked);
+  const match = matchRoute(method, pathname);
+  routes.set(asked, match);
+  return match;
+}
+
+function matchRoute(method: string, pathname: string): RouteMatch | undefined {
   const segments = pathname.split("/");
   let best: ApiOperation | undefined;
   for (const operation of API_OPERATIONS) {
@@ -338,11 +351,10 @@ export function fieldOfPath(path: string): string {
   return last.replace(/\[\]$/u, "").replace(/\(length\)$/u, "");
 }
 
-/** What the double read of one shown read after the load proves: the volatile fields it saw
- *  change, and each field that changed and is on neither list, which is UNKNOWN for the run. */
+/** What the double read of one shown read after the load finds: each path that changed at a
+ *  field on neither list, which is UNKNOWN for the run. */
 export interface DoubleReadVerdict {
   readonly key: string;
-  readonly provenVolatile: readonly string[];
   readonly unlisted: readonly string[];
 }
 
@@ -359,7 +371,6 @@ export function doubleRead(
     first.status === second.status
       ? differingPaths(first.body, second.body)
       : ["(status)", ...differingPaths(first.body, second.body)];
-  const provenVolatile = new Set<string>();
   const unlisted = new Set<string>();
   for (const path of paths) {
     const field = fieldOfPath(path);
@@ -368,10 +379,9 @@ export function doubleRead(
         rule.field === field &&
         (rule.route === undefined || (rule.route === route && !path.includes(".")))
     );
-    if (listed) provenVolatile.add(field);
-    else unlisted.add(path);
+    if (!listed) unlisted.add(path);
   }
-  return { key, provenVolatile: [...provenVolatile].sort(), unlisted: [...unlisted].sort() };
+  return { key, unlisted: [...unlisted].sort() };
 }
 
 /** One shown read of one tab: its key, the route it compares under, and what the tab sent it with

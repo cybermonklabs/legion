@@ -3,8 +3,8 @@
  * `READING_PANE_WIDTH` (1,280 px, which the Inbox's reading pane needs): for each its address, the
  * steps that bring its view up after the load, and the mark that proves the right view drew.
  *
- * - `issue`: `/issues/<A>/conversation` while the old tabs page is the default (it is at the base:
- *   `useIssuePageChoice` reads any stored word but `outline` as `tabs`), else `/issues/<A>`. Its
+ * - `issue`: `/issues/<A>/conversation`, the old tabs page, which a reader with no stored choice
+ *   gets at the base (`useIssuePageChoice` reads any stored word but `outline` as `tabs`). Its
  *   Details are opened, since A's pull request link, whose checks the page reads from GitHub, is
  *   drawn only there (`IssueHeader.tsx`). Mark: the list "Conversation turns" with A's last comment
  *   drawn.
@@ -46,13 +46,10 @@ export interface PageSubjects {
   readonly subjectIssue: string;
   readonly projectKey: string;
   readonly subjectAskId: string;
-  readonly rosterSession: string;
   /** The id of A's last comment, which the conversation draws last. */
   readonly lastCommentId: string;
   /** The last line of A's spec's text that holds prose, which the spec panel draws last. */
   readonly specLastLine: string;
-  /** Whether the old tabs page is the issue page a reader with no stored choice gets. */
-  readonly oldTabsPage: boolean;
 }
 
 /** One part of a page's mark, found inside the part before it: by its role and accessible name,
@@ -102,8 +99,7 @@ export const TAB_WORK_PAGES: { readonly [P in TabWorkPage]: TabWorkPageEntry } =
     steps: [],
   },
   issue: {
-    address: (subjects) =>
-      `/issues/${encodeURIComponent(subjects.subjectIssue)}${subjects.oldTabsPage ? "/conversation" : ""}`,
+    address: (subjects) => `/issues/${encodeURIComponent(subjects.subjectIssue)}/conversation`,
     mark: (subjects) => [
       { accessibleName: "Conversation turns", locate: "role", role: "list" },
       { locate: "css", selector: `[data-turn="comment:${subjects.lastCommentId}"]` },
@@ -132,21 +128,27 @@ export function lastProseLine(markdown: string): string {
   return last;
 }
 
+/** The locator of one part of a mark, found inside `scope`. */
+function partLocator(scope: Page | Locator, part: PageMark): Locator {
+  switch (part.locate) {
+    case "role":
+      return scope.getByRole(part.role, { exact: true, name: part.accessibleName });
+    case "testId":
+      return scope.getByTestId(part.testId);
+    case "css":
+      return scope.locator(part.selector);
+    case "text":
+      return scope.getByText(part.holds, { exact: false });
+  }
+}
+
 /** The locator of a page's mark, each part found inside the one before it; the mark holds when it
  *  is visible. */
 export function markLocator(page: Page, mark: readonly PageMark[]): Locator {
   let scope: Page | Locator = page;
   let found: Locator | undefined;
   for (const part of mark) {
-    const next: Locator =
-      part.locate === "role"
-        ? scope.getByRole(part.role, { exact: true, name: part.accessibleName })
-        : part.locate === "testId"
-          ? scope.getByTestId(part.testId)
-          : part.locate === "css"
-            ? scope.locator(part.selector)
-            : scope.getByText(part.holds, { exact: false });
-    const first = next.first();
+    const first = partLocator(scope, part).first();
     found = first;
     scope = first;
   }

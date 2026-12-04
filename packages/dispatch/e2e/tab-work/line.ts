@@ -18,15 +18,22 @@
  *   and how many carried the class event, the shown reads the event changed by the server's
  *   answers, and `unknown`, why the window is UNKNOWN for this page, or null.
  * - `hidden`: the requests while hidden, the views and agent streams held at 5 minutes, and each
- *   read once shown; `polls`: each read of the quiet step with its kind and requests; null where
- *   the step did not run.
+ *   read once shown with its requests and their bytes; `polls`: each read of the quiet step with
+ *   its kind, requests and bytes; null where the step did not run.
  * - `docSockets`, `liveSockets`: the `/ws/doc` and `/ws/live` sockets the page opened.
  * - `unknowns`: why the page is UNKNOWN, beside its classes'.
  */
 
 import type { EventType } from "@legion/contracts";
 
-import type { Breach, GroupUnknown, GroupVerdict, ReadJudgment, TabWorkGroup } from "./bounds";
+import type {
+  Breach,
+  GroupUnknown,
+  GroupVerdict,
+  HiddenTab,
+  ReadJudgment,
+  TabWorkGroup,
+} from "./bounds";
 import type { TabWorkPage } from "./pages";
 import type { RequestKind } from "./reads";
 
@@ -85,6 +92,17 @@ export function formatLine(line: TabWorkLine): string {
   return `${LINE_PREFIX}${JSON.stringify(line)}`;
 }
 
+/** The `hidden` part of a tab's line: what the hidden step counted of the tab, each read once
+ *  shown with its requests and their bytes. */
+export function hiddenPart(tab: HiddenTab): NonNullable<TabWorkLine["hidden"]> {
+  return {
+    agentStreamsAtFiveMinutes: tab.agentStreamsAtFiveMinutes,
+    readsAfterShow: tab.readsAfterShow,
+    requestsWhileHidden: tab.requestsWhileHidden,
+    viewsAtFiveMinutes: tab.viewsAtFiveMinutes,
+  };
+}
+
 function breachText(item: Breach): string {
   const where = [item.page, item.classType, item.read].filter((part) => part !== null).join(" ");
   const hook = item.hookWindow ? " (hook window)" : "";
@@ -107,8 +125,10 @@ export function unknownLines(unknowns: readonly GroupUnknown[]): string[] {
 }
 
 /** The summary block: for each page, its totals and each of its breaches and UNKNOWNs by name;
- *  then for each checked group, its counts and what it lists apart. It is the part of a run the
- *  pull request body holds (D2). */
+ *  then for each judged group, its counts, whether it is checked, what it lists apart, and its
+ *  breaches of no page; and last each UNKNOWN of no page, and each of a page that has no line, as
+ *  the `empty` shape's per-page UNKNOWNs are. It is the part of a run the pull request body holds
+ *  (D2). */
 export function summaryBlock(
   lines: readonly TabWorkLine[],
   verdicts: readonly GroupVerdict[],
@@ -147,6 +167,9 @@ export function summaryBlock(
     for (const apart of group.listedApart) out.push(`  listed apart: ${apart}`);
     for (const item of group.breaches) if (item.page === null) out.push(`  ${breachText(item)}`);
   }
-  for (const item of unknowns) if (item.page === null) out.push(`  ${unknownText(item)}`);
+  const linePages = new Set(lines.map((line) => line.page));
+  for (const item of unknowns) {
+    if (item.page === null || !linePages.has(item.page)) out.push(`  ${unknownText(item)}`);
+  }
   return out;
 }

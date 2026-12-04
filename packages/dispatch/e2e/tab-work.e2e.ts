@@ -13,9 +13,10 @@
  * The order of a run: the shape's check, the rows the class writes work on, the roster, the
  * agent's replay and the fake GitHub, the observer, the five pages and their load, the double read
  * of every shown read, the quiet step (which learns each timer read's schedule), the calibration
- * window, a window for each class, the hidden step, and last the sign-in step, whose sign-out
- * ends the reader's session generation. Every step of the page clock is the context's, once for all
- * five tabs, as `e2e/tab-work/window.ts` says.
+ * window, a window for each class, the hidden step, the server's reads of the issue that holds
+ * each ask and document a hook window read, and last the sign-in step, whose sign-out ends the
+ * reader's session generation. Every step of the page clock is the context's, once for all five
+ * tabs, as `e2e/tab-work/window.ts` says.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -23,7 +24,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { EventType } from "@legion/contracts";
+import { DISPATCH_ASKS_HEADER, type EventType } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -43,6 +44,7 @@ import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
 import {
   broadRuleLines,
+  field,
   type GroupUnknown,
   type GroupVerdict,
   type HiddenTab,
@@ -72,11 +74,18 @@ import {
   type ClassTargets,
   classCall,
   makeClassEvent,
+  PULL_REQUEST_URL,
   prepareTargets,
   TAB_WORK_CLASSES,
   templatedPayload,
 } from "./tab-work/classes";
-import { type ClassLine, formatLine, summaryBlock, type TabWorkLine } from "./tab-work/line";
+import {
+  type ClassLine,
+  formatLine,
+  hiddenPart,
+  summaryBlock,
+  type TabWorkLine,
+} from "./tab-work/line";
 import { eventsBefore, openObserver } from "./tab-work/observer";
 import {
   lastProseLine,
@@ -95,6 +104,8 @@ import {
   readAnswer,
   readKey,
   requestKind,
+  type ShownRead,
+  SOCKET_PREFIX,
   type TabAnswer,
 } from "./tab-work/reads";
 import type { TabWorkVerdict } from "./tab-work/report";
@@ -116,6 +127,7 @@ import {
   type QuietRequest,
   receivesEvents,
   SETTLE_MS,
+  type SpanRead,
   STEP_LIMIT_STEPS,
   serverFrame,
   settledWindow,
@@ -137,10 +149,6 @@ const QUIET_MS = 300;
  *  lost sign-in waits at most 30 s (`SIGN_IN_CHECK_MS`, web/src/api/live-socket.ts), and a
  *  reconnect spreads over 2 s more. */
 const SIGN_IN_SPAN_MS = 35_000;
-
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
-}
 
 function text(value: unknown, key: string): string {
   const found = field(value, key);
@@ -227,9 +235,7 @@ function readRunOptions(file: string): { options: TabWorkOptions; out: string; s
 
 /** The fake GitHub's answers for A's pull request, its checks and the card of A's comment. */
 function githubSeed(subjects: Subjects) {
-  const pull = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/u.exec(
-    subjects.pullRequestUrl
-  );
+  const pull = PULL_REQUEST_URL.exec(subjects.pullRequestUrl);
   const card = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/u.exec(
     subjects.githubCardUrl
   );
@@ -299,30 +305,21 @@ async function eachLimited<T>(items: readonly T[], limit: number, run: (item: T)
   );
 }
 
-/** One shown read of one tab: its key, the route it compares under, its path with query, and the
- *  headers the tab sent it with. */
-interface Shown {
-  readonly key: string;
-  readonly route: string;
-  readonly pathWithQuery: string;
-  readonly tabHeaders: Readonly<Record<string, string>>;
-}
-
 /** A shown read's identity across tabs: its key and the two headers that change its answer. */
-function readId(shown: Shown): string {
+function readId(shown: ShownRead): string {
   const header = (name: string) =>
     Object.entries(shown.tabHeaders).find(([key]) => key.toLowerCase() === name)?.[1] ?? "";
-  return `${shown.key}\n${header("dispatch-trees")}\n${header("dispatch-asks")}`;
+  const asks = header(DISPATCH_ASKS_HEADER.toLowerCase());
+  return `${shown.key}\n${header("dispatch-trees")}\n${asks}`;
 }
 
 interface WindowOutcome {
   readonly classType: EventType | null;
-  readonly round: number;
   readonly state: WindowState;
   readonly extra: readonly string[];
   readonly openedSeq: number;
   readonly flushedSeq: number;
-  readonly shownBefore: ReadonlyMap<TabWorkPage, ReadonlyMap<string, Shown>>;
+  readonly shownBefore: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>;
   readonly before: ReadonlyMap<string, string>;
   readonly after: ReadonlyMap<string, string>;
 }
@@ -619,9 +616,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const pageSubjects: PageSubjects = {
     lastCommentId: drawnComments.at(-1)?.id ?? "",
-    oldTabsPage: true,
     projectKey: subjects.project,
-    rosterSession: viewed,
     specLastLine: lastProseLine(specText.markdown),
     subjectAskId: subjects.subjectAskId,
     subjectIssue: subjects.subjectIssue,
@@ -649,7 +644,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       nextRequest += 1;
       ids.set(request, requestId);
       lastActivity = Date.now();
-      if (!new URL(request.url()).pathname.startsWith("/ws/")) inFlight.add(request);
+      if (!new URL(request.url()).pathname.startsWith(SOCKET_PREFIX)) inFlight.add(request);
       log.push({
         entry: "request",
         method: request.method(),
@@ -771,7 +766,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     });
 
   const observer = await openObserver(browser, api.baseUrl);
-  await observer.started;
+  // The server answers a subscribe at once, so a minute with no `events_start` is a refusal the
+  // observer did not see, and the row ends rather than waiting out its hours.
+  await Promise.race([
+    observer.started,
+    sleep(60_000).then(() => {
+      throw new Error("the observer's events view sent no events_start in 60 s");
+    }),
+  ]);
   const context: BrowserContext = await asUser(browser, subjects.reader, {
     viewport: { height: 900, width: TAB_WORK_WIDTH },
   });
@@ -846,7 +848,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const loadTo = log.length;
 
   // The shown reads of each tab, read again by the server as the tab's viewer.
-  const shown = new Map<TabWorkPage, Map<string, Shown>>(pages.map((page) => [page, new Map()]));
+  const shown = new Map<TabWorkPage, Map<string, ShownRead>>(
+    pages.map((page) => [page, new Map()])
+  );
   const addShown = (from: number, to: number) => {
     for (const entry of log.slice(from, to)) {
       if (entry.entry !== "request") continue;
@@ -865,15 +869,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   };
   addShown(0, loadTo);
   const snapshot = () => new Map([...shown].map(([page, reads]) => [page, new Map(reads)]));
-  const uniqueReads = (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, Shown>>) => {
-    const unique = new Map<string, Shown>();
+  const uniqueReads = (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
+    const unique = new Map<string, ShownRead>();
     for (const byKey of reads.values())
       for (const read of byKey.values()) unique.set(readId(read), read);
     return [...unique.entries()];
   };
-  const answer = (read: Shown): Promise<TabAnswer> =>
+  const answer = (read: ShownRead): Promise<TabAnswer> =>
     api.readAsTheTab(read.pathWithQuery, subjects.reader, read.tabHeaders);
-  const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, Shown>>) => {
+  const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
     const found = new Map<string, string>();
     await eachLimited(uniqueReads(reads), 6, async ([id, read]) => {
       found.set(id, answerDigest(read.route, await answer(read)));
@@ -925,6 +929,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       diagnose(
         `timer ${timer.page} ${timer.key}: every ${timer.minSteps}-${timer.maxSteps} steps, due ${timer.dueFrom}-${timer.dueTo}`
       );
+    }
+    // A read sent in one step of the quiet step shows no period, and no window is kept clear of
+    // it (`LearnedTimers`, e2e/tab-work/window.ts): named here, not passed over.
+    for (const once of learned.seenOnce) {
+      diagnose(`sent once in the quiet step, at step ${once.index}: ${once.page} ${once.key}`);
     }
     phase("the quiet step");
   }
@@ -985,8 +994,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const extra: string[] = [];
     const shownBefore = snapshot();
     const before = await digests(shownBefore);
-    const inboxBefore =
-      classType === "ask.opened" ? JSON.stringify(await api.getInbox(reader)) : "";
     const fromIndex = clockIndex;
     const openedSeq = log.length;
     await context.clock.pauseAt(gridTime(grid, clockIndex + 1));
@@ -1038,16 +1045,18 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       (event) => event === firstOfClass || event.actorId !== subjects.reader || !tabWroteBy()
     );
     state = stepWindow(state, { between: observed, input: "observer-saw-marker" });
+    // Read once for both inputs: nothing between them awaits, so the log is the same for each.
+    const held = new Map(pages.map((page) => [page, subscriptionsOf(log, page)]));
     const views = Object.fromEntries(
       pages.map((page) => [
         page,
-        [...subscriptionsOf(log, page).values()].flatMap((held) =>
-          [...held.values()].map((view) => view.viewKind)
+        [...(held.get(page)?.values() ?? [])].flatMap((byView) =>
+          [...byView.values()].map((view) => view.viewKind)
         ),
       ])
     );
     state = stepWindow(state, { input: "tab-views", views });
-    const receivers = pages.filter((page) => receivesEvents(subscriptionsOf(log, page)));
+    const receivers = pages.filter((page) => receivesEvents(held.get(page) ?? new Map()));
     if (state.phase === "class-seen")
       state = stepWindow(state, { input: "receivers", pages: receivers });
     await expect
@@ -1067,14 +1076,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // A measured tab's own write in the window - the issue page marking what it read, after the
     // class event drew - is the tab's work, counted with its requests, and no second event: an
     // event the reader is the actor of, made while a tab had sent a write in the window.
-    const tabWrote = log
-      .slice(openedSeq)
-      .some(
-        (entry) =>
-          entry.entry === "request" &&
-          entry.method !== "GET" &&
-          requestKind(new URL(entry.url), origin) === "dispatch"
-      );
+    const tabWrote = tabWroteBy();
     for (const page of pages) {
       for (const event of accountSpan(log, page, openedSeq, flushedSeq, origin).events) {
         const own =
@@ -1100,15 +1102,17 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       requests: startedSince(openedSeq),
       toIndex: clockIndex,
     });
+    // The window's own write makes the ask (its publish mints the id, `inboxAskOpened`), so no
+    // Inbox answer before the window can hold it: the answer after it is the one that can.
     if (classType === "ask.opened" && state.classEvent !== null) {
       const id = field(state.classEvent.payload, "id");
       const inboxAfter = JSON.stringify(await api.getInbox(reader));
-      if (typeof id !== "string" || inboxBefore.includes(id) || inboxAfter.includes(id)) {
-        extra.push(`an Inbox answer around the window holds the published ask ${String(id)}`);
+      if (typeof id !== "string" || inboxAfter.includes(id)) {
+        extra.push(`the Inbox answer after the window holds the published ask ${String(id)}`);
       }
     }
     addShown(openedSeq, flushedSeq);
-    return { after, before, classType, extra, flushedSeq, openedSeq, round, shownBefore, state };
+    return { after, before, classType, extra, flushedSeq, openedSeq, shownBefore, state };
   };
 
   const outcomes: WindowOutcome[] = [];
@@ -1203,9 +1207,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     phase("the hidden step's five minutes");
     const fiveMinutes = log.length;
     const after = await digests(shownBefore);
+    // From before the first tab is shown: a request it makes as it is shown is a read once shown.
+    const shownFrom = log.length;
     for (const page of tabs.values()) await setHidden(page, false);
     await settle("showing the tabs");
-    const shownFrom = log.length;
     await flush("showing the tabs");
     const shownTo = log.length;
     for (const page of pages) {
@@ -1219,7 +1224,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         page,
         readsAfterShow: accountSpan(log, page, shownFrom, shownTo, origin)
           .reads.filter((read) => isRead(read.kind))
-          .map((read) => ({ key: read.key, requests: read.requests })),
+          .map(({ bytes, key, requests }) => ({ bytes, key, requests })),
         requestsWhileHidden: accountSpan(log, page, hiddenFrom, fiveMinutes, origin)
           .reads.filter((read) => isRead(read.kind))
           .flatMap((read) => Array.from({ length: read.requests }, () => read.key)),
@@ -1240,17 +1245,16 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     join(run.out, "raw", "observer.json"),
     `${JSON.stringify(observer.frames.map((frame) => serverFrame(frame)))}\n`
   );
+  // The tabs' own sockets end here: what closes as the context closes is the measure's teardown,
+  // which no count of a tab holds.
+  const loggedBeforeClose = log.length;
   await context.close();
   await observer.close();
 
-  // The sign-in step, last, in contexts of its own.
-  const signIn = steps.signIn ? await signInStep(browser, subjects) : null;
-  if (signIn !== null) phase("the sign-in step");
-
   // The issue that holds each ask and document the reads of a hook window name, read once for each
-  // id from the server as the reader: the hook-window rule judges a read of the event's own issue
-  // by it (`isOwnersRead`). An id the server does not answer, or that no issue holds, stays
-  // unresolved.
+  // id from the server as the reader, before the sign-in step signs the reader out: the hook-window
+  // rule judges a read of the event's own issue by it (`isOwnersRead`). An id the server does not
+  // answer, or that no issue holds, stays unresolved.
   const ownerReads = new Map<string, OwnerIssueRead>();
   for (const outcome of outcomes) {
     if (outcome.classType === null || TAB_WORK_CLASSES[outcome.classType].source !== "hook")
@@ -1274,21 +1278,32 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     } else ownerIssues.set(held.id, issue);
   });
 
+  // The sign-in step, the last of the browser, in contexts of its own.
+  const signIn = steps.signIn ? await signInStep(browser, subjects) : null;
+  if (signIn !== null) phase("the sign-in step");
+
   // The lines, printed before any bound is judged.
-  const loadRequestsOf = new Map<TabWorkPage, number>();
   const requestsWindows: RequestsWindow[] = [];
   const classFrames = new Map<TabWorkPage, LiveTab["classFrames"][number][]>(
     pages.map((page) => [page, []])
   );
+  const pageLogs = new Map(pages.map((page) => [page, log.filter((entry) => entry.page === page)]));
+  /** Each page's reads over the quiet step, which its line prints and `polls` judges. */
+  const quietReads = new Map<TabWorkPage, readonly SpanRead[]>();
+  if (quietSpan !== null) {
+    for (const page of pages) {
+      quietReads.set(page, accountSpan(log, page, quietSpan.from, quietSpan.to, origin).reads);
+    }
+  }
   const lines: TabWorkLine[] = pages.map((page): TabWorkLine => {
     const load = accountSpan(log, page, loadFrom.get(page) ?? 0, loadTo, origin);
     const loadRequests = load.reads.reduce((sum, read) => sum + read.requests, 0);
-    loadRequestsOf.set(page, loadRequests);
     const classes = outcomes.flatMap((outcome): ClassLine[] => {
       const classType = outcome.classType;
       if (classType === null) return [];
       const account = accountSpan(log, page, outcome.openedSeq, outcome.flushedSeq, origin);
-      const before = outcome.shownBefore.get(page) ?? new Map<string, Shown>();
+      const before = outcome.shownBefore.get(page) ?? new Map<string, ShownRead>();
+      const shownKeys = new Set(before.keys());
       const across = (key: string) => {
         const read = before.get(key);
         return read === undefined
@@ -1302,7 +1317,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const reads = account.reads
         .filter((read) => read.kind !== "github")
         .map((read) => ({
-          answer: readAnswer(read.key, new Set(before.keys()), across(read.key)),
+          answer: readAnswer(read.key, shownKeys, across(read.key)),
           bytes: read.bytes,
           key: read.key,
           requests: read.requests,
@@ -1358,7 +1373,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       ];
     });
     const hidden = hiddenTabs.find((tab) => tab.page === page);
-    const pageLog = log.filter((entry) => entry.page === page);
+    const pageLog = pageLogs.get(page) ?? [];
     return {
       classes,
       docSockets: pageLog.filter(
@@ -1367,15 +1382,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       drewAt: drewAt.get(page) ?? "",
       entryChunk: entryChunks.get(page)?.chunk ?? null,
       entryChunkHash: entryChunks.get(page)?.hash ?? null,
-      hidden:
-        hidden === undefined
-          ? null
-          : {
-              agentStreamsAtFiveMinutes: hidden.agentStreamsAtFiveMinutes,
-              readsAfterShow: hidden.readsAfterShow.map((read) => ({ ...read, bytes: 0 })),
-              requestsWhileHidden: hidden.requestsWhileHidden,
-              viewsAtFiveMinutes: hidden.viewsAtFiveMinutes,
-            },
+      hidden: hidden === undefined ? null : hiddenPart(hidden),
       liveSockets: pageLog.filter(
         (entry) => entry.entry === "socket-opened" && isLiveSocketAddress(entry.url)
       ).length,
@@ -1393,14 +1400,12 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         quietSpan === null
           ? null
           : {
-              reads: accountSpan(log, page, quietSpan.from, quietSpan.to, origin).reads.map(
-                (read) => ({
-                  bytes: read.bytes,
-                  key: read.key,
-                  kind: read.kind,
-                  requests: read.requests,
-                })
-              ),
+              reads: (quietReads.get(page) ?? []).map((read) => ({
+                bytes: read.bytes,
+                key: read.key,
+                kind: read.kind,
+                requests: read.requests,
+              })),
             },
       shape: options.shape,
       unknowns: runUnknowns.filter((item) => item.page === page).map((item) => item.why),
@@ -1412,7 +1417,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   for (const page of pages) {
     writeFileSync(
       join(run.out, "raw", `${page}.json`),
-      `${JSON.stringify(log.filter((entry) => entry.page === page))}\n`
+      `${JSON.stringify(pageLogs.get(page) ?? [])}\n`
     );
   }
 
@@ -1422,8 +1427,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     let most = 0;
     let subscribedEventsView = false;
     const sockets = new Set<number>();
-    for (const entry of log) {
-      if (entry.page !== page) continue;
+    for (const entry of pageLogs.get(page) ?? []) {
+      // What closed as the context closed is the measure's teardown, and no tab's.
+      if (entry.seq >= loggedBeforeClose) break;
       if (entry.entry === "socket-opened" && isLiveSocketAddress(entry.url)) {
         sockets.add(entry.socket);
         open += 1;
@@ -1451,13 +1457,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       ? []
       : [{ itemsAnswered: listAnswers.get(entry.requestId) ?? null, key, page: entry.page }];
   });
-  const pollsTabs: PollsTab[] =
-    quietSpan === null
-      ? []
-      : pages.map((page) => ({
-          page,
-          reads: accountSpan(log, page, quietSpan?.from ?? 0, quietSpan?.to ?? 0, origin).reads,
-        }));
+  const pollsTabs: PollsTab[] = [...quietReads].map(([page, reads]) => ({ page, reads }));
   const judged: GroupVerdict[] = [];
   for (const group of TAB_WORK_GROUPS) {
     if (group === "requests" && steps.windows) judged.push(judgeRequests(requestsWindows));

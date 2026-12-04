@@ -24,7 +24,7 @@
 
 import { readFileSync } from "node:fs";
 
-export interface SubjectIssueCounts {
+interface SubjectIssueCounts {
   readonly comments: number;
   readonly candidates: number;
   readonly asks: number;
@@ -128,8 +128,6 @@ export const ci: ShapeCounts = resolved({
   // The subject issue at the counts `SHAPES.ci` of `question-map-load.e2e.ts` held at 6fe28d84,
   // and the three asks the question blocks of its spec open.
   subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
-  other_open_asks: 1,
-  reader_waiting_asks: 1,
 });
 
 export const empty: ShapeCounts = resolved(scaled(censusParts, () => 0));

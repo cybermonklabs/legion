@@ -138,10 +138,11 @@ test("empty holds no row", () => {
   expect(countsOf(empty)).toEqual(COUNT_PATHS.map((path): [string, number] => [path, 0]));
 });
 
-test("each census entry carries its date and its source, no count is below 0, and no reader waits on more asks than the Inbox's other open asks", () => {
-  const entries = censusEntries(
-    JSON.parse(readFileSync(new URL("../shapes/census.json", import.meta.url), "utf8"))
+test("each census entry carries its date and its source, no count is below 0, the Inbox read of production answers the census's stated total, and no reader waits on more asks than the Inbox's other open asks", () => {
+  const census = JSON.parse(
+    readFileSync(new URL("../shapes/census.json", import.meta.url), "utf8")
   );
+  const entries = censusEntries(census);
   expect(entries.map(({ path }) => path).sort()).toEqual([...CENSUS_PATHS].sort());
   const productionCounts = new Map(countsOf(production));
   const wrong: string[] = [];
@@ -155,9 +156,7 @@ test("each census entry carries its date and its source, no count is below 0, an
     if (typeof source !== "string" || source.trim() === "") {
       wrong.push(`${path}'s source is ${JSON.stringify(source)}`);
     }
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
-      wrong.push(`${path}'s count is ${JSON.stringify(count)}`);
-    }
+    // A count that is no whole number of 0 or more fails at the import: `shapes.ts` refuses it.
     if (productionCounts.get(path) !== count) {
       wrong.push(`production holds ${productionCounts.get(path)} at ${path}, the census ${count}`);
     }
@@ -168,13 +167,6 @@ test("each census entry carries its date and its source, no count is below 0, an
       if (!Number.isSafeInteger(count) || count < 0)
         wrong.push(`${name} holds ${count} at ${path}`);
     }
-    const { asks, block_asks } = shape.subject_issue;
-    if (shape.inbox_open_asks !== asks + block_asks + shape.other_open_asks) {
-      wrong.push(
-        `${name}'s Inbox read answers ${shape.inbox_open_asks} rows, not its subject issue's ` +
-          `${asks + block_asks} open asks and ${shape.other_open_asks} others`
-      );
-    }
     if (shape.reader_waiting_asks > shape.other_open_asks) {
       wrong.push(
         `${name} has ${shape.reader_waiting_asks} asks waiting on one reader, more than its ` +
@@ -182,6 +174,11 @@ test("each census entry carries its date and its source, no count is below 0, an
       );
     }
   }
+  // The census reads the Inbox's open asks as one total, which the shape derives from the subject
+  // issue's asks and the others: the derived total is the one the census states.
+  const stated = /\btotal (\d+)\b/u.exec(String(census.other_open_asks?.source))?.[1];
+  expect(stated, "the source of other_open_asks states the Inbox's total").toBeDefined();
+  expect(production.inbox_open_asks).toBe(Number(stated));
   expect(wrong).toEqual([]);
   expect([...shapeNames].sort()).toEqual(["ci", "empty", "production", "production-10x"]);
 });

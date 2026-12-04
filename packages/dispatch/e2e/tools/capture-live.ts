@@ -14,30 +14,36 @@
  * `publishAgentStreamFrame`, subscribes a view the server refuses, drops the agent's viewers, takes
  * one heartbeat, makes one comment, one ask and one hook publish, rotates the socket, and opens a
  * second socket that resumes the events view. It records every frame each socket sent and
- * received, and reads each read of the issue page the measure compares twice through
- * `readAsTheTab` (`e2e/api.ts`): with no write between the two, across a write, and as two logins.
+ * received, and reads through `readAsTheTab` (`e2e/api.ts`) shown reads of the measure's pages:
+ * issue A, its comments, its events and its spec, the Inbox, the roster, the credential list and
+ * `/auth/whoami`, each twice with no write between, the Inbox, A, its comments and `/auth/whoami`
+ * across a write, and `/auth/whoami` as two logins.
  *
  * What it writes into `<dir>`: `frames.json` (every frame, in order, with its socket and its
  * direction, and each socket's close), `answers/<name>.<equal|unequal>.json` (two answers of one
  * read, and what came between them: the file name says how the measure's compare must judge them),
  * `subjects.json` (the subjects file the seed wrote) and `README.md` (the command, its date, the head
- * it ran at, and each frame shape it captured and did not). It stops the stack and its Postgres
- * and removes every path it made, whatever the run's outcome. A command line it cannot read prints
- * the usage and exits 2; a run that fails exits 1.
+ * it ran at with whether its working copy held uncommitted changes, and each frame shape it captured
+ * and did not). It stops the stack and its Postgres and removes every path it made, whatever the
+ * run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
+ * (`e2e/signal-ignores.ts`). A command line it cannot read prints the usage and exits 2; a run that
+ * fails exits 1.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
+import type { Subprocess } from "bun";
 import { startStacks, stopStacks } from "../harness-pool";
-import { stackPostgres } from "../harness-postgres";
+import { pgBinVariable, stackPostgres } from "../harness-postgres";
 import { shapeNamed } from "../shapes";
+import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
-import { AUTH_PREFIX, pathOf } from "../tab-work/reads";
+import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
 
 const usage = "usage: bun e2e/tools/capture-live.ts --out <dir>";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -57,12 +63,6 @@ function readArguments(): string {
     console.error(usage);
     process.exit(2);
   }
-}
-
-function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : undefined;
 }
 
 function stringAt(object: Readonly<Record<string, unknown>> | undefined, field: string): string {
@@ -174,14 +174,46 @@ async function main(out: string): Promise<void> {
     console.error(`${usage}\nthe capture starts its own server: unset PLAYWRIGHT_BASE_URL`);
     process.exit(2);
   }
+  // Read before the run writes into `out`, which can be in this checkout.
+  const head = headOfCheckout();
   // Short, so the Postgres socket's path stays inside a unix socket's 107 bytes.
   const scratch = mkdtempSync(join(tmpdir(), "twc-"));
   const provider = stackPostgres({ dir: scratch, env: process.env, run: `capture-${process.pid}` });
   let stopDatabase: (() => Promise<void>) | undefined;
   let stacksUp = false;
+  let seed: Subprocess | undefined;
+  // A signal's default action ends this process short of the `finally` below, so each of these
+  // stops what the run started, as `e2e/tools/tab-work.ts` does, and then sends the signal again.
+  // While the stack is up, the harness pool answers SIGTERM and SIGHUP itself
+  // (`e2e/harness-pool.ts`): it stops the stack and sends the signal again, which then finds this
+  // listener alone. A signal this process was started with ignored gets no listener
+  // (`e2e/signal-ignores.ts`), and a repeat while the stop runs changes nothing.
+  const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  let ending = false;
+  const onEndSignal = (signal: (typeof endSignals)[number]): void => {
+    seed?.kill("SIGKILL");
+    if (ending || process.listenerCount(signal) > 1) return;
+    ending = true;
+    void (async () => {
+      if (stacksUp) await stopStacks(false);
+      await stopDatabase?.().catch(() => {});
+      // A server mid-start has no `stopDatabase` yet: it is stopped by its data directory.
+      const pgBin = process.env[pgBinVariable] ?? "";
+      const dataDir = join(scratch, "worker-0", "pgdata");
+      if (pgBin !== "" && existsSync(dataDir)) {
+        Bun.spawnSync([join(pgBin, "pg_ctl"), "stop", "-m", "immediate", "-D", dataDir]);
+      }
+      rmSync(scratch, { force: true, recursive: true });
+      for (const each of endSignals) process.off(each, onEndSignal);
+      process.kill(process.pid, signal);
+    })();
+  };
+  for (const signal of endSignals) {
+    if (armsStopListener(signal)) process.on(signal, onEndSignal);
+  }
   try {
     if (provider === undefined) {
-      throw new Error("set DISPATCH_E2E_PG_BIN to a directory holding initdb and pg_ctl");
+      throw new Error(`set ${pgBinVariable} to a directory holding initdb and pg_ctl`);
     }
     const database = await provider.start(0);
     stopDatabase = () => database.stop(false);
@@ -189,7 +221,7 @@ async function main(out: string): Promise<void> {
     const countsFile = join(scratch, "counts.json");
     const subjectsFile = join(scratch, "subjects.json");
     writeFileSync(countsFile, `${JSON.stringify(shapeNamed("ci"), null, 2)}\n`);
-    const seed = Bun.spawn(
+    seed = Bun.spawn(
       [
         "go",
         "run",
@@ -426,9 +458,11 @@ async function main(out: string): Promise<void> {
     second.socket.close(1000);
     await second.closed;
 
+    // Written first, since it refuses a capture that misses a frame shape for no named reason.
+    const readmeText = readme(log, head);
     writeFileSync(join(out, "frames.json"), `${JSON.stringify(log, null, 2)}\n`);
     writeFileSync(join(out, "subjects.json"), subjectsText);
-    writeFileSync(join(out, "README.md"), readme(log));
+    writeFileSync(join(out, "README.md"), readmeText);
     // The repository's formatter lays the JSON out as the lint of `e2e/` reads it.
     const format = Bun.spawnSync(
       ["bunx", "biome", "format", "--write", "--no-errors-on-unmatched", out],
@@ -439,6 +473,7 @@ async function main(out: string): Promise<void> {
     if (stacksUp) await stopStacks(false);
     await stopDatabase?.();
     rmSync(scratch, { force: true, recursive: true });
+    for (const signal of endSignals) process.off(signal, onEndSignal);
   }
 }
 
@@ -460,6 +495,33 @@ const FRAME_SHAPES = [
   "sent unsubscribe",
 ] as const;
 
+type FrameShape = (typeof FRAME_SHAPES)[number];
+
+const DELIVERY_VIEW_ONLY =
+  "the run subscribes no delivery view, and only a delivery view is sent it";
+
+/** Why the run captures no frame of a shape it leaves out, which no row reads; a shape the run
+ *  misses for no reason named here fails the capture. */
+const UNCAPTURED_SHAPES: Readonly<Partial<Record<FrameShape, string>>> = {
+  "received delta": DELIVERY_VIEW_ONLY,
+  "received freshness": DELIVERY_VIEW_ONLY,
+  "received snapshot": DELIVERY_VIEW_ONLY,
+};
+
+/** The commit this checkout's working copy stands on, and whether the copy holds uncommitted
+ *  changes (`git status --porcelain` prints a line). */
+interface CheckoutHead {
+  readonly sha: string;
+  readonly dirty: boolean;
+}
+
+function headOfCheckout(): CheckoutHead {
+  const options = { cwd: dispatchPackage };
+  const sha = Bun.spawnSync(["git", "rev-parse", "HEAD"], options).stdout.toString().trim();
+  const status = Bun.spawnSync(["git", "status", "--porcelain"], options).stdout.toString();
+  return { dirty: status.trim() !== "", sha };
+}
+
 function shapeOf(frame: CapturedFrame): string {
   const object = plainObject(frame.frame);
   const type = typeof object?.type === "string" ? object.type : "?";
@@ -467,11 +529,16 @@ function shapeOf(frame: CapturedFrame): string {
   return `${frame.direction} ${type}${event}`;
 }
 
-function readme(log: readonly CapturedFrame[]): string {
+function readme(log: readonly CapturedFrame[], head: CheckoutHead): string {
   const seen = new Set(log.map(shapeOf));
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dispatchPackage })
-    .stdout.toString()
-    .trim();
+  const missing = FRAME_SHAPES.filter((shape) => !seen.has(shape));
+  const unexplained = missing.filter((shape) => UNCAPTURED_SHAPES[shape] === undefined);
+  if (unexplained.length > 0) {
+    throw new Error(`the run captured no frame of ${unexplained.join(", ")}`);
+  }
+  const at = head.dirty
+    ? `${head.sha} with uncommitted changes in the working copy`
+    : `${head.sha}, its working copy clean`;
   const closes = log
     .filter((frame) => frame.direction === "closed")
     .map((frame) => frame.closeCode);
@@ -482,10 +549,10 @@ function readme(log: readonly CapturedFrame[]): string {
     "",
     "```bash",
     "cd packages/dispatch",
-    "DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bun e2e/tools/capture-live.ts --out e2e/__tests__/fixtures/tab-work",
+    `${pgBinVariable}=/usr/lib/postgresql/18/bin bun e2e/tools/capture-live.ts --out e2e/__tests__/fixtures/tab-work`,
     "```",
     "",
-    `on ${new Date().toISOString()}, at the head ${head} with the changes of INFRA-7690's W5 in the working copy, seeded at the \`ci\` shape.`,
+    `on ${new Date().toISOString()}, at the head ${at}, seeded at the \`ci\` shape.`,
     "`e2e/tools/capture-live.ts` says what the run does; these files are its output, laid out by the repository's formatter (biome) and otherwise unedited.",
     "",
     "- `frames.json`: every frame each `/ws/live` socket of `alice` sent and received, in order, and each socket's close.",
@@ -500,10 +567,7 @@ function readme(log: readonly CapturedFrame[]): string {
     "",
     "Frame shapes not captured, which no row reads:",
     "",
-    ...FRAME_SHAPES.filter((shape) => !seen.has(shape)).map(
-      (shape) =>
-        `- ${shape}: the run subscribes no delivery view, and only a delivery view is sent it`
-    ),
+    ...missing.map((shape) => `- ${shape}: ${UNCAPTURED_SHAPES[shape]}`),
     "",
   ].join("\n");
 }

@@ -1,7 +1,19 @@
 import { expect, test } from "bun:test";
 
-import { type Breach, broadRuleLines, type GroupUnknown, judgeSockets } from "../tab-work/bounds";
-import { formatLine, LINE_PREFIX, summaryBlock, type TabWorkLine } from "../tab-work/line";
+import {
+  type Breach,
+  broadRuleLines,
+  type GroupUnknown,
+  type HiddenTab,
+  judgeSockets,
+} from "../tab-work/bounds";
+import {
+  formatLine,
+  hiddenPart,
+  LINE_PREFIX,
+  summaryBlock,
+  type TabWorkLine,
+} from "../tab-work/line";
 import { leftOutLines } from "../tab-work/reads";
 import { exitOf, readVerdict, reportLines, type TabWorkVerdict } from "../tab-work/report";
 
@@ -145,4 +157,41 @@ test("the summary names each page's totals and each breach and UNKNOWN by name, 
   );
   expect(summary).toContain(`  UNKNOWN polls: issue: ${unknown.why}`);
   expect(summary).toContain("requests (checked): 1 breaches, 0 UNKNOWN");
+});
+
+// The `empty` shape prints no line, and the run's UNKNOWN of each page must still reach the summary,
+// as must an UNKNOWN of any page the run printed no line of.
+test("the summary prints each UNKNOWN of a page that has no line", () => {
+  const why = "the shape holds no row";
+  const pages = (["issue", "spec"] as const).map(
+    (page): GroupUnknown => ({ classType: null, group: "run", page, why })
+  );
+  expect(summaryBlock([], [], pages, ["requests"])).toEqual([
+    "tab-work summary",
+    `  UNKNOWN run: issue: ${why}`,
+    `  UNKNOWN run: spec: ${why}`,
+  ]);
+  // Where the page has a line, its UNKNOWN is printed under it, once.
+  const printed = summaryBlock([line("issue")], [], pages, ["requests"]);
+  expect(printed.filter((text) => text === `  UNKNOWN run: issue: ${why}`)).toHaveLength(1);
+  expect(printed).toContain(`  UNKNOWN run: spec: ${why}`);
+});
+
+test("a line's hidden part holds each read once shown with its requests and their bytes", () => {
+  const hidden: HiddenTab = {
+    agentStreamsAtFiveMinutes: 0,
+    changedWhileHidden: ["GET /api/v1/issues/SHAPE-1/comments"],
+    page: "issue",
+    readsAfterShow: [{ bytes: 812, key: "GET /api/v1/issues/SHAPE-1/comments", requests: 1 }],
+    requestsWhileHidden: [],
+    subscribedAtLoad: true,
+    viewsAtFiveMinutes: 0,
+  };
+  const printed = formatLine({ ...line("issue"), hidden: hiddenPart(hidden) });
+  expect(JSON.parse(printed.slice(LINE_PREFIX.length)).hidden).toEqual({
+    agentStreamsAtFiveMinutes: 0,
+    readsAfterShow: [{ bytes: 812, key: "GET /api/v1/issues/SHAPE-1/comments", requests: 1 }],
+    requestsWhileHidden: [],
+    viewsAtFiveMinutes: 0,
+  });
 });

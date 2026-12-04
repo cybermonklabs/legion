@@ -142,7 +142,7 @@ test("each captured answer pair compares as its file name says", () => {
   expect(misjudged).toEqual([]);
 });
 
-test("the double read after the load proves a listed volatile field and is UNKNOWN on any other", () => {
+test("the double read after the load passes a listed volatile field and is UNKNOWN on any other", () => {
   const twice = capturedPair("issue-twice.equal.json");
   const verdict = doubleRead(
     "GET /api/v1/issues/SHAPE-1",
@@ -155,8 +155,8 @@ test("the double read after the load proves a listed volatile field and is UNKNO
     body: { as_of: asOf, title },
     status: 200,
   });
-  const proven = doubleRead("GET /x", "/x", stamped("1", "A"), stamped("2", "A"));
-  expect(proven).toEqual({ key: "GET /x", provenVolatile: ["as_of"], unlisted: [] });
+  const listed = doubleRead("GET /x", "/x", stamped("1", "A"), stamped("2", "A"));
+  expect(listed).toEqual({ key: "GET /x", unlisted: [] });
   const unlisted = doubleRead("GET /x", "/x", stamped("1", "A"), stamped("1", "B"));
   expect(unlisted.unlisted).toEqual(["title"]);
   // `event_head` is listed for `/auth/whoami` only.

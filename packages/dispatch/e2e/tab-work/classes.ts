@@ -11,9 +11,11 @@
  * a second event is UNKNOWN, naming it, and such a class moves to the hook with that event named.
  *
  * A product write that changes or ends a row works on a row of its own (`ClassTargets`), which
- * `prepareTargets` writes before the pages load: an ask of A that is not the Inbox's subject ask,
- * a comment of A that is not its last, a scratch document, issue and project. So no class write
- * moves what a page's mark reads, and each class of a `--classes` subset has its row.
+ * `prepareTargets` writes before the pages load: an ask of A that is not the Inbox's subject ask, a
+ * scratch document, issue and project, and three comments of A. The comments to delete and to
+ * resolve are written first, and the comment to edit last, so A's newest comment, the one the issue
+ * page's mark waits for, is one no class deletes or resolves. So no class write moves what a page's
+ * mark reads, and each class of a `--classes` subset has its row.
  *
  * A hook payload starts from the type's payload in `packages/contracts/fixtures/event-payloads.json`,
  * which its contract reads, with the ids that name a row put to the shape's own: issue A, issue B,
@@ -36,6 +38,7 @@ import {
 } from "@legion/contracts";
 
 import type * as Api from "../api";
+import { plainObject } from "./reads";
 
 /** The `e2e/api.ts` helpers the class writes and their rows call, which the measure hands in, so
  *  this module loads no server address of its own. */
@@ -172,17 +175,18 @@ export function hookOwner(
   }
 }
 
-function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : undefined;
-}
-
 function idOf(value: unknown, what: string): string {
   const id = plainObject(value)?.id ?? plainObject(plainObject(value)?.artifact)?.id;
   if (typeof id !== "string" && typeof id !== "number") throw new Error(`${what} answered no id`);
   return String(id);
 }
+
+const AS_BOB = (context: Pick<ClassContext, "otherLogin">) => ({ login: context.otherLogin });
+const AS_READER = (context: Pick<ClassContext, "readerLogin">) => ({
+  login: context.readerLogin,
+});
+const AS_SESSION = (context: Pick<ClassContext, "otherSession">) =>
+  ({ actor: { id: context.otherSession, kind: "session" }, as: "agent" }) as const;
 
 /** The rows every product write of a class works on, written as `bob` (and as `otherSession`, the
  *  claim to release) before the pages load, so none of them is a second event of a window. */
@@ -190,8 +194,7 @@ export async function prepareTargets(
   api: TabWorkApi,
   context: Omit<ClassContext, "round" | "targets">
 ): Promise<ClassTargets> {
-  const bob = { login: context.otherLogin };
-  const session = { actor: { id: context.otherSession, kind: "session" }, as: "agent" } as const;
+  const bob = AS_BOB(context);
   const ask = async (purpose: string) => {
     const created = await api.createAsk(
       context.subjectIssue,
@@ -221,16 +224,24 @@ export async function prepareTargets(
       )
     )?.key;
   const answered = await ask("answer");
+  const askToEdit = (await ask("edit")).id;
+  const askToFollow = (await ask("follow")).id;
+  const askToHand = (await ask("hand on")).id;
+  const askToResolve = (await ask("resolve")).id;
+  const commentToDelete = await comment("deletes");
+  const commentToResolve = await comment("resolves");
+  // Last, so it is A's newest comment, which the issue page's mark waits for.
+  const commentToEdit = await comment("edits");
   const targets = {
     askToAnswer: answered.id,
     askToAnswerEditedAt: answered.editedAt,
-    askToEdit: (await ask("edit")).id,
-    askToFollow: (await ask("follow")).id,
-    askToHand: (await ask("hand on")).id,
-    askToResolve: (await ask("resolve")).id,
-    commentToDelete: await comment("deletes"),
-    commentToEdit: await comment("edits"),
-    commentToResolve: await comment("resolves"),
+    askToEdit,
+    askToFollow,
+    askToHand,
+    askToResolve,
+    commentToDelete,
+    commentToEdit,
+    commentToResolve,
     documentToRename: idOf(
       await api.createIssueArtifact(
         context.subjectIssue,
@@ -244,7 +255,7 @@ export async function prepareTargets(
     issueToRelease: String(await issue("release")),
     scratchProject: "TWSCRATCH",
   };
-  await api.claimIssue(targets.issueToRelease, session);
+  await api.claimIssue(targets.issueToRelease, AS_SESSION(context));
   await api.createProject({ key: targets.scratchProject, name: "Tab work scratch" });
   return targets;
 }
@@ -287,8 +298,9 @@ function rowIds(context: ClassContext): Readonly<Record<string, unknown>> {
 }
 
 /** `type`'s template with `overrides` over the fields it holds, an override of `undefined`
- *  taking its field out, parsed by `type`'s contract. A contract that is an OpenAPI component (a
- *  project row) is built by `projectRow` instead. */
+ *  taking its field out, parsed by `type`'s contract. A type whose contract is an OpenAPI
+ *  component, a project row, throws: no hook class publishes one, since `project.created` and
+ *  `project.updated` are made by their product writes. */
 export function templatedPayload<T extends EventType>(
   type: T,
   overrides: Readonly<Record<string, unknown>>
@@ -345,11 +357,13 @@ function ofSpec<T extends EventType>(type: T): (context: ClassContext) => Payloa
   };
 }
 
+/** The address of a GitHub pull request: its repository and its number. */
+export const PULL_REQUEST_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/u;
+
 /** A payload of `type` that names A's pull request. */
 function ofPullRequest<T extends EventType>(type: T): (context: ClassContext) => PayloadOf<T> {
   return (context) => {
-    const [, repo, number] =
-      /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/u.exec(context.pullRequestUrl) ?? [];
+    const [, repo, number] = PULL_REQUEST_URL.exec(context.pullRequestUrl) ?? [];
     if (repo === undefined || number === undefined) {
       throw new Error(`${context.pullRequestUrl} is no pull request's address`);
     }
@@ -423,11 +437,6 @@ function hook<T extends EventType>(
 ): HookSource<T> {
   return { event, owner, payload, reason, source: "hook" };
 }
-
-const AS_BOB = (context: ClassContext) => ({ login: context.otherLogin });
-const AS_READER = (context: ClassContext) => ({ login: context.readerLogin });
-const AS_SESSION = (context: ClassContext) =>
-  ({ actor: { id: context.otherSession, kind: "session" }, as: "agent" }) as const;
 
 /** The source of every event class, one for each type of `DISPATCH_EVENT_TYPES`: a type with no
  *  entry fails the type check, and `e2e/__tests__/tab-work-classes.test.ts` holds the key set to
@@ -651,7 +660,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "comment.deleted",
     "deleteComment",
     (api, context) => api.deleteComment(context.targets.commentToDelete, AS_BOB(context)),
-    "its author's withdrawal of a comment of A that is not its last writes one event (api/comment_delete.go:288)"
+    "its author's withdrawal of a comment of A older than the one the issue page's mark waits for writes one event (api/comment_delete.go:288)"
   ),
   "comment.delivery": hook(
     "comment.delivery",
@@ -680,7 +689,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "comment.resolved",
     "resolveComment",
     (api, context) => api.resolveComment(context.targets.commentToResolve, AS_BOB(context)),
-    "resolving a root comment of A that is not its last writes one event (api/comment_actions.go:472)"
+    "resolving a root comment of A older than the one the issue page's mark waits for writes one event (api/comment_actions.go:472)"
   ),
   "decision.kept": hook(
     "decision.kept",

@@ -207,7 +207,7 @@ export function ownerIssueRead(owner: ReadOwner): OwnerIssueRead | undefined {
 }
 
 /** The field `name` of `value`, or undefined where `value` is no object. */
-function field(value: unknown, name: string): unknown {
+export function field(value: unknown, name: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
 }
 
@@ -333,6 +333,16 @@ export interface RequestsWindow {
  *  by the server's answers. */
 export type ReadJudgment = "owner" | "changed" | "unchanged" | "unchanged-broad" | "new";
 
+/** What a breach of `requests` says of a read judged each way; of an unchanged read, a hook window
+ *  names the published event instead. */
+const REQUESTS_BREACHES: Readonly<Record<ReadJudgment, string>> = {
+  changed: "more than one request to a read that the event changed",
+  new: "more than one request to a new read",
+  owner: "more than one request to a read of the published event's owner",
+  unchanged: "a request to a read that the event did not change",
+  "unchanged-broad": "more than one request to a read a broad rule names",
+};
+
 /** How the read `read` of `window` is judged (the hook-window rule, the broad rules, the answer). */
 export function readJudgment(window: RequestsWindow, read: WindowRead): ReadJudgment {
   if (read.answer === "new") return "new";
@@ -384,17 +394,9 @@ export function judgeRequests(windows: readonly RequestsWindow[]): GroupVerdict 
       const allowed = judged === "unchanged" ? 0 : 1;
       if (read.requests <= allowed) continue;
       const why =
-        judged === "unchanged"
-          ? hookWindow
-            ? "a request to a read that a published event did not change"
-            : "a request to a read that the event did not change"
-          : judged === "owner"
-            ? "more than one request to a read of the published event's owner"
-            : judged === "new"
-              ? "more than one request to a new read"
-              : judged === "unchanged-broad"
-                ? "more than one request to a read a broad rule names"
-                : "more than one request to a read that the event changed";
+        judged === "unchanged" && hookWindow
+          ? "a request to a read that a published event did not change"
+          : REQUESTS_BREACHES[judged];
       breaches.push(
         breach("requests", window.page, why, read.requests, {
           classType: window.classType,
@@ -423,8 +425,12 @@ export interface HiddenTab {
   readonly subscribedAtLoad: boolean;
   /** The shown reads the ten writes changed, by the server's answers before and after. */
   readonly changedWhileHidden: readonly string[];
-  /** Each read it requested once shown, and how many times. */
-  readonly readsAfterShow: readonly { readonly key: string; readonly requests: number }[];
+  /** Each read it requested once shown, how many times, and their bytes. */
+  readonly readsAfterShow: readonly {
+    readonly key: string;
+    readonly requests: number;
+    readonly bytes: number;
+  }[];
 }
 
 /** The `hidden` group: a hidden tab sends 0 requests and at 5 minutes holds 0 views and 0 agent
@@ -504,8 +510,8 @@ function isDispatchKind(kind: RequestKind): boolean {
 }
 
 /** The `polls` group: 0 requests to a Dispatch route over the quiet step; the GitHub reads are
- *  listed apart, by route, and are no breach. UNKNOWN where the issue page made no GitHub read, so
- *  its clock did not run. */
+ *  listed apart, by route, and are no breach. UNKNOWN where the issue page, measured, made no
+ *  GitHub read, so its clock did not run. */
 export function judgePolls(tabs: readonly PollsTab[]): GroupVerdict {
   const breaches: Breach[] = [];
   const listedApart: string[] = [];
@@ -523,16 +529,18 @@ export function judgePolls(tabs: readonly PollsTab[]): GroupVerdict {
   const issueGithub = tabs.some(
     (tab) => tab.page === "issue" && tab.reads.some((read) => read.kind === "github")
   );
-  const unknowns: GroupUnknown[] = issueGithub
-    ? []
-    : [
-        {
-          classType: null,
-          group: "polls",
-          page: "issue",
-          why: "the issue page made no GitHub read in the 5 minutes: its clock did not run",
-        },
-      ];
+  const issueMeasured = tabs.some((tab) => tab.page === "issue");
+  const unknowns: GroupUnknown[] =
+    issueGithub || !issueMeasured
+      ? []
+      : [
+          {
+            classType: null,
+            group: "polls",
+            page: "issue",
+            why: "the issue page made no GitHub read in the 5 minutes: its clock did not run",
+          },
+        ];
   return verdict("polls", breaches, unknowns, listedApart);
 }
 

@@ -180,6 +180,26 @@ test("the rows the writes work on are written before the windows, each a row of 
   expect(claimed?.args[0]).toBe(targets.issueToRelease);
 });
 
+// The issue page's mark waits for A's newest open root comment, which the setup writes last: the
+// comment.deleted and comment.resolved windows must each end another, older one.
+test("the newest comment the setup writes, which the issue page's mark waits for, is one no class ends", async () => {
+  const { api: recording, calls } = recordingApi();
+  const targets = await prepareTargets(recording, context);
+  // The stand-in answers each call with an id of its name and its place among the calls.
+  const written = calls.flatMap((call, at) =>
+    call.name === "createComment" ? [`${call.name}-${at + 1}`] : []
+  );
+  const newest = written.at(-1);
+  expect(newest).toBe(targets.commentToEdit);
+  for (const type of ["comment.deleted", "comment.resolved"] as const) {
+    const { api: ending, calls: ended } = recordingApi();
+    await makeClassEvent(ending, type, { ...context, targets });
+    const endedId = String(ended[0]?.args[0]);
+    expect(endedId, type).not.toBe(newest);
+    expect(written, type).toContain(endedId);
+  }
+});
+
 test("each hook entry names its owner, a payload its type's contract reads, and its reason", () => {
   const hooks = entries.filter(([, entry]) => entry.source === "hook");
   expect(hooks.length).toBeGreaterThan(0);

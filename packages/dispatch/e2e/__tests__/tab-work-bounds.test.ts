@@ -372,7 +372,7 @@ describe("hidden", () => {
     agentStreamsAtFiveMinutes: 0,
     changedWhileHidden: [COMMENTS_A],
     page: "issue",
-    readsAfterShow: [{ key: COMMENTS_A, requests: 1 }],
+    readsAfterShow: [{ bytes: 812, key: COMMENTS_A, requests: 1 }],
     requestsWhileHidden: [],
     subscribedAtLoad: true,
     viewsAtFiveMinutes: 0,
@@ -391,7 +391,7 @@ describe("hidden", () => {
   test("breach: a request while hidden, a view held, a changed read not read, a read twice", () => {
     const verdict = judgeHidden([
       tab({
-        readsAfterShow: [{ key: INBOX, requests: 2 }],
+        readsAfterShow: [{ bytes: 2_048, key: INBOX, requests: 2 }],
         requestsWhileHidden: ["GET /api/v1/agents", "GET /api/v1/agents"],
         viewsAtFiveMinutes: 1,
       }),
@@ -447,6 +447,12 @@ describe("polls", () => {
     expect(verdict.unknowns.map((item) => item.why)).toEqual([
       "the issue page made no GitHub read in the 5 minutes: its clock did not run",
     ]);
+  });
+
+  test("no UNKNOWN of the issue page's GitHub reads where the run measured no issue page", () => {
+    const verdict = judgePolls([{ page: "inbox", reads: [] }]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(verdict.breaches).toEqual([]);
   });
 });
 

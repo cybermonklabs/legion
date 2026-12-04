@@ -21,14 +21,17 @@
  * (`AGENT_REGISTRY_POLL_MS`) and the credential list (`CREDENTIAL_POLL_INTERVAL_MS`) every 15 s,
  * and the GitHub reads every 30 s. A window's steps could catch one, which would put a timer's
  * request into an event's line and make the marker-only calibration UNKNOWN by chance. The rule
- * that keeps every window free of them, deterministically:
+ * that keeps every window free of the timer reads the quiet step learns, deterministically:
  *
  * 1. The quiet step (5 minutes of page time with no write, the `polls` group's) runs before the
  *    first window, in single grid steps. A read that a tab sent in two or more of those steps is a
  *    timer read of that tab (`learnTimers`): its period, in grid steps, is the spacing of its
  *    requests, which a jump makes exact, since a timer that fires in a jump re-arms at the jump's
  *    end (TanStack Query re-arms a query's interval at every update of the query, and the update
- *    lands while the clock stands paused there).
+ *    lands while the clock stands paused there). A read a tab sent in one of those steps only
+ *    shows no period (`LearnedTimers.seenOnce`): the measure names each such read on stderr and
+ *    keeps no window clear of it, so a timer slower than half the quiet step can still fall due
+ *    inside a window, where its request counts as the window's.
  * 2. A timer read is next due one period after its tab's last request of that read, whether a
  *    timer or an event started that request (`afterStep`), as TanStack's re-arm makes it; a period
  *    that passed with no request of it (a hidden tab's timer ticks and fetches nothing) puts it one
@@ -71,8 +74,9 @@ import type { EventType, LiveView } from "@legion/contracts";
 import { BATCH_WINDOW_MS } from "../../web/src/api/event-feed";
 import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../web/src/api/query-refresh";
+import { isLiveSocketUrl } from "../live-socket-watch";
 import { isTabWorkPage, type TabWorkPage } from "./pages";
-import { type RequestKind, readKey, requestKind } from "./reads";
+import { plainObject, type RequestKind, readKey, requestKind } from "./reads";
 
 /** The page time after a class event's frame by which every refresh it asks for has started: the
  *  feed's batch window, the refresh scheduler's interval between two fetches of one query, and 1.
@@ -255,8 +259,8 @@ export function nextMove(clock: ClockState, timers: readonly TimerRead[]): Clock
   return { move: "jump", toIndex: lastFrame + STEP_LIMIT_STEPS };
 }
 
-/** The next move of a span of `steps` single grid steps with no window (the quiet step, the hidden
- *  step): one step on, or first a heartbeat where that step would pass the silence bound. */
+/** The next move of a span of single grid steps with no window (the quiet step): one step on, or
+ *  first a heartbeat where that step would pass the silence bound. */
 export function nextQuietMove(clock: ClockState): ClockMove {
   const frames = Object.values(clock.lastFrameIndex);
   const lastFrame = frames.length === 0 ? clock.index : Math.min(...frames);
@@ -299,20 +303,9 @@ export type ServerFrameReading =
 
 /** A frame a page sent on `/ws/live`. */
 export type ClientFrameReading =
-  | {
-      readonly type: "subscribe";
-      readonly sub: string;
-      readonly viewKind: string;
-      readonly sessionId: string | null;
-    }
+  | { readonly type: "subscribe"; readonly sub: string; readonly viewKind: string }
   | { readonly type: "unsubscribe"; readonly sub: string }
   | { readonly type: "unreadable"; readonly frameText: string };
-
-function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : undefined;
-}
 
 function parsed(text: string): Readonly<Record<string, unknown>> | undefined {
   try {
@@ -393,7 +386,7 @@ export function clientFrame(text: string): ClientFrameReading {
   const view = plainObject(frame?.view);
   const viewKind = textOf(view?.kind);
   if (frame?.type === "subscribe" && sub !== undefined && viewKind !== undefined) {
-    return { sessionId: textOf(view?.session_id) ?? null, sub, type: "subscribe", viewKind };
+    return { sub, type: "subscribe", viewKind };
   }
   if (frame?.type === "unsubscribe" && sub !== undefined) return { sub, type: "unsubscribe" };
   return { frameText: text, type: "unreadable" };
@@ -457,7 +450,7 @@ export type TabLogEntry =
 
 /** Whether a socket's address is a tab's one live socket (`e2e/live-socket-watch.ts`). */
 export function isLiveSocketAddress(url: string): boolean {
-  return new URL(url).pathname === "/ws/live";
+  return isLiveSocketUrl(new URL(url));
 }
 
 /** Whether a socket's address is a document socket. */
@@ -471,16 +464,18 @@ export interface HeldView {
   readonly started: boolean;
 }
 
-/** What one tab's open live sockets hold after the entries of `log` up to `upToSeq`, by socket and
- *  by `sub`. */
+/** What one tab's open live sockets hold after the entries of `log` before `toSeq` (exclusive, as
+ *  `accountSpan`'s end is), by socket and by `sub`. */
 export function subscriptionsOf(
   log: readonly TabLogEntry[],
   page: TabWorkPage,
-  upToSeq = Number.POSITIVE_INFINITY
+  toSeq = Number.POSITIVE_INFINITY
 ): Map<number, Map<string, HeldView>> {
   const sockets = new Map<number, Map<string, HeldView>>();
   for (const entry of log) {
-    if (entry.seq > upToSeq || entry.page !== page) continue;
+    // The log is in `seq` order: nothing after the first entry past the span is in it.
+    if (entry.seq >= toSeq) break;
+    if (entry.page !== page) continue;
     if (entry.entry === "request" || entry.entry === "finished") continue;
     if (entry.entry === "socket-opened") {
       if (isLiveSocketAddress(entry.url)) sockets.set(entry.socket, new Map());
@@ -519,18 +514,6 @@ export function receivesEvents(held: ReadonlyMap<number, ReadonlyMap<string, Hel
   );
 }
 
-/** The kinds of the views a tab holds that the measure cannot place, sorted. */
-export function unplaceableViews(
-  held: ReadonlyMap<number, ReadonlyMap<string, HeldView>>
-): string[] {
-  const kinds = new Set<string>();
-  for (const views of held.values()) {
-    for (const view of views.values())
-      if (!isPlaceableView(view.viewKind)) kinds.add(view.viewKind);
-  }
-  return [...kinds].sort();
-}
-
 /** What a tab holds of the live socket: its view subscriptions and, among them, its agent streams. */
 export function heldCounts(held: ReadonlyMap<number, ReadonlyMap<string, HeldView>>): {
   readonly views: number;
@@ -561,13 +544,24 @@ export interface SpanAccount {
   readonly reads: readonly SpanRead[];
   readonly framesReceived: number;
   readonly events: readonly EventReading[];
-  readonly docSockets: number;
-  readonly liveSocketsOpened: number;
+}
+
+/** The index of the first entry of `log`, which is in `seq` order, at `seq` or past it. */
+function firstAtOrPast(log: readonly TabLogEntry[], seq: number): number {
+  let low = 0;
+  let high = log.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((log[middle]?.seq ?? seq) < seq) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 /** What `page` did in the log from `fromSeq` (inclusive) to `toSeq` (exclusive), the requests by
  *  the read they started, against the app's origin `origin`. A request that started in the span
- *  counts in it, wherever it finished. */
+ *  counts in it, wherever it finished. A request finishes after it starts, so no entry before the
+ *  span counts in it, and the walk starts at `fromSeq`. */
 export function accountSpan(
   log: readonly TabLogEntry[],
   page: TabWorkPage,
@@ -580,15 +574,14 @@ export function accountSpan(
   const bytes = new Map<number, number>();
   const events: EventReading[] = [];
   let framesReceived = 0;
-  let docSockets = 0;
-  let liveSocketsOpened = 0;
-  for (const entry of log) {
-    if (entry.page !== page) continue;
+  for (let at = firstAtOrPast(log, fromSeq); at < log.length; at += 1) {
+    const entry = log[at];
+    if (entry === undefined || entry.page !== page) continue;
     if (entry.entry === "finished") {
       bytes.set(entry.requestId, entry.responseBytes);
       continue;
     }
-    if (entry.seq < fromSeq || entry.seq >= toSeq) continue;
+    if (entry.seq >= toSeq) continue;
     if (entry.entry === "request") {
       const url = new URL(entry.url);
       const kind = requestKind(url, origin);
@@ -610,9 +603,6 @@ export function accountSpan(
       framesReceived += 1;
       const frame = serverFrame(entry.frameText);
       if (frame.type === "event") events.push(frame.event);
-    } else if (entry.entry === "socket-opened") {
-      if (isDocSocketAddress(entry.url)) docSockets += 1;
-      if (isLiveSocketAddress(entry.url)) liveSocketsOpened += 1;
     }
   }
   for (const [requestId, key] of started) {
@@ -620,10 +610,8 @@ export function accountSpan(
     if (read !== undefined) read.bytes += bytes.get(requestId) ?? 0;
   }
   return {
-    docSockets,
     events,
     framesReceived,
-    liveSocketsOpened,
     page,
     reads: [...reads.values()].sort((a, b) => a.key.localeCompare(b.key)),
   };
@@ -778,8 +766,7 @@ export function stepWindow(state: WindowState, input: WindowInput): WindowState 
           ],
         };
       }
-      const other =
-        first.eventType !== state.classType ? first : second !== undefined ? second : undefined;
+      const other = first.eventType !== state.classType ? first : second;
       if (other !== undefined) {
         return {
           ...seen,

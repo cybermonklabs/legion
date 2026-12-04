@@ -14,6 +14,7 @@ import { isEventType } from "@legion/contracts";
 import { type Breach, type GroupUnknown, isTabWorkGroup, type TabWorkGroup } from "./bounds";
 import { breachLines, unknownLines } from "./line";
 import { isTabWorkPage } from "./pages";
+import { plainObject } from "./reads";
 
 /** What `verdict.json` holds. */
 export interface TabWorkVerdict {
@@ -57,12 +58,6 @@ export function reportLines(verdict: TabWorkVerdict): string[] {
         ? "tab-work: a checked bound breaks (exit 1)"
         : "tab-work: every checked bound holds (exit 0)",
   ];
-}
-
-function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : undefined;
 }
 
 function listOf(value: unknown, what: string): readonly unknown[] {
