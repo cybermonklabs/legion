@@ -3233,14 +3233,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     entry: unknown,
     turn: NativeUserTurn,
-    managed: boolean,
+    daemonRpc: boolean,
     dispatch: boolean
   ): LegionTurnOrigin | undefined => {
     const origin = agentStreamUserOrigins
       .get(stream)
       ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
     if (origin === "legion-controller" || origin === "legion-daemon") return origin;
-    return origin === undefined && managed ? "legion-daemon" : undefined;
+    return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
   };
 
   const projectStreamBranch = (
@@ -3251,7 +3251,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
-    const managed = managedStreamSession(session, () => branch);
+    const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
     const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
       const turn = journalUserTurn(entry);
       if (turn === undefined) return undefined;
@@ -3261,7 +3261,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         session,
         entry,
         turn,
-        managed,
+        daemonRpc,
         dispatchIdOf(turn) !== undefined
       );
     });
@@ -3378,7 +3378,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   session,
                   entry,
                   turn,
-                  managed,
+                  daemonRpc,
                   dispatch !== undefined
                 );
           const message = transcriptMessage(entry, origin);

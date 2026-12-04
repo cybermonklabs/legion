@@ -18619,21 +18619,24 @@ console.log(JSON.stringify(args));
       const entries = context.sessionManager.getEntries();
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
-      await bootDirectSession("daemon-origin-rpc-resumed", { branch, entries, mode: "rpc" });
+      await bootDirectSession("daemon-origin-tui-resumed", { branch, entries, mode: "tui" });
       await attachViewer();
-      expect(originRows(await replayedFrames("inbox-daemon-origin-rpc-resumed"))).toEqual(expected);
+      expect(originRows(await replayedFrames("inbox-daemon-origin-tui-resumed"))).toEqual(expected);
     });
 
-    test("daemon origin keeps terminal input ordinary and attributes older managed input on restore", async () => {
-      const older = { content: "Older managed turn.", role: "user", timestamp: 10 };
+    test("legacy managed terminal restores ordinary turns and keeps stamps in RPC", async () => {
+      const legacyStart = { content: "Take the assigned review.", role: "user", timestamp: 9 };
+      const older = { content: "An old terminal prompt.", role: "user", timestamp: 10 };
       const legacySend = {
         content: "A previously verified Send.",
         role: "user",
         tag: DIRECT_MESSAGE_ID,
         timestamp: 11,
       };
+      const taggedStart = { ...legacyStart, tag: CONTROLLER_START_TAG, timestamp: 12 };
       const branch: unknown[] = [
         managedOriginRecord,
+        journalUser("legacy-start", legacyStart),
         journalUser("legacy-turn", older),
         {
           customType: "envoy-dispatch-handled-attempt",
@@ -18642,13 +18645,23 @@ console.log(JSON.stringify(args));
           type: "custom",
         },
         journalUser("legacy-send", legacySend),
+        journalUser("tagged-start", taggedStart),
       ];
-      const { context, fixture } = await bootDirectSession("daemon-origin-terminal", {
+      const { context, fixture } = await bootDirectSession("legacy-managed-terminal", {
         branch,
         entries: branch,
         mode: "tui",
       });
       await attachViewer();
+      const sendRow = [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID];
+      const startRow = ["e:omp:tagged-start", ["Legion controller:", taggedStart.content], null];
+      const terminalRows = [
+        ["u9", [legacyStart.content], null],
+        ["u10", [older.content], null],
+        sendRow,
+        startRow,
+      ];
+      expect(originRows(await replayedFrames("inbox-legacy-terminal"))).toEqual(terminalRows);
       const typed = { content: "I typed this.", role: "user", timestamp: 20 };
       await fixture.handlers.get("input")?.(
         { source: "interactive", text: typed.content },
@@ -18656,12 +18669,11 @@ console.log(JSON.stringify(args));
       );
       branch.push(journalUser("typed-turn", structuredClone(typed)));
       // A watcher can read a new terminal journal entry before the notification reaches Envoy.
-      const expected = [
-        ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
-        [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID],
-        ["u20", [typed.content], null],
-      ];
-      expect(originRows(await replayedFrames("inbox-daemon-origin-before-end"))).toEqual(expected);
+      const typedRow = ["u20", [typed.content], null];
+      expect(originRows(await replayedFrames("inbox-terminal-before-end"))).toEqual([
+        ...terminalRows,
+        typedRow,
+      ]);
       await fixture.handlers.get("message_start")?.({ message: typed }, context);
       await fixture.handlers.get("message_end")?.({ message: structuredClone(typed) }, context);
       const skill = {
@@ -18690,7 +18702,7 @@ console.log(JSON.stringify(args));
       });
       await fixture.handlers.get("message_end")?.({ message: structuredClone(skill) }, context);
       const skillRow = ["u:omp:typed-skill", [skill.details.prompt], null];
-      expect(liveOriginRows()).toEqual([expected[2], skillRow]);
+      expect(liveOriginRows()).toEqual([typedRow, skillRow]);
       expect(
         fixture.entries.filter((entry) => entry.customType === "envoy-user-turn-origin")
       ).toEqual([
@@ -18708,10 +18720,17 @@ console.log(JSON.stringify(args));
       const entries = context.sessionManager.getEntries();
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
-      await bootDirectSession("daemon-origin-terminal-resumed", { branch, entries, mode: "rpc" });
+      await bootDirectSession("legacy-managed-terminal-in-rpc", { branch, entries, mode: "rpc" });
       await attachViewer();
-      const resumed = originRows(await replayedFrames("inbox-daemon-origin-terminal-resumed"));
-      expect(resumed).toEqual([...expected, skillRow]);
+      const resumed = originRows(await replayedFrames("inbox-legacy-managed-terminal-in-rpc"));
+      expect(resumed).toEqual([
+        ["e:omp:legacy-start", ["Legion daemon:", legacyStart.content], null],
+        ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
+        sendRow,
+        startRow,
+        typedRow,
+        skillRow,
+      ]);
       expect(JSON.stringify(resumed)).not.toContain(skill.content);
     });
 

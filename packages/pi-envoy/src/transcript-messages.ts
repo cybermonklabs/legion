@@ -307,8 +307,8 @@ export class UserTurnOrigins {
   #historicalTerminalTurns: Set<string> | undefined;
 
   restore(entries: readonly unknown[], managedTerminal: boolean): void {
-    // A terminal journal commit can precede both notifications. Only already loaded turns
-    // can be legacy daemon turns in this host mode, including ones on a different branch.
+    // The watcher can see a new terminal turn before its notifications arrive. Treat it as
+    // interactive by default, but leave the origin of already loaded turns as recorded.
     const historical =
       managedTerminal && this.#historicalTerminalTurns === undefined
         ? new Set<string>()
