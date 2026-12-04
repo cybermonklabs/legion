@@ -345,8 +345,9 @@ func TestTheReferencesReadAnswersADependsOnEdgeWithItsKind(t *testing.T) {
 // GET /api/v2/references: build or runtime keeps the depends_on edges of that kind alone, out and
 // in, and drops every edge of another relation, as the affects edge of an issue that names the
 // component; on /api/v2 the page and its total count the kept edges alone, so a page of one still
-// totals every kept edge. A value that is neither build nor runtime is refused, 400 INVALID_QUERY
-// naming the parameter and the value.
+// totals every kept edge. A value that is not exactly build or runtime is refused, one with spaces
+// around it and the empty value among them, 400 INVALID_QUERY naming the parameter and the value,
+// and so is the key given twice, naming the parameter and how many times it is given.
 func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newDependencyKindServer(t, map[string]string{
@@ -394,14 +395,25 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 		}
 	}
 	for _, read := range referencesReads {
-		for _, value := range []string{"compile", "Build"} {
-			target := referencesTarget(read.path, "from", "api", url.Values{"dependency_kind": {value}})
+		for _, row := range []struct {
+			given []string
+			// names is what the refusal says beside dependency_kind: the value, quoted, or how
+			// many times the key is given.
+			names string
+		}{
+			{[]string{"compile"}, `"compile"`},
+			{[]string{"Build"}, `"Build"`},
+			{[]string{" runtime "}, `" runtime "`},
+			{[]string{""}, `""`},
+			{[]string{"build", "runtime"}, "is given 2 times; it takes one value"},
+		} {
+			target := referencesTarget(read.path, "from", "api", url.Values{"dependency_kind": row.given})
 			t.Run(target, func(t *testing.T) {
 				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 				refusal := decodeBody[errorBody](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
-					!strings.Contains(refusal.Error, "dependency_kind") || !strings.Contains(refusal.Error, `"`+value+`"`) {
-					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming dependency_kind and %q", target, response.Code, refusal.Code, refusal.Error, value)
+					!strings.Contains(refusal.Error, "dependency_kind") || !strings.Contains(refusal.Error, row.names) {
+					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming dependency_kind and %s", target, response.Code, refusal.Code, refusal.Error, row.names)
 				}
 			})
 		}

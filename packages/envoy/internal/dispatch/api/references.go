@@ -895,15 +895,22 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 // side (ref_key for artifacts; an ask's part and a comment's or message's block under its storage
 // kind), the item id for the from side (the caller swaps an artifact's ref_key for its uuid). The
 // reference itself is read by parseRequestRef, as the batched read reads each of its own. It
-// returns apart the ?kind= values that are no edge kind of this build. A ?dependency_kind= that
-// is neither build nor runtime is 400 INVALID_QUERY, as the /api/v2 decoder refuses it.
+// returns apart the ?kind= values that are no edge kind of this build. A ?dependency_kind= the
+// request gives is held as it is, untrimmed, and once, as the /api/v2 decoder holds it: the key
+// given more than once is 400 INVALID_QUERY, and so is any value but build or runtime, the empty
+// one among them; a request that leaves the key out drops no edge for it.
 func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	values := r.URL.Query()
 	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
-	if kind := strings.TrimSpace(values.Get("dependency_kind")); kind != "" {
+	if given, present := values["dependency_kind"]; present {
+		if len(given) != 1 {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind is given %d times; it takes one value", len(given))
+		}
+		kind := given[0]
 		if !slices.Contains(dependencyKinds, kind) {
 			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
 				"dependency_kind takes %s; %q is none of them", strings.Join(dependencyKinds, ", "), kind)
