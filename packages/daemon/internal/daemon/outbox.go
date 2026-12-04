@@ -6572,11 +6572,11 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 	if err != nil || head == "" {
 		return head, err
 	}
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.FillMergeHead(ctx, tx, issue.Key, issue.Merge.Number, head)
 		return err
 	}); err != nil {
-		return "", fmt.Errorf("record the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+		return "", fmt.Errorf("the start of %s's next change: %w", issue.Key, err)
 	}
 	return head, nil
 }

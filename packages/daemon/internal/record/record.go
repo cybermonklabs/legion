@@ -360,11 +360,11 @@ type Issue struct {
 	TreeGeneration uint64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
-	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge. One
-	// writer sets it, PutMergeSnapshot, and it replaces a snapshot only with a later merge. PutIssue
-	// neither writes nor clears it, and no clear of a generation touches it, so a copy of the issue
-	// read before a merge never writes that merge away, and a next change keeps the merge it
-	// continues.
+	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
+	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and it replaces a
+	// snapshot only with a later merge. PutIssue neither writes nor clears it, and no clear of a
+	// generation touches it, so a copy of the issue read before a merge never writes that merge
+	// away, and a next change keeps the merge it continues.
 	Merge Merge
 	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
 	// merge, or the time the request applied for a change a request started. Nil for an issue

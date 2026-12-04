@@ -3738,17 +3738,6 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 	otherHead := strings.Repeat("b", 40)
 	sha := strings.Repeat("c", 40)
 
-	read := func(key string) Issue {
-		t.Helper()
-		var got *Issue
-		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			got, err = records.Issue(ctx, tx, key)
-			must(t, err)
-		})
-		return *got
-	}
-
 	// ACME-1 holds a snapshot for #41 with no head; ACME-2 holds no snapshot at all.
 	withSnapshot := issueFixture("ACME-1")
 	withSnapshot.Parent = nil
@@ -3797,7 +3786,7 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 			t.Fatalf("FillMergeHead on an issue with no snapshot kept writes %v, want none", got)
 		}
 	})
-	if got := read(withoutSnapshot.Key).Merge; got != (Merge{}) {
+	if got := readIssue(t, st, records, withoutSnapshot.Key).Merge; got != (Merge{}) {
 		t.Fatalf("the issue with no snapshot holds %+v, want none", got)
 	}
 
@@ -3812,7 +3801,7 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 			t.Fatalf("FillMergeHead for another number kept writes %v, want none", got)
 		}
 	})
-	if got := read(withSnapshot.Key).Merge; got != seed {
+	if got := readIssue(t, st, records, withSnapshot.Key).Merge; got != seed {
 		t.Fatalf("the snapshot after a fill for another number = %+v, want %+v", got, seed)
 	}
 
@@ -3829,7 +3818,7 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 	})
 	want := seed
 	want.Head = filledHead
-	if got := read(withSnapshot.Key).Merge; got != want {
+	if got := readIssue(t, st, records, withSnapshot.Key).Merge; got != want {
 		t.Fatalf("the snapshot after FillMergeHead = %+v, want %+v", got, want)
 	}
 
@@ -3844,7 +3833,7 @@ func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
 			t.Fatalf("FillMergeHead over a standing head kept writes %v, want none", got)
 		}
 	})
-	if got := read(withSnapshot.Key).Merge; got != want {
+	if got := readIssue(t, st, records, withSnapshot.Key).Merge; got != want {
 		t.Fatalf("the snapshot after a second FillMergeHead = %+v, want %+v", got, want)
 	}
 }

@@ -161,14 +161,7 @@ func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	if !r.readPull {
 		t.Fatal("startMergedHead read no pull request from GitHub, want it to read #12")
 	}
-	var recorded *record.Issue
-	if err := store.TransactWith(context.Background(), r.runner.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = r.runner.records.Issue(ctx, tx, r.issue.Key)
-		return err
-	}); err != nil {
-		t.Fatalf("read back %s: %v", r.issue.Key, err)
-	}
+	recorded := storedIssueOf(t, context.Background(), r.runner.pool, r.runner.records, r.issue.Key)
 	if recorded.Merge.Head != startMergedGitHubHead {
 		t.Fatalf("recorded Merge.Head = %q, want GitHub's merged head %s written onto the snapshot", recorded.Merge.Head, startMergedGitHubHead)
 	}
