@@ -1,12 +1,30 @@
 /**
  * The one module that owns the choice between a stored text's display tree and its Markdown on
- * render paths.
+ * render paths (`storedTextChoice`, which every export here applies first).
  *
- * A pod of the build before INFRA-7366 answers some stored texts with no tree, and this module
- * reads them through its two lazy readers until INFRA-7679 deletes that fallback: the stored-text
- * reader (`features/decision-card/stored-reading.ts`, loaded through one dynamic import) for views
- * that read a text's words, and the shared Markdown engine (`features/refs/markdown-engine.ts`)
- * for views that draw the text or compare rendered blocks.
+ * The choice: a tree the answer carries, whose `content` is an array, is the reading, and nothing
+ * is parsed; an empty stored text (`""`), for which the server builds no tree, reads as
+ * `EMPTY_READING` with no parse and no reader loaded; a text with no Markdown and no tree reads
+ * as nothing. Only a non-empty text whose answer carries no tree is read from its Markdown: a pod
+ * of the build before INFRA-7366 answers some stored texts so, and this module reads them until
+ * INFRA-7679 deletes that fallback. It reads them by one of its two lazy readers, each loaded
+ * through a dynamic import and each parse counted by the surface that asked (`storedTextParses`):
+ * - the stored-text reader (`features/decision-card/stored-reading.ts`), in a chunk of its own
+ *   that only the one `import()` below loads, for a view that reads a text's words: the Contents
+ *   line (`issue-page/issue-tree.ts`), a target's name (`issue-page/target-naming.ts`), a change
+ *   anchor (`decision-card/change-anchor.ts`) and the spec filter's quote
+ *   (`issue-page/spec-filter/spec-decided-by.ts`) (`storedTextReading`; each reading is
+ *   remembered for its holder in a `WeakMap`, and `useStoredTextReader` draws again once the
+ *   reader lands or fails);
+ * - the Markdown engine's parse (`features/refs/markdown-engine.ts`, which loads
+ *   `@legion/proof-editor/headless` lazily), for a view that draws the text: a row
+ *   (`issue-page/RowText.tsx`), a node's first line (`issue-page/node-line.tsx`) and the
+ *   change-mark baseline (`doc/change-marks.ts`) (`useDrawnStoredText`, `storedTextDocument`).
+ * The renderer (`features/refs/useRenderedMarkdown.tsx`, `useMarkdownHeadline`) and the read-only
+ * editors (`doc/VersionView.tsx`, `priorities/PriorityDescription.tsx`) take only the choice from
+ * this module and keep their own engine's parse for a `{ markdown }` choice, which is also the
+ * parse of a text Dispatch never stores. A reference target's name carries its tree
+ * (`ReferenceTarget.name_tree`) under `Dispatch-Trees: 1`.
  *
  * Files that may still parse Markdown outside this module:
  * - the stored-text reader: `features/decision-card/stored-reading.ts`
@@ -14,6 +32,10 @@
  *   `features/refs/parsed-references.ts`, `features/refs/useRenderedMarkdown.tsx`, and the parse
  *   worker `features/refs/markdown-parse.worker.ts`
  * - edit paths: `features/conversation/draft-pills.tsx` and a draft's preview
+ * Two rules of the repository's `.dependency-cruiser.json` hold that boundary:
+ * `stored-reading-only-from-reading-module` (no other production file imports the stored-text
+ * reader) and `markdown-parsers-only-in-readers` (no other production file imports a
+ * `mdast-util-*` or `micromark-*` package).
  */
 
 import type { Node as ProseMirrorNode } from "prosemirror-model";
