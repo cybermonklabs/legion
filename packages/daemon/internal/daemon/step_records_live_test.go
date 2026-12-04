@@ -165,24 +165,14 @@ func (l *stepRecordsLive) outage() {
 	l.waitEndedSteps(merged, "the merge reached done", []stepWant{stepRecordsTen[9]})
 }
 
-// signOffRefused is the architect's sign-off of the issue while Dispatch is stopped. The route
-// reads the issue from Dispatch and writes its acceptance, retro, there before the daemon records
-// it (the api package's acceptStatus), so the read fails, the sign-off is answered 502
-// DISPATCH_FAILED, and the daemon's own record still holds the issue in accepting: nothing is
-// recorded. The architect's model does not answer in this attempt, since the acceptance's run
-// counts the architect's calls and the walk's read wants one call in each run (printedModels):
-// the one of the sign-off Dispatch takes once it is back (accept).
+// signOffRefused is the architect's sign-off of the issue while Dispatch is stopped, refused with
+// 502 DISPATCH_FAILED while the daemon's own record still holds the issue in accepting
+// (refusedSignOff): nothing is recorded. The architect's model does not answer in this attempt,
+// since the acceptance's run counts the architect's calls and the walk's read wants one call in
+// each run (printedModels): the one of the sign-off Dispatch takes once it is back (accept).
 func (l *stepRecordsLive) signOffRefused() {
-	t := l.t
-	t.Helper()
-	architect := l.worker(claim.RoleArchitect)
-	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
-		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
-	}
-	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
-		t.Fatalf("%s after the refused sign-off stands at %s in the daemon's record, want accepting: nothing is recorded", l.key, got)
-	}
+	l.t.Helper()
+	status, body := l.refusedSignOff(l.key)
 	l.note("the architect's sign-off of %s with Dispatch stopped: %d %s", l.key, status, strings.TrimSpace(string(body)))
 	l.note("the daemon's record still holds %s in accepting: the refused sign-off recorded nothing", l.key)
 }

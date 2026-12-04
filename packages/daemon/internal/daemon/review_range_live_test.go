@@ -132,37 +132,36 @@ func (r *reviewRangeLive) newIssue(name, title string, number int) *reviewRangeI
 
 // Check round-1-names-no-commit. The walked issue reaches reviewing, and the task the daemon prompts
 // the reviewer with names no reviewed commit: its last line opens `Last reviewed commit: none.`
-// (namesNoCommit).
+// (namesCommit).
 func (r *reviewRangeLive) roundOneNamesNoCommit() {
 	task := r.roundOne(r.walked)
-	r.namesNoCommit("the reviewer's task of round 1", task)
+	r.namesCommit("the reviewer's task of round 1", task, "none")
 	r.note("the task's last line names `%s: none.` just before its entry", reviewround.CommitLabel)
 }
 
-// namesNoCommit fails the proof unless task, the reviewer's task named what, ends with a line of
-// the daemon's two sentences, `Last reviewed commit: none.` and then the entry's
-// (reviewround.Ending), and names the commit's label nowhere else: no review of this generation's
-// reviewer has read a commit yet, or its record was cleared.
-func (r *reviewRangeLive) namesNoCommit(what, task string) {
+// namesCommit fails the proof unless task, the reviewer's task named what, ends with a line of the
+// daemon's two sentences, `Last reviewed commit: <commit>.` and then the entry's
+// (reviewround.Ending), and names the commit's label nowhere else. commit is `none` where no
+// review of this generation's reviewer has read a commit yet, or its record was cleared, and the
+// head the reviewer's review of the round before read where one has.
+func (r *reviewRangeLive) namesCommit(what, task, commit string) {
 	r.t.Helper()
-	want := "\n" + reviewround.CommitLabel + ": none. " + reviewround.EntryLabel + ": " + strconv.FormatInt(r.entryNamedIn(task), 10) + "."
+	want := "\n" + reviewround.CommitLabel + ": " + commit + ". " + reviewround.EntryLabel + ": " + strconv.FormatInt(r.entryNamedIn(task), 10) + "."
 	if !strings.HasSuffix(task, want) || strings.Count(task, reviewround.CommitLabel) != 1 {
-		r.t.Fatalf("%s = %q, want it to end with %q and to name %q once: its record holds no reviewed commit", what, task, want, reviewround.CommitLabel)
+		r.t.Fatalf("%s = %q, want it to end with %q and to name %q once: its record holds %s as the reviewed commit", what, task, want, reviewround.CommitLabel, commit)
 	}
 }
 
 // Check round-2-names-the-commit-of-round-1. The reviewer requests changes at the walked issue's
 // first head; the implementer pushes the second head and completes, and the tester passes; the task
-// the daemon prompts the reviewer with names the first head as the last reviewed commit.
+// the daemon prompts the reviewer with names the first head as the last reviewed commit: its last
+// line opens `Last reviewed commit: <first head>.` (namesCommit).
 func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
 	issue := r.walked
 	r.requestChanges(issue)
 	task := r.roundTwo(issue)
-	want := "\n" + reviewround.CommitLabel + ": " + issue.first + "."
-	if !strings.Contains(task, want) {
-		r.t.Fatalf("the reviewer's task of round 2 = %q, want it to hold %q, the head its review of round 1 read", task, want)
-	}
-	r.note("the task holds %q, the head round 1's review read, while the pull request is at %s", want, issue.second)
+	r.namesCommit("the reviewer's task of round 2", task, issue.first)
+	r.note("the task holds %q, the head round 1's review read, while the pull request is at %s", "\n"+reviewround.CommitLabel+": "+issue.first+".", issue.second)
 }
 
 // Check control-no-record-no-commit. The control issue walks the same first round and review, and
@@ -175,7 +174,7 @@ func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
 func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	issue := r.control
 	task := r.roundOne(issue)
-	r.namesNoCommit("the control's reviewer task of round 1", task)
+	r.namesCommit("the control's reviewer task of round 1", task, "none")
 	r.requestChanges(issue)
 	if got := r.reviewedHead(issue.key); got != issue.first {
 		r.t.Fatalf("phases.reviewed_head of %s's reviewer before the clear = %q, want %s, the head its review of round 1 read", issue.key, got, issue.first)
@@ -189,7 +188,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	}
 	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
 	task = r.roundTwo(issue)
-	r.namesNoCommit("the control's reviewer task of round 2", task)
+	r.namesCommit("the control's reviewer task of round 2", task, "none")
 	r.note("the task's last line names `%s: none.` just before its entry", reviewround.CommitLabel)
 }
 
@@ -205,7 +204,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 	issue := r.other
 	task := r.roundOne(issue)
-	r.namesNoCommit("the other issue's reviewer task of round 1", task)
+	r.namesCommit("the other issue's reviewer task of round 1", task, "none")
 	// The review differs from the reviewer's own in its session alone: it names the entry the
 	// reviewer's task named, so the session is what sets it aside.
 	other := "ses_" + issue.name + "_controller"

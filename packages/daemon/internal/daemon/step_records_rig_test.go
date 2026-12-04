@@ -580,6 +580,26 @@ func (r *stepRecordsRig) signOff(issue string) {
 	r.waitPhaseOf(issue, phase.Retro)
 }
 
+// refusedSignOff is the tree architect signing off issue through its own route while Dispatch is
+// stopped, and the answer. The route reads the issue from Dispatch and writes its acceptance,
+// retro, there before the daemon records it (the api package's acceptStatus), so the read fails:
+// it fails the test unless the sign-off is answered 502 DISPATCH_FAILED and the daemon's own record
+// still holds issue in accepting, since nothing is recorded. It starts no turn of the architect's
+// (ownTurn): whether the architect's model answers in this attempt is the caller's.
+func (r *stepRecordsRig) refusedSignOff(issue string) (status int, body []byte) {
+	t := r.t
+	t.Helper()
+	c := r.worker(claim.RoleArchitect)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", issue, status, body)
+	}
+	if got := recordOf(t, r.st.Pool(), record.NewStore(), issue).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s in the daemon's record, want accepting: nothing is recorded", issue, got)
+	}
+	return status, body
+}
+
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
 // (publishMergeOf), which ends the walk at done.
 func (r *stepRecordsRig) merge() {
