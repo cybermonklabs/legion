@@ -369,7 +369,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
 	// (standingPart), so the composition reads them no second time.
-	resume, err := e.resumeTaskFrom(ctx, tx, issue, &workers)
+	resume, err := e.resumeTaskFrom(ctx, tx, issue, w, &workers)
 	if err != nil {
 		return err
 	}
@@ -381,7 +381,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
-		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, RoundNamed: named}); err != nil {
+		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, Agent: stepAgent(w, issue), RoundNamed: named}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",

@@ -254,11 +254,15 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	if OwedEntry(owner.run, owner.root, row.Entry) {
 		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, nil, startMarks{ruleResume: true})
 	}
-	resume, err := e.ResumeTask(ctx, tx, owner.issue)
+	w, err := e.walk(ctx, tx, owner.issue)
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.issue, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
+	resume, err := e.resumeTaskFrom(ctx, tx, owner.issue, w, nil)
+	if err != nil {
+		return false, err
+	}
+	return false, e.started(ctx, tx, owner.issue, w, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
 }
 
 // sweepMerged closes every issue of the project that awaits a merge GitHub already reported

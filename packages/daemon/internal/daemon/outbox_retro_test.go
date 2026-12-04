@@ -1168,6 +1168,37 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 	}
 }
 
+// A retro wake of a root architect whose claim the step preparation suspended names no agent and
+// does not resume it (Claim.StepSuspended): the claim runs the session of the agent that holds it
+// and waits, suspended, for the start of its step's own agent, which leaves that session and begins
+// a new one. The fault: the wake resumed the step-suspended claim, running the other agent's session
+// for the work another agent owns.
+func TestARetroWakeLeavesAStepSuspendedArchitectSuspended(t *testing.T) {
+	t.Parallel()
+	root := checkRoot()
+	r := newRetroOutboxRig(t, []record.Issue{root})
+	token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, TreeEpoch: 1, Issue: root.Key,
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		StepSuspended: true, Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)}, "")
+	if err != nil {
+		t.Fatalf("record the step-suspended architect of %s: %v", root.Key, err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+	spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
+
+	if err := r.runner.execute(r.ctx, retroWakeRow(t, root, 79)); err != nil {
+		t.Fatalf("the retro wake of the step-suspended architect = %v, want it finished without acting", err)
+	}
+	if c := machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
+		t.Fatalf("after the retro wake the architect is %+v, want it still step-suspended", c)
+	}
+	if nowSpawns, nowResumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")); nowSpawns != spawns || nowResumes != resumes {
+		t.Fatalf("the retro wake made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
+	}
+}
+
 // retroWakeTask is a task the wake of a root architect for a retro's finding carries in these
 // tests (workflow's retroArchitectWakeTask writes the daemon's own).
 const retroWakeTask = "Your tree left the workflow, and the daemon stopped your session with it. Somebody published a message to your role topic."

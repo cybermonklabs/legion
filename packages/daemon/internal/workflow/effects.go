@@ -537,7 +537,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, sent, entry, startMarks{roundNamed: true})
+	return e.started(ctx, tx, issue, w, role, sent, entry, startMarks{roundNamed: true})
 }
 
 // startStandingStep starts the step issue stands in on w, the walk of its run (standingStep),
@@ -701,7 +701,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, w W
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
+	return e.started(ctx, tx, issue, w, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for a claim
@@ -760,10 +760,13 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 	workers *stepWorkers, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""
 	marks.reasserts = true
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	work := row.EntryTask
 	if work == "" {
-		var err error
-		if work, err = e.resumeTaskFrom(ctx, tx, issue, workers); err != nil {
+		if work, err = e.resumeTaskFrom(ctx, tx, issue, w, workers); err != nil {
 			return err
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
@@ -782,7 +785,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
 	}
-	return e.started(ctx, tx, issue, role, work, row.Entry, marks)
+	return e.started(ctx, tx, issue, w, role, work, row.Entry, marks)
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the
@@ -854,7 +857,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, issue, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
+	return false, e.started(ctx, tx, issue, w, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
@@ -935,7 +938,15 @@ type startMarks struct {
 // which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
 // own marks. It is the one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
-// reaches every one of those starts. It goes through startOrOwe, so the worker comes back on
+// reaches every one of those starts. The agent of the step the start is a run of
+// (record.SuperviseRequest.Agent, plan.AgentID) is worked out here from w, the walk of the
+// issue's run, at the place the issue stands in (stepAgent), so a start of a phase worker is never
+// built without it. It is
+// "" only where stepAgent names none: an issue whose key records no steps, a walk with
+// no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
+// that agent as its session's, resuming its session where it holds that agent already and beginning
+// a session of its own where its session is another agent's (supervise.Claim.SessionAgent). It
+// goes through startOrOwe, so the worker comes back on
 // the one row that carries its new task, and that row waits for the issue's admission slot where
 // the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
@@ -953,7 +964,7 @@ type startMarks struct {
 // standing below it (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than built here, for the
 // reason StartOrOwe's own comment gives.
-func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, task string, entry int64, marks startMarks) error {
+func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
 		move = reassertion
@@ -961,7 +972,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task,
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession}, e.now(), move)
+		FreshSession: marks.freshSession, Agent: stepAgent(w, issue)}, e.now(), move)
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1546,10 +1557,11 @@ func resumeText(issue record.Issue, at Standing) string {
 
 // ResumeTask is the resume task of the worker of issue's phase, standing where the record holds
 // its work (standingPart): the working copy the runtime gives it (Config.WorkspaceDir) and, for an
-// issue with plan rows, its task and its step. It is the one place every resume the engine sends
-// is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
-// resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// issue with plan rows, its task and its step. It composes what every resume the engine sends carries: the promotion's
+// start of a mid-phase worker (StartPromotedWorker, through resumeTaskOn), an owed entry sent with
+// no task (sendOwedEntry), the boot's resume by rule, the cutover's repair of a merger, the
+// catch-up's resume and the silence repair, each of which reads the walk and hands it over
+// (resumeTaskFrom). This export reads the walk itself for the tests that call it.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
@@ -1568,17 +1580,18 @@ func resumeText(issue record.Issue, at Standing) string {
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact
 // hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	return e.resumeTaskFrom(ctx, tx, issue, nil)
-}
-
-// resumeTaskFrom is ResumeTask over workers, the issue's phases rows where the caller read them in
-// this fact (a ready's, claimReady), nil for none, which the step's reports are written from
-// (standingPart), so a ready that composes the resume task reads the rows once.
-func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, workers *stepWorkers) (string, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return "", err
 	}
+	return e.resumeTaskFrom(ctx, tx, issue, w, nil)
+}
+
+// resumeTaskFrom is ResumeTask over w, the walk of the issue's run as its caller read it, and
+// workers, the issue's phases rows where the caller read them in this fact (a ready's, claimReady),
+// nil for none, which the step's reports are written from (standingPart), so a caller that read the
+// walk and the rows composes the resume task over them once.
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, workers *stepWorkers) (string, error) {
 	work, err := e.resumeTaskOn(ctx, tx, issue, w, workers)
 	if err != nil {
 		return "", err
