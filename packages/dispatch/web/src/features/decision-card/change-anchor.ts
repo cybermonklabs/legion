@@ -10,9 +10,9 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { storedTextReading } from "../refs/display-reading";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { storedReading } from "./stored-reading";
 
 /**
  * Where a Change of a decision is anchored, and the document it is anchored in
@@ -54,28 +54,29 @@ export function decisionsDocumentId(
  * reading of that block alone: the server matches an anchor quote against the document's own
  * text (`pmdoc.FindQuote`), never its markdown, so a list or a hard break quoted as markdown
  * would anchor on nothing. It is read from the decision's reading (`readingOf`), whose top-level
- * blocks are the paragraphs the markdown would have been split into: the tree Go read the
- * decision's text into (`Decision.text_tree`), and where the read carried none that holds blocks
- * - a pod of the build before during a rolling deploy - the reading of its stored text
- * (`storedReading`). Undefined for a decision whose heading is all it holds. The Change draws
- * this block's plain-text projection (`DecisionActions.tsx`), and anchors to its words
+ * blocks are the paragraphs the markdown would have been split into. Undefined for a decision
+ * whose heading is all it holds, and for one whose words are not read: while the stored-text
+ * reader loads, and after its load failed, so no Change is offered or written then. The Change
+ * draws this block's plain-text projection (`DecisionActions.tsx`), and anchors to its words
  * (`anchorQuote`).
  */
 export function anchorBlock(
   decision: Pick<Decision, "text" | "text_tree">
 ): DisplayTree | undefined {
   const reading = readingOf(decision);
-  const blocks = reading.content;
+  const blocks = reading?.content;
   const block = Array.isArray(blocks)
     ? (blocks as DisplayTree[]).find((node) => node.type !== "heading")
     : undefined;
-  return block === undefined ? undefined : { ...reading, content: [block] };
+  return reading === undefined || block === undefined
+    ? undefined
+    : { ...reading, content: [block] };
 }
 
 /** The words a change is anchored to: the words of the decision's first block below its heading
  *  (`anchorBlock`), as the document's own text holds them, so a decision's quote is the words of
  *  its text either way, never its markdown. Undefined for a decision whose heading is all it
- *  holds. */
+ *  holds, and for one whose words are not read (`anchorBlock`). */
 export function anchorQuote(decision: Pick<Decision, "text" | "text_tree">): string | undefined {
   const block = anchorBlock(decision);
   return block === undefined ? undefined : wordsOf(block);
@@ -268,19 +269,30 @@ function headingLevel(node: DisplayTree): number {
 }
 
 /** A decision's whole words, as a Change's quote is matched against them: the words of its
- *  reading (`readingOf`), which `anchorQuote` reads its first block from too. */
-export function decisionWords(row: Pick<Decision, "text" | "text_tree">): string {
-  return wordsOf(readingOf(row));
+ *  reading (`readingOf`), which `anchorQuote` reads its first block from too. Undefined while the
+ *  stored-text reader loads, so the decision is not read yet; `""` after its load failed, so no
+ *  Change is matched to a decision it could not read, never to its characters. */
+export function decisionWords(row: Pick<Decision, "text" | "text_tree">): string | undefined {
+  const reading = readingOf(row);
+  if (reading !== undefined) return wordsOf(reading);
+  // The reader answers no reading under `onFailure: "none"` both while it loads and after its
+  // load failed; under its default rule, the text's characters, only while it loads does it
+  // answer none.
+  return storedTextReading(row.text, row.text_tree, "decision-change", row) === undefined
+    ? undefined
+    : "";
 }
 
-/** The reading a decision is read by, the one rule this module reads a decision by: the server's
+/** The reading a decision is read by, the one rule this module reads a decision by, which the
+ *  reading module makes (`features/refs/display-reading.ts`'s `storedTextReading`): the server's
  *  reading of its text (`Decision.text_tree`) where the read carried one that holds blocks, and
- *  otherwise the reading of its stored text (`storedReading`), which the row holds, so it is
- *  remembered while the row lives. A reading with no `content` holds no blocks and is none, so a
- *  decision whose read sent one is read by its stored text. */
-function readingOf(row: Pick<Decision, "text" | "text_tree">): DisplayTree {
-  const tree = row.text_tree;
-  return tree !== undefined && Array.isArray(tree.content) ? tree : storedReading(row.text);
+ *  otherwise the stored-text reader's reading of its stored text, remembered for the row. A
+ *  reading with no `content` holds no blocks and is none, so a decision whose read sent one is
+ *  read by its stored text. Undefined while that reader loads and after its load failed: a
+ *  decision is never read from its characters, which a Change would quote as markdown the
+ *  document's own text holds nowhere. */
+function readingOf(row: Pick<Decision, "text" | "text_tree">): DisplayTree | undefined {
+  return storedTextReading(row.text, row.text_tree, "decision-change", row, { onFailure: "none" });
 }
 
 /** How many places of `text` hold `quote` and start before `end`, overlapping ones included, as

@@ -7,7 +7,7 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
-import { storedReading } from "../../decision-card/stored-reading";
+import { storedTextReading } from "../../refs/display-reading";
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf, isReading } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
@@ -97,8 +97,9 @@ export interface SpecDecision {
   readonly by?: Actor;
   /** How a line names the decision among others, after "informed by": its quote cut to a chip's
    *  length as a chip names its target (`chipWords`), cut with each reference it cites unnamed
-   *  and each named after the cut (`referenceStandIns`), so the cut never falls inside a name. */
-  readonly chip: string;
+   *  and each named after the cut (`referenceStandIns`), so the cut never falls inside a name.
+   *  Absent where `quote` is. */
+  readonly chip?: string;
   /** The options a person chose, in the ask's own words with each reference they cite named
    *  (`referenceStandIns`); empty where they chose none. */
   readonly chose: readonly string[];
@@ -118,8 +119,10 @@ export interface SpecDecision {
   /** The one line the decision is quoted by under a statement, in plain words with each
    *  reference named after its cut (`referenceStandIns`): the first sentence of the words a
    *  person's answer opens with (`firstBlockWordsRaw`), or the options they chose where they
-   *  wrote nothing, or the first line of an agent's decision's own words (`lineWordsRaw`). */
-  readonly quote: string;
+   *  wrote nothing, or the first line of an agent's decision's own words (`lineWordsRaw`).
+   *  Absent while the stored-text reader has not read the words it is cut from, which the view
+   *  draws as nothing yet, never as the options or the kind's word in their place. */
+  readonly quote?: string;
   /** The node's own `dispatch://` address, which the link to the whole of it follows. */
   readonly reference?: string;
   readonly said: SpecSaid;
@@ -188,8 +191,8 @@ export interface SpecParent {
   readonly id: string;
   /** Its own words' first line, as R1 draws one (`lineWordsRaw`, `drawnLine`), with each
    *  reference named after the cut; empty where it has no words, which the view names by its
-   *  kind's word. */
-  readonly line: string;
+   *  kind's word, and absent while the stored-text reader has not read them. */
+  readonly line?: string;
   readonly type: NodeType;
 }
 
@@ -476,20 +479,25 @@ function decisionOf(
   const tree = decision.text_tree ?? node?.tree;
   // The one line is cut from the words `lineWordsRaw` reads, as every one-line place cuts a
   // node's, with none of the symbols the cell draws as formatting. A decision the tree holds no
-  // node for is read from its own text and its reading in the same way.
-  const words = lineWordsRaw(node ?? { text: decision.text, tree: decision.text_tree });
+  // node for is read from its own text and its reading in the same way. Words the stored-text
+  // reader has not read yet are quoted by nothing until it has.
+  const words = lineWordsRaw(
+    node ?? { text: decision.text, tree: decision.text_tree },
+    "spec-decided-by"
+  );
   // The quote and the name a line gives it among others are cut from the one stood-in line, each
   // before its references are named, so no cut falls inside a word of a name.
   const references = referenceStandIns(lineNames);
-  const line = drawnLine(firstLineOf(references.standIn(words)));
+  const line = words === undefined ? undefined : drawnLine(firstLineOf(references.standIn(words)));
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
-    chip: references.named(chipWords(line)),
+    ...(line === undefined
+      ? {}
+      : { chip: references.named(chipWords(line)), quote: references.named(line) }),
     chose: [],
     id: node?.id ?? decision.ref,
     ...(node === undefined ? {} : { node: node.id }),
-    quote: references.named(line),
     reference: decision.ref,
     said: "agent",
     ...(node?.state === undefined ? {} : { state: node.state }),
@@ -514,37 +522,57 @@ function answerDecision(
   lineNames: LineNames
 ): SpecDecision {
   // The quote reads the words the answer opens with (`firstBlockWordsRaw`), as the Contents entry
-  // reads a comment's. A link the person wrote reads as its words and a mark as nothing, so the
-  // quote is their words and none of the markdown they were stored in. Each reference is named
-  // after the sentence is cut, so a name that opens with a label ("R2.") ends none of it. The
-  // answer holds its stored text's reading, so a redraw reads it again from memory rather than
-  // from a second parse.
+  // reads a comment's: the server's reading of them where the read sent one, and else the
+  // stored-text reader's, which the reading module remembers for the answer
+  // (`storedTextReading`). A link the person wrote reads as its words and a mark as nothing, so
+  // the quote is their words and none of the markdown they were stored in. Each reference is
+  // named after the sentence is cut, so a name that opens with a label ("R2.") ends none of it.
   const references = referenceStandIns(lineNames);
-  const words = firstBlockWordsRaw(storedReading(answer.text));
-  const written = firstSentenceOf(references.standIn(words));
-  // An option's label is a plain line too, so each reference it cites is named as the quote
-  // names one, wherever the options are drawn: the quote, the cell's line of what was chosen,
-  // each line naming the decision. The quote and the name a line gives it among others are cut
-  // from the one stood-in line, each before its references are named.
-  const labels = answer.selected.map((label) => references.standIn(label));
-  const line = written === "" ? labels.join(", ") : written;
-  const quote = references.named(line);
+  const reading = storedTextReading(answer.text, answer.textTree, "spec-decided-by", answer);
+  const written =
+    reading === undefined
+      ? undefined
+      : firstSentenceOf(references.standIn(firstBlockWordsRaw(reading)));
+  // An option's label is a plain line too, and markdown as the answer is, read the same way from
+  // the server's reading of it where the read sent one (`selectedTrees`), so each reference it
+  // cites is named as the quote names one, wherever the options are drawn: the quote, the cell's
+  // line of what was chosen, each line naming the decision. Each label is remembered for the
+  // answer's list of them, so reading one keeps the answer's own reading. The quote and the name a
+  // line gives it among others are cut from the one stood-in line, each before its references are
+  // named.
+  const labels = answer.selected.map((label, index) => {
+    const read = storedTextReading(
+      label,
+      answer.selectedTrees?.[index],
+      "spec-decided-by",
+      answer.selected
+    );
+    return read === undefined ? undefined : references.standIn(firstBlockWordsRaw(read));
+  });
+  const chosen = labels.every((label): label is string => label !== undefined) ? labels : undefined;
+  // Words the stored-text reader has not read yet are quoted by nothing until it has: never by
+  // the options the person chose, which stand in only for an answer that holds no words.
+  const line = written === "" ? chosen?.join(", ") : written;
+  const quoted =
+    line === undefined
+      ? undefined
+      : { chip: references.named(chipWords(line)), quote: references.named(line) };
   const stored = answer.text.trim();
+  const question = lineWordsRaw(ask, "spec-decided-by");
   return {
     at: answer.at,
     by: answer.by,
-    chip: references.named(chipWords(line)),
-    chose: labels.map((label) => references.named(label)),
+    ...quoted,
+    chose: (chosen ?? []).map((label) => references.named(label)),
     id: ask.id,
-    question: namedFirstSentence(lineWordsRaw(ask), lineNames),
-    quote,
+    ...(question === undefined ? {} : { question: namedFirstSentence(question, lineNames) }),
     ...(ask.reference === undefined ? {} : { reference: ask.reference }),
     said: isReader(answer.by, reader) ? "you" : "person",
     type: "ask",
     unsure: false,
     // A quote read to plain words, or naming a reference in words, is not the characters the
     // person wrote, so the focus draws those too, though the answer is one sentence.
-    ...(stored === "" || stored === quote ? {} : { whole: answer.text }),
+    ...(stored === "" || stored === quoted?.quote ? {} : { whole: answer.text }),
   };
 }
 
@@ -575,12 +603,12 @@ function parentOf(
   // Read from the node and not from `line`, which the row projects as every one line of a node
   // is drawn (`issue-tree.ts`'s `lineReading`): the heading names each reference as a row of the
   // outline names it, and counts it against the line's limit as the name it draws.
-  const words = parent === undefined ? "" : namedFirstLine(lineWordsRaw(parent), lineNames);
+  const words = parent === undefined ? "" : lineWordsRaw(parent, "spec-decided-by");
   return {
     ...(parent?.at === undefined ? {} : { at: parent.at }),
     ...(parent?.author === undefined ? {} : { by: parent.author }),
     id: line.id,
-    line: words,
+    ...(words === undefined ? {} : { line: namedFirstLine(words, lineNames) }),
     type: line.type,
   };
 }

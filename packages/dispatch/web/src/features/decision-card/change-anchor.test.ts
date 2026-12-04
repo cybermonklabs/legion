@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { changeAnchor } from "./change-anchor";
 import { decision } from "./decision-fixture";
@@ -26,8 +27,12 @@ function twoDecisionsText(intro: string): string {
   return `# Decisions of CORE-1\n\n${intro}\n\n${ABOVE.text}\n\n${OWN.text}`;
 }
 
+// A decision the read sent no reading of is read by the stored-text reader, which loads lazily,
+// as the Markdown engine does; the rows run in random order, so the file loads both before its
+// first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 // Decision 92: two decisions can open with the same sentence, and Dispatch refuses a quote that

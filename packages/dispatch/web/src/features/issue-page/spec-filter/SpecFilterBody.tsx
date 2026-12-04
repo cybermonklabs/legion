@@ -42,6 +42,7 @@ import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
+import { useStoredTextReader } from "../../refs/display-reading";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
 import {
@@ -338,6 +339,10 @@ export function SpecFilterBody({
   // (`tree-drafts.ts`'s `treeContext`).
   const lineNames = useIssueNames(issue.key);
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
+  // The stored-text reader's state, which a quote, a question and a group's heading wait on where
+  // a node carries no reading of its words: the body is read again once it lands or fails.
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `specDecidedBy` reads through the stored-text reader it names.
   const { groups, others } = useMemo(
     () =>
       specDecidedBy({
@@ -350,7 +355,17 @@ export function SpecFilterBody({
         root,
         view,
       }),
-    [asksHeld, decisionsRead.data, lineNames, nodeIdOf, reader, resultsRead.data, root, view]
+    [
+      asksHeld,
+      decisionsRead.data,
+      lineNames,
+      nodeIdOf,
+      reader,
+      resultsRead.data,
+      root,
+      textReader,
+      view,
+    ]
   );
   const specSlug = spec?.slug ?? "";
   const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
@@ -1119,8 +1134,9 @@ function Day({ at }: { at: string }): ReactNode {
 
 /** A decision's words quoted from a person or an agent, between the page's own curly quotes. A
  *  decision with no words is named by its kind's word, as `Informed` names one, so no quote and
- *  no link to it is empty. */
+ *  no link to it is empty; one whose words are not read yet is quoted by nothing until they are. */
 function Quote({ decision }: { decision: SpecDecision }): ReactNode {
+  if (decision.quote === undefined) return null;
   if (decision.quote === "") return <span {...pageChrome}>{NODE_TYPE_NAMES[decision.type]}</span>;
   const words = decision.quote;
   return (
@@ -1802,10 +1818,11 @@ function Because({
  *  target (`SpecDecision.chip`, cut before its references are named), as a link to it, then
  *  when it was made: the model holds no short name for a decision, and a block id is an
  *  identifier (R22). A decision with no words is named by its kind's word, so no link is
- *  empty. */
+ *  empty, and one whose words are not read yet by nothing until they are. */
 function Informed({ decision }: { decision: SpecDecision }): ReactNode {
   const route = routeOf(decision);
   const words = decision.chip;
+  if (words === undefined) return null;
   const named =
     words === "" ? (
       <span {...pageChrome}>{NODE_TYPE_NAMES[decision.type]}</span>

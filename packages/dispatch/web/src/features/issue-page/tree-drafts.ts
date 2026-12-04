@@ -12,6 +12,7 @@ import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
   type ChangeComment,
+  type DecisionChanges,
   decisionChangeComments,
   decisionChanges,
   inReviewList,
@@ -153,7 +154,7 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
   addDocumentBlocks(drafts, reads, context);
   addChildren(drafts, reads);
   const asks = addAsks(drafts, reads, context);
-  const placed = decisionChangeComments(
+  const placement = decisionChangeComments(
     reads.decisions,
     reads.comments,
     reads.issue.artifacts,
@@ -164,9 +165,9 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
     reads.comments,
     reads.issue.artifacts,
     reads.documents,
-    placed
+    placement
   );
-  addTurns(drafts, reads, context, asks, placed);
+  addTurns(drafts, reads, context, asks, placement.placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);
   addRequirements(drafts, reads, context);
@@ -631,7 +632,7 @@ function addDecisions(
   reads: IssueTreeReads,
   context: TreeContext,
   asks: ReadonlyMap<string, string>,
-  changes: ReadonlyMap<string, ChangeComment>
+  { changes, unread }: DecisionChanges<ChangeComment>
 ): void {
   // The words are a block of the decisions document, which is what their references resolve
   // against (`TreeNode.source`). The read names that document by its address, and a source
@@ -684,16 +685,19 @@ function addDecisions(
     draft.source = source;
     draft.text = decision.text;
     draft.tree = decision.text_tree;
+    // A decision whose words the stored-text reader has not read yet stands in no state and
+    // waits on nobody until the tree is read again (`decision-review.ts`'s `unread`).
+    const read = !unread.has(decision.ref);
+    const changed = changes.has(decision.ref);
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).
-    draft.state = decisionState(decision, changes.has(decision.ref));
+    if (read) draft.state = decisionState(decision, changed);
     // The tie to a statement decides whether it waits on the reader, and a decision the reader
     // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
     // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
     // `waitingItems` counts it.
     draft.waiting =
-      context.viewer !== undefined &&
-      inReviewList(decision, isCoverageStatement, changes.has(decision.ref));
+      read && context.viewer !== undefined && inReviewList(decision, isCoverageStatement, changed);
     if (decision.kept !== null && !decision.waiting_review) {
       draft.keptBy = { id: decision.kept.kept_by, kind: "user" };
     }

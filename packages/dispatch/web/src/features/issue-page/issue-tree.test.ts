@@ -28,6 +28,7 @@ import type {
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
@@ -76,8 +77,12 @@ import {
  * change and this module does not.
  */
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and read a
+// node's stored text where it carries no reading of it by the stored-text reader, which loads
+// lazily too; the rows run in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** A chip as a row reads it: its fields, with the name it draws (`nameOf`) in place of the
@@ -1083,8 +1088,12 @@ test("a first line ends where every row of the sentence table ends its first sen
 // same rule for an item that holds a nested list or a later paragraph; this case pins items with
 // no end mark.
 test("a node that opens with a list draws its first item's words, never the whole list's", () => {
-  expect(lineWordsRaw({ text: "- Keep the old page\n- Then drop it" })).toBe("Keep the old page");
-  expect(lineWordsRaw({ text: "1. Keep the old page\n2. Then drop it" })).toBe("Keep the old page");
+  expect(lineWordsRaw({ text: "- Keep the old page\n- Then drop it" }, "issue-contents")).toBe(
+    "Keep the old page"
+  );
+  expect(lineWordsRaw({ text: "1. Keep the old page\n2. Then drop it" }, "issue-contents")).toBe(
+    "Keep the old page"
+  );
 });
 
 // R1: a cut at the limit falls between two characters, never inside one. A character outside the
@@ -2696,6 +2705,69 @@ test("every Change newer than a decision's words is drawn under it", () => {
   expect(placementsOf(root, "c-second").map((one) => one.parent)).toEqual([id]);
   expect(placementsOf(root, "c-older").map((one) => one.parent)).toEqual([KEY]);
   expect(nodeOf(root, id)).toMatchObject({ state: "change_requested", waiting: false });
+});
+
+// R7, R13 and R35: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until that
+// reader settles, whether such a decision waits on the reader is not known, so its node does not
+// wait and the Decisions filter counts nothing to review for it; once it has loaded, each waits by
+// the rule, and after its load failed each waits, as a decision none of whose Changes is placed
+// does.
+test("an unread decision's node is not waiting until the stored-text reader settles", async () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
+  const waiting = (id: string, text: string): Decision => ({
+    ...decision(id, text, ["r1"]),
+    changed_at: "2026-11-05T00:00:00Z",
+    waiting_review: true,
+  });
+  const asked = waiting("d1", "## Keep it\n\nKeep the model pure.");
+  const open = waiting("d2", "## Draw it\n\nDraw it once.");
+  const change: Comment = {
+    ...comment("c-change", "2026-11-06T00:00:00Z"),
+    anchor: {
+      artifact_id: made.id,
+      block_id: null,
+      mark_id: "c-change",
+      orphaned: false,
+      quote: "Keep the model pure.",
+      version: 1,
+    },
+  };
+  const reads = {
+    comments: [change],
+    coverage: coverage([requirement("r1", "The first.")]),
+    decisions: decisions([asked, open]),
+    documents: [{ artifactId: spec.id, blocks: [block("r1", "requirement")] }],
+    issue: issueDetails([spec, made]),
+    viewer: "alice",
+  };
+  const waits = (root: TreeNode): string[] =>
+    [asked, open]
+      .filter((row) => nodeOf(root, blockNodeId("decisions-md", row.block_id))?.waiting === true)
+      .map((row) => row.block_id);
+  const toReview = (root: TreeNode): number | undefined =>
+    filterSignals(root, "").decisions.flag?.count;
+  try {
+    forgetStoredTextReader();
+    const unread = buildIssueTree(reads);
+    expect(waits(unread), "a decision its words were not read for waits").toEqual([]);
+    expect(toReview(unread)).toBeUndefined();
+
+    await loadStoredTextReader();
+    const loaded = buildIssueTree(reads);
+    expect(waits(loaded)).toEqual(["d2"]);
+    expect(toReview(loaded)).toBe(1);
+
+    forgetStoredTextReader();
+    await loadStoredTextReader(() => Promise.reject(new Error("the reader's chunk failed")));
+    const failed = buildIssueTree(reads);
+    expect(waits(failed)).toEqual(["d1", "d2"]);
+    expect(toReview(failed)).toBe(2);
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
+  }
 });
 
 // R3 and R7: a Change sits under the decision it was written in. The anchor names the block the

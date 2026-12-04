@@ -1,8 +1,8 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
 import { blockWords } from "../decision-card/adapters";
-import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
+import { storedTextReading } from "../refs/display-reading";
 import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
@@ -111,11 +111,13 @@ export interface TreeContext {
  *   which a chip names a block of one by (`chipLineReading`); a block of a post whose read sent
  *   no words is named all the same, since its citation needs none. A whole ask's reading is its
  *   question, which a `#id` naming the ask reads it by rather than by its citation
- *   (`KnownReferences.pointers`): the read's `name` for it is the question as stored, which is
- *   markdown whose marks are no word of it (R21), and the read sends no reading of it, so it is
- *   read in the shape of the server's (`storedReading`), whose words are the server's for every
- *   text that holds none of three things (`STORED_TEXT_PARSE`). A whole comment's or message's
- *   words are read by nothing, so no reading of them is made.
+ *   (`KnownReferences.pointers`): the server's reading of the question the read sent beside its
+ *   `name` (`ReferenceTarget.name_tree`), and where it sent none, the stored-text reader's
+ *   reading of the question as stored, which is markdown whose marks are no word of it (R21),
+ *   through the reading module (`features/refs/display-reading.ts`'s `storedTextReading`). Until
+ *   that reader has loaded, such a target's chip is not answered yet (`NodeChip.answered`), and
+ *   the page publishes it neither named nor unnamed (`chipNaming`). A whole comment's or
+ *   message's words are read by nothing, so no reading of them is made.
  *
  * A chip carries the marks the read answers for a post (`NodeChip.deletedAt`, `deletedBy`,
  * `editedAt`), and its reading is of the words alone: a place that draws the name of an edited
@@ -166,11 +168,13 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     const answered = names.get(reference);
     return answered?.kind === "issue" && !answered.gone ? { title: answered.name } : undefined;
   };
+  // How `reference` is named, `undefined` where nothing names it, and `null` where the stored-text
+  // reader has not read the name of a post the read sent no tree of yet.
   const readingOf = (
     reference: string,
     target: ReferenceTarget | undefined,
     deleted: PostDeletion | null
-  ): ReferenceNameReading | undefined => {
+  ): ReferenceNameReading | null | undefined => {
     const route = parseNodeReference(reference);
     const block = route !== undefined && "block" in route ? route.block : undefined;
     if (block !== undefined || target?.kind === "block") {
@@ -204,9 +208,9 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
       // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
       // naming the ask reads it by its question.
-      return target.kind === "ask" || !citesPost(route)
-        ? { tree: storedReading(target.name) }
-        : { words: "" };
+      if (target.kind !== "ask" && citesPost(route)) return { words: "" };
+      const tree = storedTextReading(target.name, target.name_tree, "target-name", target);
+      return tree === undefined ? null : { tree };
     }
     if (target.kind === "issue") {
       return { tree: titleReading(titles.get(reference) ?? target.name) };
@@ -229,12 +233,13 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       // A deleted post's deleted line already says what became of its text, so it carries no
       // edit mark.
       const edited = deleted === null ? target?.edited_at : undefined;
-      const reading = gone
-        ? undefined
-        : citing(reference, target, readingOf(reference, target, deleted));
+      const read = gone ? undefined : readingOf(reference, target, deleted);
+      // A name the stored-text reader has not read yet leaves the chip not answered, with no
+      // citation either, so the page publishes it as nothing until the page reads it again.
+      const reading = read === null ? undefined : citing(reference, target, read);
       const chip: NodeChip = {
         ...(target?.ambiguous === true ? { ambiguous: true } : {}),
-        answered: target !== undefined,
+        answered: target !== undefined && read !== null,
         ...(deleted === null ? {} : { deletedAt: deleted.at }),
         ...(deleted === null || deleted.by === null ? {} : { deletedBy: deleted.by }),
         ...(edited === undefined ? {} : { editedAt: edited }),
@@ -308,7 +313,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  * (`targetNaming`), under the chip's own reference (`NodeChip.ref`). Each reference is in one of
  * the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk, so the
  * four cannot disagree, and the marks of a named post and the status of a named issue are read
- * in the same walk.
+ * in the same walk. A chip not answered yet (`NodeChip.answered`), whose name the stored-text
+ * reader has not read, is in none of them until its target is named again.
  *
  * - **`readings`**: how each target that something answers to now is named, by its address: the
  *   reading of a chip naming it (`NodeChip.reading`), which the store projects.
@@ -347,6 +353,8 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
   const readings = new Map<string, ReferenceNameReading>();
   const statuses = new Map<string, string>();
   for (const chip of chips) {
+    // A chip not answered yet is in none of the four, so a surface waits on the page for it.
+    if (!chip.answered) continue;
     if (chip.ambiguous === true) ambiguous.add(chip.ref);
     else if (chip.gone) gone.add(chip.ref);
     else if (chip.reading === undefined) unnamed.add(chip.ref);

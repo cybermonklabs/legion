@@ -22,6 +22,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { useStoredTextReader } from "../refs/display-reading";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -155,7 +156,8 @@ const MARK_TEXT_REM = 0.75;
  * each reference in it named once the line is cut (`referenceStandIns`), by the names the page
  * published, as plain text writes a reference: an issue by its key alone, where the node's row in
  * the outline draws its status mark before the key, and a reference the page has no name for as its
- * author wrote it; a node with no words is named by its kind's word. `slots/contents.tsx` draws it
+ * author wrote it; a node with no words is named by its kind's word, and one whose stored text the
+ * stored-text reader has not read yet draws no line until it has. `slots/contents.tsx` draws it
  * under the issue's three sentences, in the Contents pane from 1024 px up and in its Outline sheet
  * below that (`contents-frame.tsx`). It is one tab stop, as the outline is: the arrow keys move
  * inside it, the right and left arrows unfold and fold an entry, and Enter or a press goes to that
@@ -249,19 +251,25 @@ export function ContentsList({
 
   const list = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(list);
+  // The stored-text reader's state, which the rows' words wait on where a node carries no
+  // reading of its words (`lineWordsRaw`): the rows are read again once it lands or fails.
+  const textReader = useStoredTextReader();
   // What each row draws of its entry - its words, their cut and its marks - read again only
   // when what they are read from changes: the list is drawn again on every move of the focus in
   // the outline (`useFocusedNode`), and a cut measures its words on a canvas.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `lineWordsRaw` reads through the stored-text reader it names.
   const drawn = useMemo(
     () =>
       rows.map(({ depth, entry }) => {
         const { node } = entry;
         const isCurrent = node.id === current;
         // The line is cut with each reference it cites unnamed and measured with each named, so
-        // no cut falls inside a word of a name (`referenceStandIns`).
+        // no cut falls inside a word of a name (`referenceStandIns`). Words the stored-text reader
+        // has not read yet draw no line, and never the kind's word of a node with none.
         const references = referenceStandIns(lineNames);
-        const held = references.standIn(lineWordsRaw(node));
-        const unnamed = held.trim() === "";
+        const raw = lineWordsRaw(node, "issue-contents");
+        const held = raw === undefined ? "" : references.standIn(raw);
+        const unnamed = raw !== undefined && held.trim() === "";
         const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
         const indent = ROW.inset + depth * ROW.indent;
         const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
@@ -301,7 +309,7 @@ export function ContentsList({
         const drawnWords = references.named(drawnLine(line));
         return { drawnWords, indent, isCurrent, line, marks, unnamed };
       }),
-    [box, current, lineNames, rows]
+    [box, current, lineNames, rows, textReader]
   );
   // The list's one tab stop, always on a drawn row, so Tab never skips the list: the row the
   // reader last moved to, else the nearest drawn entry at or above the entry they are in - a

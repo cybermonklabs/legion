@@ -13,6 +13,7 @@ import {
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { useStoredTextReader } from "../refs/display-reading";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import {
@@ -341,7 +342,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       viewer,
     ]
   );
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
+  // The stored-text reader's state, which a stored text the reads sent no reading of waits on - a
+  // decision's words, which say whether it waits, and an ask's question, which names it: the tree
+  // and the names are read again once it lands or fails.
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `buildIssueTree` reads through the stored-text reader it names.
+  const unnamed = useMemo(() => buildIssueTree(reads), [reads, textReader]);
   const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
@@ -403,9 +409,10 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () => (firstAnswer === undefined ? undefined : (firstAnswer.targets ?? [])),
     [firstAnswer]
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `buildIssueTree` reads through the stored-text reader it names.
   const firstTree = useMemo(
     () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
-    [first, reads, unnamed]
+    [first, reads, textReader, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
   // come from that read's answer, so what they cite is known only now (above). An empty set is
@@ -523,12 +530,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // answer on. A chip's reading is read from the issue, the documents' blocks and the names alone
   // (`treeContext`), so it is built from those and nothing else: an answer of any other read - an
   // ask, a comment, the coverage, the reader's login - names nothing new.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `targetNaming` reads through the stored-text reader it names.
   const naming = useMemo(
     () =>
       named === undefined
         ? NO_TARGET_NAMING
         : targetNaming({ documents: documents.blocks, issue, targets: named }),
-    [documents.blocks, issue, named]
+    [documents.blocks, issue, named, textReader]
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
@@ -539,12 +547,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [extra, naming, refs]
   );
   usePublishReferenceNames(published);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `buildIssueTree` reads through the stored-text reader it names.
   const root = useMemo(
     () =>
       named === undefined || named === first
         ? firstTree
         : buildIssueTree({ ...reads, targets: named }),
-    [first, firstTree, named, reads]
+    [first, firstTree, named, reads, textReader]
   );
   return useMemo(
     () => ({

@@ -20,6 +20,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
 import { targetNaming } from "../issue-page/target-naming";
+import { forgetStoredTextReader, loadStoredTextReader } from "./display-reading";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
@@ -40,9 +41,11 @@ import type { TextSource } from "./text-references";
  */
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
+// random order, so the file loads the engine before its first row, whichever row that is; and
+// the stored-text reader, which reads an ask's question the batched read sent no tree of.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** A person, who reads as their login wherever an actor is named. */
@@ -658,6 +661,29 @@ test("the names store names each post the page's batched read answered by its ci
     // The page's own issue, by the title its own read holds.
     "dispatch://CORE-1": issueDetails().title,
   });
+});
+
+// R8 and R21: an ask the batched read sent no tree of its question is named from the stored-text
+// reader's reading of it, which loads lazily. Until it has loaded the page publishes the ask
+// neither as named nor as one with nothing to name it by, which a surface would read for itself:
+// a surface waits on the page's answer for it, as for every reference the page asked about.
+test("an ask target with no tree of its name is neither named nor unnamed until the stored-text reader has loaded", async () => {
+  forgetStoredTextReader();
+  const name = "Should the mirror **replay** the ledger before the deploy?";
+  const targets: ReferenceTarget[] = [
+    { author: PLANNER, gone: false, kind: "ask", name, ref: ASK },
+  ];
+  try {
+    const loading = targetNaming({ issue: issueDetails(), targets });
+    expect(loading.readings.has(ASK), "named before its question was read").toBe(false);
+    expect(loading.unnamed.has(ASK), "published as having no name").toBe(false);
+    await loadStoredTextReader();
+    const loaded = targetNaming({ issue: issueDetails(), targets });
+    expect(loaded.readings.has(ASK)).toBe(true);
+    expect(loaded.unnamed.has(ASK)).toBe(false);
+  } finally {
+    await loadStoredTextReader();
+  }
 });
 
 /** A person whose login runs past a chip's room, so a citation naming them is cut where a row

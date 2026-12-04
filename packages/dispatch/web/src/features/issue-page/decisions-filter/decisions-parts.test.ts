@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 
 import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../../api/types";
 import { decision, decisionRef, KEY } from "../../decision-card/decision-fixture";
+import { loadStoredTextReader } from "../../refs/display-reading";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type ChangeComment, decisionChanges, inReviewList } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
@@ -41,8 +42,12 @@ import {
  * hand and reads what it answers.
  */
 
+// A decision the read sent no reading of is read by the stored-text reader, which loads lazily,
+// as the Markdown engine does, and the decisions here carry none; the rows run in random order,
+// so the file loads both before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** How this issue addresses a node, which is the page's own rule (`statement-rules.ts`). */

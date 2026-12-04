@@ -14,7 +14,7 @@ import type {
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
-import { storedReading } from "../decision-card/stored-reading";
+import { type ReadingSurface, storedTextChoice, storedTextReading } from "../refs/display-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
@@ -95,9 +95,10 @@ export interface NodeChip {
    *  page publishes the reference as ambiguous for every link beside the tree to draw so too
    *  (`targetNaming`). Absent for every other reference. */
   readonly ambiguous?: true;
-  /** Whether the batched reference read has answered for this reference. A target it answered
-   *  with no words of its own (no `reading`, or `gone`) is told apart from one whose answer is
-   *  still out by this and by nothing else. */
+  /** Whether the batched reference read has answered for this reference, and the stored-text
+   *  reader has read the name of a post it sent no tree of (`target-naming.ts`'s `chipOf`). A
+   *  target it answered with no words of its own (no `reading`, or `gone`) is told apart from
+   *  one whose answer is still out by this and by nothing else. */
   readonly answered: boolean;
   /** When the author of the comment or message this chip names, or of the post a block it names
    *  is of, deleted it, as the batched reference read answers it (`ReferenceTarget.deleted_at`);
@@ -351,13 +352,13 @@ export interface TreeNode {
    *  a check's on the results read (`text_tree`), else the one its block carried, and every other
    *  block's on the batched reference read (`ReferenceTarget.text_tree`). The row draws the node's
    *  words from it, so stored markdown is drawn as what it says and the browser parses none of it
-   *  (R20). A result's is the reading of its observed text (`observed_tree`), which a server of
-   *  the build before sends none of; a result whose read sent none draws its stored `text` read
-   *  as markdown. A deleted comment or message carries none (`deletedAt`): its `text` is the
-   *  deleted line, and no reading of its body. Neither the issue nor a child issue carries one:
-   *  its `text` names it by its title, which is no markdown, so such a node draws `text` as
-   *  written, and its one line is projected from that text read as one text run
-   *  (`lineReading`). */
+   *  (R20). A result's is the reading of its observed text (`observed_tree`), and a result
+   *  whose read sent none draws its stored `text` read as markdown, by the reading module
+   *  (`features/refs/display-reading.ts`). A deleted comment or message carries none
+   *  (`deletedAt`): its `text` is the deleted line, and no reading of its body. Neither the issue
+   *  nor a child issue carries one: its `text` names it by its title, which is no markdown, so
+   *  such a node draws `text` as written, and its one line is projected from that text read as
+   *  one text run (`lineReading`). */
   readonly tree?: DisplayTree;
   /** Whether this placement is a transclusion rather than the node's edited place. */
   readonly transcluded: boolean;
@@ -487,9 +488,11 @@ export type LineReading =
  *   the page's word for it and none of the title's words, so the title alone is projected and the
  *   key is written before its line (`key`), where R1's rule reads a label after it
  *   (`firstLineOf`'s `lead`) and no name of the issue takes its place.
- * - **A node whose read sent no reading** - a result from a server of the build before - by its
- *   stored text, which the line parses once for as long as it draws it (`node-line.tsx`'s
- *   `useNodeLine`), the projection reading the parse's first line.
+ * - **A node whose read sent no reading**, or one whose reading holds no `content`, by its stored
+ *   text, which the line parses once for as long as it draws it (`node-line.tsx`'s
+ *   `useNodeLine`), the projection reading the parse's first line. The reading module makes that
+ *   choice (`features/refs/display-reading.ts`'s `storedTextChoice`), and an empty stored text
+ *   reads as no words, with no parse.
  */
 export function lineReading(node: {
   readonly id: string;
@@ -499,8 +502,10 @@ export function lineReading(node: {
 }): LineReading {
   if (node.type === "issue") return { key: node.id, tree: titleReading(node.text) };
   if (node.type === "child_issue") return { tree: titleReading(node.text) };
-  if (node.tree === undefined) return { markdown: node.text };
-  const block = firstWordedBlock(node.tree);
+  const choice = storedTextChoice(node.text, node.tree);
+  if ("markdown" in choice) return { markdown: choice.markdown };
+  if ("none" in choice) return { none: true };
+  const block = firstWordedBlock(choice.tree);
   return block === undefined ? { none: true } : { tree: block };
 }
 
@@ -509,24 +514,34 @@ export function lineReading(node: {
  * that names each reference in them itself, a bare address as written: a Contents entry
  * (`IssueContents.tsx`) and a person's quote and a decision's line (`spec-decided-by.ts`). The
  * words its reading opens with (`firstBlockWordsRaw`), and where the node has no reading the same
- * of its stored text's reading (`storedReading`), in the shape of the server's reading, its white
- * space collapsed: a stored text is markdown, and its marks are no word of it, so a plan task
- * stored as `**1\. Stand the harness up.** Run it.` reads `1. Stand the harness up. Run it.`. A
- * title - the issue's and a child issue's - is no markdown and is read as one text run
- * (`titleReading`), as its one line is projected (`lineReading`). A `TreeNode` passes as it is,
- * and a decision as `{ text, tree: text_tree }`. The node holds its stored text's reading, so it
- * is remembered while the node lives.
+ * of the stored-text reader's reading of its stored text, in the shape of the server's reading,
+ * its white space collapsed: a stored text is markdown, and its marks are no word of it, so a
+ * plan task stored as `**1\. Stand the harness up.** Run it.` reads `1. Stand the harness up. Run
+ * it.`. The reading module chooses between the two (`features/refs/display-reading.ts`'s
+ * `storedTextReading`) and counts the parse under `surface`, the view that asked; `undefined`
+ * while the stored-text reader loads, which the caller draws as not read yet. A title - the
+ * issue's and a child issue's - is no markdown and is read as one text run (`titleReading`), as
+ * its one line is projected (`lineReading`). A `TreeNode` passes as it is, and a decision as
+ * `{ text, tree: text_tree }`. The reading is remembered for the node while the node lives.
  */
-export function lineWordsRaw(node: {
-  readonly text: string;
-  readonly tree?: DisplayTree;
-  readonly type?: NodeType;
-}): string {
+export function lineWordsRaw(
+  node: {
+    readonly text: string;
+    readonly tree?: DisplayTree;
+    readonly type?: NodeType;
+  },
+  surface: ReadingSurface
+): string | undefined {
   if (node.type === "issue" || node.type === "child_issue") {
     return firstBlockWordsRaw(titleReading(node.text)).replace(/\s+/gu, " ").trim();
   }
-  if (node.tree !== undefined) return firstBlockWordsRaw(node.tree);
-  return firstBlockWordsRaw(storedReading(node.text)).replace(/\s+/gu, " ").trim();
+  const reading = storedTextReading(node.text, node.tree, surface, node);
+  if (reading === undefined) return undefined;
+  // The reading the read sent is read as it stands; the stored-text reader's has its white space
+  // collapsed, as above.
+  return reading === node.tree
+    ? firstBlockWordsRaw(reading)
+    : firstBlockWordsRaw(reading).replace(/\s+/gu, " ").trim();
 }
 
 /**

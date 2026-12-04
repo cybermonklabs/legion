@@ -21,6 +21,7 @@ import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
+import { loadStoredTextReader } from "../../refs/display-reading";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -500,9 +501,11 @@ function chromeOf(scope: Element): string[] {
 }
 
 // The rows' words, their parents' lines and the statements' names are drawn from readings, which
-// the page's engine reads and projects, so it is loaded before any row runs.
+// the page's engine reads and projects, and a decision the read sent no reading of is read by the
+// stored-text reader, which loads lazily too; so both are loaded before any row runs.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 // R2, c-decisions: four parts under their own headings and in this order: the open questions,

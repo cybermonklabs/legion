@@ -57,6 +57,7 @@ import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor"
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
+import { loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import {
@@ -219,10 +220,12 @@ afterEach(() => {
   window.matchMedia = originalMatchMedia;
 });
 
-// The rows, their chips and the crumbs draw through the shared engine, which loads lazily, and
-// the rows run in random order, so the file loads the engine before its first row.
+// The rows, their chips and the crumbs draw through the shared engine, which loads lazily, and a
+// decision the read sent no reading of is read by the stored-text reader, which loads lazily too;
+// the rows run in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** A reading of `markdown`, as the server sends one: what a chip names its target by. */
