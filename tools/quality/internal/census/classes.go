@@ -50,7 +50,7 @@ var table = []Class{
 	{Name: "lean", Reason: "The airlock-lean job builds the model with warnings as errors."},
 	{Name: "quint", Reason: "The envoy-go replay tests run pinned Quint, and models validate reads declarations."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
-	{Name: "gritql", Reason: "A Biome GritQL plugin. The lint job's whole-tree Biome check formats it, and packages/dispatch's `bun run lint` runs it."},
+	{Name: "gritql", Reason: "A Biome GritQL plugin. The lint job's whole-tree Biome check formats each one and runs .github/biome/no-test-sleep.grit, and packages/dispatch's `bun run lint` runs its own."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
 	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},
 	{Name: "c", Reason: "Two helpers that their callers compile. The Dispatch end-to-end suite compiles one, and the worker image's tar stage and scripts/e2e/tar-pin.sh compile packages/daemon/docker/tar/openat2-enosys.c."},

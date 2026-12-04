@@ -2820,6 +2820,34 @@ The package's census runs that config with `--reporter=json --max-diagnostics=no
 `bun run lint` is `bunx biome check web/src e2e && bun e2e/tools/census/census.ts --rule fixed-waits`, so a Biome failure in packages/dispatch/web/src or packages/dispatch/e2e also skips the fixed-wait census in that run.
 That first half carries neither flag of this section: the whole-tree check before it in the same step has printed every diagnostic of the same files, under the same root config.
 
+### The sleep rule of the whole-tree check
+
+The whole-tree check also runs the sleep rule, a Biome plugin, .github/biome/no-test-sleep.grit, that reports each real-clock sleep of a test file with its file and line: a call of `Bun.sleep` or `Bun.sleepSync`, a call of `waitForTimeout`, and a promise that only waits for `setTimeout`.
+Such a promise is a `new Promise` whose executor only gives its resolver to `setTimeout`, a resolver of `Promise.withResolvers()` given to `setTimeout`, or a call of the `setTimeout` of `node:timers/promises`.
+It reads each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside packages/dispatch/e2e and packages/dispatch/web/src, which the fixed-wait rule above holds.
+An override of each configuration whose files it reads names the plugin: the root biome.json, packages/claude-envoy/biome.json, which extends nothing and so takes none of the root's overrides, and packages/test-fixtures/biome.json, whose inherited globs match paths from its own directory, so the root's override reaches none of its files.
+The root's first override turns the linter off for the copied files of packages/proof-editor/src, and a plugin does not run where the linter is off, so an override placed before the plugin's turns the linter back on, with every rule off, for the eight test files of packages/proof-editor/src/tests that the first override covers.
+
+A test file that keeps a sleep is on the Bun list, .github/biome/bun-sleep-allowlist.json, with one of two categories, a wait for an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
+The plugin override of its configuration leaves it out with one `!` entry.
+Biome refuses a comment in biome.json, so the reason is in the list, and the check holds the list and the `!` entries equal.
+
+After the Biome run, whatever its status, the whole-tree check runs .github/scripts/check-biome-tree-sleeps.ts, which fails the step where something would keep the rule from a test file or let the list grow.
+It exits 2, never clean, when it cannot read the policy: the matcher or the list missing or not JSON, a base it cannot read, or a Biome output it cannot parse.
+It exits 1 for each of these:
+
+- packages/dispatch/biome/fixed-waits.json is missing, so the two paths this rule leaves out would have no rule;
+- an entry of the list is out of order, names no tracked test file in scope, or has no category of the two or no reason of eight words;
+- Biome does not read a test file in scope: a verbose lint run over them must list each one under `Files processed:`, so a `files.includes` force-ignore, a .gitignore line or a linter turned off fails by the file's name;
+- no plugin override of a test file's configuration includes it, or the linter is off for it, or a plugin override leaves out a directory or a glob other than the root's four scope paths, or the `!` entries and the list's keys differ;
+- a real comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` with `lint`, `lint/plugin` or `lint/plugin/no-test-sleep`, read with TypeScript's parser so that a string holds none (on Biome 2.5.15 a range that starts with `lint` leaves the plugin's diagnostic standing, and the check refuses it all the same);
+- a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
+- a key of the list that the list at the base does not hold, since the list only gets shorter.
+
+The base is `BIOME_SLEEP_BASE` where it is set, on a pull request the merge base of its head with origin/main (found as `packages/dispatch/e2e/tools/census/base.ts#mergeBaseWithMain` finds it, so a one-commit-deep checkout becomes no partial clone), and on a merge group the commit the queue built the group on.
+Any other run compares with no base, and says so.
+A clean run prints `check-biome-tree: sleep policy clean:`, with the count of test files in scope, the count listed and what it compared with.
+
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
