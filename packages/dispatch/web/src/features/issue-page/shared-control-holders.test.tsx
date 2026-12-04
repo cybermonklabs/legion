@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers, artifact as specDocument } from "../../__tests__/proof-document";
 import {
@@ -785,31 +786,27 @@ test("draws the named colour of each `colour` entry", async () => {
         approvalPills.getByRole("button", { name: /^Approved v3 ·/ })
       );
 
-      // AssigneeControl & PriorityControl
+      // AssigneeControl & PriorityControl: each badge is the shared list's trigger's (#3729)
+      const badgeOf = (name: string, label: string) =>
+        within(caseOf(root, name))
+          .getByRole("button", { name: pickNamed(label) })
+          .querySelector(":scope > span > span");
       await verify(
         "AssigneeControl badge, assigned",
         surface,
-        caseOf(root, "assignee").querySelector("span[aria-hidden='true']")
+        badgeOf("assignee", "Assignee of CORE-1")
       );
       await verify(
         "AssigneeControl badge, unassigned",
         surface,
-        caseOf(root, "unassigned").querySelector("span[aria-hidden='true']")
+        badgeOf("unassigned", "Assignee of CORE-2")
       );
-      await verify(
-        "PriorityControl badge, P0",
-        surface,
-        caseOf(root, "P0").querySelector("span[aria-hidden='true']")
-      );
-      await verify(
-        "PriorityControl badge, P1",
-        surface,
-        caseOf(root, "P1").querySelector("span[aria-hidden='true']")
-      );
+      await verify("PriorityControl badge, P0", surface, badgeOf("P0", "Priority of CORE-1"));
+      await verify("PriorityControl badge, P1", surface, badgeOf("P1", "Priority of CORE-2"));
       await verify(
         "PriorityControl badge, none",
         surface,
-        caseOf(root, "no priority").querySelector("span[aria-hidden='true']")
+        badgeOf("no priority", "Priority of CORE-3")
       );
 
       // ClaimChip
@@ -1010,11 +1007,27 @@ test("draws the named colour of each `colour` entry", async () => {
         caseOf(root, "copy labelled").querySelector("[aria-live]")
       );
 
-      // RepoControl refusal
+      // RepoControl refusal: outside `NoTooltips` the repository is the shared list (#3729), which
+      // refuses a name that is not owner/name, written with Enter in its text box, in the open
+      // list; inside it is the box, which draws the refusal as an alert beside it.
       const repoScope = within(caseOf(root, "repo"));
-      const repoInput = repoScope.getByRole("combobox", { name: "Repository of CORE-2" });
-      await user.type(repoInput, "nope{Enter}");
-      await verify("RepoControl refusal", surface, repoScope.getByRole("alert"));
+      if (surface === "outside") {
+        const repoTrigger = repoScope.getByRole("button", {
+          name: pickNamed("Repository of CORE-2"),
+        });
+        await user.click(repoTrigger);
+        await user.keyboard("nope{Enter}");
+        await settleReads();
+        await verify(
+          "RepoControl refusal",
+          surface,
+          within(panelOf(repoTrigger)).getByText("Write the repository as owner/name.")
+        );
+      } else {
+        const repoInput = repoScope.getByRole("combobox", { name: "Repository of CORE-2" });
+        await user.type(repoInput, "nope{Enter}");
+        await verify("RepoControl refusal", surface, repoScope.getByRole("alert"));
+      }
     } finally {
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
@@ -1371,12 +1384,8 @@ test("draws the named colour of each `colour` entry", async () => {
       );
       await verify("AskCard bullet", surface, article.querySelector("[data-ask-bullet] > i"));
       await verify("AskCard kind", surface, card.getByText("question", { exact: true }));
-      const handOn = card.getByRole("combobox", { name: "Hand this question to" });
-      await verify(
-        "AskCard hand-on badge",
-        surface,
-        handOn.parentElement?.querySelector("span[aria-hidden='true']")
-      );
+      const handOn = card.getByRole("button", { name: pickNamed("Hand this question to") });
+      await verify("AskCard hand-on badge", surface, handOn.querySelector(":scope > span > span"));
       await verify("AskCard Answer", surface, card.getByRole("button", { name: "Answer" }));
       await verify("AskCard Ask back", surface, card.getByRole("button", { name: "Ask back" }));
       await user.type(card.getByRole("textbox", { name: "Your answer" }), "Which one?");

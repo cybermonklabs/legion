@@ -1476,26 +1476,26 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     kind: "role",
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
-    state: "combobox showing inherited repository as placeholder",
+    state: "list trigger whose badge shows the inherited repository, described as inherited",
     title:
-      "RepoControl suggests the project's default repository, shows the resolved one, and patches repo",
+      "RepoControl lists the project's default repository, shows the resolved one, and patches repo",
   },
   "RepoControl box, its own": {
     file: "web/src/features/issue/RepoControl.test.tsx",
     kind: "role",
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
-    state: "combobox holding issue's own repository with room for clear button",
+    state: "list trigger whose badge shows the issue's own repository",
     title:
-      "RepoControl suggests the project's default repository, shows the resolved one, and patches repo",
+      "RepoControl lists the project's default repository, shows the resolved one, and patches repo",
   },
   "RepoControl clear": {
     file: "web/src/features/issue/RepoControl.test.tsx",
     kind: "role",
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
-    state: "clear button restoring repository inheritance",
-    title: "RepoControl sends null for the clear control",
+    state: "Inherit row of the list, which restores repository inheritance",
+    title: "RepoControl sends null for Inherit",
   },
   "RepoControl description": {
     file: "web/src/features/issue/RepoControl.test.tsx",
@@ -1503,16 +1503,16 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
     state: "screen-reader description naming resolved repository",
-    title: "RepoControl describes the repository the issue resolves to",
+    title: "RepoControl describes the %s repository",
   },
   "RepoControl line": {
     file: "web/src/features/issue/RepoControl.test.tsx",
     kind: "geometry",
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
-    state: "wrapping repository row so refusals move below box",
+    state: "wrapping repository row so the server's refusal moves below the badge",
     title:
-      "RepoControl's line wraps, and each refusal is an item of its own beside a box that fills the line",
+      "RepoControl's line wraps, and the server's refusal is an item of its own beside a badge that narrows to the line",
   },
   "RepoControl refusal": {
     constant: "dangerText",
@@ -1528,9 +1528,9 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     kind: "geometry",
     mount:
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one",
-    state: "positioned wrapper keeping clear button anchored over box",
+    state: "tap-target wrapper around the list trigger, narrowing to the line",
     title:
-      "RepoControl's line wraps, and each refusal is an item of its own beside a box that fills the line",
+      "RepoControl's line wraps, and the server's refusal is an item of its own beside a badge that narrows to the line",
   },
 
   // ---------------------------------------------------------------------------

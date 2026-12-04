@@ -337,8 +337,8 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       projects: ["visual"],
       whole:
         "The heading row, controls, list and reading pane share the viewport height left under " +
-        "the controls (web/src/app.tsx:309-315; web/src/features/inbox/Inbox.tsx:2107-2137, " +
-        "2319-2323), so no part of them has a box of its own size.",
+        "the controls (web/src/app.tsx:309-315; web/src/features/inbox/Inbox.tsx:3198-3227, " +
+        "3458-3468), so no part of them has a box of its own size.",
     },
     {
       id: "phone-bar",
@@ -378,7 +378,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
     },
     {
       id: "selection",
-      // SelectionHeader renders an unnamed div directly wrapping the select-all checkbox (AgentsPage.tsx:1218).
+      // SelectionHeader renders an unnamed div directly wrapping the select-all checkbox (AgentsPage.tsx:1219).
       locate: (page) =>
         parent(page.getByRole("checkbox", { exact: true, name: "Select all matching agents" })),
       owner: "agents",
@@ -388,7 +388,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => page.locator("[data-agents-list]"),
       owner: "agents",
       whole:
-        "WindowedList (web/src/features/agents/AgentsPage.tsx:1683-1708) draws one <article> " +
+        "WindowedList (web/src/features/agents/AgentsPage.tsx:1679-1704) draws one <article> " +
         "per agent session inside [data-agents-list]; each article is a record drawn by the " +
         "list and no record changes apart from it.",
     },

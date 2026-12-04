@@ -15,8 +15,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -281,10 +283,6 @@ function parentOf(element: Element): HTMLElement {
   return parent;
 }
 
-function optionsOf(select: HTMLElement): string[][] {
-  return [...(select as HTMLSelectElement).options].map((option) => [option.value, option.text]);
-}
-
 /** A holder that missed its heartbeats ten minutes ago and keeps the claim twenty minutes more:
  *  built on each call, since it reads the clock. */
 function waitingLiveness(): ClaimHolderLiveness {
@@ -541,11 +539,23 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
 });
 
 // The header variant of the assignee and the priority is the prototype's `.person` and `.prio`,
-// drawn over the same native select as the badge, at the header line's 24 px.
-test("the header variant draws the person and the priority bars over the same select", async () => {
+// drawn on the trigger of the same list as the badge, at the header line's 24 px.
+test("the header variant draws the person and the priority bars on the trigger of the same list", async () => {
   const expectHeaderWrapper = (wrapper: HTMLElement) => {
     expect(classOf(wrapper)).toContain("min-h-6");
     expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
+  };
+  const user = userEvent.setup();
+  // The rows the list `trigger` opens offers, once it holds `count` of them, each as its value
+  // and its text, and the values it holds picked: each list is read open, its rows in its panel,
+  // and closed again before the other opens.
+  const offered = async (trigger: HTMLElement, count: number) => {
+    await user.click(trigger);
+    const list = within(panelOf(trigger)).getByRole("listbox");
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(count));
+    const offers = valuedRows(list);
+    await user.keyboard("{Escape}");
+    return offers;
   };
 
   for (const level of [0, 1, 2, 3, null] as const) {
@@ -565,20 +575,22 @@ test("the header variant draws the person and the priority bars over the same se
       "inside"
     );
     try {
-      const select = within(header.container).getByRole("combobox", { name: "Priority of CORE-1" });
-      const wrapper = parentOf(select);
+      const trigger = within(header.container).getByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+      const wrapper = parentOf(trigger);
       expect(wrapper.querySelectorAll("rect")).toHaveLength(3);
       expect(wrapper.querySelectorAll("rect[class~='fill-page-ink']")).toHaveLength(
         level === null ? 0 : 3 - level
       );
-      expect(wrapper.querySelector("[aria-hidden='true']")?.textContent).toBe(
-        level === null ? PROPERTY_LABELS.priority : `P${level}`
-      );
-      const badgeSelect = within(badge.container).getByRole("combobox", {
-        name: "Priority of CORE-1",
+      const label = level === null ? PROPERTY_LABELS.priority : `P${level}`;
+      expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(label);
+      const badgeTrigger = within(badge.container).getByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
       });
-      expect(optionsOf(select)).toEqual(optionsOf(badgeSelect));
-      expect((select as HTMLSelectElement).value).toBe((badgeSelect as HTMLSelectElement).value);
+      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      expect(badgeTrigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      expect(await offered(trigger, 5)).toEqual(await offered(badgeTrigger, 5));
       expectHeaderWrapper(wrapper);
     } finally {
       undraw(header);
@@ -586,7 +598,6 @@ test("the header variant draws the person and the priority bars over the same se
     }
   }
 
-  const user = userEvent.setup();
   for (const assignee of ["alice@example.com", null]) {
     const header = draw(
       <AssigneeControl assignee={assignee} issueKey="CORE-1" variant="header" />,
@@ -594,18 +605,16 @@ test("the header variant draws the person and the priority bars over the same se
     );
     const badge = draw(<AssigneeControl assignee={assignee} issueKey="CORE-1" />, "inside");
     try {
-      const select = within(header.container).getByRole("combobox", { name: "Assignee of CORE-1" });
-      const badgeSelect = within(badge.container).getByRole("combobox", {
-        name: "Assignee of CORE-1",
+      const select = within(header.container).getByRole("button", {
+        name: pickNamed("Assignee of CORE-1"),
       });
-      // A press reads who has signed in, and both selects then offer each of them.
-      await user.click(select);
-      await user.click(badgeSelect);
-      await waitFor(() => expect(optionsOf(select)).toHaveLength(3));
-      await waitFor(() => expect(optionsOf(badgeSelect)).toHaveLength(3));
-      expect(optionsOf(select)).toEqual(optionsOf(badgeSelect));
+      const badgeSelect = within(badge.container).getByRole("button", {
+        name: pickNamed("Assignee of CORE-1"),
+      });
+      // A press reads who has signed in, and both lists then offer each of them.
+      expect(await offered(select, 3)).toEqual(await offered(badgeSelect, 3));
       const wrapper = parentOf(select);
-      const shown = wrapper.querySelector("[aria-hidden='true']");
+      const shown = select.querySelector(":scope > span > span");
       if (assignee === null) {
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
         expect(wrapper.querySelector("[data-initial]")).toBeNull();
@@ -1916,90 +1925,104 @@ test("Escape in the priorities' picker closes the picker alone and returns the f
 // or leaving the box with nothing typed, draws "None" again, Escape with the focus on it; a
 // refused draft keeps the box; a repository written with Enter is written once, and the box
 // stays while its write is out and gives the row back to "None" once the write lands, since the
-// issue still resolves to none. Outside, the row is today's Details' box, which the row names.
+// issue still resolves to none.
 test("inside NoTooltips the repository row with no repository reads None and opens the box", async () => {
   const user = userEvent.setup();
   const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
-  for (const surface of ["inside", "outside"] as const) {
-    const written = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
-    const view = draw(
-      <>
-        <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />
-        <button type="button">Elsewhere</button>
-      </>,
-      surface
+  const written = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
+  const view = draw(
+    <>
+      <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />
+      <button type="button">Elsewhere</button>
+    </>,
+    "inside"
+  );
+  try {
+    await settleReads();
+    const scope = within(view.container);
+    const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
+    const none = () => scope.getByRole("button", { name: noneName });
+
+    // "None" is a button that says the word it is named by first, and carries no title.
+    expect(none().textContent).toBe(CONTROL_LABELS.none);
+    expect(none().getAttribute("title")).toBeNull();
+    expect(scope.queryByRole("combobox")).toBeNull();
+
+    // A click draws the box, with its description and its placeholder, the focus in it.
+    await user.click(none());
+    expect(document.activeElement).toBe(box());
+    expect(box()).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);
+    expect(box().getAttribute("placeholder")).toBe("owner/name");
+    expect(scope.queryByRole("button", { name: noneName })).toBeNull();
+
+    // Escape draws "None" again, with the focus on it.
+    await user.keyboard("{Escape}");
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(none());
+
+    // Enter on "None" draws the box; leaving it with nothing typed draws "None" again, and the
+    // focus stays where the reader put it.
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(box());
+    await user.click(scope.getByRole("button", { name: "Elsewhere" }));
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(scope.getByRole("button", { name: "Elsewhere" }));
+
+    // Space on "None" draws the box too. A refused draft keeps it, and Escape gives it up.
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(none());
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(box());
+    await user.keyboard("nope{Enter}");
+    expect(scope.getByRole("alert").textContent).toBe("Write the repository as owner/name.");
+    expect(document.activeElement).toBe(box());
+    await user.keyboard("{Escape}");
+    expect(scope.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(none());
+
+    // A repository typed and written with Enter is written once; the box stays while the write
+    // is out, and once it lands with the issue still resolving to no repository the row reads
+    // "None" again, which takes the focus the box held.
+    await user.keyboard("{Enter}");
+    await user.keyboard("acme/api{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/api" }, keyedAttempt)
     );
-    try {
-      await settleReads();
-      const scope = within(view.container);
-      const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
-      const none = () => scope.getByRole("button", { name: noneName });
-      if (surface === "outside") {
-        expect(scope.queryByRole("button", { name: noneName })).toBeNull();
-        expect(scope.queryByText(CONTROL_LABELS.none)).toBeNull();
-        expect(scope.queryByText("Repository:")).toBeNull();
-        expect(box()).toHaveAccessibleDescription("No repository");
-        expect(box().getAttribute("placeholder")).toBe("owner/name");
-        continue;
-      }
+    expect(document.activeElement).toBe(box());
+    written.resolve({} as Issue);
+    await settleReads();
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(none());
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    written.resolve({} as Issue);
+    patchIssue.mockRestore();
+    undraw(view);
+  }
+});
 
-      // "None" is a button that says the word it is named by first, and carries no title.
-      expect(none().textContent).toBe(CONTROL_LABELS.none);
-      expect(none().getAttribute("title")).toBeNull();
-      expect(scope.queryByRole("combobox")).toBeNull();
-
-      // A click draws the box, with its description and its placeholder, the focus in it.
-      await user.click(none());
-      expect(document.activeElement).toBe(box());
-      expect(box()).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);
-      expect(box().getAttribute("placeholder")).toBe("owner/name");
-      expect(scope.queryByRole("button", { name: noneName })).toBeNull();
-
-      // Escape draws "None" again, with the focus on it.
-      await user.keyboard("{Escape}");
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(document.activeElement).toBe(none());
-
-      // Enter on "None" draws the box; leaving it with nothing typed draws "None" again, and the
-      // focus stays where the reader put it.
-      await user.keyboard("{Enter}");
-      expect(document.activeElement).toBe(box());
-      await user.click(scope.getByRole("button", { name: "Elsewhere" }));
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(document.activeElement).toBe(scope.getByRole("button", { name: "Elsewhere" }));
-
-      // Space on "None" draws the box too. A refused draft keeps it, and Escape gives it up.
-      await user.tab({ shift: true });
-      expect(document.activeElement).toBe(none());
-      await user.keyboard(" ");
-      expect(document.activeElement).toBe(box());
-      await user.keyboard("nope{Enter}");
-      expect(scope.getByRole("alert").textContent).toBe("Write the repository as owner/name.");
-      expect(document.activeElement).toBe(box());
-      await user.keyboard("{Escape}");
-      expect(scope.queryByRole("alert")).toBeNull();
-      expect(document.activeElement).toBe(none());
-
-      // A repository typed and written with Enter is written once; the box stays while the write
-      // is out, and once it lands with the issue still resolving to no repository the row reads
-      // "None" again, which takes the focus the box held.
-      await user.keyboard("{Enter}");
-      await user.keyboard("acme/api{Enter}");
-      await waitFor(() =>
-        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/api" }, keyedAttempt)
-      );
-      expect(document.activeElement).toBe(box());
-      written.resolve({} as Issue);
-      await settleReads();
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(document.activeElement).toBe(none());
-      expect(patchIssue).toHaveBeenCalledTimes(1);
-    } finally {
-      written.resolve({} as Issue);
-      patchIssue.mockRestore();
-      undraw(view);
-    }
+test("outside NoTooltips the empty Repository describes the badge and hints the format in its list", async () => {
+  const user = userEvent.setup();
+  const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
+  const view = draw(
+    <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    "outside"
+  );
+  try {
+    await settleReads();
+    const scope = within(view.container);
+    expect(scope.queryByRole("button", { name: noneName })).toBeNull();
+    expect(scope.queryByText(CONTROL_LABELS.none)).toBeNull();
+    const trigger = scope.getByRole("button", {
+      name: "Repository of CORE-1 No repository",
+    });
+    expect(trigger).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);
+    await user.click(trigger);
+    const search = within(panelOf(trigger)).getByRole("combobox", { name: "Search repositories" });
+    expect(search).toHaveAttribute("placeholder", "owner/name");
+  } finally {
+    undraw(view);
   }
 });
 
@@ -2035,117 +2058,108 @@ function ReadRepositoryRow({
 // focus where the reader put it. A repository written with Enter is written once, the box stays
 // while the write is out, and once it lands the row draws the new repository as text, which
 // takes the focus the box held. An inherited repository is text in the quiet words, with the
-// page's inherited words beside it. Outside, the row is `main`'s box.
+// page's inherited words beside it. Outside `NoTooltips` the repository is the shared list
+// (#3729), whose own behaviour `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips a repository row draws a long repository as text that wraps and opens the box at the row's width", async () => {
   const user = userEvent.setup();
   const textName = `${LONG_REPOSITORY}, Repository of CORE-1`;
-  for (const surface of ["inside", "outside"] as const) {
-    const stored = { repo: LONG_REPOSITORY };
-    const read = mock(async () => ({
-      key: "CORE-1",
-      repo: stored.repo,
-      resolved_repo: stored.repo,
-    }));
-    const written = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
-    const view = draw(
-      <>
-        <div data-case="row" style={{ width: "390px" }}>
-          <ReadRepositoryRow read={read} />
-        </div>
-        <button type="button">Elsewhere</button>
-      </>,
-      surface
+  const stored = { repo: LONG_REPOSITORY };
+  const read = mock(async () => ({
+    key: "CORE-1",
+    repo: stored.repo,
+    resolved_repo: stored.repo,
+  }));
+  const written = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => written.promise);
+  const view = draw(
+    <>
+      <div data-case="row" style={{ width: "390px" }}>
+        <ReadRepositoryRow read={read} />
+      </div>
+      <button type="button">Elsewhere</button>
+    </>,
+    "inside"
+  );
+  try {
+    const scope = within(view.container);
+    const box = () =>
+      scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
+    const text = () => scope.getByRole("button", { name: textName });
+    await scope.findByRole("button", { name: textName });
+    await settleReads();
+
+    // The text is the whole repository, in the ink with the author's mark and no title, and
+    // the box's one description describes it. No box is drawn.
+    expect(text().textContent).toBe(LONG_REPOSITORY);
+    expect(text().getAttribute("title")).toBeNull();
+    expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
+    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
+    expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
+    const described = text().getAttribute("aria-describedby");
+    expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
+    expect(scope.queryByRole("combobox")).toBeNull();
+    // It breaks anywhere and keeps within its line, and nothing up to the row holds it whole.
+    expect(classOf(text())).toEqual(
+      expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
     );
-    try {
-      const scope = within(view.container);
-      const box = () =>
-        scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
-      const text = () => scope.getByRole("button", { name: textName });
-      if (surface === "outside") {
-        await scope.findByRole("combobox", { name: "Repository of CORE-1" });
-        await settleReads();
-        expect(box().value).toBe(LONG_REPOSITORY);
-        expect(scope.queryByRole("button", { name: textName })).toBeNull();
-        expect(scope.queryByText("Repository:")).toBeNull();
-        continue;
-      }
-      await scope.findByRole("button", { name: textName });
-      await settleReads();
-
-      // The text is the whole repository, in the ink with the author's mark and no title, and
-      // the box's one description describes it. No box is drawn.
-      expect(text().textContent).toBe(LONG_REPOSITORY);
-      expect(text().getAttribute("title")).toBeNull();
-      expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-      expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
-      expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
-      const described = text().getAttribute("aria-describedby");
-      expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
-      expect(scope.queryByRole("combobox")).toBeNull();
-      // It breaks anywhere and keeps within its line, and nothing up to the row holds it whole.
-      expect(classOf(text())).toEqual(
-        expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
-      );
-      const row = caseOf(view.container, "row");
-      const holding: string[] = [];
-      for (let outer = text().parentElement; outer !== null && outer !== row; ) {
-        holding.push(...holdsItsLine(outer));
-        expect(classOf(outer)).not.toContain("w-[200px]");
-        outer = outer.parentElement;
-      }
-      expect(holding).toEqual([]);
-
-      // A click draws the box in its place at the row's full width, with the focus in it and the
-      // same one description.
-      await user.click(text());
-      expect(document.activeElement).toBe(box());
-      expect(box().value).toBe(LONG_REPOSITORY);
-      expect(classOf(parentOf(box()))).toContain("w-full");
-      expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
-      expect(box().getAttribute("aria-describedby")).toBe(described);
-      expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
-      expect(scope.queryByRole("button", { name: textName })).toBeNull();
-
-      // Escape draws the text again, with the focus on it.
-      await user.keyboard("{Escape}");
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(document.activeElement).toBe(text());
-
-      // Enter on the text draws the box; leaving it with nothing typed draws the text again, and
-      // the focus stays where the reader put it.
-      await user.keyboard("{Enter}");
-      expect(document.activeElement).toBe(box());
-      await user.click(scope.getByRole("button", { name: "Elsewhere" }));
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(document.activeElement).toBe(scope.getByRole("button", { name: "Elsewhere" }));
-
-      // Space on the text draws the box too. A repository typed in it and written with Enter is
-      // written once; the box stays while the write is out, and once it lands the row draws the
-      // new repository as text, which takes the focus the box held.
-      await user.tab({ shift: true });
-      expect(document.activeElement).toBe(text());
-      await user.keyboard(" ");
-      expect(document.activeElement).toBe(box());
-      await user.clear(box());
-      await user.keyboard("acme/api{Enter}");
-      await waitFor(() =>
-        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/api" }, keyedAttempt)
-      );
-      expect(document.activeElement).toBe(box());
-      stored.repo = "acme/api";
-      written.resolve({} as Issue);
-      await settleReads();
-      expect(scope.queryByRole("combobox")).toBeNull();
-      const landed = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-      expect(landed.textContent).toBe("acme/api");
-      expect(document.activeElement).toBe(landed);
-      expect(patchIssue).toHaveBeenCalledTimes(1);
-    } finally {
-      written.resolve({} as Issue);
-      patchIssue.mockRestore();
-      undraw(view);
+    const row = caseOf(view.container, "row");
+    const holding: string[] = [];
+    for (let outer = text().parentElement; outer !== null && outer !== row; ) {
+      holding.push(...holdsItsLine(outer));
+      expect(classOf(outer)).not.toContain("w-[200px]");
+      outer = outer.parentElement;
     }
+    expect(holding).toEqual([]);
+
+    // A click draws the box in its place at the row's full width, with the focus in it and the
+    // same one description.
+    await user.click(text());
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe(LONG_REPOSITORY);
+    expect(classOf(parentOf(box()))).toContain("w-full");
+    expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
+    expect(box().getAttribute("aria-describedby")).toBe(described);
+    expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
+    expect(scope.queryByRole("button", { name: textName })).toBeNull();
+
+    // Escape draws the text again, with the focus on it.
+    await user.keyboard("{Escape}");
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(text());
+
+    // Enter on the text draws the box; leaving it with nothing typed draws the text again, and
+    // the focus stays where the reader put it.
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(box());
+    await user.click(scope.getByRole("button", { name: "Elsewhere" }));
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(scope.getByRole("button", { name: "Elsewhere" }));
+
+    // Space on the text draws the box too. A repository typed in it and written with Enter is
+    // written once; the box stays while the write is out, and once it lands the row draws the
+    // new repository as text, which takes the focus the box held.
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(text());
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(box());
+    await user.clear(box());
+    await user.keyboard("acme/api{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/api" }, keyedAttempt)
+    );
+    expect(document.activeElement).toBe(box());
+    stored.repo = "acme/api";
+    written.resolve({} as Issue);
+    await settleReads();
+    expect(scope.queryByRole("combobox")).toBeNull();
+    const landed = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
+    expect(landed.textContent).toBe("acme/api");
+    expect(document.activeElement).toBe(landed);
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    written.resolve({} as Issue);
+    patchIssue.mockRestore();
+    undraw(view);
   }
 
   // An inherited repository is text in the quiet words, with the page's inherited words beside
@@ -2182,78 +2196,61 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
 // box with a list and which takes some of a narrow row's room from the name, shrinks within its
 // place, and keeps no right padding for the clear control: the control is not laid over the box
 // but drawn after it in the box's place, which wraps, so it goes onto the line under the box.
-// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem: the
-// box fills its wrapper, and the wrapper, which holds the box and the clear control laid over its
-// right end, takes the row's width up to 28 rem, so the control stays on the box. The line is as
-// wide as its row.
+// Outside `NoTooltips` the repository is the shared list (#3729), whose own behaviour
+// `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips the repository box fills its row's value and keeps no room a name needs", async () => {
   const user = userEvent.setup();
   const noArrow = "[&::-webkit-calendar-picker-indicator]:hidden";
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(
-      <div className="flex min-w-0 flex-wrap items-center" data-case="value">
-        <RepoControl
-          inRow
-          issueKey="CORE-1"
-          project="CORE"
-          repo="cybermonklabs/legion"
-          resolvedRepo="cybermonklabs/legion"
-        />
-      </div>,
-      surface
+  const view = draw(
+    <div className="flex min-w-0 flex-wrap items-center" data-case="value">
+      <RepoControl
+        inRow
+        issueKey="CORE-1"
+        project="CORE"
+        repo="cybermonklabs/legion"
+        resolvedRepo="cybermonklabs/legion"
+      />
+    </div>,
+    "inside"
+  );
+  try {
+    const scope = within(view.container);
+    const value = caseOf(view.container, "value");
+    const line = value.firstElementChild;
+    if (line === null) throw new Error("the value holds no control");
+    const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
+    // The press of the repository's text draws the box in its place.
+    await user.click(
+      scope.getByRole("button", { name: "cybermonklabs/legion, Repository of CORE-1" })
     );
-    try {
-      const scope = within(view.container);
-      const value = caseOf(view.container, "value");
-      const line = value.firstElementChild;
-      if (line === null) throw new Error("the value holds no control");
-      const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
-      if (surface === "outside") {
-        await settleReads();
-        const place = box().parentElement;
-        if (place === null) throw new Error("the box has no place");
-        expect(classOf(box())).toContain("w-full");
-        expect(classOf(place)).toEqual(expect.arrayContaining(["w-full", "max-w-md"]));
-        expect(
-          place.contains(scope.getByRole("button", { name: "Clear the repository of CORE-1" }))
-        ).toBe(true);
-        expect(classOf(box())).not.toContain(noArrow);
-        expect(classOf(line)).toContain("w-full");
-        continue;
-      }
-      // The press of the repository's text draws the box in its place.
-      await user.click(
-        scope.getByRole("button", { name: "cybermonklabs/legion, Repository of CORE-1" })
-      );
-      expect(document.activeElement).toBe(box());
-      expect(classOf(line)).toContain("w-full");
-      const narrower: string[] = [];
-      const held: string[] = [];
-      for (let outer: Element | null = box(); outer !== null && outer !== value; ) {
-        if (!classOf(outer).includes("w-full")) narrower.push(outer.tagName);
-        held.push(...holdsItsLine(outer));
-        expect(classOf(outer)).not.toContain("w-[200px]");
-        outer = outer.parentElement;
-      }
-      expect(narrower).toEqual([]);
-      expect(held).toEqual([]);
-      expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "pr-1.5"]));
-      expect(classOf(box())).not.toContain("pr-8");
-      // The clear control follows the box inside the box's place, in its flow, and the place
-      // wraps, so the control goes onto the line under the box.
-      const place = box().parentElement;
-      if (place === null) throw new Error("the box has no place");
-      const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
-      const following: Element[] = [];
-      for (let next = box().nextElementSibling; next !== null; next = next.nextElementSibling) {
-        following.push(next);
-      }
-      expect(following).toContain(clear);
-      expect(classOf(clear)).not.toContain("absolute");
-      expect(classOf(place)).toEqual(expect.arrayContaining(["relative", "flex-wrap"]));
-    } finally {
-      undraw(view);
+    expect(document.activeElement).toBe(box());
+    expect(classOf(line)).toContain("w-full");
+    const narrower: string[] = [];
+    const held: string[] = [];
+    for (let outer: Element | null = box(); outer !== null && outer !== value; ) {
+      if (!classOf(outer).includes("w-full")) narrower.push(outer.tagName);
+      held.push(...holdsItsLine(outer));
+      expect(classOf(outer)).not.toContain("w-[200px]");
+      outer = outer.parentElement;
     }
+    expect(narrower).toEqual([]);
+    expect(held).toEqual([]);
+    expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "pr-1.5"]));
+    expect(classOf(box())).not.toContain("pr-8");
+    // The clear control follows the box inside the box's place, in its flow, and the place
+    // wraps, so the control goes onto the line under the box.
+    const place = box().parentElement;
+    if (place === null) throw new Error("the box has no place");
+    const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
+    const following: Element[] = [];
+    for (let next = box().nextElementSibling; next !== null; next = next.nextElementSibling) {
+      following.push(next);
+    }
+    expect(following).toContain(clear);
+    expect(classOf(clear)).not.toContain("absolute");
+    expect(classOf(place)).toEqual(expect.arrayContaining(["relative", "flex-wrap"]));
+  } finally {
+    undraw(view);
   }
 });
 
@@ -2269,8 +2266,11 @@ const ROW_TEXTS = [
 // draws the text again with the focus on it, and the press, marked `defaultPrevented`, passes by
 // the dialog binding of Details, a sheet on a phone that closes on Escape too. A second Escape,
 // pressed on the text, closes the sheet, so the binding the first press passed is one that would
-// have closed it. Outside, the row is `main`'s box: Escape puts back what the issue holds, and
-// the press, unmarked, closes the sheet as on `main`.
+// have closed it. Outside `NoTooltips` the repository is the shared list (#3729): the sheet's
+// first focus lands on the list's trigger, Enter opens the list, and what is typed goes into the
+// list's own text box. Escape there is the list's: marked as well, it closes the list and what was
+// typed with it and puts the focus back on the trigger, closing nothing around it; a second
+// Escape, on the trigger, closes the sheet.
 test("inside NoTooltips Escape in the repository box closes the box and not the sheet around it", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -2291,15 +2291,23 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
         const box = () =>
           scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
         if (surface === "outside") {
-          // The sheet's first focus lands in `main`'s box, which is drawn from the start.
-          await waitFor(() => expect(document.activeElement).toBe(box()));
+          const trigger = () =>
+            scope.getByRole("button", { name: pickNamed("Repository of CORE-1") });
+          const listBox = () =>
+            within(document.body).queryByRole("combobox", { name: "Search repositories" });
+          await waitFor(() => expect(document.activeElement).toBe(trigger()));
           await settleReads();
+          await user.keyboard("{Enter}");
           await user.keyboard("x");
-          expect(box().value).not.toBe(repo ?? "");
+          expect((listBox() as HTMLInputElement).value).not.toBe(repo ?? "");
 
           await user.keyboard("{Escape}");
-          expect(box().value).toBe(repo ?? "");
-          expect(document.activeElement).toBe(box());
+          expect(listBox()).toBeNull();
+          expect(document.activeElement).toBe(trigger());
+          expect(closed).toEqual([]);
+          expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
+
+          await user.keyboard("{Escape}");
           expect(closed).toEqual(["sheet"]);
           continue;
         }
@@ -2332,72 +2340,55 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
 // text again with the focus on it and writes nothing. The press, marked `defaultPrevented`, passes
 // by the dialog binding of Details, a sheet on a phone that closes on Escape too; a second Escape,
 // pressed on the text, closes the sheet, so the binding the first press passed is one that would
-// have closed it. Outside, the row is `main`'s box, which takes no Escape on its clear control:
-// the press closes the sheet as on `main`, and the box and the focus stay where they were.
+// have closed it. Outside `NoTooltips` the repository is the shared list (#3729), whose own
+// behaviour `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips Escape on the repository box's clear control closes the box and not the sheet around it", async () => {
   const user = userEvent.setup();
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    const patchIssue = answerIssuePatches();
-    // What each Escape closed, in order.
-    const closed: string[] = [];
-    const escapes = recordEscapes();
-    const view = draw(
-      <KeymapProvider>
-        <EscapeSheet onClose={() => closed.push("sheet")}>
-          <ReadRepositoryRow
-            read={async () => ({ key: "CORE-1", repo: "acme/api", resolved_repo: "acme/api" })}
-          />
-        </EscapeSheet>
-      </KeymapProvider>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
-      const clearName = "Clear the repository of CORE-1";
-      const clear = () => scope.getByRole("button", { name: clearName });
-      if (surface === "outside") {
-        await scope.findByRole("combobox", { name: "Repository of CORE-1" });
-        await settleReads();
-        await act(async () => box().focus());
-        await settleReads();
-        await user.tab();
-        expect(document.activeElement).toBe(clear());
+  const unemulate = emulateChromiumFocusFixup();
+  const patchIssue = answerIssuePatches();
+  // What each Escape closed, in order.
+  const closed: string[] = [];
+  const escapes = recordEscapes();
+  const view = draw(
+    <KeymapProvider>
+      <EscapeSheet onClose={() => closed.push("sheet")}>
+        <ReadRepositoryRow
+          read={async () => ({ key: "CORE-1", repo: "acme/api", resolved_repo: "acme/api" })}
+        />
+      </EscapeSheet>
+    </KeymapProvider>,
+    "inside"
+  );
+  try {
+    const scope = within(view.container);
+    const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
+    const clearName = "Clear the repository of CORE-1";
+    const clear = () => scope.getByRole("button", { name: clearName });
+    const textName = "acme/api, Repository of CORE-1";
+    const text = () => scope.getByRole("button", { name: textName });
+    await scope.findByRole("button", { name: textName });
+    await settleReads();
+    await act(async () => text().focus());
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(box());
+    await user.tab();
+    expect(document.activeElement).toBe(clear());
 
-        await user.keyboard("{Escape}");
-        expect(closed).toEqual(["sheet"]);
-        expect(box()).toBeInTheDocument();
-        expect(document.activeElement).toBe(clear());
-        expect(patchIssue).not.toHaveBeenCalled();
-        continue;
-      }
-      const textName = "acme/api, Repository of CORE-1";
-      const text = () => scope.getByRole("button", { name: textName });
-      await scope.findByRole("button", { name: textName });
-      await settleReads();
-      await act(async () => text().focus());
-      await user.keyboard("{Enter}");
-      expect(document.activeElement).toBe(box());
-      await user.tab();
-      expect(document.activeElement).toBe(clear());
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual([]);
+    expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
+    expect(scope.queryByRole("combobox")).toBeNull();
+    expect(scope.queryByRole("button", { name: clearName })).toBeNull();
+    expect(document.activeElement).toBe(text());
+    expect(patchIssue).not.toHaveBeenCalled();
 
-      await user.keyboard("{Escape}");
-      expect(closed).toEqual([]);
-      expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
-      expect(scope.queryByRole("combobox")).toBeNull();
-      expect(scope.queryByRole("button", { name: clearName })).toBeNull();
-      expect(document.activeElement).toBe(text());
-      expect(patchIssue).not.toHaveBeenCalled();
-
-      await user.keyboard("{Escape}");
-      expect(closed).toEqual(["sheet"]);
-    } finally {
-      escapes.stop();
-      patchIssue.mockRestore();
-      unemulate();
-      undraw(view);
-    }
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["sheet"]);
+  } finally {
+    escapes.stop();
+    patchIssue.mockRestore();
+    unemulate();
+    undraw(view);
   }
 });
 
@@ -2799,7 +2790,8 @@ function expectDisabledAsOnMain(control: HTMLElement): void {
 // out: a reader whose approval Dispatch refuses for the form of The Spec meets the refusal with the
 // focus where they pressed. Outside `NoTooltips` the write stops pending as it lands, before its
 // read. Once that read draws the approval approved, Approve leaves the page: inside, the focus that
-// fell with it goes to the chip that replaces it; outside, it falls to the body, as on `main`.
+// fell with it goes to the chip that replaces it; outside, it falls to the body, and nothing moves
+// it.
 test("inside NoTooltips Approve pressed by Enter keeps the focus until the approval is read, then hands it to the chip", async () => {
   const user = userEvent.setup();
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
@@ -2813,7 +2805,9 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
-      const approve = await scope.findByRole("button", { name: "Approve" });
+      const approve = (await scope.findByRole("button", {
+        name: "Approve",
+      })) as HTMLButtonElement;
       approve.focus();
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -2856,9 +2850,9 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
   }
 });
 
-// A refused approval leaves Approve on the page. On both sides of `NoTooltips` Approve held the
-// focus all along, since it was never `disabled`, keeps it once the write fails, and takes the
-// next press, which sends the approval again.
+// A refused approval leaves Approve on the page. Approve held the focus all along, since it was
+// never `disabled`, keeps it once the write fails, and takes the next press, which sends the
+// approval again, inside `NoTooltips` and outside.
 test("inside NoTooltips Approve keeps the focus when its write fails and takes the next press", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -2871,7 +2865,9 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
-      const approve = await scope.findByRole("button", { name: "Approve" });
+      const approve = (await scope.findByRole("button", {
+        name: "Approve",
+      })) as HTMLButtonElement;
       approve.focus();
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -2951,10 +2947,10 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 // it closes the dialog as Escape does and leaves the write going. Once the new approval is read
 // the dialog closes and gives the focus back to the header's Request changes, which opened it and
 // is `aria-disabled` too while the write is out. Outside `NoTooltips` the dialog's Request
-// changes, a `RefusableButton`, is held by its `busy` while the write is
-// out, as `main` holds a press (`components/held-press.ts`): `aria-disabled`, never `disabled`, it
-// keeps the focus, and a press of it sends no second request. The text box, Cancel and the
-// header's Request changes are `disabled` then, and Escape closes the dialog, as on `main`.
+// changes, a `RefusableButton`, is held by its `busy` while the write is out
+// (`components/held-press.ts`): `aria-disabled`, never `disabled`, it keeps the focus, and a
+// press of it sends no second request. The text box, Cancel and the header's Request changes
+// are held then too, never `disabled`, and Escape closes the dialog, as on `main`.
 test("inside NoTooltips the Request changes dialog keeps its focus until the change request is read", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -2996,10 +2992,16 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       await settleReads();
 
       if (surface === "outside") {
-        for (const control of [box, cancel, requestChanges]) {
-          expectDisabledAsOnMain(control);
+        for (const [control, name] of [
+          [box, "the reason box"],
+          [submit, "the dialog's Request changes"],
+          [cancel, "Cancel"],
+          [requestChanges, "the header's Request changes"],
+        ] as const) {
+          expect(heldNotDisabled(control as HTMLButtonElement, name)).toBe(true);
         }
-        expect(box.hasAttribute("readonly")).toBe(false);
+        expect(box.hasAttribute("readonly")).toBe(true);
+        expect(document.activeElement).toBe(submit);
         expectRefusedHoldingFocus(submit);
         await user.keyboard("{Enter}");
         await settleReads();
@@ -3222,7 +3224,8 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 
       if (press === "outside") {
         expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
-        expectDisabledAsOnMain(dialog.getByRole("button", { name: "Cancel" }));
+        const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+        expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
         continue;
       }
 
@@ -3417,7 +3420,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
 // Request changes is refused too. Inside it is `aria-disabled` in place of `disabled`, which
 // refuses no press by itself, so the button's own press does nothing then: no dialog opens over a
 // write that is out, and the focus stays on the button, where the approval's read leaves it.
-// Outside `NoTooltips` it is `disabled` while the write is out, as on `main`.
+// Outside `NoTooltips` it is held the same way while the write is out, never `disabled`.
 test("inside NoTooltips Request changes opens no dialog while Approve's write is out", async () => {
   const user = userEvent.setup();
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
@@ -3438,7 +3441,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       await settleReads();
       const requestChanges = scope.getByRole("button", { name: "Request changes" });
       if (surface === "outside") {
-        expectDisabledAsOnMain(requestChanges);
+        expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
         continue;
       }
 
@@ -3621,11 +3624,10 @@ function setClipboard(clipboard: Pick<Clipboard, "writeText"> | undefined): void
 }
 
 // Where the clipboard is missing (an origin that is not secure) or refuses, `copyText` copies
-// through a temporary text box that takes the focus and leaves the page, which drops the focus to
-// the body. Inside `NoTooltips` the focus returns to the copy button after each copy: at once
-// where the clipboard is missing, and once the copy settles where the clipboard refused, on a
-// second press made while the first copy's "Copied" still shows too. Outside `NoTooltips` the
-// focus stays where the copy left it, the body.
+// through a temporary text box that takes the focus and leaves the page, and gives the focus back
+// to the element that had it. On either surface the focus is on the copy button after each copy:
+// at once where the clipboard is missing, and once the copy settles where the clipboard refused,
+// on a second press made while the first copy's "Copied" still shows too.
 test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
@@ -3655,10 +3657,11 @@ test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", 
                 : document.activeElement === document.body
                   ? "the body"
                   : document.activeElement?.outerHTML;
-            expect({ clipboard, focus, press }).toEqual({
+            expect({ clipboard, focus, press, surface }).toEqual({
               clipboard,
-              focus: surface === "inside" ? "the copy button" : "the body",
+              focus: "the copy button",
               press,
+              surface,
             });
           }
         } finally {
@@ -3670,9 +3673,8 @@ test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", 
 });
 
 // A reader who moves the focus to another control while a copy is out keeps it there: the
-// clipboard refuses after the move, and the fallback's text box takes the focus and leaves it on
-// the body, so inside `NoTooltips` the focus goes back to where the reader put it, not to the
-// copy button. Outside `NoTooltips` the focus stays where the copy left it, the body.
+// clipboard refuses after the move, and the fallback's text box takes the focus and gives it back
+// to where the reader put it, not to the copy button, on either surface.
 test("inside NoTooltips a copy leaves a focus the reader moved elsewhere where it is", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
@@ -3703,7 +3705,7 @@ test("inside NoTooltips a copy leaves a focus the reader moved elsewhere where i
         await scope.findByText("Copied");
         await settleReads();
         expect(copied).toEqual(["copy"]);
-        expect(document.activeElement).toBe(surface === "inside" ? elsewhere : document.body);
+        expect(document.activeElement, surface).toBe(elsewhere);
       } finally {
         undraw(view);
       }
@@ -4155,18 +4157,15 @@ interface DraftControl {
   readonly draft: string;
   /** Opens the control if it is not open, puts `draft` in its field, and answers that field,
    *  which holds the focus. */
-  readonly open: (
-    view: RenderResult,
-    user: UserEvent,
-    draft: string
-  ) => Promise<HTMLInputElement | HTMLSelectElement>;
+  readonly open: (view: RenderResult, user: UserEvent, draft: string) => Promise<HTMLInputElement>;
   /** The control's field while the control is open, else null. */
   readonly fieldOf: (view: RenderResult) => HTMLElement | null;
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors. The repository box opened from a row of Details takes the same keys in
- *  `RepoControl.test.tsx`, marked either way. */
+ *  parent editors inside `NoTooltips`, and the shared Repository list outside it. The repository
+ *  box a row of Details draws inside `NoTooltips` takes the same keys in `RepoControl.test.tsx`,
+ *  marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -4185,6 +4184,27 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       surface: "inside",
     })
   ),
+  {
+    draft: "acme/web",
+    fieldOf: (view) =>
+      within(view.baseElement).queryByRole("combobox", { name: "Search repositories" }),
+    node: <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    open: async (view, user, draft) => {
+      const trigger = within(view.container).getByRole("button", {
+        name: pickNamed("Repository of CORE-1"),
+      });
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      await settleReads();
+      await user.keyboard("{Enter}");
+      const box = within(panelOf(trigger)).getByRole<HTMLInputElement>("combobox", {
+        name: "Search repositories",
+      });
+      expect(document.activeElement).toBe(box);
+      await user.keyboard(draft);
+      return box;
+    },
+    surface: "outside",
+  },
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the control
@@ -4388,15 +4408,15 @@ interface AskCardControl {
    *  landed: a `RefusableButton` refused stays in the tab order, so it
    *  keeps the focus the press gave it, on both sides of `NoTooltips`. */
   readonly keepsFocusOnLanding?: boolean;
-  /** Outside `NoTooltips`, the send that holds the focus while the write is out, given the
-   *  pressed control: a `RefusableButton` that its `busy` holds as `main` holds a press
-   *  (`components/held-press.ts`), `aria-disabled` and never `disabled`, a press of it sending
-   *  nothing. Absent where the write `disabled` the control, and the card handed the focus to the
-   *  row. */
+  /** Outside `NoTooltips`, the send its `busy` holds while the write is out, given the pressed
+   *  control: a `RefusableButton`, held as `main` holds a press (`components/held-press.ts`),
+   *  `aria-disabled` and never `disabled`, a press of it sending nothing. Absent where the pressed
+   *  control is no such send: the form's refusal holds that one, on both sides of `NoTooltips`,
+   *  and it keeps the focus the press gave it. */
   readonly heldOutside?: (scope: CardScope, pressed: HTMLElement) => HTMLElement;
   /** Brings the card to the press, sends the write by the keyboard, and answers the control,
-   *  which inside `NoTooltips` holds the focus then. */
-  readonly press: (scope: CardScope, user: UserEvent, surface: Surface) => Promise<HTMLElement>;
+   *  which holds the focus then. */
+  readonly press: (scope: CardScope, user: UserEvent) => Promise<HTMLElement>;
   /** Presses the control again, as a reader would while its write is out. */
   readonly again: (scope: CardScope, user: UserEvent, control: HTMLElement) => Promise<void>;
 }
@@ -4492,17 +4512,17 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
-    // Save answer, held by its `busy`, keeps the focus outside `NoTooltips`.
+    // Save answer is held by its `busy` while the reader stands on Cancel, which the form's
+    // refusal holds with the focus on it.
     heldOutside: (scope) => scope.getByRole("button", { name: "Saving…" }),
     name: "Cancel of a change",
-    // Save answer sends the change, and the reader moves to Cancel while it is out: outside
-    // `NoTooltips` Cancel is `disabled` then, and takes no focus.
-    press: async (scope, user, surface) => {
+    // Save answer sends the change, and the reader moves to Cancel while it is out.
+    press: async (scope, user) => {
       const save = await scope.findByRole("button", { name: "Save answer" });
       const cancel = scope.getByRole("button", { name: "Cancel" });
       save.focus();
       await user.keyboard("{Enter}");
-      if (surface === "inside") cancel.focus();
+      cancel.focus();
       return cancel;
     },
     write: "answer",
@@ -4574,9 +4594,9 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
 ];
 
-/** Inside `NoTooltips`, the AskCard control holds the focus and is refused without `disabled`:
- *  the answer box is `readOnly`, an option says it by its group's `aria-disabled`, and every
- *  other control by its own. */
+/** The AskCard control holds the focus and is refused without `disabled`: the answer box is
+ *  `readOnly`, an option says it by its group's `aria-disabled`, and every other control by its
+ *  own. */
 function expectAskControlRefusedHoldingFocus(control: HTMLElement): void {
   if (control instanceof HTMLTextAreaElement) {
     expect(document.activeElement).toBe(control);
@@ -4591,13 +4611,6 @@ function expectAskControlRefusedHoldingFocus(control: HTMLElement): void {
     return;
   }
   expectRefusedHoldingFocus(control);
-}
-
-/** Outside `NoTooltips`, the AskCard control is `disabled` alone, as on `main`. */
-function expectAskControlDisabledAsOnMain(control: HTMLElement): void {
-  expectDisabledAsOnMain(control);
-  expect(control.hasAttribute("readonly")).toBe(false);
-  expect(control.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
 }
 
 /** Once its write has failed, the AskCard control is still drawn and takes a press again. */
@@ -4633,24 +4646,21 @@ function AskRow({
   );
 }
 
-// While the card's answer or its clarification is out, every control of its form is refused.
-// Inside `NoTooltips` each is `aria-disabled` in place of `disabled`, which drops the focus to the
-// body in a browser (the answer box is `readOnly`, an option is refused by its group): the one
-// the reader pressed keeps the focus, and a press of it sends no second write and changes
-// nothing. Once the write lands, and inside `NoTooltips` once the read of the ask that a
+// While the card's answer or its clarification is out, every control of its form is refused, on
+// both sides of `NoTooltips`. Each is `aria-disabled` in place of `disabled`, which drops the
+// focus to the body in a browser (the answer box is `readOnly`, an option is refused by its
+// group): the one the reader pressed keeps the focus, and a press of it sends no second write and
+// changes nothing. Once the write lands, and inside `NoTooltips` once the read of the ask that a
 // clarification starts is drawn as well, what it takes off the page - the form, which the answer
 // replaces with its record, or the choice a question-shaped answer offers - hands the focus on as
 // it goes, to the row the card is drawn in; a clarification that empties the box leaves Ask back
 // refusing with its reason, in the tab order, so it keeps the focus (`keepsFocusOnLanding`); once
-// the write fails, the pressed control is still drawn and kept the focus all along. Outside
-// `NoTooltips` a send that is a `RefusableButton` - Answer, Save answer, Ask back, Answer with it
-// anyway - is held by its `busy` while the write is out, as `main` holds a press
-// (`components/held-press.ts`): `aria-disabled`, never `disabled`, it keeps the focus, and a press
-// of it sends nothing; while a change is out Save answer holds the focus so, and Cancel is
-// `disabled` (`heldOutside`). Every other control is `disabled` while the write is out, as on
-// `main`, and the card hands the focus to the row as it disables the control.
+// the write fails, the pressed control is still drawn and kept the focus all along. A send that
+// is a `RefusableButton` - Answer, Save answer, Ask back, Answer with it anyway - is held by its
+// `busy` as well while the write is out (`components/held-press.ts`), which the case reads
+// outside `NoTooltips` too (`heldOutside`): `aria-disabled`, never `disabled`.
 for (const control of ASK_CARD_CONTROLS) {
-  test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row unless the control stays drawn`, async () => {
+  test(`AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row unless the control stays drawn`, async () => {
     const user = userEvent.setup();
     for (const surface of ["inside", "outside"] as const) {
       for (const write of ["lands", "fails"] as const) {
@@ -4666,26 +4676,19 @@ for (const control of ASK_CARD_CONTROLS) {
           const scope = within(view.container);
           const row = scope.getByTestId("ask-row");
           await settleReads();
-          const pressed = await control.press(scope, user, surface);
+          const pressed = await control.press(scope, user);
           await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
           await settleReads();
+          expectAskControlRefusedHoldingFocus(pressed);
+          await control.again(scope, user, pressed);
+          await settleReads();
+          expect(sent).toHaveBeenCalledTimes(1);
+          expectAskControlRefusedHoldingFocus(pressed);
+          // The send `main` holds by its `busy` outside `NoTooltips` is held there on this
+          // branch too, with every other control of the form.
           const held = surface === "outside" ? control.heldOutside?.(scope, pressed) : undefined;
-          if (surface === "inside") {
-            expectAskControlRefusedHoldingFocus(pressed);
-            await control.again(scope, user, pressed);
-            await settleReads();
-            expect(sent).toHaveBeenCalledTimes(1);
-            expectAskControlRefusedHoldingFocus(pressed);
-          } else if (held !== undefined) {
-            if (held !== pressed) expectAskControlDisabledAsOnMain(pressed);
-            expectRefusedHoldingFocus(held);
-            await control.again(scope, user, held);
-            await settleReads();
-            expect(sent).toHaveBeenCalledTimes(1);
-            expectRefusedHoldingFocus(held);
-          } else {
-            expectAskControlDisabledAsOnMain(pressed);
-            expect(document.activeElement).toBe(row);
+          if (held !== undefined) {
+            expect(heldNotDisabled(held as HTMLButtonElement, control.name)).toBe(true);
           }
 
           if (write === "fails") {
@@ -4695,8 +4698,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await scope.findByRole("alert");
             await settleReads();
             expectAskControlFree(pressed);
-            if (surface === "inside") expect(document.activeElement).toBe(pressed);
-            else if (held !== undefined) expect(document.activeElement).toBe(held);
+            expect(document.activeElement).toBe(pressed);
             continue;
           }
           if (control.write === "answer") {
@@ -4793,12 +4795,11 @@ function recordFocusMoves(): FocusMoves {
   };
 }
 
-/** Once the ask is read again, the focus moved once, to `row`, inside `NoTooltips`, and not at
- *  all outside it, where it was on the row already. */
-function expectOneMoveToRow(focus: FocusMoves, row: HTMLElement, surface: Surface): void {
+/** Once the ask is read again, the focus moved once, to `row`. */
+function expectOneMoveToRow(focus: FocusMoves, row: HTMLElement): void {
   expect(document.activeElement).toBe(row);
-  expect(focus.moved).toHaveLength(surface === "inside" ? 1 : 0);
-  if (surface === "inside") expect(focus.moved[0]).toBe(row);
+  expect(focus.moved).toHaveLength(1);
+  expect(focus.moved[0]).toBe(row);
 }
 
 /** Inside `NoTooltips`, while the card refuses, its answer box is `readOnly` and not `disabled`,
@@ -4812,13 +4813,14 @@ function expectAnswerBoxReadOnly(scope: CardScope): void {
 // An answer Dispatch made and lost its answer to (`409 KEY_COMMITTED`) lands with no body: the
 // card has no record to draw, so it reads the ask again, and until that read is drawn the form
 // stays on the page with its option still picked. While the write is out Answer keeps the focus
-// and is `aria-disabled`, and a press of it sends no second answer: inside `NoTooltips` by the
-// card's refusal, outside by Answer's `busy`, as `main` holds a press (`components/held-press.ts`).
-// Inside the card stays refused until the read is drawn: Answer keeps the focus and is
-// `aria-disabled`, the box is read-only, and a press of Answer sends no second answer, which
-// Dispatch would refuse, the ask being closed. Outside the write stops pending as it lands, before
-// its read, and Answer keeps the focus. Once the read draws the recorded answer, the form leaves
-// the page and hands the focus to the row, the one move of the focus, on both sides.
+// and is `aria-disabled`, and a press of it sends no second answer, on both sides of
+// `NoTooltips`: by the card's refusal and by Answer's `busy` (`components/held-press.ts`).
+// Inside `NoTooltips` the card stays refused until the read is drawn: Answer keeps the focus and
+// is `aria-disabled`, the box is read-only, and a press of Answer sends no second answer, which
+// Dispatch would refuse, the ask being closed. Outside the card stops refusing as the write
+// lands, before its read, and Answer keeps the focus. Once the read draws the recorded answer,
+// the form leaves the page and hands the focus to the row, the one move of the focus, on both
+// sides.
 test("inside NoTooltips an answer that lands with no answer body keeps the ask card refused until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -4872,9 +4874,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
-      expect(document.activeElement).toBe(row);
-      expect(focus.moved).toHaveLength(1);
-      expect(focus.moved[0]).toBe(row);
+      expectOneMoveToRow(focus, row);
       expect(answerAsk).toHaveBeenCalledTimes(1);
     } finally {
       answerAsk.mockRestore();
@@ -4886,15 +4886,14 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
 });
 
 // A clarification empties the box as it lands and reads the ask again. While the write is out Ask
-// back keeps the focus and is `aria-disabled`, and a press of it sends nothing: inside
-// `NoTooltips` by the card's refusal, outside by its `busy`, as `main` holds a press
-// (`components/held-press.ts`). Inside, until the read is drawn, Ask back is drawn as it stood at
-// the press: refused with `aria-disabled`, and not refused for the text the landing took; it keeps
-// the focus, and a press of it sends nothing; the box stays read-only. Outside the landing ends
-// the write. Once the read is drawn Ask back, with no text to send, refuses and says why, as it
-// does on both sides: a `RefusableButton` that stays in the tab order, never `disabled`.
-// So it keeps the focus the press gave it, on both sides, and nothing
-// moves the focus at all.
+// back keeps the focus and is `aria-disabled`, and a press of it sends nothing, on both sides of
+// `NoTooltips`: by the card's refusal and by its `busy` (`components/held-press.ts`). Inside,
+// until the read is drawn, Ask back is drawn as it stood at the press: refused with
+// `aria-disabled`, and not refused for the text the landing took; it keeps the focus, and a press
+// of it sends nothing; the box stays read-only. Outside the landing ends the refusal. Once the
+// read is drawn Ask back, with no text to send, refuses and says why, as it does on both sides: a
+// `RefusableButton` that stays in the tab order, never `disabled`. So it keeps the focus the
+// press gave it, on both sides, and nothing moves the focus at all.
 test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -4933,6 +4932,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(askBack);
         expectAnswerBoxReadOnly(scope);
+        expect(focus.moved).toHaveLength(0);
       } else {
         // Outside the landing ends the write, and Ask back, with no text to send, refuses and
         // says why at once, `aria-disabled` and not `disabled`; it keeps
@@ -4943,7 +4943,6 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expect(askBack.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
         expect(document.activeElement).toBe(askBack);
       }
-      expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
@@ -4966,12 +4965,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
 });
 
 // A clarification sent by Ask back instead closes the choice a question-shaped answer offers as
-// it lands, and reads the ask again. Inside `NoTooltips`, until that read is drawn, the choice
-// stays on the page with both its actions refused and the box read-only: Ask back instead keeps
-// the focus and a press of it sends nothing. Once the read is drawn the choice leaves the page and
-// the card hands the focus to the row, the one move of the focus. Outside `NoTooltips` Ask back
-// instead is `disabled` while the write is out, and the focus goes to the row then; the choice
-// leaves as the clarification lands, as on `main`.
+// it lands, and reads the ask again. While the write is out Ask back instead keeps the focus and
+// is `aria-disabled`, on both sides of `NoTooltips`. Inside `NoTooltips`, until that read is
+// drawn, the choice stays on the page with both its actions refused and the box read-only: Ask
+// back instead keeps the focus and a press of it sends nothing. Once the read is drawn the choice
+// leaves the page and the card hands the focus to the row. Outside `NoTooltips` the card stops
+// refusing as the clarification lands, so the choice leaves then, and the card hands the focus to
+// the row at the landing. Either way that is the one move of the focus.
 test("inside NoTooltips Ask back instead keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -4990,12 +4990,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(instead);
-      } else {
-        expectAskControlDisabledAsOnMain(instead);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(instead);
 
       // The clarification lands and closes the choice, and the read of the ask after it is held.
       focus.start();
@@ -5011,17 +5006,18 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(instead);
         expectAnswerBoxReadOnly(scope);
+        expect(focus.moved).toHaveLength(0);
       } else {
         expect(instead.isConnected).toBe(false);
         expect(document.activeElement).toBe(row);
+        expect(focus.moved).toHaveLength(1);
       }
-      expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
       await waitFor(() => expect(instead.isConnected).toBe(false));
       await settleReads();
       expect(anyway.isConnected).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expectOneMoveToRow(focus, row);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
       createComment.mockRestore();
