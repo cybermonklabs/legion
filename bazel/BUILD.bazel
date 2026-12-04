@@ -28,9 +28,11 @@ harness_test(
 )
 
 # Job test: coverage-list.py, the comparison crb-coverage runs (the plan's I3): each shape of a
-# run's record (fixture F2), a run's BEP files (F3) with a stand-in Bazel that answers its one query
-# from testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness
-# writes.
+# run's record (fixture F2), the lines of the first daily run's logs and records that only a log
+# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
+# Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
+# files (F3) with a stand-in Bazel that answers its one query from
+# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",

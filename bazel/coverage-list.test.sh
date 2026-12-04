@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Tests for bazel/coverage-list.py, the comparison crb-coverage runs (dispatch://INFRA-6699's plan,
-# I3): each of the five shapes of a run's record parses to the tests it holds, a record it cannot
-# read fails the list and names it, a BEP file of a run after the cut-over lists the tests of the
-# targets its legs ran under the race flag and tags they ran with, and --compare passes when every
-# test is held, fails naming a test no target of a unit holds, and lists a test the head deleted
-# with its reason.
+# I3): each of the five shapes of a run's record parses to the tests it holds, the steps of a job's
+# log list the tests no artifact holds (a go test without -json, a Bun file with no test case, a
+# Lake library, a harness a step runs by its path), a Go run keeps every tag it ran under, a record
+# it cannot read fails the list and names it, a BEP file of a run after the cut-over lists the tests
+# of the targets its legs ran under the race flag and tags they ran with, and --compare passes when
+# every test is held, fails naming a test no target of a unit holds, and lists a test the head
+# deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -25,6 +27,19 @@
 #         unittest-step.log.txt, lake-step.log.txt  `gh run view --job <id> --log`, the unittest
 #                           step of test / test and the lake build step of airlock-lean (record
 #                           below names them *.log again, as --from-run reads them).
+#   daily/  the first scheduled run of ci.yaml, 47174138196 (2026-12-03): the records of the tests
+#         a run's artifacts alone leave out or mislabel:
+#         jobs-steps.json   as run/'s, five jobs' objects whole over two pages;
+#         go-test-events-144511173294/forced-order-XzdmfR.jsonl  envoy-go-race (leg 6)'s
+#                           forced-order.sh run (-tags odatrace -race), whole;
+#         bun-test-reports-144511173324/  envoy-client's reports test.xml (two of its files) and
+#                           long.xml (one), with their .run and .exit;
+#         step-models-chain.log.txt  its `go test -tags e2e` step, which writes no events file;
+#         envoy-client.log.txt  its step of the two bun_test_run.py runs, with the headers of the
+#                           reports' files and of transport-input-types.test.ts, which holds no
+#                           test case and so no report names;
+#         envoy-e2e-local.log.txt, envoy-go-checks.log.txt  steps that run a harness by its path,
+#                           and one that only names one, as a harness pool's arguments.
 #   bep/  pull request run 47158748266 (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`),
 #         fixture F3: the two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
@@ -62,9 +77,11 @@ count() { grep -c -- "$2" <<<"$1" || true; }
 # --------------------------------------------------------------------------------- --from-run
 
 # The checkout the run's Go packages are read against: two modules, the smoke package's tests
-# behind //go:build smoke, pulumitest's untagged, and a .bazelrc that configures the smoke tag.
+# behind //go:build smoke, pulumitest's untagged but for one behind the GOOS and GOARCH names the
+# toolchain sets itself, a .bazelrc that configures the smoke tag, and airlock's lakefile.
 root="$work/root-run"
-mkdir -p "$root/packages/envoy/internal/smoke" "$root/packages/envoy/infra/internal/pulumitest"
+mkdir -p "$root/packages/envoy/internal/smoke" "$root/packages/envoy/infra/internal/pulumitest" \
+  "$root/packages/envoy/internal/cipher/proxyrules/lean"
 printf 'module github.com/sjawhar/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
 printf 'module github.com/sjawhar/envoy/infra\n\ngo 1.27\n' > "$root/packages/envoy/infra/go.mod"
 cat > "$root/packages/envoy/internal/smoke/listener_test.go" <<'GO'
@@ -89,15 +106,24 @@ package pulumitest
 func TestMocksRecordsAndAnswersAsTheProviderWould(t *testing.T) {}
 func TestMocksWithoutComputed(t *testing.T) {}
 func TestPlain(t *testing.T) {}
+GO
+cat > "$root/packages/envoy/infra/internal/pulumitest/home_test.go" <<'GO'
+//go:build linux && (amd64 || arm64)
+
+package pulumitest
+
 func TestNewHomeRefusesATarballOfAnotherVersion(t *testing.T) {}
 GO
 printf '# The Go tags a unit can name.\nbuild:smoke --@rules_go//go/config:tags=smoke\nbuild:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+printf 'name = "airlock"\ndefaultTargets = ["Airlock", "airlock-model"]\n\n[[lean_lib]]\nname = "Airlock"\n\n[[lean_exe]]\nname = "airlock-model"\nroot = "Main"\n' \
+  > "$root/packages/envoy/internal/cipher/proxyrules/lean/lakefile.toml"
 
-# record <name>: a copy of the run's record under $work/<name>, as gh wrote it: the fixtures keep
-# the step logs as *.log.txt, since .gitignore leaves every *.log out. A case may break the copy.
+# record <name> [<fixture>]: a copy of a run's record (run/, or the fixture named) under
+# $work/<name>, as gh wrote it: the fixtures keep the step logs as *.log.txt, since .gitignore
+# leaves every *.log out. A case may break the copy.
 record() {
   rm -rf "${work:?}/$1"
-  cp -r "$data/run" "$work/$1"
+  cp -r "$data/${2:-run}" "$work/$1"
   local log
   for log in "$work/$1"/*.log.txt; do
     mv "$log" "${log%.txt}"
@@ -120,7 +146,7 @@ check "(a) a skipped step is left out" "$(lacks "$list" "^step${tab}Test the har
 check "(a) a skipped job has no step" "$(lacks "$list" "${tab}browser-image${tab}")"
 check "(b) a package is its directory, with the tags its test files' constraints name and the run's race flag" \
   "$(has "$list" "go${tab}packages/envoy/internal/smoke tags=smoke race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
-check "(b) a race-unit file is a race run, read through its module of the longest path" \
+check "(b) a race-unit file is a race run, read through its module of the longest path; a name the toolchain sets (linux, amd64) is no tag" \
   "$(has "$list" "go${tab}packages/envoy/infra/internal/pulumitest tags=- race=on${tab}envoy-infra-build${tab}envoy-infra-build / envoy-infra-build: go-test-events-143029919659/race-unit-1JKRst.jsonl")"
 check "(b) a package with no test files ran nothing" "$(lacks "$list" "natschart")"
 check "(b) two Go lines in all" "$(is "$(count "$list" "^go${tab}")" 2)"
@@ -141,14 +167,18 @@ check "(e) a test whose outcome follows its own output ran" \
   "$(has "$list" "python${tab}measure_test.MeasureTest.test_pace_spaces_retry_and_next_search${tab}test${tab}test / test: python3 -m unittest")"
 check "(e) the Lake build's executable is its target" \
   "$(has "$list" "lake${tab}airlock-model${tab}airlock-lean${tab}airlock-lean / airlock-lean: lake build")"
+check "(e) so is the library whose root module, its name in the lakefile, the build built" \
+  "$(has "$list" "lake${tab}Airlock${tab}airlock-lean${tab}airlock-lean / airlock-lean: lake build")"
+check "(e) a module that is no library's root is no target" "$(lacks "$list" "^lake${tab}\(Main\|Airlock\.\)")"
+check "(e) two Lake targets in all" "$(is "$(count "$list" "^lake${tab}")" 2)"
 
-echo "case: a tag no configuration of .bazelrc sets is in no key"
+echo "case: a tag no configuration of .bazelrc sets is kept in the key"
 printf 'build:race --@rules_go//go/config:race\n' > "$work/bazelrc-no-smoke"
 cp -r "$root" "$work/root-no-smoke"
 cp "$work/bazelrc-no-smoke" "$work/root-no-smoke/.bazelrc"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-no-smoke" 2> /dev/null) || true
-check "the smoke package's key has no tag" \
-  "$(has "$list" "go${tab}packages/envoy/internal/smoke tags=- race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
+check "the smoke package's key has its tag" \
+  "$(has "$list" "go${tab}packages/envoy/internal/smoke tags=smoke race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
 
 echo "case: a package no module of the checkout holds stays its import path"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-run/packages/envoy/internal" 2> /dev/null) || true
@@ -200,6 +230,82 @@ status=0
 python3 "$tool" --from-run "$run" --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 1" "$(is "$status" 1)"
 check "names the artifact" "$(contains "$(cat "$work/err")" "harness-times-1: jobs-steps.json has no job 1")"
+
+# The checkout the scheduled run is read against: the daemon's step-models test behind //go:build
+# e2e, which .bazelrc configures, and cmd/listener's forced-order test behind //go:build odatrace,
+# which no configuration sets (forced-order.sh passes it itself).
+root="$work/root-daily"
+mkdir -p "$root/packages/daemon/internal/daemon" "$root/packages/envoy/cmd/listener"
+printf 'module github.com/sjawhar/legion/daemon\n\ngo 1.27\n' > "$root/packages/daemon/go.mod"
+printf 'module github.com/sjawhar/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
+cat > "$root/packages/daemon/internal/daemon/step_models_live_test.go" <<'GO'
+//go:build e2e
+
+package daemon
+
+func TestStepModelsLive(t *testing.T) {}
+GO
+cat > "$root/packages/envoy/cmd/listener/forced_order_dedupe_window_test.go" <<'GO'
+//go:build odatrace
+
+package main
+
+func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {}
+GO
+printf 'build:e2e --@rules_go//go/config:tags=e2e\nbuild:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+
+echo "case: the steps of a job's log hold the tests no artifact names, and a Go run keeps its tags"
+run=$(record daily daily)
+status=0
+list=$(python3 "$tool" --from-run "$run" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "a go test without -json, which writes no events file, is each package its log names, under the command's tags and race" \
+  "$(has "$list" "go${tab}packages/daemon/internal/daemon tags=e2e race=off${tab}step-models-chain${tab}step-models-chain / step-models-chain: its log of \`go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)\$' ./internal/daemon/\`")"
+check "a forced-order run keeps odatrace, which no configuration sets, in its key" \
+  "$(has "$list" "go${tab}packages/envoy/cmd/listener tags=odatrace race=on${tab}envoy-go-race${tab}envoy-go-race / envoy-go-race (leg 6): go-test-events-144511173294/forced-order-XzdmfR.jsonl")"
+check "so it is filed under no plain run of its package" "$(lacks "$list" "^go${tab}packages/envoy/cmd/listener tags=- ")"
+check "a Bun file the log names, which holds no test case and so no report names, is a file from the report's directory" \
+  "$(has "$list" "bun${tab}packages/envoy-client/src/__tests__/transport-input-types.test.ts${tab}envoy-client${tab}envoy-client / envoy-client: its log, a file bun's report test, long leaves out")"
+check "a file a report names keeps the report's line" \
+  "$(has "$list" "bun${tab}packages/envoy-client/test/relay-socket-stand-in.test.ts${tab}envoy-client${tab}bun run test:main")"
+check "four Bun files in all: the reports' three and the log's one" "$(is "$(count "$list" "^bun${tab}")" 4)"
+check "a harness a step runs by its path is a harness from the step's working directory" \
+  "$(has "$list" "harness${tab}scripts/e2e-local.test.sh${tab}envoy-e2e-local${tab}envoy-e2e-local / envoy-e2e-local: its step's \`bash scripts/e2e-local.test.sh\`")"
+check "so is one a command substitution runs" \
+  "$(has "$list" "harness${tab}infra/scripts/operator-token-minters.test.sh${tab}envoy-go-checks${tab}envoy-go-checks / envoy-go-checks: its step's \`parts=\$(bash infra/scripts/operator-token-minters.test.sh --parts)\`")"
+check "a harness a pool's arguments name is the pool's record, not the step's" "$(lacks "$list" "^harness${tab}[^${tab}]*dev-broker")"
+check "a harness's name inside a string is no harness" "$(lacks "$list" "^harness${tab}daemon-release-gate")"
+check "three harnesses in all" "$(is "$(count "$list" "^harness${tab}")" 3)"
+
+echo "case: a forced-order run's key holds odatrace whichever test files ran"
+cp -r "$root" "$work/root-daily-untagged"
+printf 'package main\n\nfunc TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {}\n' \
+  > "$work/root-daily-untagged/packages/envoy/cmd/listener/forced_order_dedupe_window_test.go"
+list=$(python3 "$tool" --from-run "$run" --root "$work/root-daily-untagged" 2> /dev/null) || true
+check "an untagged test of the run is under odatrace" \
+  "$(has "$list" "go${tab}packages/envoy/cmd/listener tags=odatrace race=on${tab}envoy-go-race${tab}envoy-go-race / envoy-go-race (leg 6): go-test-events-144511173294/forced-order-XzdmfR.jsonl")"
+
+echo "case: a step whose go test commands differ in flags is unreadable"
+run=$(record daily-flags daily)
+awk 'BEGIN { FS = OFS = "\t" } { print }
+  !done && $3 ~ /\[36;1mgo test -tags e2e/ { done = 1; $3 = substr($3, 1, index($3, "go test") - 1) "go test -race ./internal/daemon/^[[0m"; print }' \
+  "$data/daily/step-models-chain.log.txt" > "$run/step-models-chain.log"
+status=0
+list=$(python3 "$tool" --from-run "$run" --root "$root" 2> "$work/err") || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "names the log and the step" \
+  "$(contains "$(cat "$work/err")" "unreadable record: step-models-chain.log: a step of step-models-chain / step-models-chain whose go test commands differ in -tags, -race or -json")"
+check "lists none of its packages" "$(lacks "$list" "^go${tab}packages/daemon/")"
+
+echo "case: Bun files a log names, of a report the run lacks, are unreadable"
+run=$(record daily-bun daily)
+rm "$run/bun-test-reports-144511173324/packages/envoy-client/long.xml"*
+status=0
+python3 "$tool" --from-run "$run" --root "$root" > /dev/null 2> "$work/err" || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "names the log, the job and the reports" \
+  "$(contains "$(cat "$work/err")" "unreadable record: envoy-client.log: the Bun files of envoy-client / envoy-client's step that runs bun_test_run.py test, long cannot be placed")"
 
 # --------------------------------------------------------------------------------- --from-bep
 

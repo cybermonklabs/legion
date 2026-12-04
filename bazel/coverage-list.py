@@ -43,12 +43,14 @@ of the plan, the five output shapes of the CI before the cut-over):
       the checkout through the go.mod files under --root (the longest module path that prefixes
       it); one no module holds stays an import path, which the head deleted. `go test -json`
       records neither the tags nor -race, so both are read off what else says so:
-        tags  the tags a configuration of the root's .bazelrc sets (`--@rules_go//go/config:tags`)
-              that the `//go:build` line of the checkout's test file declaring a test the package
-              ran names un-negated (a test declared in two files counts the tags both name): a
-              tagged file's tests run under that tag only, so a test of it ran under the tag. A
-              tag no configuration sets (forced-order.sh's odatrace) is that script's own, which
-              its harness target passes itself, so it is in no key.
+        tags  the tags the `//go:build` line of the checkout's test file declaring a test the
+              package ran names un-negated (a test declared in two files counts the tags both
+              name), but the names the toolchain sets itself (GOOS, GOARCH, unix, cgo, race, ...:
+              GO_OWN_NAMES): a tagged file's tests run under that tag only, so a test of it ran
+              under the tag; and the tags the script that wrote the file passes whichever tests
+              ran (STEM_TAGS: forced-order.sh's odatrace). Every tag is in the key, so a run under
+              a tag no go_test of the head runs with, as odatrace is, is held only by a harness
+              that runs go test with flags of its own (--compare).
         race  from the names the old workflows gave the files, since a race build writes the same
               events: the stems the -race runs wrote (RACE_STEMS; forced-order.sh always passes
               -race), and any other file of a job whose name has the word race but those whose stem
@@ -66,12 +68,28 @@ of the plan, the five output shapes of the CI before the cut-over):
       `bun test` of the directory, whose report (c) names each of its files, so it is no test of
       its own. The directory's `judged` holds the number of entries, and a count that differs is
       an unreadable record.
-  (e) each `*.log` at the top of <dir>, `gh run view <id> --job <job id> --log` (`<job>\\t<step>\\t
-      <time> <line>`): a `##[group]Run python3 -m unittest ...` step's `<test> (<module>.<Class>.
-      <test>) ...` lines, each a python test, its outcome (ok, FAIL, ERROR, skipped, expected
-      failure, unexpected success) on that line or after the test's own output, and `Ran <n>
-      tests in`, which the tests and their outcomes must both count; and a `##[group]Run lake
-      build` step's `Built «<name>»:exe` lines (or Replayed), each the Lake target it built.
+  (e) each `*.log` at the top of <dir>, every job's log, `gh run view <id> --job <job id> --log`
+      (`<job>\\t<step>\\t<time> <line>`), a step at a time from its `##[group]Run` line: the
+      script its cyan lines show and its env's GOFLAGS, then its output.
+        python3 -m unittest  each `<test> (<module>.<Class>.<test>) ...` line, a python test, its
+              outcome (ok, FAIL, ERROR, skipped, expected failure, unexpected success) on that
+              line or after the test's own output, and `Ran <n> tests in`, which the tests and
+              their outcomes must both count;
+        lake build  each `Built «<name>»:exe` line (or Replayed), the Lake executable it built,
+              and each `Built <module>` of a module that is a lean_lib's name in a lakefile of
+              the checkout, that library (its root module, by Lake's default; Lake prints no
+              line of a library itself);
+        go test without -json, which writes no events file  each package of its `ok`/`FAIL`
+              lines, under the -tags and -race its command and GOFLAGS give; a step whose go
+              test commands differ in those, or one that also writes -json, is an unreadable
+              record;
+        bun_test_run.py <name>  each `##[group]<file>:` header bun printed, a Bun test file
+              from the directory of the job's report <name>.xml (c), which leaves out a file
+              with no test case;
+        and each *.test.sh file the script runs by its path (a command of its own, or the
+              script bash or sh runs; not one it only names, as harness-pool.sh's arguments
+              do), a harness, by its path from the step's working directory, as the pool's are.
+      A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
 --from-bep <dir>: the head's list from a run after the cut-over, from what `gh run download -p
@@ -148,6 +166,18 @@ DEFAULT_ROOT = HERE.parent
 # envoy race legs, race-unit.sh, race_memory.py, and forced-order.sh, which passes -race itself.
 RACE_STEMS = ("daemon-race", "envoy-race", "race-unit", "race-memory", "forced-order")
 RACE_IMPOSSIBLE = "race-impossible"
+# The tags the script that wrote a stem's events passes go test itself, whichever test files ran:
+# forced-order.sh's -tags odatrace.
+STEM_TAGS = {"forced-order": ("odatrace",)}
+# The names of a //go:build line the toolchain sets by itself, which no -tags gives: the target's
+# GOOS and GOARCH (go/build's lists), unix, cgo, the compiler, -race and the sanitizers, a release,
+# an experiment.
+GO_OWN_NAMES = re.compile(
+    r"aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris"
+    r"|wasip1|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64"
+    r"|mips64le|mips64p32|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm"
+    r"|unix|cgo|gc|gccgo|race|msan|asan|go1\.\d+|goexperiment\.\w+"
+)
 
 # The steps the runner names itself, around the job's own.
 RUNNER_STEP = re.compile(
@@ -180,14 +210,32 @@ STEP_WORD_FILE = re.compile(r"\.(sh|ts|tsx|py)$")
 GO_TEST_DECL = re.compile(r"^func ((?:Test|Fuzz|Example|Benchmark)\w*)\(", re.M)
 GO_BUILD = re.compile(r"^//go:build\s+(.*)$")
 GO_NAME = re.compile(r"(!?)\s*([A-Za-z0-9_.]+)")
-LAKE_TARGET = re.compile(r"(?:Built|Replayed) «?([^«»\s:]+)»?:exe\b")
-LAKE_DECL_TOML = re.compile(r"^\s*\[\[lean_(?:exe|lib)\]\]\s*$")
+# A target or module a `lake build` printed: `Built «airlock-model»:exe`, `Built Airlock (183ms)`,
+# `Built Airlock.Model:c.o` (a facet of a module).
+LAKE_BUILT = re.compile(r"(?:Built|Replayed) «?([^«»\s:]+)»?(:\S+)?")
+LAKE_DECL_TOML = re.compile(r"^\s*\[\[lean_(exe|lib)\]\]\s*$")
 LAKE_NAME_TOML = re.compile(r"^\s*name\s*=\s*\"([^\"]+)\"")
-LAKE_DECL_LEAN = re.compile(r"^\s*lean_(?:exe|lib)\s+«?([^«»\s]+)»?", re.M)
+LAKE_DECL_LEAN = re.compile(r"^\s*lean_(exe|lib)\s+«?([^«»\s]+)»?", re.M)
 UNITTEST_TEST = re.compile(r"(\w+) \(((?:\w+\.)+\w+)\)(.*)")
 UNITTEST_OUTCOME = re.compile(r"(?:.* \.\.\. )?(?:ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)")
 UNITTEST_RAN = re.compile(r"Ran (\d+) tests? in ")
-LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ?")
+LOG_TIME = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[0-9:.]+Z ?")
+# A line of a step's script, as the log shows it in cyan below `##[group]Run` (gh writes the escape
+# character as `^[`).
+LOG_SCRIPT = re.compile(r"(?:\x1b|\^\[)\[36;1m(.*?)(?:(?:\x1b|\^\[)\[0m)?")
+# go test's summary of a package that ran (cmd/go: `ok  \t<pkg>\t<time>`, `FAIL\t<pkg>\t<time>`,
+# `FAIL\t<pkg> [build failed]`).
+GO_RESULT = re.compile(r"(ok  |FAIL)\t([^\t ]+)[\t ](.*)")
+GO_FLAG = re.compile(r"--?(tags|race|json)(?:=(.*))?")
+# The header bun prints in a GitHub job before a test file's results.
+BUN_HEADER = re.compile(r"##\[group\](.+):")
+STEP_HARNESS = re.compile(r"[\w./-]+\.test\.sh")
+# The words after which a script's next word is still a command, and the shells whose next
+# operand is a script.
+COMMAND_PREFIXES = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "exec", "command", "env", "{"}
+SHELLS = {"bash", "sh"}
+SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.S)
+SHELL_PUNCTUATION = set("();<>|&")
 PRUNE = {".git", ".jj", "node_modules", ".lake"}
 # The third field of a head line of a test target no unit names: no job runs it.
 NO_UNIT = "no-unit"
@@ -214,6 +262,11 @@ class Listing:
         if key not in self.rows or detail < self.rows[key]:
             self.rows[key] = detail
 
+    def add_missing(self, kind, test, where, detail):
+        """add, where no row of a record read before (a pool entry, a report) has the test."""
+        if (kind, clean(test), clean(where)) not in self.rows:
+            self.add(kind, test, where, detail)
+
     def write(self, out=sys.stdout):
         for (kind, test, where), detail in sorted(self.rows.items()):
             out.write(f"{kind}\t{test}\t{where}\t{detail}\n")
@@ -237,8 +290,8 @@ def read_list(path):
 
 
 class Checkout:
-    """What the lists read of the checkout at --root: its files, its Go modules and test files, the
-    Go tags its .bazelrc configures, its lakefiles. Each is read once."""
+    """What the lists read of the checkout at --root: its files, its Go modules and test files, its
+    .bazelrc, its lakefiles. Each is read once."""
 
     def __init__(self, root):
         self.root = Path(root)
@@ -247,8 +300,8 @@ class Checkout:
         self._texts = {}
         self._modules = None
         self._declarations = {}
-        self._tags = None
         self._rc = None
+        self._libs = None
 
     def files(self):
         """Every file under the root but the ones no test is (.git, .jj, node_modules, .lake), as
@@ -307,8 +360,9 @@ class Checkout:
         return sorted(name for name in os.listdir(path) if name.endswith("_test.go") and (path / name).is_file())
 
     def declarations(self, directory):
-        """{test name: [the names its file's //go:build line holds un-negated]} of a package's
-        test files, one list per file that declares it."""
+        """{test name: [the tags its file's //go:build line holds un-negated]} of a package's
+        test files, one list per file that declares it; a name the toolchain sets itself
+        (GO_OWN_NAMES) is no tag."""
         if directory not in self._declarations:
             found = {}
             for name in self.go_test_files(directory):
@@ -319,7 +373,8 @@ class Checkout:
                         break
                     match = GO_BUILD.match(line)
                     if match:
-                        positive = {word for bang, word in GO_NAME.findall(match.group(1)) if not bang}
+                        positive = {word for bang, word in GO_NAME.findall(match.group(1))
+                                    if not bang and not GO_OWN_NAMES.fullmatch(word)}
                 for test in GO_TEST_DECL.findall(text):
                     found.setdefault(test, []).append(positive)
             self._declarations[directory] = found
@@ -341,16 +396,6 @@ class Checkout:
                         rc.setdefault(config, []).extend(words[1:])
             self._rc = rc
         return self._rc
-
-    def configured_tags(self):
-        if self._tags is None:
-            self._tags = {
-                tag
-                for options in self.bazelrc().values()
-                for tags, _ in [go_mode(options)]
-                for tag in tags
-            }
-        return self._tags
 
     def expand(self, flags):
         """The options a test command with these flags reads: the lines of no config, then
@@ -377,24 +422,36 @@ class Checkout:
             word(flag)
         return out
 
-    def lake_targets(self, lakefile):
+    def lakefiles(self):
+        return sorted(path for path in self.files() if os.path.basename(path) in ("lakefile.toml", "lakefile.lean"))
+
+    def lake_targets(self, lakefile, kinds=("exe", "lib")):
+        """The names of the lakefile's lean_exe and lean_lib targets of these kinds."""
         path = self.root / lakefile
         if not path.is_file():
             return []
         text = path.read_text(errors="replace")
         if lakefile.endswith(".lean"):
-            return LAKE_DECL_LEAN.findall(text)
+            return [name for kind, name in LAKE_DECL_LEAN.findall(text) if kind in kinds]
         names = []
-        in_target = False
+        kind = None
         for line in text.splitlines():
             if line.lstrip().startswith("["):
-                in_target = bool(LAKE_DECL_TOML.match(line))
+                declaration = LAKE_DECL_TOML.match(line)
+                kind = declaration.group(1) if declaration else None
                 continue
             match = LAKE_NAME_TOML.match(line)
-            if in_target and match:
-                names.append(match.group(1))
-                in_target = False
+            if kind and match:
+                if kind in kinds:
+                    names.append(match.group(1))
+                kind = None
         return names
+
+    def lake_libs(self):
+        """The names of every lakefile's lean_lib targets."""
+        if self._libs is None:
+            self._libs = {name for lakefile in self.lakefiles() for name in self.lake_targets(lakefile, ("lib",))}
+        return self._libs
 
 
 def go_test(directory, tags, race):
@@ -487,13 +544,12 @@ def go_packages(path, listing):
 
 
 def go_tags(checkout, directory, tests):
-    configured = checkout.configured_tags()
     declared = checkout.declarations(directory)
     tags = set()
     for test in tests:
         files = declared.get(test)
         if files:
-            tags |= set.intersection(*(set(names) for names in files)) & configured
+            tags |= set.intersection(*(set(names) for names in files))
     return tags
 
 
@@ -501,12 +557,13 @@ def from_go_events(directory, jobs, checkout, listing):
     for name, job, path in artifact_jobs(directory, "go-test-events-", jobs, listing):
         for events in sorted(path.rglob("*.jsonl")):
             race = is_race(events.stem, name)
+            script_tags = {tag for stem, tags in STEM_TAGS.items() if events.stem.startswith(stem) for tag in tags}
             for import_path, tests in go_packages(events, listing).items():
                 where = checkout.go_dir(import_path)
                 if where is None:
-                    listing.add("go", go_test(import_path, (), race), job, f"{name}: {events.relative_to(directory)}")
+                    listing.add("go", go_test(import_path, script_tags, race), job, f"{name}: {events.relative_to(directory)}")
                     continue
-                tags = go_tags(checkout, where, tests)
+                tags = go_tags(checkout, where, tests) | script_tags
                 listing.add("go", go_test(where, tags, race), job, f"{name}: {events.relative_to(directory)}")
 
 
@@ -521,6 +578,9 @@ def bun_report_files(path):
 
 
 def from_bun_reports(directory, jobs, listing):
+    """Lists each report's files, and returns {(job's full name, report name): the directory bun
+    ran in} for the log's reader."""
+    found = {}
     for name, job, path in artifact_jobs(directory, "bun-test-reports-", jobs, listing):
         markers = sorted(path.rglob("*.xml.run"))
         reports = {report for report in path.rglob("*.xml")}
@@ -528,6 +588,8 @@ def from_bun_reports(directory, jobs, listing):
             report = marker.with_suffix("")
             shown = report.relative_to(directory)
             command = marker.read_text(errors="replace").strip()
+            base = os.path.dirname(report.relative_to(path))
+            found[(name, report.name[:-len(".xml")])] = base
             exit_marker = report.with_name(report.name + ".exit")
             if not exit_marker.is_file():
                 listing.problems.append(f"{shown}: no .exit beside its .run ({command}): the run never ended")
@@ -550,11 +612,11 @@ def from_bun_reports(directory, jobs, listing):
             except ElementTree.ParseError as error:
                 listing.problems.append(f"{shown}: {error}")
                 continue
-            base = os.path.dirname(report.relative_to(path))
             for file in files:
                 listing.add("bun", os.path.normpath(os.path.join(base, file)), job, command)
         for report in sorted(reports):
             listing.problems.append(f"{report.relative_to(directory)}: a report with no .run marker")
+    return found
 
 
 def from_harness_times(directory, jobs, listing):
@@ -576,24 +638,199 @@ def from_harness_times(directory, jobs, listing):
             listing.add(kind, os.path.normpath(ran[0]), job, f"{name}: pool entry {entry.stem}" + (f", part {part}" if part else ""))
 
 
-def from_logs(directory, listing):
+def command_words(line):
+    """The words of one line of a shell script, each operator ((, ), ;, |, &&, ...) a word of its
+    own; a line whose quotes do not close there (a string that goes on) is split at whitespace."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return line.split()
+
+
+def is_operator(word):
+    return bool(word) and set(word) <= SHELL_PUNCTUATION
+
+
+def step_harnesses(line):
+    """The shell harnesses a line of a step's script runs by their path: a command that is a
+    *.test.sh file, or the *.test.sh file bash or sh runs (`bash scripts/e2e-local.test.sh`,
+    `parts=$(bash x.test.sh --parts)`); never one the line only names, as harness-pool.sh's
+    arguments name the files the pool runs."""
+    found = []
+    start, shell = True, False
+    for word in command_words(line):
+        if is_operator(word):
+            start, shell = True, False
+        elif start and (word in COMMAND_PREFIXES or SHELL_ASSIGNMENT.fullmatch(word)):
+            continue
+        elif shell and word.startswith("-"):
+            continue
+        elif start or shell:
+            if STEP_HARNESS.fullmatch(word):
+                found.append(os.path.normpath(word))
+            shell = start and os.path.basename(word) in SHELLS
+            start = False
+    return found
+
+
+def go_flags(words):
+    """(tags, race, json) of go test's flags among these words, GOFLAGS's first: the last -tags
+    wins, as go's flag parsing does."""
+    tags, race, events = (), False, False
+    for at, word in enumerate(words):
+        flag = GO_FLAG.fullmatch(word)
+        if not flag:
+            continue
+        name, value = flag.groups()
+        if name == "tags":
+            if value is None:
+                value = words[at + 1] if at + 1 < len(words) else ""
+            tags = tuple(sorted(tag for tag in re.split(r"[\s,]+", value) if tag))
+        elif name == "race":
+            race = value in (None, "true", "1")
+        else:
+            events = value in (None, "true", "1")
+    return tags, race, events
+
+
+class LogStep:
+    """One step of a job's log (e), read a line at a time from its `##[group]Run` line: the script
+    its cyan lines show (or the header's command where none does) and its env's GOFLAGS up to
+    `##[endgroup]`, then its output. close() lists the tests the step ran."""
+
+    def __init__(self, log, name, header, checkout, reports, listing):
+        self.log, self.name, self.job = log, name, job_id(name)
+        self.header = header
+        self.checkout, self.reports, self.listing = checkout, reports, listing
+        self.script = []
+        self.goflags = []
+        self.output = False
+        self.unittest = self.lake = False
+        self.tests, self.outcomes, self.pending = [], 0, False
+        self.built, self.succeeded = [], False
+        self.go = None  # (tags, race, the script's line) of the step's go test without -json
+        self.packages = set()
+        self.bun = []  # the report names its bun_test_run.py runs take
+        self.headers = set()
+
+    def read(self, text):
+        if not self.output:
+            script = LOG_SCRIPT.fullmatch(text)
+            if script:
+                self.script.append(script.group(1))
+            elif text.startswith("  GOFLAGS: "):
+                self.goflags = text[len("  GOFLAGS: "):].split()
+            elif text == "##[endgroup]":
+                self.output = True
+                self.start()
+            return
+        if self.unittest:
+            self.read_unittest(text)
+        if self.lake:
+            built = LAKE_BUILT.search(text)
+            if built:
+                target, facet = built.groups()
+                # Lake prints no line of a library: its root module, the lib's name by default,
+                # is built when the library is.
+                if facet == ":exe" or (facet is None and target in self.checkout.lake_libs()):
+                    self.built.append(target)
+            elif text.startswith("Build completed successfully"):
+                self.succeeded = True
+        if self.go:
+            result = GO_RESULT.fullmatch(text)
+            if result and "[no tests to run]" not in result.group(3):
+                self.packages.add(result.group(2))
+        if self.bun:
+            header = BUN_HEADER.fullmatch(text)
+            if header and POOL_BUN_FILE.search(header.group(1)):
+                self.headers.add(header.group(1))
+
+    def start(self):
+        """What the script runs, read once its whole text is in."""
+        lines = "\n".join(self.script or [self.header]).replace("\\\n", " ").splitlines()
+        self.unittest = any(re.search(r"\bpython3? -m unittest\b", line) for line in lines)
+        self.lake = any(re.match(r"\s*lake build\b", line) for line in lines)
+        plain, events = [], 0
+        for line in lines:
+            words = command_words(line)
+            for at in range(len(words) - 1):
+                program = os.path.basename(words[at])
+                if program == "go" and words[at + 1] == "test":
+                    args = []
+                    for word in words[at + 2:]:
+                        if is_operator(word):
+                            break
+                        args.append(word)
+                    tags, race, json_out = go_flags(self.goflags + args)
+                    if json_out:
+                        events += 1
+                    else:
+                        plain.append((tags, race, line.strip()))
+                elif program == "bun_test_run.py":
+                    self.bun.append(words[at + 1])
+            for harness in step_harnesses(line):
+                self.listing.add_missing("harness", harness, self.job, f"{self.name}: its step's `{line.strip()}`")
+        if len({(tags, race) for tags, race, _ in plain}) > 1 or (plain and events):
+            self.listing.problems.append(
+                f"{self.log}: a step of {self.name} whose go test commands differ in -tags, -race or -json, "
+                f"so its log's results cannot be told apart ({plain[0][2]})"
+            )
+        elif plain:
+            self.go = plain[0]
+
+    def read_unittest(self, text):
+        ran = UNITTEST_RAN.match(text)
+        if ran:
+            if not (len(self.tests) == self.outcomes == int(ran.group(1))):
+                self.listing.problems.append(
+                    f"{self.log}: unittest ran {ran.group(1)} tests, the log names {len(self.tests)} and {self.outcomes} outcomes"
+                )
+            for test in self.tests:
+                self.listing.add("python", test, self.job, f"{self.name}: python3 -m unittest")
+            self.unittest = False
+            return
+        started = UNITTEST_TEST.fullmatch(text)
+        if started and started.group(2).rsplit(".", 1)[-1] == started.group(1):
+            self.tests.append(started.group(2))
+            rest = started.group(3)
+            self.pending = not (rest.startswith(" ... ") and UNITTEST_OUTCOME.fullmatch(rest[5:].strip()))
+            self.outcomes += 0 if self.pending else 1
+        elif self.pending and UNITTEST_OUTCOME.fullmatch(text.strip()):
+            self.pending = False
+            self.outcomes += 1
+
+    def close(self):
+        listing = self.listing
+        if self.unittest:
+            listing.problems.append(f"{self.log}: a python3 -m unittest step with no `Ran <n> tests` line")
+        if self.lake and self.succeeded and not self.built:
+            listing.problems.append(f"{self.log}: a lake build that names no target it built")
+        for target in self.built:
+            listing.add("lake", target, self.job, f"{self.name}: lake build")
+        if self.go:
+            tags, race, line = self.go
+            for package in self.packages:
+                where = self.checkout.go_dir(package) or package
+                listing.add("go", go_test(where, tags, race), self.job, f"{self.name}: its log of `{line}`")
+        if self.headers:
+            bases = {self.reports.get((self.name, report)) for report in self.bun}
+            if len(bases) != 1 or None in bases:
+                listing.problems.append(
+                    f"{self.log}: the Bun files of {self.name}'s step that runs bun_test_run.py {', '.join(self.bun)} "
+                    f"cannot be placed: the job's bun-test-reports hold no report of each of those names in one directory"
+                )
+                return
+            base = bases.pop()
+            for file in self.headers:
+                path = os.path.normpath(os.path.join(base, file))
+                listing.add_missing("bun", path, self.job, f"{self.name}: its log, a file bun's report {', '.join(self.bun)} leaves out")
+
+
+def from_logs(directory, checkout, reports, listing):
     for log in sorted(directory.glob("*.log")):
-        mode = None
-        tests = []
-        outcomes = 0
-        pending = False
-        built = []
-        succeeded = False
-        job = name = None
-
-        def close():
-            if mode == "unittest":
-                listing.problems.append(f"{log.name}: a python3 -m unittest step with no `Ran <n> tests` line")
-            elif mode == "lake" and succeeded and not built:
-                listing.problems.append(f"{log.name}: a lake build that names no executable it built")
-            for target in built:
-                listing.add("lake", target, job_id(name), f"{name}: lake build")
-
+        step = None
         with open(log, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 fields = line.rstrip("\r\n").split("\t", 2)
@@ -601,40 +838,13 @@ def from_logs(directory, listing):
                     continue
                 text = LOG_TIME.sub("", fields[2], count=1).rstrip("\r")
                 if text.startswith("##[group]Run "):
-                    close()
-                    command = text[len("##[group]Run "):]
-                    name = fields[0]
-                    mode = "unittest" if re.search(r"\bpython3? -m unittest\b", command) else (
-                        "lake" if re.match(r"lake build\b", command) else None)
-                    tests, outcomes, pending, built, succeeded = [], 0, False, [], False
-                    continue
-                if mode == "unittest":
-                    ran = UNITTEST_RAN.match(text)
-                    if ran:
-                        if not (len(tests) == outcomes == int(ran.group(1))):
-                            listing.problems.append(
-                                f"{log.name}: unittest ran {ran.group(1)} tests, the log names {len(tests)} and {outcomes} outcomes"
-                            )
-                        for test in tests:
-                            listing.add("python", test, job_id(name), f"{name}: python3 -m unittest")
-                        mode = None
-                        continue
-                    started = UNITTEST_TEST.fullmatch(text)
-                    if started and started.group(2).rsplit(".", 1)[-1] == started.group(1):
-                        tests.append(started.group(2))
-                        rest = started.group(3)
-                        pending = not (rest.startswith(" ... ") and UNITTEST_OUTCOME.fullmatch(rest[5:].strip()))
-                        outcomes += 0 if pending else 1
-                    elif pending and UNITTEST_OUTCOME.fullmatch(text.strip()):
-                        pending = False
-                        outcomes += 1
-                elif mode == "lake":
-                    target = LAKE_TARGET.search(text)
-                    if target:
-                        built.append(target.group(1))
-                    elif text.startswith("Build completed successfully"):
-                        succeeded = True
-        close()
+                    if step:
+                        step.close()
+                    step = LogStep(log.name, fields[0], text[len("##[group]Run "):], checkout, reports, listing)
+                elif step:
+                    step.read(text)
+        if step:
+            step.close()
 
 
 def from_run(directory, checkout):
@@ -651,9 +861,9 @@ def from_run(directory, checkout):
             if step.get("conclusion") in ("success", "failure") and not RUNNER_STEP.fullmatch(step["name"]):
                 listing.add("step", step["name"], job_id(job["name"]), job["name"])
     from_go_events(directory, jobs, checkout, listing)
-    from_bun_reports(directory, jobs, listing)
+    reports = from_bun_reports(directory, jobs, listing)
     from_harness_times(directory, jobs, listing)
-    from_logs(directory, listing)
+    from_logs(directory, checkout, reports, listing)
     return listing
 
 
@@ -1097,8 +1307,7 @@ def gone(kind, test, where, head, checkout):
                 return "MISSING", f"no target holds {', '.join(matches)}"
         return "deleted", f"the head has no file {test}"
     if kind == "lake":
-        lakefiles = [path for path in checkout.files() if os.path.basename(path) in ("lakefile.toml", "lakefile.lean")]
-        declared = [path for path in lakefiles if test in checkout.lake_targets(path)]
+        declared = [path for path in checkout.lakefiles() if test in checkout.lake_targets(path)]
         if declared:
             return "MISSING", f"no target holds {', '.join(declared)}, which declares {test}"
         return "deleted", f"no lakefile of the head declares {test}"

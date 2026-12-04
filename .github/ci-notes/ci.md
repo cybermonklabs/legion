@@ -400,7 +400,10 @@ What a scheduled run ran is the list crb-coverage holds the Bazel targets to (di
 the plan's I3): `bazel/coverage-list.py` lists every test a run ran, every test the head's targets
 hold, and each test of the first that none of them holds. On a scheduled run of the jobs from
 before the cut-over, which upload go-test-events, bun-test-reports and harness-times, run from the
-root of a checkout at the head, with Bazel on PATH (its header says what each shape maps to):
+root of a checkout at the head, with Bazel on PATH (its header says what each shape maps to).
+Every job's log is read too: some tests are in no artifact, only in a step's log (a `go test`
+without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
+The reader takes a log a line at a time, so no log is held whole in memory.
 
 ```bash
 # The scheduled run to read (crb-coverage's is the first in which every job finished), by its id:
@@ -411,9 +414,8 @@ gh api "repos/cybermonklabs/legion/actions/runs/$run/jobs?filter=latest&per_page
   > "$dir/jobs-steps.json"
 gh run download "$run" -R cybermonklabs/legion -D "$dir" \
   -p 'go-test-events-*' -p 'bun-test-reports-*' -p 'harness-times-*'
-# The jobs whose logs hold the unittest and Lake steps.
-for job in $(jq -r '.jobs[] | select(any(.steps[]; .name == "Test the search-measure helpers"
-    or .name == "Build the Lean model")) | .id' "$dir/jobs-steps.json"); do
+# Every job's log; a skipped job has none.
+for job in $(jq -r '.jobs[] | select(.conclusion != "skipped") | .id' "$dir/jobs-steps.json"); do
   gh run view "$run" -R cybermonklabs/legion --job "$job" --log > "$dir/job-$job.log"
 done
 bazel/coverage-list.py --from-run "$dir" > "$dir/run.list"
