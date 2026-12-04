@@ -157,10 +157,11 @@ func dispatchEnvironment(inherited []string, s Settings, in dispatchInput, serve
 	}
 	switch s.SignIn {
 	case SignInOIDC:
+		client := s.signInClient()
 		set(
 			"DISPATCH_SIGNIN_ISSUER", in.issuerURL,
-			"DISPATCH_SIGNIN_CLIENT_ID", signInClientID,
-			"DISPATCH_SIGNIN_GROUP", signInGroup,
+			"DISPATCH_SIGNIN_CLIENT_ID", client.id,
+			"DISPATCH_SIGNIN_GROUP", client.group,
 			"DISPATCH_SIGNIN_CLIENT_SECRET", in.clientSecret,
 			"DISPATCH_SIGNING_KEY", in.signingKey,
 		)
@@ -381,7 +382,12 @@ func (l *launcher) dispatchInput(st *stack) (dispatchInput, error) {
 	}
 	switch {
 	case s.SignIn == SignInOIDC:
-		in.issuerURL = "http://127.0.0.1:" + st.env[signInIssuerPortVariable]
+		// The stack's sign-in issuer, or under --components dispatch alone the caller's.
+		issuerPort, err := l.peerPort(st, signInIssuerPortVariable)
+		if err != nil {
+			return dispatchInput{}, err
+		}
+		in.issuerURL = "http://127.0.0.1:" + strconv.Itoa(issuerPort)
 		in.clientSecret, in.signingKey = st.signIn.clientSecret, st.signIn.signingKey
 	case s.Processes == 2:
 		// With a key apiece, a person signed in on one process would be signed out by the first
@@ -400,8 +406,9 @@ func (l *launcher) dispatchInput(st *stack) (dispatchInput, error) {
 }
 
 // peerPort is the port st's Dispatch reaches the peer whose port variable is variable at: its fake's
-// in this stack, an address that refuses every connection for Envoy and GitHub under --no-peers,
-// or the port the variable names, for a fake the caller runs (newPlan refuses a run with none).
+// or its sign-in issuer's in this stack, an address that refuses every connection for Envoy and
+// GitHub under --no-peers, or the port the variable names, for a fake or an issuer the caller runs
+// (newPlan refuses a run with none).
 func (l *launcher) peerPort(st *stack, variable string) (int, error) {
 	if port, started := st.env[variable]; started {
 		return strconv.Atoi(port)
@@ -420,7 +427,7 @@ func (l *launcher) peerPort(st *stack, variable string) (int, error) {
 	if port, given := l.plan.settings.Ports[variable]; given {
 		return port, nil
 	}
-	return 0, fmt.Errorf("%s has no peer at %s: the run starts no fake for it and the variable names no port", st.what(serviceDispatch), variable)
+	return 0, fmt.Errorf("%s has no peer at %s: the run starts none there and the variable names no port", st.what(serviceDispatch), variable)
 }
 
 // mintAppKey is a fresh 2048-bit RSA key in PEM, the throwaway GitHub App key DISPATCH_APP_PEM_B64

@@ -3,7 +3,9 @@ package dispatchstack
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 
 	"github.com/jackc/pgx/v5"
 
@@ -54,8 +56,8 @@ func createDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
 }
 
 // dropDatabase drops the database name from the server the URL admin names, ending every session
-// on it first, and drops nothing where it does not exist: the database --own-database made, and the
-// real broker's, which the launcher made on a server it did not start.
+// on it first, and drops nothing where it does not exist: the database --own-database or create-db
+// made, and the real broker's, which the launcher made on a server it did not start.
 func dropDatabase(ctx context.Context, admin, name string) error {
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
@@ -66,6 +68,44 @@ func dropDatabase(ctx context.Context, admin, name string) error {
 		return fmt.Errorf("drop the database %s: %w", pgx.Identifier{name}.Sanitize(), err)
 	}
 	return nil
+}
+
+// CreateDatabase is `dispatch-stack create-db --name <name>`: it creates the stack database name
+// (createStackDatabase) on the server DATABASE_URL names, and writes the new database's URL to
+// stdout, one line: DATABASE_URL with its database replaced (withDatabase), so a socket
+// directory's URL names the same server. A row that starts its own servers on a database of its
+// own (e2e/served-addresses.e2e.ts) makes it here and drops it with DropDatabase.
+func CreateDatabase(ctx context.Context, name string, stdout io.Writer) error {
+	if name == "" {
+		return UsageError{"--name names the database to create"}
+	}
+	server, err := databaseServer(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	made, err := withDatabase(server, name)
+	if err != nil {
+		return err
+	}
+	if err := createOn(ctx, server, name); err != nil {
+		return fmt.Errorf("make the database %s on the server %s names: %w", pgx.Identifier{name}.Sanitize(), databaseURLVariable, err)
+	}
+	_, err = fmt.Fprintln(stdout, made)
+	return err
+}
+
+// DropDatabase is `dispatch-stack drop-db --name <name>`: it drops the database name from the
+// server DATABASE_URL names, ending every session on it first, and drops nothing where it does not
+// exist (dropDatabase).
+func DropDatabase(ctx context.Context, name string) error {
+	if name == "" {
+		return UsageError{"--name names the database to drop"}
+	}
+	server, err := databaseServer(os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	return dropDatabase(ctx, server, name)
 }
 
 // withDatabase is the URL raw with its database replaced by name: the same server, user, password

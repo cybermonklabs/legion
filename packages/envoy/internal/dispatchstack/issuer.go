@@ -1,6 +1,7 @@
 package dispatchstack
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -14,7 +15,8 @@ import (
 //
 //   - the sign-in issuer, under DISPATCH_E2E_SIGNIN=oidc, which both Dispatch servers of the
 //     two-process run take as DISPATCH_SIGNIN_ISSUER (e2e/run-signin-issuer.sh's), started before
-//     them, since each takes its URL;
+//     them, since each takes its URL; a run of the issuer alone (--components signin) serves the
+//     caller's client, which a run of Dispatch alone then takes (Settings.signInClient);
 //   - the real broker's, its ServiceAccount token issuer and the provider a person signs in to it
 //     at (e2e/run-broker.sh issuer's), started after Dispatch with the broker (realbroker.go).
 //
@@ -24,7 +26,8 @@ import (
 // (parseIssuerListening) and is ready once its discovery document answers 200.
 
 // The sign-in issuer's client, the group the servers admit and the person it signs in, as
-// e2e/harness-signin.ts's oidcSignIn names them for the rows.
+// e2e/harness-signin.ts's oidcSignIn names them for the rows, where the caller names none of its
+// own.
 const (
 	signInClientID = "dispatch-e2e"
 	signInGroup    = "dispatch-e2e-people"
@@ -71,6 +74,18 @@ type issuerClient struct {
 	signInAs, group string
 }
 
+// signInClient is the sign-in issuer's client and who it signs in, its secret aside: each the
+// caller gave (DISPATCH_E2E_SIGNIN_CLIENT_ID and the rest), else the harness's own.
+func (s Settings) signInClient() issuerClient {
+	return issuerClient{
+		service:  serviceSignInIssuer,
+		id:       cmp.Or(s.SignInClientID, signInClientID),
+		callback: cmp.Or(s.SignInCallback, signInCallback),
+		signInAs: cmp.Or(s.SignInAs, signInPerson),
+		group:    cmp.Or(s.SignInGroup, signInGroup),
+	}
+}
+
 // startIssuer starts the issuer of client for st and returns the port it serves on once its
 // discovery document answers 200.
 func (l *launcher) startIssuer(ctx context.Context, st *stack, client issuerClient) (int, error) {
@@ -94,10 +109,12 @@ func (l *launcher) startIssuer(ctx context.Context, st *stack, client issuerClie
 		args = append(args, "--sign-in-group", client.group)
 	}
 	issuer, err := l.startChild(st, childSpec{
-		service:    client.service,
-		path:       filepath.Join(l.binDir, binaryDevOIDCIssuer),
-		args:       args,
-		env:        l.host.environ,
+		service: client.service,
+		path:    filepath.Join(l.binDir, binaryDevOIDCIssuer),
+		args:    args,
+		// The launcher's environment, without the sign-in's secrets a caller gave in it: the
+		// issuer reads its client's secret from the pipe alone.
+		env:        withoutPrefixes(l.host.environ, signInClientSecretVariable, signingKeyVariable),
 		dir:        l.dispatchDir,
 		extraFiles: []*os.File{secret},
 		listening:  parseIssuerListening,

@@ -55,6 +55,17 @@ const (
 	// The directory `dispatch-stack build` wrote the launcher's binaries into (build.go), which
 	// --bin-dir names when it is given.
 	binDirVariable = "DISPATCH_E2E_BIN_DIR"
+	// The OIDC sign-in's client under DISPATCH_E2E_SIGNIN=oidc (issuer.go): the person its issuer
+	// signs in, the one callback it takes, the client, its secret and the group the servers admit,
+	// and the key the servers sign cookies with. Each unset is the harness's own, and a secret and a
+	// key the launcher makes for the run; a caller that starts the issuer and its servers in runs of
+	// their own (--components signin, then --components dispatch) hands both runs the same ones.
+	signInAsVariable           = "DISPATCH_E2E_SIGNIN_AS"
+	signInCallbackVariable     = "DISPATCH_E2E_SIGNIN_CALLBACK"
+	signInClientIDVariable     = "DISPATCH_E2E_SIGNIN_CLIENT_ID"
+	signInClientSecretVariable = "DISPATCH_E2E_SIGNIN_CLIENT_SECRET"
+	signInGroupVariable        = "DISPATCH_E2E_SIGNIN_GROUP"
+	signingKeyVariable         = "DISPATCH_E2E_SIGNING_KEY"
 )
 
 // The port variables, each one listener's: set, the listener binds exactly that port; unset or
@@ -129,7 +140,8 @@ type SignIn string
 const (
 	// SignInDev mounts each server's dev sign-in route (DISPATCH_DEV_SIGNIN=1).
 	SignInDev SignIn = "dev"
-	// SignInOIDC is the production sign-in, at a dev OIDC issuer the launcher starts.
+	// SignInOIDC is the production sign-in, at a dev OIDC issuer: the launcher's own, or under
+	// --components dispatch without signin the caller's (DISPATCH_E2E_SIGNIN_ISSUER_PORT).
 	SignInOIDC SignIn = "oidc"
 )
 
@@ -169,6 +181,17 @@ type Settings struct {
 	// Processes is 1, one Dispatch server, or 2, Dispatch A and B behind the round-robin proxy.
 	Processes int    `json:"processes"`
 	SignIn    SignIn `json:"signIn"`
+	// SignInAs, SignInCallback, SignInClientID and SignInGroup are the OIDC sign-in's person, the
+	// callback its issuer takes, its client and the group its servers admit, as given, each empty
+	// for the harness's own (Settings.signInClient).
+	SignInAs       string `json:"signInAs"`
+	SignInCallback string `json:"signInCallback"`
+	SignInClientID string `json:"signInClientId"`
+	SignInGroup    string `json:"signInGroup"`
+	// SignInClientSecret and SigningKey are the client's secret and the servers' cookie key, as
+	// given, each empty for one the launcher makes for the run. No JSON carries either.
+	SignInClientSecret string `json:"-"`
+	SigningKey         string `json:"-"`
 	// Embedder is the embedder the switch asks for. The dev embedder reaches the server under dev
 	// sign-in alone; EmbedderOff is what the server is told.
 	Embedder Embedder `json:"embedder"`
@@ -244,11 +267,34 @@ func (s Settings) UsesRealBroker() bool { return s.UsesFakeBroker() && s.Process
 // starts a server to embed there (e2e/harness-embedder.ts).
 func (s Settings) UsesFakeEmbedder() bool { return s.Embedder == EmbedderFake && !s.Deployed() }
 
-// ParseSettings reads the launcher's environment through lookup, which answers as os.LookupEnv
-// does, and refuses the first malformed value, naming its variable. DATABASE_URL is read first and
-// refused before anything touches it when it names a host that is neither loopback nor a unix
-// socket: every stack empties its database before each row.
+// ParseSettings reads the launcher's environment for a whole stack, the OIDC sign-in's issuer and
+// its servers both, through lookup, which answers as os.LookupEnv does, and refuses the first
+// malformed value, naming its variable. DATABASE_URL is read first and refused before anything
+// touches it when it names a host that is neither loopback nor a unix socket: every stack empties
+// its database before each row.
 func ParseSettings(lookup func(name string) (string, bool)) (Settings, error) {
+	return parseSettings(lookup, wholeSignIn)
+}
+
+// signInHalves are the halves of the OIDC sign-in a run starts: its issuer (--components' signin)
+// and its servers (dispatch). A whole stack starts both, and so needs two processes, since its one
+// spec starts a sign-in on Dispatch A and completes it on B; a run of one half, the issuer alone or
+// Dispatch alone at an issuer the caller runs, takes one process as well.
+type signInHalves struct{ issuer, servers bool }
+
+// wholeSignIn is a whole stack's sign-in: both halves.
+var wholeSignIn = signInHalves{issuer: true, servers: true}
+
+// signInHalvesOf is the halves a run of the parts components names starts, nil naming every part.
+func signInHalvesOf(components []string) signInHalves {
+	if components == nil {
+		return wholeSignIn
+	}
+	return signInHalves{issuer: slices.Contains(components, componentSignIn), servers: slices.Contains(components, componentDispatch)}
+}
+
+// parseSettings is ParseSettings for a run that starts halves of the OIDC sign-in.
+func parseSettings(lookup func(name string) (string, bool), halves signInHalves) (Settings, error) {
 	get := func(name string) string {
 		value, _ := lookup(name)
 		return value
@@ -275,12 +321,19 @@ func ParseSettings(lookup func(name string) (string, bool)) (Settings, error) {
 	case "":
 		s.SignIn = SignInDev
 	case string(SignInOIDC):
-		if s.Processes != 2 {
-			return Settings{}, fmt.Errorf("%s=oidc needs %s=2: its one spec starts a sign-in on Dispatch A and completes it on B", signInVariable, processesVariable)
+		if halves.issuer && halves.servers && s.Processes != 2 {
+			return Settings{}, fmt.Errorf("%s=oidc needs %s=2: its one spec starts a sign-in on Dispatch A and completes it on B; a run of the issuer alone (--components %s) or of Dispatch alone (--components %s) takes one", signInVariable, processesVariable, componentSignIn, componentDispatch)
 		}
 		s.SignIn = SignInOIDC
 	default:
 		return Settings{}, fmt.Errorf("%s must be \"oidc\" or unset, not %q: leave it unset to sign people in through dev sign-in, or set it to oidc, with %s=2, to sign in through the dev OIDC issuer", signInVariable, signIn, processesVariable)
+	}
+	s.SignInAs, s.SignInClientID, s.SignInGroup = get(signInAsVariable), get(signInClientIDVariable), get(signInGroupVariable)
+	s.SignInClientSecret, s.SigningKey = get(signInClientSecretVariable), get(signingKeyVariable)
+	if s.SignInCallback = get(signInCallbackVariable); s.SignInCallback != "" {
+		if err := requireHTTPURL(signInCallbackVariable, s.SignInCallback); err != nil {
+			return Settings{}, err
+		}
 	}
 
 	switch embedder := get(embedderVariable); embedder {
@@ -388,7 +441,7 @@ func ParseSettings(lookup func(name string) (string, bool)) (Settings, error) {
 		}
 		s.Ports[name] = port
 	}
-	if err := s.refusePorts(); err != nil {
+	if err := s.refusePorts(halves); err != nil {
 		return Settings{}, err
 	}
 	return s, nil
@@ -408,11 +461,13 @@ func (setting serverTestSetting) read(get func(string) string) string {
 var canonicalPort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 
 // refusePorts refuses a port variable its listener cannot honour: a dev OIDC issuer's, since an
-// issuer serves on a port the kernel chooses, under the mode that starts it; and two set
-// variables naming one port, among the listeners the run starts, which would otherwise pass each
-// alone and fail as one listener's "address already in use" naming no variable.
-func (s Settings) refusePorts() error {
-	if _, set := s.Ports[signInIssuerPortVariable]; set && s.SignIn == SignInOIDC {
+// issuer serves on a port the kernel chooses, under the mode that starts it (a run of Dispatch
+// alone binds nothing at DISPATCH_E2E_SIGNIN_ISSUER_PORT: it reaches the caller's issuer there);
+// and two set variables naming one port, among the listeners the run starts, which would otherwise
+// pass each alone and fail as one listener's "address already in use" naming no variable.
+func (s Settings) refusePorts(halves signInHalves) error {
+	signInIssuer := s.SignIn == SignInOIDC && halves.issuer
+	if _, set := s.Ports[signInIssuerPortVariable]; set && signInIssuer {
 		return fmt.Errorf("the dev OIDC issuer of %s=oidc serves on a port the OS chooses: unset %s", signInVariable, signInIssuerPortVariable)
 	}
 	if _, set := s.Ports[devIssuerPortVariable]; set && s.UsesRealBroker() {
@@ -423,7 +478,7 @@ func (s Settings) refusePorts() error {
 		case dispatchPortAVariable, dispatchPortBVariable:
 			return s.Processes == 2
 		case signInIssuerPortVariable:
-			return s.SignIn == SignInOIDC
+			return signInIssuer
 		case devIssuerPortVariable, realBrokerPortVariable:
 			return s.UsesRealBroker()
 		case fakeEmbedderPortVariable:
@@ -561,6 +616,21 @@ func databaseURLRefusal(raw string) string {
 		return ""
 	}
 	return "DATABASE_URL must name a loopback Postgres (127.0.0.1, localhost or [::1]) or a Unix socket, not " + strings.Join(remote, ", ") + ": each stack empties its database before every row"
+}
+
+// databaseServer is the server DATABASE_URL names in the environment lookup reads, which the
+// database subcommands make a database on and drop it from (CreateDatabase, DropDatabase):
+// refused, before anything touches it, where it is unset or names a host that is neither loopback
+// nor a unix socket (databaseURLRefusal).
+func databaseServer(lookup func(name string) (string, bool)) (string, error) {
+	server, _ := lookup(databaseURLVariable)
+	if server = strings.TrimSpace(server); server == "" {
+		return "", UsageError{databaseURLVariable + " must name the Postgres server the database is made on and dropped from"}
+	}
+	if refusal := databaseURLRefusal(server); refusal != "" {
+		return "", errors.New(refusal)
+	}
+	return server, nil
 }
 
 // validPort is whether colonPort, the authority's text from its last colon, is empty or a colon

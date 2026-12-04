@@ -576,3 +576,121 @@ func TestTheOIDCRunStartsTheIssuerBeforeTheServersWithOneSecret(t *testing.T) {
 		})
 	}
 }
+
+// The sign-in issuer alone (--components signin) under DISPATCH_E2E_SIGNIN=oidc runs with one
+// process, for the client the caller names: its id, its one callback, and the person and group it
+// signs in are the issuer's arguments, and its secret reaches the issuer on its pipe alone, in no
+// argument, not in its environment and not in the launcher's lines. The stack's line names the
+// port the issuer serves on, which a run of Dispatch alone then takes.
+func TestTheIssuerAloneServesTheCallersClient(t *testing.T) {
+	t.Parallel()
+	s := newStandIns(t)
+	const canary = "the-callers-client-canary"
+	env := map[string]string{
+		signInVariable:             "oidc",
+		signInAsVariable:           "carol@example.test",
+		signInCallbackVariable:     "https://b.example.test/auth/callback",
+		signInClientIDVariable:     "served-addresses",
+		signInClientSecretVariable: canary,
+		signInGroupVariable:        "served-people",
+	}
+	launcher := launchInProcess(t, s, env, launchOptions{opts: Options{Components: []string{componentSignIn}}})
+	stack := launcher.ready(t)[0]
+	var names []string
+	for _, process := range stack.Processes {
+		names = append(names, process.Name)
+	}
+	if want := []string{"signin-issuer"}; !slices.Equal(names, want) {
+		t.Errorf("the stack started %v, not %v", names, want)
+	}
+	issuerPort := stack.Env[signInIssuerPortVariable]
+	if issuerPort == "" {
+		t.Fatalf("the stack names no %s: %v", signInIssuerPortVariable, stack.Env)
+	}
+	if read := probeBody(t, "http://127.0.0.1:"+issuerPort+"/_standin/secret"); read != canary {
+		t.Errorf("the issuer read the client secret %q, not the caller's", read)
+	}
+	issuer := pidOf(t, stack, "signin-issuer")
+	if argv, want := argvOf(t, issuer), []string{filepath.Join(s.binDir, binaryDevOIDCIssuer), "--code-flow", "served-addresses=/dev/fd/3=https://b.example.test/auth/callback", "--sign-in-as", "carol@example.test", "--sign-in-group", "served-people"}; !slices.Equal(argv, want) {
+		t.Errorf("the issuer runs %q, not %q", argv, want)
+	}
+	for name, value := range environOf(t, issuer) {
+		if strings.Contains(value, canary) {
+			t.Errorf("the issuer's environment holds the client secret in %s", name)
+		}
+	}
+	if strings.Contains(strings.Join(launcher.out.all(), "\n"), canary) {
+		t.Error("the launcher's lines hold the client secret")
+	}
+}
+
+// Dispatch alone (--components dispatch) under DISPATCH_E2E_SIGNIN=oidc runs with one process at
+// the caller's issuer, which DISPATCH_E2E_SIGNIN_ISSUER_PORT names, as the caller's client and with
+// the caller's cookie key, each in its environment, and neither secret in its arguments nor in the
+// launcher's lines. It serves on the keeper's socket, at the caller's front door beside the
+// addresses it serves and served before, and reaches the caller's fakes at their ports, as
+// e2e/served-addresses.e2e.ts starts each of its servers.
+func TestDispatchAloneSignsInAtTheCallersIssuer(t *testing.T) {
+	t.Parallel()
+	s := newStandIns(t)
+	port, socket := heldPortKeeper(t)
+	const clientCanary, keyCanary = "the-callers-client-canary", "the-callers-cookie-canary"
+	env := map[string]string{
+		databaseURLVariable:        unreadDatabase,
+		fakeEnvoyPortVariable:      "8701",
+		fakeGitHubPortVariable:     "8702",
+		fakeBrokerPortVariable:     "8703",
+		serverURLVariable:          "https://a.example.test",
+		"DISPATCH_SERVED_ORIGINS":  "https://b.example.test",
+		"DISPATCH_FORMER_ORIGINS":  "https://old.example.test",
+		signInVariable:             "oidc",
+		signInIssuerPortVariable:   "8704",
+		signInClientIDVariable:     "served-addresses",
+		signInClientSecretVariable: clientCanary,
+		signInGroupVariable:        "served-people",
+		signingKeyVariable:         keyCanary,
+	}
+	launcher := launchInProcess(t, s, env, launchOptions{opts: Options{Components: []string{componentDispatch}, ListenFrom: socket}})
+	stack := launcher.ready(t)[0]
+	var names []string
+	for _, process := range stack.Processes {
+		names = append(names, process.Name)
+	}
+	if want := []string{"dispatch"}; !slices.Equal(names, want) {
+		t.Errorf("the stack started %v, not %v", names, want)
+	}
+	if stack.Env[dispatchPortVariable] != port {
+		t.Fatalf("the stack's Dispatch serves on %s, not the keeper's port %s", stack.Env[dispatchPortVariable], port)
+	}
+	server := pidOf(t, stack, "dispatch")
+	requireSettings(t, environOf(t, server), stack, map[string]string{
+		databaseURLVariable:              unreadDatabase,
+		"DISPATCH_PORT":                  port,
+		"DISPATCH_SERVER_URL":            "https://a.example.test",
+		"DISPATCH_SERVED_ORIGINS":        "https://b.example.test",
+		"DISPATCH_FORMER_ORIGINS":        "https://old.example.test",
+		"ENVOY_URL":                      "http://127.0.0.1:8701",
+		"DISPATCH_GITHUB_API_BASE":       "http://127.0.0.1:8702",
+		"DISPATCH_AGENT_SECRETS_URL":     "http://127.0.0.1:8703",
+		"DISPATCH_SIGNIN_ISSUER":         "http://127.0.0.1:8704",
+		"DISPATCH_SIGNIN_CLIENT_ID":      "served-addresses",
+		"DISPATCH_SIGNIN_GROUP":          "served-people",
+		"DISPATCH_SIGNIN_CLIENT_SECRET":  clientCanary,
+		"DISPATCH_SIGNING_KEY":           keyCanary,
+		"DISPATCH_DEV_SIGNIN":            absent,
+		"DISPATCH_DEV_SIGNIN_SHARED_KEY": absent,
+	})
+	argv := strings.Join(argvOf(t, server), " ")
+	written := strings.Join(launcher.out.all(), "\n")
+	for what, canary := range map[string]string{"the client secret": clientCanary, "the signing key": keyCanary} {
+		if strings.Contains(argv, canary) {
+			t.Errorf("the server's arguments hold %s: %s", what, argv)
+		}
+		if strings.Contains(written, canary) {
+			t.Errorf("the launcher's lines hold %s", what)
+		}
+	}
+	if body := probeBody(t, "http://127.0.0.1:"+port+"/healthz"); body != "ok" {
+		t.Errorf("the keeper's port answers %q", body)
+	}
+}

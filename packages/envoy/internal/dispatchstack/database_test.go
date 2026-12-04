@@ -1,10 +1,14 @@
 package dispatchstack
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -138,4 +142,104 @@ func TestTheBrokerDatabaseIsCreatedWithoutTheStackFunction(t *testing.T) {
 		t.Fatalf("the broker's database holds the extensions %v, not template1's %v", got, want)
 	}
 	requireJITOff(t, broker)
+}
+
+// runCommand runs the launcher command binary with environ, and nothing of the test's own
+// environment, and args to its end, and returns what it wrote to its standard output and its
+// standard error, and its status.
+func runCommand(t *testing.T, binary string, environ []string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	var stdout, stderr bytes.Buffer
+	// A nil Env would be the test's own, which may name a DATABASE_URL of its own.
+	cmd.Env, cmd.Stdout, cmd.Stderr = append([]string{}, environ...), &stdout, &stderr
+	var exited *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exited) {
+		t.Fatalf("run %s %v: %v", binary, args, err)
+	}
+	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
+}
+
+// `dispatch-stack create-db` makes the database it is named through createStackDatabase, with the
+// vector extension Dispatch's migrations need and JIT off, on the server DATABASE_URL names, and
+// writes its URL alone: DATABASE_URL naming it (withDatabase). `dispatch-stack drop-db` drops it,
+// and once it is gone drops nothing and does not fail. Each runs as the built command, as a row
+// that starts its own servers on a database of its own runs it.
+func TestCreateAndDropStackDatabaseSubcommands(t *testing.T) {
+	t.Parallel()
+	admin, adminURL := testServerAdmin(t)
+	binary := launcherCommand(t)
+	name := databaseNamed(t, admin, "Stack_Database", "_Row")
+	environ := []string{databaseURLVariable + "=" + adminURL}
+	stdout, stderr, code := runCommand(t, binary, environ, "create-db", "--name", name)
+	if code != 0 {
+		t.Fatalf("create-db exited %d:\n%s", code, stderr)
+	}
+	made, err := withDatabase(adminURL, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout != made+"\n" {
+		t.Fatalf("create-db wrote %q, not the new database's URL alone", stdout)
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, made)
+	if err != nil {
+		t.Fatalf("connect to the URL create-db wrote: %v", err)
+	}
+	var current string
+	if err := conn.QueryRow(ctx, "select current_database()").Scan(&current); err != nil || current != name {
+		t.Errorf("the URL create-db wrote names the database %q (%v), not %q", current, err, name)
+	}
+	if extensions := extensionsOf(t, conn); !slices.Contains(extensions, "vector") {
+		t.Errorf("the database create-db made holds the extensions %v, and no vector", extensions)
+	}
+	requireJITOff(t, conn)
+	if err := conn.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"the drop", "a second drop"} {
+		stdout, stderr, code := runCommand(t, binary, environ, "drop-db", "--name", name)
+		if code != 0 || stdout != "" {
+			t.Fatalf("drop-db, %s, exited %d and wrote %q:\n%s", run, code, stdout, stderr)
+		}
+		var left int
+		if err := admin.QueryRow(ctx, "select count(*) from pg_database where datname = $1", name).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("after %s the server holds %d databases named %s (%v)", run, left, name, err)
+		}
+	}
+}
+
+// The database subcommands refuse, before they connect, a DATABASE_URL whose host is not this
+// machine's and a DATABASE_URL unset, and they refuse a run without --name, or with an argument
+// they do not take, as a usage error.
+func TestTheDatabaseSubcommandsRefuseBeforeTheyConnect(t *testing.T) {
+	t.Parallel()
+	binary := launcherCommand(t)
+	remote := []string{databaseURLVariable + "=postgres://e2e@db.example.com/e2e"}
+	local := []string{databaseURLVariable + "=postgres://e2e@127.0.0.1:1/e2e"}
+	rows := []struct {
+		name    string
+		environ []string
+		args    []string
+		code    int
+		refusal string
+	}{
+		{"create-db on another machine's server", remote, []string{"create-db", "--name", "row"}, 1, "not db.example.com"},
+		{"drop-db on another machine's server", remote, []string{"drop-db", "--name", "row"}, 1, "not db.example.com"},
+		{"create-db on no server", nil, []string{"create-db", "--name", "row"}, 2, "DATABASE_URL must name the Postgres server"},
+		{"drop-db on no server", nil, []string{"drop-db", "--name", "row"}, 2, "DATABASE_URL must name the Postgres server"},
+		{"create-db without a name", local, []string{"create-db"}, 2, "--name names the database to create"},
+		{"drop-db without a name", local, []string{"drop-db"}, 2, "--name names the database to drop"},
+		{"create-db with an argument it does not take", local, []string{"create-db", "--name", "row", "more"}, 2, `unexpected argument "more"`},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, code := runCommand(t, binary, row.environ, row.args...)
+			if code != row.code || !strings.Contains(stderr, row.refusal) || stdout != "" {
+				t.Fatalf("%v exited %d and wrote %q, not %d with a refusal saying %q:\n%s", row.args, code, stdout, row.code, row.refusal, stderr)
+			}
+		})
+	}
 }

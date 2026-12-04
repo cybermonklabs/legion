@@ -304,7 +304,30 @@ func (p stackPlan) refuse() error {
 			}
 		}
 		if s.SignIn == SignInOIDC && !p.starts(serviceSignInIssuer) {
-			return UsageError{fmt.Sprintf("%s=oidc signs people in at the sign-in issuer the launcher starts, with the secret it hands both servers: add %s to --components", signInVariable, componentSignIn)}
+			// Without the stack's issuer, Dispatch signs people in at the caller's, which it names
+			// whole: where it serves, and the client, secret, group and cookie key of its servers.
+			_, issuerPort := s.Ports[signInIssuerPortVariable]
+			given := []struct {
+				variable string
+				set      bool
+			}{
+				{signInIssuerPortVariable, issuerPort},
+				{signInClientIDVariable, s.SignInClientID != ""},
+				{signInClientSecretVariable, s.SignInClientSecret != ""},
+				{signInGroupVariable, s.SignInGroup != ""},
+				{signingKeyVariable, s.SigningKey != ""},
+			}
+			var names []string
+			unset := ""
+			for _, setting := range given {
+				names = append(names, setting.variable)
+				if !setting.set && unset == "" {
+					unset = setting.variable
+				}
+			}
+			if unset != "" {
+				return UsageError{fmt.Sprintf("%s=oidc signs people in at a sign-in issuer, which the run does not start: add %s to --components, or name an issuer of your own and its client with %s; %s is unset", signInVariable, componentSignIn, strings.Join(names, ", "), unset)}
+			}
 		}
 	}
 	if p.starts(servicePlainHTTPProxy) && !s.Deployed() && !p.startsDispatch() && s.Ports[dispatchPortVariable] == 0 {
@@ -439,7 +462,7 @@ func launch(ctx context.Context, h host, opts Options, stdout, stderr io.Writer)
 		}
 		return value, set
 	}
-	settings, err := ParseSettings(lookup)
+	settings, err := parseSettings(lookup, signInHalvesOf(opts.Components))
 	if err != nil {
 		return err
 	}
@@ -630,23 +653,25 @@ func (l *launcher) startStack(ctx context.Context, st *stack) error {
 		st.env[product.portVariable] = strconv.Itoa(fake.port)
 	}
 
+	// The OIDC sign-in's client secret, which its issuer and its servers share, and the servers'
+	// cookie key: the caller's where it gave them, else made for the run.
+	if s.SignIn == SignInOIDC {
+		st.signIn.clientSecret, st.signIn.signingKey = s.SignInClientSecret, s.SigningKey
+		for _, key := range []*string{&st.signIn.clientSecret, &st.signIn.signingKey} {
+			if *key != "" {
+				continue
+			}
+			made, err := randomKey()
+			if err != nil {
+				return fmt.Errorf("stack %d: make the sign-in keys: %w", st.index, err)
+			}
+			*key = made
+		}
+	}
 	if p.starts(serviceSignInIssuer) {
-		secret, err := randomKey()
-		if err == nil {
-			st.signIn.signingKey, err = randomKey()
-		}
-		if err != nil {
-			return fmt.Errorf("%s: make the sign-in keys: %w", st.what(serviceSignInIssuer), err)
-		}
-		st.signIn.clientSecret = secret
-		port, err := l.startIssuer(ctx, st, issuerClient{
-			service:  serviceSignInIssuer,
-			id:       signInClientID,
-			secret:   secret,
-			callback: signInCallback,
-			signInAs: signInPerson,
-			group:    signInGroup,
-		})
+		client := s.signInClient()
+		client.secret = st.signIn.clientSecret
+		port, err := l.startIssuer(ctx, st, client)
 		if err != nil {
 			return err
 		}
@@ -815,7 +840,7 @@ type stack struct {
 	postgres  *stackPostgres
 	// databaseURL is its Dispatch's database.
 	databaseURL string
-	// signIn is the OIDC sign-in's secrets, made with its issuer.
+	// signIn is the OIDC sign-in's secrets, the caller's or made for the run before its issuer.
 	signIn struct{ clientSecret, signingKey string }
 	// refusedPort is the address that refuses every connection under --no-peers, 0 until held.
 	refusedPort int

@@ -2,6 +2,7 @@ package dispatchstack
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -202,6 +203,67 @@ func TestTheLauncherRefusesAStackMissingWhatItsServicesRead(t *testing.T) {
 			var usage UsageError
 			if !errors.As(err, &usage) || !strings.Contains(err.Error(), row.refusal) {
 				t.Fatalf("the plan was refused with %v, not a usage error saying %q", err, row.refusal)
+			}
+		})
+	}
+}
+
+// Two processes are a whole stack's OIDC sign-in's (testdata/switches.json holds that parse): its
+// one spec starts a sign-in on Dispatch A and completes it on B. A run of one half takes one: the
+// issuer alone, which serves on a port the OS chooses as a whole stack's does, and Dispatch alone
+// at an issuer of the caller's, refused without any of that issuer's settings, named. Each row is
+// read as the launcher reads a run of its parts.
+func TestARunOfOneHalfOfTheOIDCSignInTakesOneProcess(t *testing.T) {
+	t.Parallel()
+	callers := map[string]string{
+		databaseURLVariable:        "postgres://e2e@127.0.0.1:5432/e2e",
+		agentSecretsURLVariable:    "",
+		fakeEnvoyPortVariable:      "8701",
+		fakeGitHubPortVariable:     "8702",
+		signInVariable:             "oidc",
+		signInIssuerPortVariable:   "8704",
+		signInClientIDVariable:     "served-addresses",
+		signInClientSecretVariable: "the-callers-client-canary",
+		signInGroupVariable:        "served-people",
+		signingKeyVariable:         "the-callers-cookie-canary",
+	}
+	without := func(variable string) map[string]string {
+		env := maps.Clone(callers)
+		delete(env, variable)
+		return env
+	}
+	issuerAlone, dispatchAlone := []string{componentSignIn}, []string{componentDispatch}
+	type row struct {
+		name       string
+		components []string
+		env        map[string]string
+		// refusal is what the run's refusal says, empty for a run that is not refused.
+		refusal string
+	}
+	rows := []row{
+		{"a whole stack of one process", nil, map[string]string{signInVariable: "oidc"}, "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2"},
+		{"the issuer and Dispatch of one process", []string{componentEnvoy, componentGitHub, componentSignIn, componentDispatch}, without(signInIssuerPortVariable), "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2"},
+		{"the issuer alone", issuerAlone, map[string]string{signInVariable: "oidc"}, ""},
+		{"the issuer alone on a port of the caller's", issuerAlone, map[string]string{signInVariable: "oidc", signInIssuerPortVariable: "8704"}, "unset DISPATCH_E2E_SIGNIN_ISSUER_PORT"},
+		{"Dispatch alone at the caller's issuer", dispatchAlone, callers, ""},
+	}
+	for _, variable := range []string{signInIssuerPortVariable, signInClientIDVariable, signInClientSecretVariable, signInGroupVariable, signingKeyVariable} {
+		rows = append(rows, row{"Dispatch alone without " + variable, dispatchAlone, without(variable), "; " + variable + " is unset"})
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			settings, err := parseSettings(func(name string) (string, bool) {
+				value, set := row.env[name]
+				return value, set
+			}, signInHalvesOf(row.components))
+			if err == nil {
+				_, err = newPlan(Options{Stacks: 1, Components: row.components}, settings, fakeProducts)
+			}
+			switch {
+			case row.refusal == "" && err != nil:
+				t.Fatalf("the run was refused: %v", err)
+			case row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)):
+				t.Fatalf("the run was refused with %v, not saying %q", err, row.refusal)
 			}
 		})
 	}

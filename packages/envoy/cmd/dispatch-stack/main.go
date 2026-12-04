@@ -1,9 +1,12 @@
 // Command dispatch-stack starts the stacks Dispatch's browser harness runs against
-// (packages/dispatch/e2e), and builds the binaries it starts them from. It is a test fixture, not a
-// product: nothing deployed runs it. The library it runs is internal/dispatchstack, whose package
-// comments say what a stack is, the order its services start in and the lines this command writes.
+// (packages/dispatch/e2e), builds the binaries it starts them from, and makes and drops a database
+// a row runs its own servers on. It is a test fixture, not a product: nothing deployed runs it. The
+// library it runs is internal/dispatchstack, whose package comments say what a stack is, the order
+// its services start in and the lines this command writes.
 //
 //	dispatch-stack build --out <dir>
+//	dispatch-stack create-db --name <name>
+//	dispatch-stack drop-db --name <name>
 //	dispatch-stack [--stacks <n>] [--bus] [--components <list>] [--log-dir <dir>]
 //	               [--manifest-file <path>] [--listen-from <unix socket>] [--own-database <name>]
 //	               [--no-peers] [--bin-dir <dir>] [--dispatch-dir <dir>]
@@ -12,6 +15,12 @@
 // dev-oidc-issuer, cipherd and requestseed into <dir>, with CGO_ENABLED=0, from packages/envoy, the
 // directory it runs in: `go run ./cmd/dispatch-stack build --out <dir>` is CI's build and a local
 // run's.
+//
+// create-db creates the database <name> on the server DATABASE_URL names, with the vector
+// extension Dispatch's migrations need, as each stack's own database is made, and writes its URL,
+// DATABASE_URL naming <name> in place of its own database, to standard output. drop-db drops it,
+// ending every session on it first, and drops nothing where it does not exist. Each refuses a
+// DATABASE_URL whose host is neither loopback nor a unix socket before it connects.
 //
 // Without a subcommand it starts --stacks stacks (1 by default) from the binaries in --bin-dir
 // (DISPATCH_E2E_BIN_DIR when not given), reading the harness's settings from its environment, and
@@ -30,6 +39,14 @@
 // Dispatch at an Envoy and a GitHub address that refuse every connection, and at no broker.
 // --dispatch-dir names packages/dispatch of the checkout, whose proxies and web dist the stack
 // serves (the working directory when not given).
+//
+// Under DISPATCH_E2E_SIGNIN=oidc a whole stack runs its sign-in issuer and two Dispatch servers
+// (DISPATCH_E2E_PROCESSES=2). A run of one half takes one process: --components with signin and no
+// dispatch starts the issuer alone, for the client DISPATCH_E2E_SIGNIN_CLIENT_ID and
+// DISPATCH_E2E_SIGNIN_CLIENT_SECRET name, with its one callback DISPATCH_E2E_SIGNIN_CALLBACK,
+// signing DISPATCH_E2E_SIGNIN_AS in as a member of DISPATCH_E2E_SIGNIN_GROUP; with dispatch and no
+// signin, Dispatch signs people in at the caller's issuer on DISPATCH_E2E_SIGNIN_ISSUER_PORT, as
+// that client, admitting that group, with the cookie key DISPATCH_E2E_SIGNING_KEY.
 package main
 
 import (
@@ -68,8 +85,19 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "build" {
-		return build(ctx, args[1:], stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "build":
+			return build(ctx, args[1:], stderr)
+		case "create-db":
+			return database(args[0], "create the database `name`", args[1:], stderr, func(name string) error {
+				return dispatchstack.CreateDatabase(ctx, name, stdout)
+			})
+		case "drop-db":
+			return database(args[0], "drop the database `name`", args[1:], stderr, func(name string) error {
+				return dispatchstack.DropDatabase(ctx, name)
+			})
+		}
 	}
 	fs := flag.NewFlagSet("dispatch-stack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -127,6 +155,25 @@ func build(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitUsageError
 	}
 	return exitCode(dispatchstack.Build(ctx, ".", *out, stderr), stderr)
+}
+
+// database is `dispatch-stack create-db --name <name>` or `dispatch-stack drop-db --name <name>`,
+// subcommand, which do runs on the name --name gives, with usage the flag's text.
+func database(subcommand, usage string, args []string, stderr io.Writer, do func(name string) error) int {
+	fs := flag.NewFlagSet("dispatch-stack "+subcommand, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	name := fs.String("name", "", usage)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return exitUsageError
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "dispatch-stack %s: unexpected argument %q\n", subcommand, fs.Arg(0))
+		return exitUsageError
+	}
+	return exitCode(do(*name), stderr)
 }
 
 // exitCode is the command's status for err, which it writes to stderr: 0 for none, 2 for a
