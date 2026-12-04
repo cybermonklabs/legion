@@ -294,37 +294,36 @@ echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-
 # its own, which is no git repository, and runs the checkout's script from that directory with
 # PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception,
 # a path, holds for that client's bundle there as in the repository, and for no other file.
-# run_plugin_tree <terms> <script root> <tree> [path...]: the script of <script root>, run from
-# <tree> with PRIVATE_NAME_SCAN_ROOT naming it, over the paths, on a merge group.
+plugin_tree="$work/term-plugin-tree"
+plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
+# run_plugin_tree: this checkout's script, run from plugin_tree with PRIVATE_NAME_SCAN_ROOT naming
+# it, over plugin_paths, on a merge group with the planted terms.
 run_plugin_tree() {
   set +e
   out=$(
-    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$1 PRIVATE_NAME_SCAN_ROOT=$3
-    cd "$3" && "$2/.github/scripts/check-private-names.sh" "${@:4}" 2>&1
+    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$planted_terms PRIVATE_NAME_SCAN_ROOT=$plugin_tree
+    cd "$plugin_tree" && "$check_script" "${plugin_paths[@]}" 2>&1
   )
   status=$?
   set -e
 }
-plugin_script=$(fixture term-plugin-script)
-plugin_tree="$work/term-plugin-tree"
-plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
 mkdir -p "$plugin_tree/$(dirname "$vendored_nats")" "$plugin_tree/packages/claude-envoy/legion/skills"
 printf 'export {};\n' > "$plugin_tree/$vendored_nats"
 printf 'Nothing private here.\n' > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
-run_plugin_tree "$planted_terms" "$plugin_script" "$plugin_tree" "${plugin_paths[@]}"
+run_plugin_tree
 check "a clean packed plugin passes on a merge group" "$(is "$status" 0)"
 printf '        this.%s.push(sv);\n' "$internal" > "$plugin_tree/$vendored_nats"
-run_plugin_tree "$planted_terms" "$plugin_script" "$plugin_tree" "${plugin_paths[@]}"
+run_plugin_tree
 check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
 cp "$plugin_tree/$vendored_nats" "$plugin_tree/packages/claude-envoy/dist/other.js"
-run_plugin_tree "$planted_terms" "$plugin_script" "$plugin_tree" "${plugin_paths[@]}"
+run_plugin_tree
 check "the same line in another file of the tree fails" "$(is "$status" 1)"
 check "names that file and its line" \
   "$(contains "$out" 'packages/claude-envoy/dist/other\.js:1: names a private internal host')"
 check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
 rm "$plugin_tree/packages/claude-envoy/dist/other.js"
 printf 'Ask the %s team.\n' "${planted^}" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
-run_plugin_tree "$planted_terms" "$plugin_script" "$plugin_tree" "${plugin_paths[@]}"
+run_plugin_tree
 check "a packed file naming a term fails" "$(is "$status" 1)"
 check "names the file and its line" \
   "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"

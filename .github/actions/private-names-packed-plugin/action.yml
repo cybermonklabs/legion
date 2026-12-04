@@ -72,7 +72,8 @@ runs:
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
           artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/artifact source_name="the $ARTIFACT artifact" ;;
           directory) source_dir=$DIRECTORY source_name=$DIRECTORY ;;
-          *) given=${ARTIFACT:+both}; echo "::error::give the action artifact or directory, exactly one: it was given ${given:-neither}"; exit 1 ;;
+          artifactdirectory) echo "::error::give the action artifact or directory, exactly one: it was given both"; exit 1 ;;
+          *) echo "::error::give the action artifact or directory, exactly one: it was given neither"; exit 1 ;;
         esac
         tarballs=("$source_dir"/sjawhar-claude-envoy-*.tgz)
         if [ ${#tarballs[@]} -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
