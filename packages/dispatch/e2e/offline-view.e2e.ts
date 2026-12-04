@@ -160,7 +160,8 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   await notice(card, "sr-ask-offline", ASK_ANSWER_OFFLINE);
   await button(card, "Answer").click();
   await notice(pendingWrites(page), "sr-shell-pending-writes", pendingOfflineText(1));
-  await expect(inboxRow(page, ask.id)).toHaveCount(0);
+  // The list keeps the answered row in its place until Dispatch records the answer.
+  await expect(inboxRow(page, ask.id)).toHaveCount(1);
   expect((await getAsk(ask.id)).ask.state).toBe("open");
 
   await navigateInApp(page, reviewPage);
@@ -349,7 +350,7 @@ test("[off-approval] [sr-spec-approval-offline] [sr-spec-approval-late] [sr-inbo
   await expect(dialog.getByLabel("Reason")).toHaveValue(reason);
   await inboxApprove.click();
   await notice(inboxPane(inboxPage), "sr-inbox-approval-offline", APPROVE_OFFLINE);
-  await expect(inboxRow(inboxPage, requested.ask.id)).toHaveCount(0);
+  await expect(inboxRow(inboxPage, requested.ask.id)).toHaveCount(1);
   expect((await getAsk(requested.ask.id)).ask.state).toBe("open");
 
   await context.setOffline(false);
@@ -368,6 +369,8 @@ test("[off-approval] [sr-spec-approval-offline] [sr-spec-approval-late] [sr-inbo
       expect.poll(() => getAsk(requested.ask.id)).toMatchObject({ ask: { state: "answered" } })
     ),
   ]);
+  // Once Dispatch records the approval, the Inbox lets go of the row it held.
+  await runClockUntil(inboxPage, expect(inboxRow(inboxPage, requested.ask.id)).toHaveCount(0));
   const targets = [
     [approved, "approved", "artifact.approved"],
     [changed, "changes_requested", "artifact.changes_requested"],
