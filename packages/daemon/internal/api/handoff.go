@@ -716,12 +716,13 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// this rule was changed for: every implementer handoff of a tree opened before the transfer
 	// was refused HANDOFF_NO_PULL_REQUEST below. A listed pull request whose head is not in its own
 	// base repository, a fork under the same owner, is not the branch's
-	// (githubrest.OpenPullRequestOn).
-	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	// (githubrest.OpenPullRequestsOn). Of the open pull requests on the branch it reads the first
+	// GitHub lists.
+	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		return goesOnUnread(err)
 	}
-	if !found {
+	if len(pulls) == 0 {
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
@@ -736,6 +737,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
 		return false, false
 	}
+	pull := pulls[0]
 	if pull.Head.SHA != commit {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+

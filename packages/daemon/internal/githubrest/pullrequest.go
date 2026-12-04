@@ -3,6 +3,7 @@ package githubrest
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -61,23 +62,45 @@ func (p PullRequest) HeadInBase() bool {
 	return sameRepo(p.Head.Repo, p.Base.Repo)
 }
 
-// OpenPullRequestOn is the open pull request on branch of the client's repository, whose owner is
-// owner (GET /pulls?head=<owner>:<branch>&state=open), and whether there is one. The list's filter
-// is not taken on trust: a listed pull request counts only when its head.ref is branch and its head
-// lives in its own base repository (HeadInBase), since the filter names an owner, not a repository,
-// and GitHub lets an organization fork its own repository, so the list can hold a fork's pull
-// request on a branch of the same name. The workflow keeps one pull request per branch and assumes
-// one is open at a time, so of two it takes the first GitHub lists.
-func (c Client) OpenPullRequestOn(ctx context.Context, owner, branch string) (PullRequest, bool, error) {
-	var pulls []PullRequest
+// BaseRepository is the repository the pull request merges into, as GitHub names it now
+// (base.repo.full_name): the pull request's own repository, under the name GitHub holds it under,
+// whatever name the request that read it asked under, since GitHub answers a request made under a
+// repository's earlier name with the repository it renamed it to. "" where the answer names none.
+func (p PullRequest) BaseRepository() string {
+	return p.Base.Repo.fullName()
+}
+
+// HeadRepository is the repository the pull request's head branch lives in, as GitHub names it
+// now (head.repo.full_name): BaseRepository for a branch of the repository itself, another for a
+// fork's, and "" where the answer names none, which GitHub answers once it no longer has a fork.
+func (p PullRequest) HeadRepository() string {
+	return p.Head.Repo.fullName()
+}
+
+// fullName is the repository's owner/name, "" for none.
+func (r *Repo) fullName() string {
+	if r == nil {
+		return ""
+	}
+	return r.FullName
+}
+
+// OpenPullRequestsOn is each open pull request on branch of the client's repository, whose owner
+// is owner (GET /pulls?head=<owner>:<branch>&state=open), in the order GitHub lists them, newest
+// first. A branch can hold several, each onto a base of its own (D1 of dispatch://INFRA-5910), so
+// a read that has only a branch takes each of them and chooses among them by its own rule. The
+// list's filter is not taken on trust: a listed pull request counts only when its head.ref is
+// branch and its head lives in its own base repository (HeadInBase), since the filter names an
+// owner, not a repository, and GitHub lets an organization fork its own repository, so the list
+// can hold a fork's pull request on a branch of the same name. It reads GitHub's first page,
+// thirty pull requests, far more than any branch holds open.
+func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
+	var listed []PullRequest
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
-	if err := c.Get(ctx, "/pulls?"+query.Encode(), &pulls); err != nil {
-		return PullRequest{}, false, err
+	if err := c.Get(ctx, "/pulls?"+query.Encode(), &listed); err != nil {
+		return nil, err
 	}
-	for _, pull := range pulls {
-		if pull.Head.Ref == branch && pull.HeadInBase() {
-			return pull, true, nil
-		}
-	}
-	return PullRequest{}, false, nil
+	return slices.DeleteFunc(listed, func(pull PullRequest) bool {
+		return pull.Head.Ref != branch || !pull.HeadInBase()
+	}), nil
 }

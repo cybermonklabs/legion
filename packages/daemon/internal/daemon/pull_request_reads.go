@@ -435,9 +435,9 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 	return repo
 }
 
-// openPullRequestOn is the open pull request of repo on branch, and whether there is one, as
-// githubrest.Client.OpenPullRequestOn reads it: a listed pull request counts only when its head is
-// the issue's branch in the pull request's own base repository.
+// openPullRequestOn is the first open pull request of repo on branch GitHub lists, and whether
+// there is one, of those githubrest.Client.OpenPullRequestsOn reads: a listed pull request counts
+// only when its head is the issue's branch in the pull request's own base repository.
 //
 // The repository GitHub serves the recorded one under is what this reads, addresses and filters
 // on (repositories.serving): after a transfer the record keeps the old name, and the head filter
@@ -454,5 +454,9 @@ func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch st
 	if err != nil {
 		return githubrest.PullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
-	return github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
+	if err != nil || len(pulls) == 0 {
+		return githubrest.PullRequest{}, false, err
+	}
+	return pulls[0], true, nil
 }
