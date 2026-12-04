@@ -14,7 +14,7 @@ the appended event (id, sequence, time, project) reaches the caller through a ca
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
-The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch, and the package declares the event horizon's pool with it (`events.HorizonPurpose`, a `store.Purpose`).
+The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
 
@@ -67,7 +67,7 @@ Three callers use it, each with its own cursor:
 the event stream relay (`resetCursor` in `api/event_stream_relay.go`, both functions), an events subscription (`api/live_events.go`, `EventLogWasReset` over its own `eventSubscriptionCheck`, which reads the same two values beside its replay count), and the keyword fill (`textversions`, both functions, in each batch's transaction).
 The delivery hub is ready and takes delivery changes while the horizon is held, because its relay subscription is taken on a goroutine of its own, and it acts on events once that subscription stands.
 Each observation uses one transaction id; concurrent callers share one, and an idle process takes none.
-The server observes through a two-connection pool of its own (`events.HorizonPurpose`, one pool per process that the API server's horizon and the document service's block-index horizon share), so the horizon does not wait behind requests for a shared connection; a process whose horizon pool cannot open observes through the shared pool until it restarts, and logs that once.
+The server observes through a two-connection pool of its own (`store.Pool.Horizon`), so the horizon does not wait behind requests for a shared connection; a process whose horizon pool cannot open observes through the shared pool until it restarts, and logs that once.
 A failed observation is logged, and a reader waiting on the horizon gets the error back once every observation has failed for ten seconds, so a horizon that cannot be read never stalls a reader silently.
 Observations and every read capped at the horizon run on the primary.
 

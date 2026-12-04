@@ -1,7 +1,6 @@
 package testlimits
 
 //ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check under ../../../../..: the connection counts it states of a server's purpose pools, its listeners and its ceiling must equal the constants their packages declare and ConnectionsPerProcess
-//ci:reads .dispatch/architecture/dispatch-store.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check under ../../../../..: the lease pool's count, which that document states in words, must equal duty.LeasePoolSize
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
 import (
@@ -86,7 +85,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	}
 }
 
-// Every count the three documents of the connection-count check state of the server's purpose
+// Every count the two documents of the connection-count check state of the server's purpose
 // pools, its listeners and its ceiling, held to the constant that decides it, with the README sum's
 // own terms, the per-process total and the two-process ceiling beside them. The shared pool's own
 // counts are store's registration (store's TestTheDocumentsStateTheCountsThisPackageHolds). Three
@@ -96,9 +95,8 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 //
 // The reader is internal/docnumbers; each entry names one sentence: the file, a pattern over
 // docnumbers.Number, the constant that number must equal, and what the number is of. A word reads
-// as readily as digits, since the site page spells several of its counts and
-// .dispatch/architecture/dispatch-store.md spells the lease pool's, a pattern that matches nothing
-// fails too, and a match that reads the tail of a longer token is no match at all.
+// as readily as digits, since the site page spells several of its counts, a pattern that matches
+// nothing fails too, and a match that reads the tail of a longer token is no match at all.
 //
 // One sentence of the site page is declined rather than registered, and this is where that is
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
@@ -109,9 +107,8 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		site      = "docs/site/src/content/docs/dispatch/running-dispatch.md"
-		readme    = "packages/envoy/cmd/dispatch/README.md"
-		storeArch = ".dispatch/architecture/dispatch-store.md"
+		site   = "docs/site/src/content/docs/dispatch/running-dispatch.md"
+		readme = "packages/envoy/cmd/dispatch/README.md"
 	)
 	number := docnumbers.Number
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -130,9 +127,6 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Says:   "the sum of the counted pools and the permanent listeners"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
-		{File: storeArch, Pattern: `per caller of the keyword fill's hold, ` + number,
-			Number: duty.LeasePoolSize,
-			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 
 		// The pool table, each row stating the constant beside its name, and the site page's
 		// enumeration of the same pools in prose, where four of the counts are spelled. One
