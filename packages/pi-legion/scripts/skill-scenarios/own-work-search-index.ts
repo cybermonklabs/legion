@@ -1,6 +1,13 @@
 import type { Handoff, HandoffSummary } from "@legion/contracts";
 import type { Check } from "./own-work-search-model";
-import type { Comment, Pull, Review, Sources } from "./own-work-search-sources";
+import {
+  type Comment,
+  githubStreamReset,
+  type Pull,
+  ReadFailure,
+  type Review,
+  type Sources,
+} from "./own-work-search-sources";
 
 const pullPrefix = /^legion\/([A-Z][A-Z0-9]*-\d+)(?:-|$)/;
 export const pullIssue = (pull: Pull) => pullPrefix.exec(pull.head.ref)?.[1];
@@ -154,6 +161,14 @@ export class SearchIndex {
       else value = await this.sources.gh(route);
       return { at, value };
     } catch (error) {
+      // githubRead has already used its retries. A missing compare representation
+      // is a replayable refusal, not a reason to lose the rest of the search.
+      if (format === "text" && error instanceof ReadFailure) {
+        const { stderr } = error;
+        const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(stderr)?.[1];
+        if (httpStatus?.startsWith("5") || githubStreamReset.test(stderr))
+          return { at, failure: { status: httpStatus ? Number(httpStatus) : 502, stderr } };
+      }
       const status =
         error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
       if (!status) throw error;

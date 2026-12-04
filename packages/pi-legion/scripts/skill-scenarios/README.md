@@ -120,6 +120,7 @@ Set `SKILL_REBUILD_PG_SERVICE_FILE` and `SKILL_REBUILD_PG_PASS_FILE` to the libp
 It reads Dispatch with `dispatch` and GitHub with `gh`, paging pull comparisons and the check-run and status lists used for replay.
 To choose a CI variant, it reads only the first 100 check runs at the source commit.
 Replay records the head's CI at the cut and the diff between the recorded base and head.
+If GitHub still returns a server error or resets the diff or patch read after retries, replay returns that error without stopping the search.
 Base rules and protection come from the recorded turn when available.
 Otherwise the search reads current policy and marks it as such in `case-facts.jsonl` and the record counts.
 A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
