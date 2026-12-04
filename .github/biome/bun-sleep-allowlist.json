@@ -88,21 +88,9 @@
       "category": "outside-process-or-server",
       "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."
     },
-    "packages/pi-legion/extensions/legion.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
     "packages/pi-legion/scripts/skill-scenarios/rig.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls service environment files written by a real spawned shell harness subprocess; also excluded by INFRA-7798."
-    },
-    "packages/proof-editor/tests/collab-cursor-label.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/proof-editor/tests/progressive-build-host.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
     },
     "packages/test-fixtures/src/process-end.test.ts": {
       "category": "outside-process-or-server",

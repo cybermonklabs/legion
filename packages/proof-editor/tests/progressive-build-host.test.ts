@@ -3,7 +3,7 @@
 // which each batch hands back to its page; the hold it may put between two batches in that
 // hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -445,7 +445,7 @@ describe("a reader in the editor as its plugins change", () => {
       const reports = theBrowsersReports(window);
       let builtAtKey = 0;
       let end = -1;
-      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` waits it out), so
+      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` runs it out), so
       // that only the batch stands between the reader's move and the browser's report of it.
       // The focus timer is "keeps a caret move made right after a focus when a batch is due at
       // once"'s subject.
@@ -673,19 +673,71 @@ async function theReaderActsIn(
 
 /**
  * The reader clicks into the editor's first block, `CLICKED_AT` characters into its text, and
- * the page waits out ProseMirror's own focus timer, which writes the editor's selection over the
- * page's 20 ms after a focus wherever the two differ (`prosemirror-view`'s `handlers.focus`):
- * what a row's act meets after this is the build's write, and nothing else. A real 50 ms, since
- * what it waits out is that real 20 ms timer of ProseMirror's, which no event announces. Answers
- * the block's text on the page.
+ * ProseMirror's own focus timer runs out. A focus sets it where the page's selection is not the
+ * one ProseMirror last read, and 20 ms later it writes the editor's selection over the page's
+ * where the page's has not moved since (`prosemirror-view`'s `handlers.focus`). No event
+ * announces that timer, so the click holds it (`theFocusTimerIn`) and runs it once the click's
+ * selection is in, as its 20 ms would have run it with nothing between: what a row's act meets
+ * after this is the build's write, and nothing else. Here the focus sets none, since happy-dom's
+ * selection at the click is still the one ProseMirror read. One turn of the event loop then
+ * delivers every DOM change the click made to ProseMirror's `MutationObserver`, and none may wait
+ * in the DOM observer's queue for a timer of ProseMirror's own: the build's write reads the page
+ * only when that queue is empty (`readThePage`). Answers the block's text on the page.
  */
 async function theReaderClicksIn(view: EditorView): Promise<Text> {
-  view.focus();
+  const focusTimer = theFocusTimerIn(() => view.focus());
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1 + CLICKED_AT)));
-  const focusTimer = Promise.withResolvers<void>();
-  setTimeout(focusTimer.resolve, 50);
-  await focusTimer.promise;
+  focusTimer?.();
+  await turn();
+  expect(
+    domObserverOf(view).queue.length,
+    "a DOM change of the click waits in ProseMirror's queue for a timer of its own"
+  ).toBe(0);
   return firstBlocksText(view);
+}
+
+/** The delay of the timer ProseMirror's focus handler sets (`handlers.focus`). */
+const FOCUS_TIMER_MS = 20;
+
+/**
+ * Runs `focus` with the bare global `setTimeout`, which ProseMirror's focus handler sets its
+ * timer with, spied on, and answers that timer's callback, held rather than armed, or nothing
+ * where the focus set no such timer. Every other timer `focus` sets is armed as it would be;
+ * happy-dom's own (`window.setTimeout`) took the global when happy-dom loaded, and the spy never
+ * sees them.
+ */
+function theFocusTimerIn(focus: () => void): (() => void) | undefined {
+  const arm = globalThis.setTimeout;
+  let held: (() => void) | undefined;
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== FOCUS_TIMER_MS || held !== undefined) return arm(callback, delay, ...args);
+    held = () => callback(...args);
+    return 0;
+  }) as typeof setTimeout);
+  try {
+    focus();
+  } finally {
+    timers.mockRestore();
+  }
+  return held;
+}
+
+/** The member of `prosemirror-view`'s `DOMObserver` a row reads. */
+interface DOMObserver {
+  /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
+  readonly queue: readonly unknown[];
+}
+
+/** `view`'s DOM observer. `EditorView` keeps it in a `domObserver` field its declarations leave
+ *  out, and prosemirror-view exports neither the class nor a type for it, so it is read through
+ *  a cast to the member used here, as `src/progressive-build.ts` reads it. */
+function domObserverOf(view: EditorView): DOMObserver {
+  const observed = view as unknown as { domObserver: DOMObserver };
+  return observed.domObserver;
 }
 
 /** The first block's text on the page. */

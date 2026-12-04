@@ -431,10 +431,7 @@
         "!packages/pi-envoy/extensions/envoy.test.ts",
         "!packages/pi-legion/extensions/legion-cyber-policy-ladder-omp.test.ts",
         "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
-        "!packages/pi-legion/extensions/legion.test.ts",
         "!packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
-        "!packages/proof-editor/tests/collab-cursor-label.test.ts",
-        "!packages/proof-editor/tests/progressive-build-host.test.ts",
         "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
         "!scripts/e2e/lib/install-model-gateway.test.ts"
       ],
