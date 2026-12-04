@@ -5,7 +5,6 @@
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   // The areas whose census class (.gitattributes) no JavaScript tool reads.
   "ignore": [
-    "packages/proof-editor/upstream/**",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
@@ -195,7 +194,7 @@
     },
     "packages/proof-editor": {
       "entry": [
-        // package.json's typecheck compiles it (tsconfig.check.json): it has no runtime.
+        // package.json's typecheck compiles it: it has no runtime.
         "tests/upstream-boundary.ts"
       ]
     },

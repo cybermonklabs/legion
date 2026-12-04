@@ -24,7 +24,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";

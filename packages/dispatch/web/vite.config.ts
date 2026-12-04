@@ -25,11 +25,13 @@ import { precompressAssets } from "./src/precompressed-assets";
  * (sjawhar/legion#2519), for 11.6 KB gzipped on the page's bundle.
  *
  * The package publishes no `./index.js` subpath, so the file is resolved rather than named: from
- * the editor, which `micromark-core-commonmark` is a dependency of, and from that package, which
- * decodes references with it. `require`'s own conditions hold no `browser`, so this is `index.js`.
+ * the editor's headless entry, found through the editor package's own `exports` as every import
+ * of it is, since `micromark-core-commonmark` is a dependency of the editor, and from that
+ * package, which decodes references with it. `require`'s own conditions hold no `browser`, so this
+ * is `index.js`.
  */
 const proofEditor = createRequire(
-  fileURLToPath(new URL("../../proof-editor/src/lib-headless.ts", import.meta.url))
+  createRequire(import.meta.url).resolve("@legion/proof-editor/headless")
 );
 const characterReferenceDecoder = createRequire(
   proofEditor.resolve("micromark-core-commonmark")
@@ -134,123 +136,13 @@ export default defineConfig({
     // rendering passes a Proof document to Dispatch's DOMSerializer, so Vite must emit one
     // module identity rather than one per workspace import path.
     dedupe: ["prosemirror-model"],
+    // The workspace packages this build reads, `@legion/contracts` and `@legion/proof-editor`,
+    // and the editor fork that `@legion/proof-editor` imports, resolve through the `exports` of
+    // their own `package.json`, as Bun and tsc resolve them: each subpath names its own module,
+    // so an import of one never reaches a package's barrel. `@legion/contracts` answers Vite's
+    // `browser` condition with its sources, so the build needs no `dist/` of it.
     alias: {
       "decode-named-character-reference": characterReferenceDecoder,
-      // Every subpath of `@legion/contracts` this tree reads, named before the package itself:
-      // Vite's alias matches a prefix, so `@legion/contracts` alone would resolve every subpath
-      // to a path inside `index.ts`. The subpaths are what keeps the barrel out of this bundle
-      // - one import of it reaches every module of the package, and rollup may drop none whose
-      // top level builds anything, so one constant read through it would bring the whole
-      // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it. Each is published by
-      // that package's own `exports`, which
-      // is what Bun, tsc and every other consumer read. Three keys are read by no shipped module
-      // of this bundle today - `dispatch-api` by nothing in the repository,
-      // `dispatch-text-references` by two Bun tests, and `dispatch-tools` by a type import
-      // (`features/issue/parent-status/useParentStatusMove.ts`, which the build erases), Bun
-      // tests and browser rows, all of which Bun and Playwright resolve through `exports` - and
-      // those keys are kept so that a value import of one resolves to its module rather than
-      // being rewritten into `index.ts` by the bare key below it. `legion-api` has no key: the
-      // dashboard imports it as types alone, which the build erases.
-      "@legion/contracts/actor-label": fileURLToPath(
-        new URL("../../contracts/src/actor-label.ts", import.meta.url)
-      ),
-      "@legion/contracts/agent-stream": fileURLToPath(
-        new URL("../../contracts/src/agent-stream.ts", import.meta.url)
-      ),
-      "@legion/contracts/claim-holds": fileURLToPath(
-        new URL("../../contracts/src/claim-holds.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-api": fileURLToPath(
-        new URL("../../contracts/src/dispatch-api.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-api-constants": fileURLToPath(
-        new URL("../../contracts/src/dispatch-api-constants.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-api-graph": fileURLToPath(
-        new URL("../../contracts/src/dispatch-api-graph.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-api-limits": fileURLToPath(
-        new URL("../../contracts/src/dispatch-api-limits.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-block-ref": fileURLToPath(
-        new URL("../../contracts/src/dispatch-block-ref.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-href": fileURLToPath(
-        new URL("../../contracts/src/dispatch-href.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-issue-tabs": fileURLToPath(
-        new URL("../../contracts/src/dispatch-issue-tabs.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-mention-sign": fileURLToPath(
-        new URL("../../contracts/src/dispatch-mention-sign.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-mentions": fileURLToPath(
-        new URL("../../contracts/src/dispatch-mentions.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-text-references": fileURLToPath(
-        new URL("../../contracts/src/dispatch-text-references.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-text-rules": fileURLToPath(
-        new URL("../../contracts/src/dispatch-text-rules.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-writing-boxes": fileURLToPath(
-        new URL("../../contracts/src/dispatch-writing-boxes.ts", import.meta.url)
-      ),
-      "@legion/contracts/legion-roles": fileURLToPath(
-        new URL("../../contracts/src/legion-roles.ts", import.meta.url)
-      ),
-      "@legion/contracts/related-forms": fileURLToPath(
-        new URL("../../contracts/src/related-forms.ts", import.meta.url)
-      ),
-      "@legion/contracts/reference-spans": fileURLToPath(
-        new URL("../../contracts/src/reference-spans.ts", import.meta.url)
-      ),
-      "@legion/contracts/step-answers": fileURLToPath(
-        new URL("../../contracts/src/step-answers.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-snippet": fileURLToPath(
-        new URL("../../contracts/src/dispatch-snippet.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-tools": fileURLToPath(
-        new URL("../../contracts/src/dispatch-tools.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-tools-constants": fileURLToPath(
-        new URL("../../contracts/src/dispatch-tools-constants.ts", import.meta.url)
-      ),
-      "@legion/contracts/http-status": fileURLToPath(
-        new URL("../../contracts/src/http-status.ts", import.meta.url)
-      ),
-      "@legion/contracts": fileURLToPath(new URL("../../contracts/src/index.ts", import.meta.url)),
-      "@legion/proof-editor/document-json": fileURLToPath(
-        new URL("../../proof-editor/src/document-json.ts", import.meta.url)
-      ),
-      "@legion/proof-editor/headless": fileURLToPath(
-        new URL("../../proof-editor/src/lib-headless.ts", import.meta.url)
-      ),
-      "@legion/proof-editor/mermaid": fileURLToPath(
-        new URL("../../proof-editor/src/mermaid-svg.ts", import.meta.url)
-      ),
-      "@legion/proof-editor/mermaid-render": fileURLToPath(
-        new URL("../../proof-editor/src/mermaid-render.ts", import.meta.url)
-      ),
-      "@legion/proof-editor/style.css": fileURLToPath(
-        new URL("../../proof-editor/src/lib.css", import.meta.url)
-      ),
-      "@legion/proof-editor/block-nesting": fileURLToPath(
-        new URL("../../proof-editor/src/block-nesting.ts", import.meta.url)
-      ),
-      "@legion/proof-editor/raw-html": fileURLToPath(
-        new URL("../../proof-editor/src/raw-html.ts", import.meta.url)
-      ),
-      "@legion/proof-editor": fileURLToPath(
-        new URL("../../proof-editor/src/lib.ts", import.meta.url)
-      ),
-      // The upstream package declares no main, no module, no types, no exports and no files,
-      // so it publishes no entry point at all and the editor's upstream imports reach its
-      // src/ by path. Same mapping as packages/proof-editor/tsconfig.json, which Bun and tsc read.
-      "proof-sdk-upstream/src": fileURLToPath(
-        new URL("../../proof-editor/node_modules/proof-sdk-upstream/src", import.meta.url)
-      ),
     },
   },
   build: {

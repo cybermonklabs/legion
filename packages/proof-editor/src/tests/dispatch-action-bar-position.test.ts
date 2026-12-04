@@ -1,6 +1,6 @@
 import { test } from './harness.js';
 import { dispatchActionBarPlugin, positionBar, setAccess } from '../dispatch-action-bar.js';
-import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks.js';
+import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks';
 import type { EditorView } from '@milkdown/kit/prose/view';
 
 function assert(condition: boolean, message: string): void {

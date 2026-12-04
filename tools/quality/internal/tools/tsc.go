@@ -25,8 +25,7 @@ var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 // tscExcluded holds each tracked tsconfig*.json that is not a program of the report, with the
 // reason.
 var tscExcluded = map[string]string{
-	"docs/site/tsconfig.json":             "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
-	"packages/proof-editor/tsconfig.json": "it opens the upstream sources, which do not type-check; packages/proof-editor/tsconfig.check.json is that package's program",
+	"docs/site/tsconfig.json": "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
 }
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count

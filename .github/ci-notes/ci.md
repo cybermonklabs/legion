@@ -3289,7 +3289,8 @@ resolution reads contracts' built dist/ (the comment on the step "Build contract
 suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
 without it). tsc and
 bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build aliases its sources, so that spawn is the whole of what the build is for.
+Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
+build is for.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).

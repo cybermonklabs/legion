@@ -15,7 +15,7 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
 - A new file of legion's own joins the names the first override of the root `biome.json` excludes, so that Biome checks it.
 
 - `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
-  tsc reads the generated `upstream/` declarations, which are never edited by hand.
+  each resolves through the packed tarball's `exports`, whose `types` condition gives tsc the declarations `scripts/build-upstream-tarball.ts` generated, never edited by hand, and a module the tarball does not export yet means repacking it (`docs/upstream.md`).
 
 - Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch;
   a new micromark must also keep the tokenizer's `_closeFlow` and `resolveAll`, which `src/directive-container.ts` relies on.

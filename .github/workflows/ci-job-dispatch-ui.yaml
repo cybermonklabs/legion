@@ -148,13 +148,11 @@ jobs:
       # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
       # file's shard job explains).
       # `build:dispatch` bundles only the contracts entries Dispatch imports - the package itself
-      # and each subpath packages/dispatch names
-      # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
-      # ./legion-api, and one for ./dispatch-api beside them). The SPA's sources import
+      # and each subpath packages/dispatch names. The SPA's sources import
       # ./legion-api as types only
       # (`packages/dispatch/web/src/features/dashboard/phase-track.ts#LegionPhase` and
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
-      # SPA build removes the import and vite needs no alias for it. The e2e seed imports
+      # SPA build removes the import and resolves no module for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
       # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds

@@ -8,10 +8,7 @@
     "skipLibCheck": true,
     "jsx": "react-jsx",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["bun", "vite/client"],
-    "paths": {
-      "proof-sdk-upstream/src/*": ["../proof-editor/upstream/*"]
-    }
+    "types": ["bun", "vite/client"]
   },
   "include": [
     "web/src/**/*.ts",

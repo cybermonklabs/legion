@@ -1,7 +1,7 @@
 # The upstream proof-sdk modules
 
 The modules of the `sjawhar/proof-sdk` fork that `src/` imports at run time, as `proof-sdk-upstream/src/…`, come from the tarball `proof-sdk-<commit>.tgz` beside `package.json`, installed as `proof-sdk-upstream`.
-This page says how that pin moves, how each tool resolves those modules, and which dependency patches keep the markdown parsers linear.
+This page says how that pin moves, how a new import of a fork module reaches the tarball, how each tool resolves those modules, and which dependency patches keep the markdown parsers linear.
 
 ## Raising the pin
 
@@ -11,9 +11,9 @@ This page says how that pin moves, how each tool resolves those modules, and whi
 
 3. Set `package.json`'s `proof-sdk-upstream` to `file:./proof-sdk-<new commit>.tgz`.
 
-4. Run `bun install`, which rewrites `bun.lock`.
+4. Rewrite `tests/upstream-sources.sha256.json` for the new tarball: its `commit`, and the SHA-256 of each of its `package/src/**` and `package/LICENSE` members.
 
-5. Run `bun run upstream-declarations`, which rewrites `upstream/`.
+5. Run `bun install`, which rewrites `bun.lock`.
 
 6. Run `bun run test`: the pinned commit carries fixes upstream lacks, and `tests/upstream-pin.test.ts` fails when a pin loses one.
 
@@ -21,11 +21,19 @@ A reviewer rebuilds the tarball with `bun run build-upstream-tarball <commit> "$
 Every other path that names the tarball is the glob `packages/proof-editor/proof-sdk-*.tgz`, so a new name needs no edit there.
 Moving the pin leaves the copies' audit source where it is (`docs/copied-files.md`).
 
+## Importing another module of the fork
+
+The tarball exports only the modules that `src/` and `tests/` import, so an import of any other fork module fails to resolve until the tarball is repacked.
+Run `bun scripts/build-upstream-tarball.ts --repack proof-sdk-<commit>.tgz`, which rebuilds the same pin from the committed tarball with no network fetch and leaves its `src/` and `LICENSE` as they are.
+Then run `bun install --force`: the file name has not changed, so a plain `bun install` keeps the `sha512` that `bun.lock` recorded for the old bytes.
+`tests/upstream-pin.test.ts` fails while the committed tarball's declarations or `exports` differ from what its sources and this package's imports give.
+
 ## Resolving the modules
 
-The upstream package declares no entry point, so each resolver is told the path: Bun through `paths` in `tsconfig.json`, Vite through `resolve.alias` in `packages/dispatch/web/vite.config.ts`, and tsc through `paths` in `tsconfig.check.json` and `packages/dispatch/tsconfig.json`.
-No TypeScript program may open the fork's sources, which do not type-check.
-tsc reads `upstream/` instead: declarations that `scripts/upstream-declarations.ts` generates from the pinned sources, committed, and never edited by hand.
+The packed `package.json` carries an `exports` key for each module, `./src/<module>`, which every resolver reads: its `types` condition names a declaration under `types/`, and its `bun` and `default` conditions name the source.
+So Bun and Vite run the fork's sources, and no consumer restates a path to them.
+No TypeScript program may open the fork's sources, which do not type-check, and none does: tsc takes the `types` condition.
+`scripts/build-upstream-tarball.ts` generates those declarations from the pinned sources when it packs the tarball, and nobody edits them.
 
 ## Parser patches
 

@@ -22,8 +22,8 @@ import type { EditorView } from '@milkdown/kit/prose/view';
 import type { ParserState, Root } from '@milkdown/kit/transformer';
 import type { Transformer } from 'unified';
 
-import { generateMarkId } from 'proof-sdk-upstream/src/formats/marks.js';
-import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks.js';
+import { generateMarkId } from 'proof-sdk-upstream/src/formats/marks';
+import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
 import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks';
 
 export type SelectionBarActionKind = 'comment' | 'ask' | 'suggest';

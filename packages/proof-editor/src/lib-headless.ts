@@ -34,10 +34,10 @@ import remarkStringify from 'remark-stringify';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
 import { unified } from 'unified';
 
-import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext.js';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter.js';
-import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks.js';
-import { remarkProofMarks, proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks.js';
+import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
+import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
+import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks';
+import { remarkProofMarks, proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
 import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from './dispatch-marks.js';
 import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';

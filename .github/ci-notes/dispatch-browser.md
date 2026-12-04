@@ -222,10 +222,10 @@ artifact of it would be the same single build, uploaded and downloaded once for 
 its minute in front of every job that waits for this one.
 
 No contracts build before the build step, where every job that runs Playwright carries one:
-packages/dispatch/web/vite.config.ts resolves each `@legion/contracts` and `@legion/proof-editor`
-import to that package's `src/` through its `alias` block, so this build reads no built dist/ at
-all. .github/workflows/docs-site.yaml builds this same SPA without one, and so does
-`packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
+own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
+build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
+one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
 
 ## The dashboard job's budget
 

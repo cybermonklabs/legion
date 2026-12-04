@@ -98,8 +98,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                     "gen/engine.ts imports the @legion/proof-editor headless entry point, "
                                     "and gen/gen.ts imports @legion/proof-editor/reading"),
-    ("packages/proof-editor/upstream/**", f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
-                                         "gen/tsconfig.json maps proof-sdk-upstream imports to these declarations"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
     # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in
