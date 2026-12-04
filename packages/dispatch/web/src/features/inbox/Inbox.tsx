@@ -78,7 +78,7 @@ import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } fro
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
-import { INBOX_HELD_LEFT, INBOX_LOADING_LABEL } from "./inbox-words";
+import { INBOX_LOADING_LABEL } from "./inbox-words";
 import {
   type InboxListRow,
   rowId,
@@ -91,6 +91,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
+import { answerOutstanding } from "./outstanding-answers";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
@@ -118,6 +119,7 @@ import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { useControlName } from "./useControlName";
+import { useInboxAnnouncements } from "./useInboxAnnouncements";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
@@ -912,26 +914,6 @@ export function Inbox({
   // when Later is folded, so `Snoozing…` and a refusal are not unmounted by the fold the
   // optimistic update triggers (see `SnoozeControl`).
   const [snoozing, setSnoozing] = useState<ReadonlySet<string>>(() => new Set());
-  /** Below 1280 px, whether the row the reader was reading left their Inbox on its own -
-   *  withdrawn, resolved, answered elsewhere - so the list they are back at says so. */
-  const [rowLeft, setRowLeft] = useState(false);
-  // The line speaks for the moment the reader is brought back to the list: their next key or
-  // press anywhere on the page ends it, and so does the window reaching the column's width,
-  // where the list it spoke of is no longer the one they see.
-  useEffect(() => {
-    if (!rowLeft) return;
-    if (columns) {
-      setRowLeft(false);
-      return;
-    }
-    const clear = () => setRowLeft(false);
-    document.addEventListener("keydown", clear, true);
-    document.addEventListener("pointerdown", clear, true);
-    return () => {
-      document.removeEventListener("keydown", clear, true);
-      document.removeEventListener("pointerdown", clear, true);
-    };
-  }, [columns, rowLeft]);
   const onSnoozeLive = useCallback(
     (askId: string, live: boolean) => {
       markOwnWrite(askId, live);
@@ -1129,28 +1111,48 @@ export function Inbox({
     rows: byId,
     showDismissed,
   });
+  const leftByReader = (id: string): boolean =>
+    writtenHere.current.has(id) ||
+    bulkSnoozing > 0 ||
+    dismissedHere(id) ||
+    dismissWrite.pending.has(id) ||
+    answered.current === id;
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
     columns,
     filter,
-    leftByReader: (id) =>
-      writtenHere.current.has(id) ||
-      bulkSnoozing > 0 ||
-      dismissedHere(id) ||
-      dismissWrite.pending.has(id) ||
-      answered.current === id,
+    leftByReader,
     listRef,
-    // The status line is for a row gone from the reader's Inbox, not one that only left this
-    // list's filter or section - a priority changed elsewhere, say - which is still there.
-    onOpenRowLeft: (id) => {
-      if (!inInbox(id)) setRowLeft(true);
-    },
     openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
     pane,
     presented,
     rowsReady: threads.ready,
     snoozing,
+  });
+  const {
+    arrivals,
+    clearHeld,
+    held: heldNotice,
+  } = useInboxAnnouncements({
+    bands,
+    drawnIds,
+    filterSignature: JSON.stringify([
+      buildInboxPath({ ...filter, item: undefined }),
+      viewer,
+      [...folded],
+      [...pages],
+    ]),
+    focusedId: () => {
+      const row = focusedRow();
+      return row !== null && listRef.current?.contains(row) ? row.dataset.inboxRow : undefined;
+    },
+    inInbox,
+    leftByReader: (id) => leftByReader(id) || answerOutstanding(id),
+    listed: byId,
+    openedId: paneSelection.openedId,
+    rowsReady:
+      threads.ready && adoptedInbox !== undefined && viewer !== undefined && !inbox.isError,
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
@@ -1184,7 +1186,7 @@ export function Inbox({
   const openRow = useReadingViewLanding({
     columns,
     open: (id) => {
-      setRowLeft(false);
+      clearHeld();
       paneSelection.open(id);
     },
     openId: paneSelection.id,
@@ -2060,12 +2062,22 @@ export function Inbox({
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}
       <p
+        aria-live="polite"
         className={`text-sm empty:sr-only ${textMutedOnCanvas}`}
         data-inbox-row-left=""
         data-sr="sr-inbox-held"
         role="status"
       >
-        {rowLeft ? INBOX_HELD_LEFT : null}
+        {heldNotice === undefined ? null : <span key={heldNotice.revision}>{heldNotice.text}</span>}
+      </p>
+      <p
+        aria-live="polite"
+        className="sr-only"
+        data-inbox-arrivals=""
+        data-sr="sr-inbox-arrivals"
+        role="status"
+      >
+        {arrivals === undefined ? null : <span key={arrivals.revision}>{arrivals.text}</span>}
       </p>
     </>
   );

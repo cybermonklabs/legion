@@ -2,6 +2,16 @@ import type { AskUrgency } from "../../api/types";
 import { notConfirmedText } from "../writes/write-words";
 
 export const INBOX_HELD_LEFT = "This item left your Inbox.";
+export const INBOX_HELD_ANSWERED_ELSEWHERE = "This ask was answered elsewhere.";
+export const INBOX_ARRIVAL_WORDS = {
+  asks: (n: number): string => `${n} new ${n === 1 ? "ask" : "asks"} above.`,
+  items: (n: number): string => `${n} new ${n === 1 ? "item" : "items"} above.`,
+} as const;
+
+export function inboxHeldMovedText(band: string): string {
+  return `This item moved to ${band}.`;
+}
+
 export const INBOX_LOADING_LABEL = "Loading your inbox";
 export const THREAD_LOADING_LABEL = "Opening the thread";
 export const CONVERSATION_LOADING_LABEL = "Opening the conversation";

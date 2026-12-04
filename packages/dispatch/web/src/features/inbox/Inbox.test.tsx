@@ -3366,7 +3366,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   }
 });
 
-test("a selected row the server drops leaves the list at once and the next row is selected", async () => {
+test("the column selects the next row and announces when someone else answers the opened ask", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -3380,6 +3380,10 @@ test("a selected row the server drops leaves the list at once and the next row i
 
   try {
     await screen.findByTestId("inbox-pane");
+    const line = document.querySelector("[data-inbox-row-left]");
+    expect(line?.getAttribute("role")).toBe("status");
+    expect(line?.textContent).toBe("");
+    expect(document.querySelector("[data-inbox-arrivals]")?.textContent).toBe("");
     // The middle row, so the next row in list order and the first row are not the same answer.
     await user.keyboard("j");
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -3389,6 +3393,14 @@ test("a selected row the server drops leaves the list at once and the next row i
     // invites an answer the server refuses.
     served = [first, third];
     await act(async () => {
+      queryClient.setQueryData<AskRead>(["ask-thread", second.id], {
+        ...second.thread,
+        ask: {
+          ...second,
+          answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON, always.", user: "bob" },
+          state: "answered",
+        },
+      });
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     expect(rowIds()).toEqual(["ask-a", "ask-c"]);
@@ -3400,6 +3412,10 @@ test("a selected row the server drops leaves the list at once and the next row i
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByTestId("ask-ask-c")).toBeTruthy();
     expect(within(pane).queryByTestId("ask-ask-b")).not.toBeInTheDocument();
+    expect(line?.textContent).toBe("This ask was answered elsewhere.");
+    expect(document.querySelector("[data-inbox-arrivals]")?.textContent).toBe("");
+    await user.keyboard("{Shift}");
+    expect(line?.textContent).toBe("");
 
     // An empty list shows no row at all, and no column beside it. The address is left as it
     // was: a list holding nothing answers no `?item=`, since it cannot tell a list that is
