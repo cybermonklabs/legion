@@ -475,3 +475,88 @@ func TestTheAuthHistogramCarriesItsBuckets(t *testing.T) {
 		}
 	}
 }
+
+// Background.TimeAuth and TimeSignIn time mounts beside the API route table (the /auth routes and
+// the GitHub proxy): each call to TimeSignIn adds its span under the browser credential signIn
+// reads, observed once when the wrapped handler returns; a wrapped handler that calls no
+// TimeSignIn records nothing; and TimeSignIn on an unwrapped request still runs signIn.Login.
+func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	database := storetest.Open(t)
+	sessions := store.NewPgSessionStore(database.Pool)
+	const person = "alice@d.example"
+	seedPeople(t, database, person)
+	generation, err := sessions.EnsureSession(context.Background(), person)
+	if err != nil {
+		t.Fatalf("establish the session: %v", err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+	if err != nil {
+		t.Fatalf("parse the session cookie: %v", err)
+	}
+	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+	headerIdentity := identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	deps, err := NewDeps(DepsInput{Store: database, Docs: documents, Events: broker, Identity: cookieIdentity, Metrics: registry})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	mux := http.NewServeMux()
+	background := Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+
+	serve := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
+			if _, err := TimeSignIn(signIn, req); err != nil {
+				identity.WriteError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})(response, r)
+		return response
+	}
+
+	for _, row := range []authRow{
+		{"cookie through TimeSignIn", authCookie, http.StatusOK, func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+			req.AddCookie(cookie)
+			return serve(cookieIdentity, req)
+		}},
+		{"no cookie through TimeSignIn", authNone, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
+			return serve(cookieIdentity, httptest.NewRequest(http.MethodGet, "/auth/whoami", nil))
+		}},
+		{"header through TimeSignIn", authHeader, http.StatusOK, func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+			req.Header.Set(identity.UserHeader, person)
+			return serve(headerIdentity, req)
+		}},
+		{"no header through TimeSignIn", authNone, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
+			return serve(headerIdentity, httptest.NewRequest(http.MethodGet, "/auth/whoami", nil))
+		}},
+	} {
+		row.requireTimedOnce(t, registry)
+	}
+
+	before := authCounts(t, registry)
+	unlabelled := httptest.NewRecorder()
+	background.TimeAuth(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})(unlabelled, httptest.NewRequest(http.MethodGet, "/auth/start", nil))
+	if unlabelled.Code != http.StatusNoContent {
+		t.Fatalf("unlabelled handler: status %d, want 204", unlabelled.Code)
+	}
+	requireAuthMoved(t, "a TimeAuth handler that resolves no credential", before, authCounts(t, registry), map[authCredential]int64{})
+
+	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+	unwrapped.AddCookie(cookie)
+	got, err := TimeSignIn(cookieIdentity, unwrapped)
+	if err != nil || got != person {
+		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
+	}
+	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[authCredential]int64{})
+}

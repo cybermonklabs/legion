@@ -15,19 +15,24 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // authSeriesMetric is the series read from /metrics, by the name /metrics serves it under.
@@ -121,14 +126,42 @@ func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name strin
 	}
 }
 
-// Two envoy-dispatch processes, each on a database of its own. On the dev sign-in
-// server, whose broker is the rig: a request with a sign-in cookie, a personal token, a
-// broker-issued token, the shared token, and none, each GET /api/v1/whoami, each counts 1 under its
-// label and nothing under any other; a live socket and a document socket opened with the cookie
-// each count 1 under cookie as they upgrade; and the probes and the sign-in, which resolve no
-// caller, count nothing. On the header server a request with header identity and one with none
-// each count 1. Every label either process holds then carries the buckets 0.0025, 0.005, 0.01 and
-// 0.025, and the test logs the series' lines each process served.
+// authSeriesGitHub starts a fake GitHub API answering installation lookup, token mint and a pull
+// request read, so the dev sign-in server's GitHub proxy answers 200 to a signed-in caller.
+func authSeriesGitHub(t *testing.T) *httptest.Server {
+	t.Helper()
+	const token = "ghs_auth_series_77"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":77,"app_slug":"multiprocess","permissions":{"pull_requests":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":%q,"expires_at":%q}`, token, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		_, _ = io.WriteString(w, `{"state":"open","title":"Ship it"}`)
+	})
+	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+}
+
+// Two envoy-dispatch processes, each on a database of its own. On the dev sign-in server, whose
+// broker is the rig and whose GitHub proxy talks to authSeriesGitHub: a request with a sign-in
+// cookie, a personal token, a broker-issued token, the shared token, and none, each GET
+// /api/v1/whoami, each counts 1 under its label and nothing under any other; GET /auth/whoami and
+// a GitHub proxy read with the sign-in cookie each count 1 under cookie; a live socket and a
+// document socket opened with the cookie each count 1 under cookie as they upgrade; and the
+// probes, the dev sign-in and GET /api/v1, which resolve no caller and run no access gate, count
+// nothing. On the header server a request with header identity and one with none each count 1.
+// Every label either process holds then carries the buckets 0.0025, 0.005, 0.01 and 0.025, and the
+// test logs the series' lines each process served.
 //
 // Its negative control is DISPATCH_AUTH_SERIES_TEST_BINARY in the test's environment, naming an
 // envoy-dispatch built from the base: both processes run that build, whose GET /metrics holds no
@@ -142,7 +175,9 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		t.Logf("DISPATCH_AUTH_SERIES_TEST_BINARY=%s: both processes run that build, so every row that expects a count fails if it serves no %s", binary, authSeriesMetric)
 	}
 	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
-	signIn := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, Env: map[string]string{
+	github := authSeriesGitHub(t)
+	signInEnv := githubAppEnv(t, github.URL)
+	maps.Copy(signInEnv, map[string]string{
 		"DISPATCH_DEV_SIGNIN":                       "1",
 		"DISPATCH_DEV_SIGNIN_SHARED_KEY":            "auth-series-harness",
 		"DISPATCH_IDENTITY":                         "cookie",
@@ -151,7 +186,8 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,
-	}})
+	})
+	signIn := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, Env: signInEnv})
 	header := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary})
 	signIn.waitHealthy(t)
 	header.waitHealthy(t)
@@ -166,6 +202,15 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		})
 		requireAuthSeriesMoved(t, signIn, "a request with the sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			requireAuthSeriesStatus(t, signIn, http.MethodGet, whoami, person, http.StatusOK)
+		})
+		requireAuthSeriesMoved(t, signIn, "GET /auth/whoami with the sign-in cookie", map[string]int64{"cookie": 1}, func() {
+			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/auth/whoami", person, http.StatusOK)
+		})
+		requireAuthSeriesMoved(t, signIn, "a GitHub proxy read with the sign-in cookie", map[string]int64{"cookie": 1}, func() {
+			requireAuthSeriesStatus(t, signIn, http.MethodGet, githubapi.Prefix+"repos/acme/web/pulls/1", person, http.StatusOK)
+		})
+		requireAuthSeriesMoved(t, signIn, "GET /api/v1 (resolves no credential and runs no gate)", map[string]int64{}, func() {
+			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/api/v1", person, http.StatusOK)
 		})
 
 		var minted expiringToken

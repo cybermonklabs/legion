@@ -427,19 +427,23 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		retainedHeld: semaphore.NewWeighted(maxRetainedBytesHeld),
 		assets:       newAssetCache(maxCachedAssetBytes),
 	}
-	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
+	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
+	// dashboard's own files, served by staticHandler, write none. The mounts beside the API table
+	// that resolve a caller through r.login (POST /auth/logout, GET /auth/whoami and the GitHub
+	// proxy) sit inside background.TimeAuth just outside their access-log line, as every row of the
+	// table does, so each is observed once as its line is written. The sign-in flow (/auth/start,
+	// /auth/callback and /auth/_dev/signin) resolves no caller and is not timed.
+	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
+	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
+	mux.HandleFunc("POST /auth/logout", background.TimeAuth(accesslog.HandlerFunc("/auth/logout", r.authLogout)))
+	mux.HandleFunc("GET /auth/whoami", background.TimeAuth(accesslog.HandlerFunc("/auth/whoami", r.authWhoami)))
+	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	mux.HandleFunc(githubapi.Prefix, background.TimeAuth(accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest))))
 	mux.HandleFunc("/", r.staticHandler)
 	if ctx.devSignInHost != "" {
 		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
@@ -689,8 +693,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 
 // login is the signed-in person the request's cookie names, and the caller its access-log line
 // names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// api.TimeSignIn adds the resolution to the request's authentication time (Background.TimeAuth).
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := r.ctx.Identity.Login(req)
+	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		identity.WriteError(w, err)
 		return "", false

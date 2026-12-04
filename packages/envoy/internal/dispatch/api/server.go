@@ -1006,7 +1006,7 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+		PostSystemMessage: s.postSystemMessage, TimeAuth: s.timeAuth}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -1035,6 +1035,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// TimeAuth wraps a handler mounted beside the API route table that resolves a caller (the
+	// /auth routes but the sign-in flow, and the GitHub proxy) so each request carries an
+	// authentication-time accumulator observed once the handler
+	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
+	// request whose handler resolves no credential (TimeSignIn) records nothing.
+	TimeAuth func(http.HandlerFunc) http.HandlerFunc
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
