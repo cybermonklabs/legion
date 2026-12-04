@@ -1064,6 +1064,47 @@ test("B-5: no origin/main to fetch exits 1 naming main", () => {
   expect(result.output.toLowerCase()).toContain("main");
 });
 
+test("B-6: GITHUB_EVENT_NAME=pull_request on an open PR forked before baselines landed passes against main's baselines", () => {
+  const source = createRepo({ [alphaFile]: fixture("clean-web-test") });
+  const forkBase = commitAll(source, "main before baselines landed");
+
+  // Open PR (like #2813 or an unrelated Go PR) forked from forkBase and touches no baseline.
+  git(source.root, source.env, ["checkout", "-b", "open-pr", forkBase]);
+  writeFiles(source.root, { "packages/daemon/open-pr.go": "package daemon\n" });
+  const openPrHead = commitAll(source, "open PR unrelated change");
+
+  // Later on main, before the census lands, main holds an existing item; then the census lands its baseline.
+  git(source.root, source.env, ["checkout", "main"]);
+  writeFiles(source.root, { [alphaFile]: fixture("stopped-write-alpha") });
+  commitAll(source, "main gains an item before census lands");
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
+  writeHeads(source.root, []);
+  const mainWithBaselines = commitAll(source, "main lands census baselines");
+
+  // GitHub checks out the synthetic merge commit merge(mainWithBaselines, openPrHead).
+  git(source.root, source.env, ["checkout", "-b", "open-pr-merge-ref", mainWithBaselines]);
+  git(source.root, source.env, ["merge", "--no-ff", "-m", "merge open PR into main", openPrHead]);
+
+  git(source.root, source.env, ["checkout", "main"]);
+  const origin = createBareOrigin(source);
+  git(source.root, source.env, [
+    "push",
+    "origin",
+    "open-pr-merge-ref:refs/heads/open-pr-merge-ref",
+  ]);
+  git(source.root, source.env, ["push", "origin", `${openPrHead}:refs/heads/open-pr`]);
+
+  const clone = shallowClone("b6-pre-baseline-pr", origin, "open-pr-merge-ref");
+  const eventPath = join(clone.scratch, "event.json");
+  writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: openPrHead } } }));
+  const result = runCensus(clone, ["--rule", "stopped-write-note"], {
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: eventPath,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr).not.toContain("added entry");
+});
+
 const waitsFile = "packages/dispatch/web/src/waits.test.ts";
 
 /** The items `fixed-waits` finds in one planted file, by the rule's own Biome run. */
