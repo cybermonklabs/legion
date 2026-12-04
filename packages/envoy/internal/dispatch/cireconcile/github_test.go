@@ -1,9 +1,13 @@
 package cireconcile
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -18,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -459,11 +462,31 @@ func queryNumber(values url.Values, name string, fallback int) int {
 	return number
 }
 
-// client is a githubapp.Client on a throwaway key, pointed at this stand-in, obeying and
-// recording the shared rate limits as every Dispatch process's client does, with options added.
+// appKeyPEM is the PEM of the one App key every client of this test binary signs with: each
+// harness's, each replica's and each counted one's (fakeGitHub.client). No route of the stand-in
+// reads the App's JWT (the installation lookup, the token mint and the installation list, which
+// GitHub answers under it, answer any), and githubtest.Server compares a bearer only where its Spec
+// names a Token, which client's names none: so one key changes no test's verdict, while a fresh
+// 2048-bit key for every client costs tens to hundreds of milliseconds each, the time
+// rsa.GenerateKey takes to find its primes. TestMain makes it before any test runs, so no test's
+// own time carries it.
+var appKeyPEM = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+// client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
+// obeying and recording the shared rate limits as every Dispatch process's client does, with
+// options added.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	_, text := githubapptest.Key(f.t)
+	text, err := appKeyPEM()
+	if err != nil {
+		f.t.Fatalf("generate App key: %v", err)
+	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
 	if err != nil {
