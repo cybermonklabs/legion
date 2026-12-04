@@ -308,6 +308,7 @@ packages/envoy:
       - internal/cipher/wire
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
+      - internal/cipher/api/unreadablekeysettest
       - testprereq
     # The Legion state intake, internal/dispatch/legion, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/legion.yaml), each group alone in its leg,
