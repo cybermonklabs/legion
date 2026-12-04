@@ -704,7 +704,8 @@ var (
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential proves no service, or a person beside one: GET /api/v2/covered-repositories,
 	// whose set holds the repositories of private projects. The handler decides it from the
-	// caller it resolves (model.Actor.Service set and Owner unset), before it reads anything.
+	// caller it resolves (model.Actor.Service set, Owner unset, and the credential's project scope
+	// not person), before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
 )
 

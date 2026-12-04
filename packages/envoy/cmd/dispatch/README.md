@@ -6866,11 +6866,11 @@ Each item below names a path with its method and identity, then its purpose.
   `state` is `running`, `complete`, `deadline`, `rate_limit`, `cancelled` (its process shut down under the pass) or `ended_without_completing`, the last being a process killed between a pass's start and its end.
   A deployment that has run no pass answers `[]`.
 
-- `/api/v1/covered-repositories?limit=&offset=` (GET; a verified service-account token, or a broker-issued token that names a service and no person)
+- `/api/v1/covered-repositories?limit=&offset=` (GET; a verified service-account token, or a broker-issued token that names a service and no person under a project scope other than `person`)
 
   The repositories whose CI evidence Envoy's intake keeps: every repository of a row of `pull_request_heads`, open, merged or closed, and every project's `default_repo`, each `owner/name` in lower case and under the new name of its rename pair, answered once each, sorted by name (`covered_repositories.go`).
   `{items, total, limit, offset}`, each item `{repo}`, `limit` 1 to 200 (default 50); one row of the table serves it at `/api/v2/covered-repositories` too.
-  It answers a caller that proves a service and no person alone, since the set holds the repositories of private projects: every other caller with a credential (a person's sign-in, a personal token, a session's broker token acting for its person, the shared agent token) is `403 SERVICE_CALLER_REQUIRED` before anything is read, naming no project, and a request with no credential, or one whose credential does not verify, is answered as every route answers it (`401 NO_IDENTITY` for none).
+  It answers a caller that proves a service and no person alone, since the set holds the repositories of private projects: every other caller with a credential (a person's sign-in, a personal token, a session's broker token acting for its person, the shared agent token, and the broker token of a machine nobody signed in on, which names its fleet as its service and no person under the project scope `person`) is `403 SERVICE_CALLER_REQUIRED` before anything is read, naming no project, and a request with no credential, or one whose credential does not verify, is answered as every route answers it (`401 NO_IDENTITY` for none).
 
 - `/api/v1/settings/project-default-assignees` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 

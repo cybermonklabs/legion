@@ -17,7 +17,9 @@ body: |-
   starts counts as `architecture_import`, and no call of the server counts as `other`.
   `GET /api/v2/covered-repositories`, and `GET /api/v1/covered-repositories`, list the
   repositories of the stored pull request heads and the projects' default repositories. Only a
-  caller that proves a service and no person may read them: every other caller gets
+  caller that proves a service and no person may read them, a verified service-account token or
+  a broker token that names a service and no person outside the project scope `person`: every
+  other caller, the broker token of a machine nobody signed in on among them, gets
   `403 SERVICE_CALLER_REQUIRED`. A golden file pins the format of the webhook redelivery sweep's
   NATS bucket (`internal/dispatch/redeliver/testdata/bucket-golden.json`), and the sweep's
   architecture note states the rules the bytes do not carry.

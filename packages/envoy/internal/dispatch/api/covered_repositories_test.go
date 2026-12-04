@@ -173,11 +173,14 @@ func firstOf(repos []string) string {
 }
 
 // The route answers a caller that proves a service and no person, and no other (R5): a verified
-// service-account token and a broker-issued token that names a service and no person read the
-// set, which holds a private project's default repository; a person signed in at a browser, a
-// personal token, a session's broker token acting for its person and the deployment's shared token
-// are each 403 SERVICE_CALLER_REQUIRED, and a request with no credential is 401 NO_IDENTITY, as on
-// every route. No refusal names the private project: not its key, its name or its repository.
+// service-account token and an account entry's broker token, which names a service
+// (system:serviceaccount:<namespace>:<name>) and no person under the project scope named with no
+// project, read the set, which holds a private project's default repository; a person signed in
+// at a browser, a personal token, a session's broker token acting for its person, the
+// deployment's shared token and the broker token of a machine nobody signed in on, which names its
+// fleet as its service and no person under the project scope person, are each 403
+// SERVICE_CALLER_REQUIRED, and a request with no credential is 401 NO_IDENTITY, as on every route.
+// No refusal names the private project: not its key, its name or its repository.
 func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -217,8 +220,8 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			status: http.StatusOK,
 		},
 		{
-			name:   "a broker-issued token that names a service and no person",
-			call:   broker(personlessAccountToken, "a-token-naming-a-service"),
+			name:   "an account entry's broker token, naming a service and no person under the project scope named",
+			call:   broker(personlessAccountToken, "a-token-of-an-account-entry"),
 			status: http.StatusOK,
 		},
 		{
@@ -245,6 +248,11 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
 			},
+			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
+		},
+		{
+			name:   "the broker token of a machine nobody signed in on, naming a service under the project scope person",
+			call:   broker(serviceOnlyToken, "a-token-of-a-machine-nobody-signed-in-on"),
 			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
 		},
 		{

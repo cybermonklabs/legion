@@ -17,9 +17,10 @@ package main
 //     results and proxy, in envoy_dispatch_github_requests_total and
 //     envoy_dispatch_github_request_seconds.
 //   - TestGitHubCountsServerListsTheCoveredRepositoriesToAService reads GET
-//     /api/v2/covered-repositories with a broker-issued token that names a service and no person:
-//     the repository of a merged head and a project's default repository, stored in the process's
-//     database, sorted and in lower case.
+//     /api/v2/covered-repositories with an account entry's broker token, which names a service,
+//     system:serviceaccount:<namespace>:<name>, and no person under the project scope named with
+//     no project (e2eRig.holdsAccountEntry): the repository of a merged head and a project's
+//     default repository, stored in the process's database, sorted and in lower case.
 //   - TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson mints a personal token with a
 //     signed-in person's cookie, and `dispatch api` with it at /api/v1/covered-repositories (the
 //     command sends paths under /api/v1 alone, and the route's one row serves both versions), and
@@ -60,6 +61,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -396,8 +398,25 @@ const (
 	coveredDefaultRepo = "acme/deploy-tools"
 )
 
+// coveredReaderAccount is the Kubernetes service account whose pods read the covered
+// repositories, in the form the broker names an account entry's service.
+const coveredReaderAccount = "system:serviceaccount:envoy:envoy-intake"
+
+// holdsAccountEntry makes the broker answer token as the broker token of a pod under an account
+// entry that names no person and no project (cipher/identity/kubernetes's AccountEntry), bound to
+// caller's key: live, naming a session and account as its service, no person, no OAuth scope, and
+// the project scope named with no project, the credential Envoy intake presents. e2eRig.holds
+// answers a machine's token nobody signed in on instead, under the project scope person, which
+// the covered repositories refuse.
+func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentest.Caller) {
+	r.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: ciphertoken.ProjectScopeNamed,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+	})
+}
+
 // TestGitHubCountsServerListsTheCoveredRepositoriesToAService reads GET
-// /api/v2/covered-repositories on the real process with a broker-issued token of a service.
+// /api/v2/covered-repositories on the real process with an account entry's broker token.
 func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
@@ -412,10 +431,10 @@ func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 		`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
 	})
 
-	t.Run("a broker-issued token that names a service and no person reads GET /api/v2/covered-repositories", func(t *testing.T) {
+	t.Run("an account entry's broker token that names a service and no person reads GET /api/v2/covered-repositories", func(t *testing.T) {
 		const token = "github-counts-e2e-covered-reader"
 		reader := ciphertokentest.NewCaller(t)
-		rig.holds("covered-reader", token, reader)
+		rig.holdsAccountEntry(coveredReaderAccount, token, reader)
 		target := e2eCanonical + "/api/v2/covered-repositories"
 		answer := server.send(t, server.caller, http.MethodGet, target, signedProof(t, reader, http.MethodGet, target, token), "")
 		var page struct {

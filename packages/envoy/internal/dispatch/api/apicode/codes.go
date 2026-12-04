@@ -617,9 +617,10 @@ var (
 	// a person beside one, a read that only a service may make: GET /api/v2/covered-repositories
 	// and its /api/v1 path, whose set holds the repositories of private projects
 	// (covered_repositories.go in the api package). A verified service-account token and a
-	// broker-issued token that names a service and no person prove one; a person's sign-in, a
-	// personal token, a session's broker token acting for its person and the shared agent token do
-	// not.
+	// broker-issued token that names a service and no person under a project scope other than
+	// person prove one; a person's sign-in, a personal token, a session's broker token acting for
+	// its person, the shared agent token and the broker token of a machine nobody signed in on,
+	// which names its fleet as its service under the project scope person, do not.
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 

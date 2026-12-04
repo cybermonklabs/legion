@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,8 +43,9 @@ var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoServ
 // listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path. A caller
 // that does not resolve is answered as every route answers it (writeAuthenticationError: 401
 // NO_IDENTITY for a request with no credential), and one that resolves but proves no service, or
-// a person beside one, 403 SERVICE_CALLER_REQUIRED; neither refusal reads the set, and neither
-// names a project. A service reads the whole set, one page of it.
+// a person beside one, or names a service under the project scope person, 403
+// SERVICE_CALLER_REQUIRED; neither refusal reads the set, and neither names a project. A service
+// reads the whole set, one page of it.
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -52,7 +54,8 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 	}
 	if !provesServiceAlone(caller) {
 		writeError(w, r, apicode.ServiceCallerRequired, "only a caller that proves a service and no person reads the covered "+
-			"repositories: a verified service-account token, or a broker-issued token that names a service")
+			"repositories: a verified service-account token, or a broker-issued token that names a service and no person "+
+			"under a project scope other than person")
 		return
 	}
 	repos, err := s.coveredRepositories(r.Context())
@@ -64,12 +67,17 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 }
 
 // provesServiceAlone reports whether caller's credential proves a service and no person: a
-// verified service-account token (serviceTokenActor) or a broker-issued token that names a
-// service (brokerTokenActor), each of which sets Service from the credential alone. A person's
-// sign-in, a personal token, a session's broker token acting for its person and the shared agent
-// token set no Service, and a token naming a person sets Owner.
+// verified service-account token (serviceTokenActor), whose credential carries no project scope,
+// or a broker-issued token that names a service (brokerTokenActor) under a project scope other
+// than person, each of which sets Service from the credential alone. A person's sign-in, a
+// personal token, a session's broker token acting for its person and the shared agent token set
+// no Service, and a token naming a person sets Owner. The broker token of a machine nobody signed
+// in on names its fleet as its service and no person, under the project scope person
+// (model.Credential.ProjectScope): an agent session's token, which writes nothing
+// (writeNeedsASignedInPerson) and reads no covered repository either.
 func provesServiceAlone(caller model.Actor) bool {
-	return caller.Service != nil && *caller.Service != "" && caller.Owner == nil
+	return caller.Service != nil && *caller.Service != "" && caller.Owner == nil &&
+		(caller.Credential == nil || caller.Credential.ProjectScope != ciphertoken.ProjectScopePerson)
 }
 
 // coveredRepositories is every covered repository once, under its canonical name
