@@ -197,8 +197,8 @@ func trimmedTo[T any](what string) func(body []byte) ([]byte, error) {
 }
 
 // undecodable is a trimmed read's 200 whose body does not decode as what the web app reads, which
-// the proxy answers 502 GITHUB_UPSTREAM: its words name what GitHub answered, and the log line also
-// says why.
+// the proxy answers 502 GITHUB_UPSTREAM: its words name what GitHub answered, and the log line
+// names the type of the decode error (apirefusal.LogFields), never its text.
 type undecodable struct {
 	what string
 	err  error

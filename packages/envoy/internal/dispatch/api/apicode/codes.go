@@ -771,10 +771,10 @@ var (
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
-// call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
-// members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
-// it relays the broker's bytes, its code among them, as it always did.
+// call (brokerCall in the api package), which /api/v2 answers with Dispatch's fixed message for
+// the code and the members its refusal carries, under the name its error writer gives the code
+// (relayBrokerRefusalV2 and apirefusal; dispatch://INFRA-4071/spec R7). /api/v1 names none of
+// them: it answers the broker's status and code, among them, with the same fixed message.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
 	// at a status, that the call does not declare: a code a broker newer than this Dispatch added
@@ -782,7 +782,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status, code and message.
+	// which this is, and the message names the broker's status and code, and none of its words.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway)
 
 	// The broker's own codes, each under the broker's name and at the broker's status. Its

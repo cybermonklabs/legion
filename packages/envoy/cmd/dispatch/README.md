@@ -5729,6 +5729,8 @@ Each item below names a status and code, then its meaning.
 
   A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
+  A stored refusal that an earlier build may have written with the words of another system is the exception: the repeat answers the same status and headers, the same code and the fixed message of that code.
+  Such a refusal has one of the codes `GITHUB_UPSTREAM`, `GITHUB_UNREADABLE`, `SOURCE_ACCESS`, `DELIVERY_SETTINGS_ACCESS`, `CHECK_RUN_NOT_SHOWN`, `ENVOY_UNAVAILABLE`, `ENVOY_UNSUBSCRIBE_FAILED`, `AGENT_SECRETS_REFUSAL_UNDECLARED` or `AGENT_SECRETS_UNAVAILABLE`, or comes from a route that relays the secrets broker, and a broker refusal keeps `answer_id` and `approve_url` where the stored body holds them.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
@@ -6385,9 +6387,9 @@ Each item below names a path with its method and identity, then its purpose.
   The code exchange names the callback URL of the address the request came to, the one `/auth/start` sent the issuer from that address.
   At a former address's host, at any port, it answers the `404` a path no route serves answers.
   `400 AUTH_STATE_INVALID` ("invalid or expired state") when the state cookie is missing, does not verify, has lapsed or names another state;
-  `400 AUTH_PARAMS_INVALID` ("sign-in callback <error>: <description>", or "sign-in callback: <error>" when the issuer sent no description, "missing code or state in callback", or "the callback's code is longer than 2048 bytes"), before any request to the issuer, when the callback carries the issuer's `error` (such as `access_denied`), no code or state, or a code longer than 2048 bytes;
+  `400 AUTH_PARAMS_INVALID` ("sign-in callback was refused by the sign-in issuer" when the callback carries the issuer's `error` (such as `access_denied`), whose words the answer never repeats, "missing code or state in callback", or "the callback's code is longer than 2048 bytes"), before any request to the issuer, when the callback carries the issuer's `error`, no code or state, or a code longer than 2048 bytes;
   `503 SIGNIN_UNAVAILABLE` while this process has not read the issuer's discovery document, or when the issuer's token endpoint answers the exchange `5xx`, `408` or `429`, answers with a body cut off before it arrives whole, or does not answer;
-  `502 SIGNIN_FAILED` for every other answer of the token endpoint (a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, or a `3xx`) and every other failure of the sign-in;
+  `502 SIGNIN_FAILED` ("sign-in failed: the sign-in issuer's answer could not be used", whatever the issuer's answer said) for every other answer of the token endpoint (a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, or a `3xx`) and every other failure of the sign-in;
   `500 SIGNIN_RECORD_FAILED` or `500 SESSION_FAILED` when the person or the session generation cannot be recorded;
   `409 SIGNIN_SUPERSEDED` and no cookie when, under a domain, another account signed in to the address between this sign-in's record and its cookie.
 
@@ -6883,7 +6885,7 @@ Each item below names a path with its method and identity, then its purpose.
   Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is installed on the repository:
   `200 {installed}`, `false` when GitHub answers 404.
   A path whose owner or name has a character GitHub does not allow, or whose name is `.`, `..`, empty or longer than 100 characters once a trailing `.git` is trimmed, is `400 INVALID_REPOSITORY`, and GitHub is asked nothing.
-  `503 GITHUB_APP_UNCONFIGURED` when Dispatch holds no App key, `502 GITHUB_UNREADABLE` naming the repository and GitHub's error on any other failure.
+  `503 GITHUB_APP_UNCONFIGURED` when Dispatch holds no App key, `502 GITHUB_UNREADABLE` naming the repository and none of GitHub's words on any other failure.
   The Legion daemon asks it for every repository it serves, for `legion state`.
 
 - `/api/v1/ci-reconcile/passes` (GET; cookie, trusted header, or bearer)
@@ -7961,7 +7963,7 @@ Each item below names a path with its method and identity, then its purpose.
     Dispatch then asks GitHub whether each repository that counts holds the commit, and refuses a result at a commit that no repository it asked holds with `400 RESULT_COMMIT_UNKNOWN`, naming the commit, each `owner/repo` it asked, each linked pull request of a repository the App is not installed on or cannot read with its reason (`owner/repo#n (repository_unreadable)`), as a pull request it could not read, at most 10 of those and a count of the rest, or, where it read that pull request and could not read the commit, as the one in whose repository it could not read the commit, every one of those, since each spent one of the record's 10 reads, and that the App is to be granted that repository or a readable pull request linked, each repository whose links it set aside for the naming rule, and how many linked pull requests the bound left unread where it left any.
     So an issue whose work is in two repositories takes a result at the head of the pull request it links in the second repository, also while GitHub cannot answer for the first.
 
-  - A read of a linked pull request's state or of a linked repository's commit that does not answer — a rate limit, a 5xx, a timeout — refuses the record where no repository is shown to hold the commit, with `502 GITHUB_UNREADABLE` naming that repository, the commit and GitHub's own message, and stores nothing:
+  - A read of a linked pull request's state or of a linked repository's commit that does not answer — a rate limit, a 5xx, a timeout — refuses the record where no repository is shown to hold the commit, with `502 GITHUB_UNREADABLE` naming that repository and the commit, and none of GitHub's words, and stores nothing:
     the repository may hold the commit, and stored under it the result would sit at a commit no read showed any repository to hold.
     The refusal tells the caller to record the result again, and a rate limit names GitHub's wait, in the sentence and in `Retry-After`.
 

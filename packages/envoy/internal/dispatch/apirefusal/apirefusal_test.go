@@ -777,17 +777,25 @@ func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
 	apirefusal.Write(w, r, apirefusal.V1, code, "m")
 }
 
+// WriteError is a forwarder of the identity package's name, which the writer skips too.
+func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
+	apirefusal.Write(w, r, apirefusal.V1, code, "m")
+}
+
 func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	records := recordLogs(t)
 	_, file, line, _ := runtime.Caller(0)
 	writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
+	WriteError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
 	logged := records.Records()
-	if len(logged) != 1 {
-		t.Fatalf("the writer logged %d records, want one", len(logged))
+	if len(logged) != 2 {
+		t.Fatalf("the writer logged %d records, want two", len(logged))
 	}
-	if site, want := attrsOf(logged[0])["site"].String(), fmt.Sprintf("%s:%d", file, line+1); site != want {
-		t.Errorf("site = %q, want the call of the forwarder, %q", site, want)
+	for i, want := range []int{line + 1, line + 2} {
+		if site, wantSite := attrsOf(logged[i])["site"].String(), fmt.Sprintf("%s:%d", file, want); site != wantSite {
+			t.Errorf("site of record %d = %q, want the call of the forwarder, %q", i, site, wantSite)
+		}
 	}
 	if site := apirefusal.CallerSite(); !strings.Contains(site, thisFile+":") {
 		t.Errorf("CallerSite = %q, want a line of this test", site)

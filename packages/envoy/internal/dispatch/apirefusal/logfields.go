@@ -202,8 +202,9 @@ func intField(value reflect.Value, name string) (int64, bool) {
 }
 
 // forwarders are the functions, by name, that write a refusal on behalf of their caller, so the
-// site a refusal's log names is their caller's. Every function of this package is one.
-var forwarders = []string{"renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError"}
+// site a refusal's log names is their caller's: the writers of api, and identity.WriteError. Every
+// function of this package is one.
+var forwarders = []string{"writeVersionedError", "writeError", "writeErrorAt", "writeHandlerError", "WriteError"}
 
 // packagePrefix starts the name of each function of this package, as the runtime names it.
 var packagePrefix = reflect.TypeFor[Version]().PkgPath() + "."

@@ -267,10 +267,23 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 }
 
 // A secret request is decided on the broker's page alone, so the broker refuses Dispatch's approve
-// or deny of one; the browser gets that refusal, and the page it names, exactly as the broker sent it.
-func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
+// or deny of one; the browser gets that refusal's status and code, Dispatch's own message for the
+// code (decision D1 of dispatch://INFRA-7638, never the broker's words), and the page it names,
+// which is the broker's approve_url as the broker sent it.
+func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	t.Parallel()
-	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it at https://secrets.example.com/approve/rec1","approve_url":"https://secrets.example.com/approve/rec1"}`
+	const brokerWords = "decide it at https://secrets.example.com/approve/rec1"
+	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"` + brokerWords + `","approve_url":"https://secrets.example.com/approve/rec1"}`
+	type answer struct {
+		Code       string `json:"code"`
+		Error      string `json:"error"`
+		ApproveURL string `json:"approve_url"`
+	}
+	want := answer{
+		Code:       "DECIDE_ON_BROKER_PAGE",
+		Error:      "a secret request is decided only on the secrets broker's own page, not through Dispatch",
+		ApproveURL: "https://secrets.example.com/approve/rec1",
+	}
 	for _, action := range []string{"approve", "deny"} {
 		t.Run(action, func(t *testing.T) {
 			rig := newFakeBrokerRig(t)
@@ -283,8 +296,11 @@ func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", response.Code, response.Body.String())
 			}
-			if response.Body.String() != refusal {
-				t.Fatalf("body = %s, want the broker's error body verbatim", response.Body.String())
+			if got := decodeBody[answer](t, response); got != want {
+				t.Fatalf("body = %s, want %+v", response.Body.String(), want)
+			}
+			if strings.Contains(response.Body.String(), brokerWords) {
+				t.Fatalf("body = %s, holds the broker's words", response.Body.String())
 			}
 		})
 	}
