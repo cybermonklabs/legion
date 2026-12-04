@@ -21,6 +21,7 @@ import {
   cutFirstAnswerBody,
   dropFirstAnswer,
   keptWrites,
+  outage,
   pendingWrites,
   recordUploadAttempts,
   replayed,
@@ -67,22 +68,6 @@ async function statusEvents(issue: string, status: string): Promise<DispatchEven
   return (await getIssueEvents(issue, {}, agent)).filter(
     (event) => event.type === "issue.updated" && event.payload.status === status
   );
-}
-
-/** Fails every `method` request matching `pattern` at the connection until `end`, as a network
- *  that is down fails it: none of them reaches Dispatch. The route stays through a reload. */
-async function outage(page: Page, pattern: string, method: string): Promise<{ end: () => void }> {
-  let down = true;
-  await page.route(pattern, (route) =>
-    down && route.request().method() === method
-      ? route.abort("internetdisconnected")
-      : route.fallback()
-  );
-  return {
-    end: () => {
-      down = false;
-    },
-  };
 }
 
 /** Holds `page`'s status changes to `issue` at the network - each goes out and is never answered -

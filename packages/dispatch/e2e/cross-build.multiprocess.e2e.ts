@@ -17,7 +17,6 @@ import {
   getIssueArtifactText,
   getIssueEvents,
   listComments,
-  patchIssue,
   rotateLiveSockets,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
@@ -34,10 +33,11 @@ import {
   processPinCookie,
   webDistOf,
 } from "./harness-processes";
-import { keptWrites, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
+import { keptWrites, pendingWrites, tabEntries, watchAnswers, watchWrites } from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
 import { navigateInApp } from "./sends";
@@ -305,19 +305,6 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
     await fetch(new URL("/_proxy/sockets", baseUrl))
   ).json()) as ProxiedSocket[];
   return sockets.filter((socket) => new URL(socket.path, baseUrl).pathname === "/ws/live");
-}
-
-/** The entries of the tab's `sessionStorage` whose names begin with `prefix`, as the page wrote
- *  them: the kept writes (`dispatch.write:<key>`, `write-storage.ts`) and the kept drafts
- *  (`dispatch.draft:<store>:<key>`, `draft-store.ts`) a reload reads back. */
-function tabEntries(page: Page, prefix: string): Promise<Record<string, string>> {
-  return page.evaluate(
-    (start) =>
-      Object.fromEntries(
-        Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
-      ),
-    prefix
-  );
 }
 
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
@@ -703,14 +690,6 @@ for (const pageProcess of ["b", "a"] as const) {
 // the `pagehide` a reload fires, since a reload ends the page with no unmount (`keptNames` and the
 // `pagehide` listener in `useKeptDrafts.ts`). So its draft reaches the tab with the reload, and
 // before it the composer's field holds it.
-//
-// The refusal is Dispatch's own: the tab saves a label on a second issue, the save is held at the
-// network while bob closes that issue, and Dispatch refuses it 409 `ISSUE_CLOSED` once it arrives.
-// A label save is a write the shell's indicator shows (`presentation` `indicator`) and keeps when
-// it is refused, since no surface takes its refusal (`labelsMutation` in `IssueHeader.tsx` sets no
-// `inline`), and `ISSUE_CLOSED` is no refusal only the reader can settle (`CONFLICT_CODES`,
-// `features/writes/conflicts.ts`), so it is offered with Retry. An ask's answer or hand-on, which
-// set `inline`, would be dropped as it is refused.
 // SLOW(>=2s): a real stop and start of Dispatch B, two Conversation page loads, the reconnect's
 // spread after the stop, and three seconds of real time after the notice, which outlast the first
 // reconnect's spread (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would
@@ -743,7 +722,6 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     { ...onA, login: "bob" }
   );
   const closing = await createIssue({ project: "XB", title: "Closed under a save" }, onA);
-  const label = "kept-through-retire";
   const comment = "A comment the retired tab kept";
   const askDrafts = {
     answer: "An answer the retired tab kept",
@@ -787,49 +765,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
     expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b"]);
 
-    // The refused write: a label saved on the second issue reaches Dispatch once bob has closed it.
-    const save = `/api/v1/issues/${closing.key}`;
-    const saves = watchWrites(page, "PATCH", save);
-    const saved = watchAnswers(page, "PATCH", save);
-    const held = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    await page.route(`**${save}`, async (route) => {
-      if (route.request().method() !== "PATCH") return route.fallback();
-      held.resolve();
-      await release.promise;
-      return route.fallback();
-    });
-    await navigateInApp(page, `/issues/${closing.key}`);
-    await expect(
-      page.getByRole("heading", { level: 1, name: "Closed under a save" })
-    ).toBeVisible();
-    const editLabels = page.getByRole("button", { name: "Edit labels" });
-    await editLabels.click();
-    const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
-    await labelSearch.fill(label);
-    await expect(page.getByRole("option", { name: `Create "${label}"` })).toBeVisible();
-    await labelSearch.press("Enter");
-    await editLabels.click();
-    await held.promise;
-    await patchIssue(closing.key, { status: "done" }, { ...onA, login: "bob" });
-    release.resolve();
-    await expect
-      .poll(() => saved)
-      .toEqual([expect.objectContaining({ code: "ISSUE_CLOSED", status: 409 })]);
-    expect(saves).toEqual([
-      { input: expect.objectContaining({ labels: [label] }), key: expect.any(String) },
-    ]);
-    const refusedKey = saves[0]?.key;
-    const refusedName = `dispatch.write:${refusedKey}`;
-    await expect
-      .poll(async () => JSON.parse((await tabEntries(page, refusedName))[refusedName] ?? "null"))
-      .toMatchObject({
-        key: refusedKey,
-        presentation: "indicator",
-        state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
-      });
-    await expect(indicator).toContainText(`Not saved: Labels of ${closing.key}`);
-    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    const { refusedKey, refusedName, saves } = await refuseLabelSave(page, closing, onA);
     const refusedEntry = (await tabEntries(page, refusedName))[refusedName];
 
     // A draft in each of three boxes: the two ask boxes keep theirs in the tab as it is typed.
