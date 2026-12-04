@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isGitHubTokenUnavailable } from "../../api/client";
+import type { CheckRun, GitHubReference, WorkflowRun } from "../../api/github-rest";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -15,28 +16,6 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-
-interface GitHubReference {
-  head?: { sha?: string };
-  merged?: boolean;
-  state: string;
-  title: string;
-}
-
-interface CheckRun {
-  app?: { id: number } | null;
-  check_suite?: { id: number } | null;
-  conclusion: string | null;
-  id: number;
-  name: string;
-  status: string;
-}
-
-interface WorkflowRun {
-  check_suite_id: number;
-  event: string;
-  name: string;
-}
 
 const pageSize = 100;
 

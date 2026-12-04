@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
+import type { GitHubIssue } from "../../api/github-rest";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
@@ -36,11 +37,6 @@ interface UnfurlProps {
    *  cards draw nothing from it: it names the surface a mount draws, which is how the list's
    *  unit test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
-}
-
-interface GitHubIssue {
-  body?: string | null;
-  title?: string;
 }
 
 /** The look of a card's body, two rendered lines of what the target says, formatted, then cut.

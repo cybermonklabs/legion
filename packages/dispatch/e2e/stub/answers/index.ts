@@ -1,0 +1,19 @@
+/** Public interface of `e2e/stub/answers/` for the stub fixture, INFRA-7704's web unit-test fake
+ *  server, and INFRA-7755's moved rows (plan D1).
+ *
+ *  Imports neither Playwright nor any harness runtime module, so web unit tests may import it. */
+export * from "./answer";
+export * from "./builders/agents";
+export * from "./builders/credentials";
+export * from "./builders/inbox";
+export * from "./builders/issues";
+export * from "./builders/projects";
+export * from "./builders/shell";
+export * from "./builders/whoami";
+export * from "./contract";
+export * from "./inventory";
+export * from "./list";
+export * from "./rows";
+export * from "./states";
+export * from "./types";
+export * from "./writes";

@@ -126,7 +126,7 @@ export function resetPageGoing(): void {
  *  quote resolved at. Each refusal's own `code` says which of the three its list holds. */
 export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
 
-interface ErrorPayload {
+export interface ErrorPayload {
   code?: string;
   error?: string;
   state?: UserIssueState;

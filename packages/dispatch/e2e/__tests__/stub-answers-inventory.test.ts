@@ -1,0 +1,1271 @@
+/** Class-level invariants over `e2e/stub/answers/` and every `e2e/*.stub.e2e.ts` file (plan
+ *  section 5, rows 1-9).
+ *
+ *  A check whose class counts zero members fails plainly with `UNKNOWN` (Verification rule). */
+import { describe, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { issueClaimEventPayloadFields } from "@legion/contracts";
+import Ajv2020 from "ajv/dist/2020";
+import ts from "typescript";
+
+import { isStubAnswer } from "../stub/answers/answer";
+import { inventory, inventoryById } from "../stub/answers/inventory";
+import { rowEntryIds, rows } from "../stub/answers/rows";
+import { type RegisteredState, statesById } from "../stub/answers/states";
+import type { InventoryEntry, RowSpec } from "../stub/answers/types";
+import { WRITES_TABLE, type WritesTable } from "../stub/answers/writes";
+
+const dispatchRoot = fileURLToPath(new URL("../..", import.meta.url));
+const e2eDir = join(dispatchRoot, "e2e");
+const stubFixturePath = resolve(e2eDir, "stub/stub-test.ts");
+const openApiPath = fileURLToPath(
+  new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
+);
+const proxyContractPath = fileURLToPath(
+  new URL(
+    "../../../envoy/internal/dispatch/githubapi/testdata/proxy-contract.json",
+    import.meta.url
+  )
+);
+
+interface OpenApiOperation {
+  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
+}
+
+interface OpenApiDocument {
+  paths: Record<string, Record<string, OpenApiOperation | undefined>>;
+  components?: { schemas?: Record<string, unknown> };
+}
+
+interface ProxyContract {
+  prefix: string;
+  readable: string;
+  referenceGroup: string;
+  checkRunsGroup: string;
+  checkRunsQuery: string;
+  workflowRunsGroup: string;
+  workflowRunsQuery: string;
+  workflowRunsCommit: string;
+}
+
+const openApiDoc = JSON.parse(readFileSync(openApiPath, "utf8")) as OpenApiDocument;
+const proxyContract = JSON.parse(readFileSync(proxyContractPath, "utf8")) as ProxyContract;
+
+const githubPrefix = proxyContract.prefix;
+const githubReadable = new RegExp(proxyContract.readable);
+const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
+const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
+
+const LIVE_VIEW_KINDS: Record<string, true> = {
+  timeline: true,
+  measures: true,
+  pipeline: true,
+  legion: true,
+  legion_issue: true,
+  events: true,
+  agent: true,
+};
+
+const API_ROUTE_MARKERS = ["/api/v1/", "/api/github/", "/auth/whoami", "/ws/live", "/ws/doc/"];
+const ASSET_ONLY_PATTERN =
+  /(\/assets\/|\.(css|js|mjs|png|jpe?g|svg|woff2?|ico|html?|ttf)(\?|$)|^https?:\/\/[^/]+\/?$)/i;
+
+function failLines(heading: string, lines: readonly string[]): never {
+  throw new Error(`${heading}:\n${lines.map((line) => `  - ${line}`).join("\n")}`);
+}
+
+/** Lists `e2e/*.stub.e2e.ts` directly from the directory so new files join automatically. */
+function listStubSpecFiles(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".stub.e2e.ts"))
+    .sort()
+    .map((name) => join(dir, name));
+}
+
+function expressionStaticText(node: ts.Expression): string | undefined {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isTemplateExpression(node)) {
+    return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join("*");
+  }
+  if (ts.isRegularExpressionLiteral(node)) {
+    return node.text;
+  }
+  if (
+    ts.isNewExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "RegExp" &&
+    node.arguments !== undefined &&
+    node.arguments.length > 0
+  ) {
+    const first = node.arguments[0];
+    if (first !== undefined) return expressionStaticText(first);
+  }
+  return undefined;
+}
+
+/** Whether a route pattern passed to `route()` or `routeWebSocket()` can match any of the five
+ *  forbidden API/socket prefixes. Pure asset or document-root patterns return false; dynamic or
+ *  API-matching patterns return true. */
+function patternCanMatchApi(node: ts.Expression, assetIdentifiers: ReadonlySet<string>): boolean {
+  if (ts.isArrowFunction(node) && !ts.isBlock(node.body) && ts.isBinaryExpression(node.body)) {
+    const { right, left } = node.body;
+    if (
+      (ts.isIdentifier(right) && assetIdentifiers.has(right.text)) ||
+      (ts.isIdentifier(left) && assetIdentifiers.has(left.text))
+    ) {
+      return false;
+    }
+  }
+  const staticText = expressionStaticText(node);
+  if (staticText === undefined) {
+    // Dynamic expression (such as `isLiveSocketUrl` or a variable holding an API route).
+    return true;
+  }
+  // Unescape `\/` from regex literals so `/\/api\/v1\//` matches `/api/v1/`.
+  const unescaped = staticText.replaceAll("\\/", "/");
+  if (API_ROUTE_MARKERS.some((marker) => unescaped.includes(marker))) {
+    return true;
+  }
+  if (
+    unescaped.includes("/api/") ||
+    unescaped.includes("/ws/") ||
+    unescaped.includes("/auth/") ||
+    unescaped === "**/*" ||
+    unescaped === "**"
+  ) {
+    return true;
+  }
+  if (ASSET_ONLY_PATTERN.test(unescaped)) {
+    return false;
+  }
+  // A concrete origin/path with no wildcard that does not match any API prefix (e.g. `${origin}/`
+  // or `http://example.test/page`).
+  if (!unescaped.includes("*") && !unescaped.startsWith("/")) {
+    return false;
+  }
+  return false;
+}
+
+function subtreeHasCall(root: ts.Node, methodName: string): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === methodName
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
+/** Whether a `page.route` / `context.route` handler answers the request rather than only watching
+ *  it (`continue` / `fallback`). Capturing `route` without calling `continue`/`fallback` (such as
+ *  pushing into an array to fulfill later) is also flagged. */
+function httpHandlerAnswers(handler: ts.Expression): boolean {
+  if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
+    return true;
+  }
+  if (subtreeHasCall(handler.body, "fulfill")) {
+    return true;
+  }
+  const passesThrough =
+    subtreeHasCall(handler.body, "continue") || subtreeHasCall(handler.body, "fallback");
+  return !passesThrough;
+}
+
+/** Whether a `routeWebSocket` handler answers frames on the socket rather than only observing or
+ *  closing it. */
+function wsHandlerAnswers(handler: ts.Expression): boolean {
+  if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
+    return true;
+  }
+  return subtreeHasCall(handler.body, "send") || subtreeHasCall(handler.body, "onMessage");
+}
+
+/** Scans one TypeScript file for row 1 / row 2 violations. */
+export function scanFileForDirectRouting(filePath: string, rootDir: string): string[] {
+  const sourceText = readFileSync(filePath, "utf8");
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
+  const rel = relative(rootDir, filePath);
+  const violations: string[] = [];
+  const assetIdentifiers = new Set<string>();
+
+  const collectAssets = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined
+    ) {
+      const init = ts.isAwaitExpression(node.initializer)
+        ? node.initializer.expression
+        : node.initializer;
+      if (
+        ts.isCallExpression(init) &&
+        ts.isIdentifier(init.expression) &&
+        init.expression.text === "pageAssetPath"
+      ) {
+        assetIdentifiers.add(node.name.text);
+      }
+    }
+    ts.forEachChild(node, collectAssets);
+  };
+  collectAssets(sourceFile);
+
+  const lineOf = (node: ts.Node): number =>
+    sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      if (node.text === "routeFromHAR" || node.text === "__recordings__") {
+        violations.push(`${rel}:${lineOf(node)} names ${node.text}`);
+      }
+    }
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (node.text.includes("routeFromHAR") || node.text.includes("__recordings__")) {
+        violations.push(`${rel}:${lineOf(node)} names ${JSON.stringify(node.text)}`);
+      }
+    }
+    if (ts.isTemplateExpression(node)) {
+      const parts = [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
+      if (parts.some((p) => p.includes("routeFromHAR") || p.includes("__recordings__"))) {
+        violations.push(`${rel}:${lineOf(node)} names routeFromHAR or __recordings__`);
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === "stubbed") {
+        if (node.arguments.length > 0) {
+          violations.push(`${rel}:${lineOf(node)} calls stubbed(...) with a seed argument`);
+        }
+      }
+      if (ts.isPropertyAccessExpression(node.expression)) {
+        const prop = node.expression.name.text;
+        const [patternArg, handlerArg] = node.arguments;
+        if (prop === "route" && patternArg !== undefined && handlerArg !== undefined) {
+          if (patternCanMatchApi(patternArg, assetIdentifiers) && httpHandlerAnswers(handlerArg)) {
+            violations.push(
+              `${rel}:${lineOf(node)} registers ${node.expression.getText(sourceFile)} answering an API route`
+            );
+          }
+        }
+        if (prop === "routeWebSocket" && patternArg !== undefined && handlerArg !== undefined) {
+          if (patternCanMatchApi(patternArg, assetIdentifiers) && wsHandlerAnswers(handlerArg)) {
+            violations.push(
+              `${rel}:${lineOf(node)} registers ${node.expression.getText(sourceFile)} answering a live/doc socket`
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return violations;
+}
+
+/** Collects every module under `e2eDir` reachable through static imports/exports from `startFiles`. */
+function collectImportedE2eModules(startFiles: readonly string[], dir: string): string[] {
+  const visited = new Set<string>();
+  const queue = [...startFiles];
+  const resolvedE2e = resolve(dir);
+
+  const resolveRelativeTs = (fromFile: string, specifier: string): string | undefined => {
+    if (!specifier.startsWith(".")) return undefined;
+    const base = resolve(dirname(fromFile), specifier);
+    for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")]) {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    const sourceText = readFileSync(current, "utf8");
+    const sourceFile = ts.createSourceFile(current, sourceText, ts.ScriptTarget.Latest, true);
+    const specifiers: string[] = [];
+    for (const statement of sourceFile.statements) {
+      if (
+        (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+        statement.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        specifiers.push(statement.moduleSpecifier.text);
+      }
+    }
+    for (const specifier of specifiers) {
+      const target = resolveRelativeTs(current, specifier);
+      if (target === undefined) continue;
+      if (!target.startsWith(`${resolvedE2e}/`)) continue;
+      if (visited.has(target)) continue;
+      visited.add(target);
+      queue.push(target);
+    }
+  }
+
+  for (const start of startFiles) {
+    visited.delete(resolve(start));
+  }
+  return [...visited].sort();
+}
+
+/** Matches a concrete path (no query string) against a `{param}` route template, returning the
+ *  extracted parameter map or `undefined` when it does not match. */
+export function matchRouteTemplate(
+  template: string,
+  concretePath: string
+): Record<string, string> | undefined {
+  const templateSegments = template.split("/");
+  const pathSegments = concretePath.split("/");
+  if (templateSegments.length !== pathSegments.length) return undefined;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < templateSegments.length; i += 1) {
+    const tSeg = templateSegments[i];
+    const pSeg = pathSegments[i];
+    if (tSeg === undefined || pSeg === undefined) return undefined;
+    if (tSeg.startsWith("{") && tSeg.endsWith("}")) {
+      if (pSeg === "") return undefined;
+      params[tSeg.slice(1, -1)] = decodeURIComponent(pSeg);
+    } else if (tSeg !== pSeg) {
+      return undefined;
+    }
+  }
+  return params;
+}
+
+/** Lists `{param}` names declared in a route template. */
+function templateParamNames(template: string): string[] {
+  const names: string[] = [];
+  for (const seg of template.split("/")) {
+    if (seg.startsWith("{") && seg.endsWith("}")) {
+      names.push(seg.slice(1, -1));
+    }
+  }
+  return names;
+}
+
+/** Resolves an RFC 6901 JSON pointer against `root`. Pointer `""` resolves to `root` itself. */
+export function resolveJsonPointer(
+  root: unknown,
+  pointer: string
+): { readonly found: true; readonly value: unknown } | { readonly found: false } {
+  if (pointer === "") return { found: true, value: root };
+  if (!pointer.startsWith("/")) return { found: false };
+  const parts = pointer
+    .slice(1)
+    .split("/")
+    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+  let current: unknown = root;
+  for (const part of parts) {
+    if (current === null || typeof current !== "object") {
+      return { found: false };
+    }
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(part)) return { found: false };
+      const idx = Number(part);
+      if (idx < 0 || idx >= current.length) return { found: false };
+      current = current[idx];
+    } else {
+      if (!Object.hasOwn(current, part)) return { found: false };
+      current = (current as Record<string, unknown>)[part];
+    }
+  }
+  return { found: true, value: current };
+}
+
+function queryHolds(query: string, allowed: RegExp, required: string): boolean {
+  if (query === "") return required === "";
+  const seen = new Set<string>();
+  for (const parameter of query.split("&")) {
+    const match = allowed.exec(parameter);
+    if (match === null) return false;
+    const name = match.slice(1).find((group) => group !== undefined) ?? "";
+    if (seen.has(name)) return false;
+    seen.add(name);
+  }
+  return required === "" || seen.has(required);
+}
+
+function encodeQueryRecord(
+  query: Readonly<Record<string, string | readonly string[]>> | undefined
+): string {
+  if (query === undefined) return "";
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(query)) {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(item)}`);
+      }
+    } else {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value as string)}`);
+    }
+  }
+  return parts.join("&");
+}
+
+function extractDispatchCitations(text: string): string[] {
+  const keys = new Set<string>();
+  const re = /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)/g;
+  for (const match of text.matchAll(re)) {
+    if (match[1] !== undefined) keys.add(match[1]);
+  }
+  return [...keys];
+}
+
+/** Detects whether `request(ids)` reads any key from `ids` (for row 8's id-free rule). */
+function requestNeedsStateId(entry: InventoryEntry, state: RegisteredState): boolean {
+  let accessed = false;
+  const proxy = new Proxy(state.fixed, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string") accessed = true;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  entry.request(proxy);
+  return accessed;
+}
+
+// --- Tree validation helpers (plan section 5, row 6; shared rule with stub-recordings.test.ts) ---
+
+interface TreePair {
+  schema: string;
+  field: string;
+}
+
+function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unknown {
+  if (node === null || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
+  const copied: Record<string, unknown> = {};
+  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
+  const properties = copied.properties;
+  if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
+    return copied;
+  }
+  const holdingContent = {
+    properties: { content: { type: "array", minItems: 1 } },
+    required: ["content"],
+  };
+  const demands: unknown[] = [];
+  for (const field of Object.keys(properties)) {
+    const one = Object.hasOwn(properties, `${field}_tree`);
+    if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
+    demanded.push({ schema: name, field });
+    const trees = one ? `${field}_tree` : `${field}_trees`;
+    demands.push({
+      if: {
+        properties: {
+          [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+        },
+        required: [field],
+      },
+      // biome-ignore lint/suspicious/noThenProperty: JSON Schema keyword, never a thenable
+      then: {
+        properties: {
+          [trees]: one ? holdingContent : { type: "array", minItems: 1, items: holdingContent },
+        },
+        required: [trees],
+      },
+    });
+    if (one) {
+      // Beside an empty text, no tree may be carried (D10, row 6).
+      demands.push({
+        if: {
+          properties: { [field]: { const: "" } },
+          required: [field],
+        },
+        // biome-ignore lint/suspicious/noThenProperty: JSON Schema keyword, never a thenable
+        then: {
+          not: { required: [trees] },
+        },
+      });
+    }
+  }
+  if (demands.length === 0) return copied;
+  const held = Array.isArray(copied.allOf) ? copied.allOf : [];
+  return { ...copied, allOf: [...held, ...demands] };
+}
+
+const demandedPairs: TreePair[] = [];
+const demandedDocument = demandingTrees(openApiDoc, "", demandedPairs) as Record<string, unknown>;
+const withTreesAjv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
+withTreesAjv.addSchema({ $id: "trees", ...demandedDocument });
+
+const storedTextFields = new Set(demandedPairs.map(({ field }) => field));
+const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
+
+function carriesEventTrees(schema: unknown): boolean {
+  if (schema === null || typeof schema !== "object" || !("properties" in schema)) return false;
+  const properties = schema.properties;
+  if (properties === null || typeof properties !== "object") return false;
+  return Object.hasOwn(properties, "payload") && Object.hasOwn(properties, "trees");
+}
+
+const eventRefs = new Set(
+  Object.entries(openApiDoc.components?.schemas ?? {})
+    .filter(([, schema]) => carriesEventTrees(schema))
+    .map(([name]) => `#/components/schemas/${name}`)
+);
+
+function isEventList(schema: unknown): boolean {
+  if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
+  const items = schema.items;
+  if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
+  return typeof items.$ref === "string" && eventRefs.has(items.$ref);
+}
+
+interface RecordedEvent {
+  id: number;
+  type: string;
+  payload: unknown;
+  trees?: Record<string, unknown>;
+}
+
+function isClaimReason(event: RecordedEvent, at: string): boolean {
+  if (at !== "payload.reason") return false;
+  if (event.type !== "issue.claimed" && event.type !== "issue.claim_released") return false;
+  const payload = event.payload as Record<string, unknown> | null;
+  return typeof payload?.reason === "string" && claimReasons.has(payload.reason);
+}
+
+function isArtifactName(event: RecordedEvent, at: string): boolean {
+  if (!event.type.startsWith("artifact.")) return false;
+  return at === "payload.name" || at === "payload.artifact.name";
+}
+
+function eventTextPaths(node: unknown, at: string, found: string[]): string[] {
+  if (node === null || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    for (const [index, held] of node.entries()) eventTextPaths(held, `${at}.${index}`, found);
+    return found;
+  }
+  for (const [key, held] of Object.entries(node)) {
+    if (storedTextFields.has(key) && typeof held === "string" && held !== "") {
+      found.push(`${at}.${key}`);
+    }
+    eventTextPaths(held, `${at}.${key}`, found);
+  }
+  return found;
+}
+
+function holdsContent(tree: unknown): boolean {
+  if (tree === null || typeof tree !== "object" || !("content" in tree)) return false;
+  return Array.isArray(tree.content) && tree.content.length > 0;
+}
+
+function step(name: string): string {
+  return name.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+function schemaPointer(root: string, route: string, method: string, code: string): string {
+  return `${root}#/paths/${step(route)}/${method}/responses/${code}/content/${step("application/json")}/schema`;
+}
+
+// --- Exported row checkers so scratch-copy fault tests can exercise every rule directly ---
+
+export function checkRow1Specs(dir: string): string[] {
+  const specFiles = listStubSpecFiles(dir);
+  if (specFiles.length === 0) {
+    return [`UNKNOWN: found 0 *.stub.e2e.ts files in ${dir}`];
+  }
+  const failures: string[] = [];
+  for (const file of specFiles) {
+    failures.push(...scanFileForDirectRouting(file, dirname(dir)));
+  }
+  return failures;
+}
+
+export function checkRow2Helpers(dir: string, allowedFixturePath: string): string[] {
+  const specFiles = listStubSpecFiles(dir);
+  if (specFiles.length === 0) {
+    return [`UNKNOWN: found 0 *.stub.e2e.ts files in ${dir}`];
+  }
+  const imported = collectImportedE2eModules(specFiles, dir).filter(
+    (file) => resolve(file) !== resolve(allowedFixturePath)
+  );
+  if (imported.length === 0) {
+    return [`UNKNOWN: stubbed spec files in ${dir} import 0 helper modules under e2e/`];
+  }
+  const failures: string[] = [];
+  for (const file of imported) {
+    failures.push(...scanFileForDirectRouting(file, dirname(dir)));
+  }
+  return failures;
+}
+
+export function checkRow3EntriesComplete(
+  entries: readonly InventoryEntry[],
+  states: ReadonlyMap<string, RegisteredState>
+): string[] {
+  if (entries.length === 0) {
+    return ["UNKNOWN: inventory holds 0 entries"];
+  }
+  const failures: string[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.id || entry.id.trim() === "") {
+      failures.push("entry has an empty id");
+    } else if (seenIds.has(entry.id)) {
+      failures.push(`${entry.id}: duplicate entry id`);
+    }
+    seenIds.add(entry.id);
+
+    if (entry.compare.length === 0) {
+      failures.push(`${entry.id}: compare must hold at least one comparison`);
+    }
+
+    const state = states.get(entry.state);
+    if (state === undefined) {
+      failures.push(`${entry.id}: unknown state ${JSON.stringify(entry.state)}`);
+      continue;
+    }
+
+    const ans = entry.answer(state.fixed);
+    if (!isStubAnswer(ans)) {
+      failures.push(`${entry.id}: answer is not a branded StubAnswer`);
+      continue;
+    }
+
+    if (entry.kind === "http") {
+      if (ans.kind !== "http") {
+        failures.push(`${entry.id}: http entry returned ${ans.kind} answer`);
+        continue;
+      }
+      const req = entry.request(state.fixed);
+      if (req.method !== ans.method) {
+        failures.push(`${entry.id}: request method ${req.method} != answer method ${ans.method}`);
+      }
+      if (matchRouteTemplate(ans.route, req.path) === undefined) {
+        failures.push(`${entry.id}: request path ${req.path} does not match route ${ans.route}`);
+      }
+      if (ans.format === "bytes") {
+        for (const cmp of entry.compare) {
+          if (cmp.kind !== "bytes") {
+            failures.push(`${entry.id}: bytes answer uses non-bytes comparison ${cmp.kind}`);
+          }
+        }
+        if (entry.minted.length > 0) {
+          failures.push(`${entry.id}: bytes answer cannot list minted JSON pointers`);
+        }
+      } else if (ans.format === "empty") {
+        for (const cmp of entry.compare) {
+          if (cmp.kind !== "empty") {
+            failures.push(`${entry.id}: empty 204 answer uses non-empty comparison ${cmp.kind}`);
+          }
+        }
+        if (entry.minted.length > 0) {
+          failures.push(`${entry.id}: empty 204 answer cannot list minted JSON pointers`);
+        }
+      } else {
+        for (const cmp of entry.compare) {
+          if (cmp.kind === "bytes" || cmp.kind === "empty") {
+            failures.push(`${entry.id}: json answer cannot use ${cmp.kind} comparison`);
+            continue;
+          }
+          if (!resolveJsonPointer(ans.body, cmp.pointer).found) {
+            failures.push(`${entry.id}: compare pointer ${JSON.stringify(cmp.pointer)} not found`);
+          }
+        }
+        for (const pointer of entry.minted) {
+          if (!resolveJsonPointer(ans.body, pointer).found) {
+            failures.push(`${entry.id}: minted pointer ${JSON.stringify(pointer)} not found`);
+          }
+        }
+      }
+    } else if (entry.kind === "live") {
+      if (ans.kind !== "live") {
+        failures.push(`${entry.id}: live entry returned ${ans.kind} answer`);
+        continue;
+      }
+      const req = entry.request(state.fixed);
+      if (req.subscribe.view.kind !== ans.view) {
+        failures.push(
+          `${entry.id}: request subscribe view ${req.subscribe.view.kind} != answer view ${ans.view}`
+        );
+      }
+      for (const cmp of entry.compare) {
+        if (cmp.kind === "bytes" || cmp.kind === "empty") {
+          failures.push(`${entry.id}: live entry cannot use ${cmp.kind} comparison`);
+          continue;
+        }
+        if (!resolveJsonPointer(ans.frames, cmp.pointer).found) {
+          failures.push(
+            `${entry.id}: live compare pointer ${JSON.stringify(cmp.pointer)} not found`
+          );
+        }
+      }
+      for (const pointer of entry.minted) {
+        if (!resolveJsonPointer(ans.frames, pointer).found) {
+          failures.push(`${entry.id}: live minted pointer ${JSON.stringify(pointer)} not found`);
+        }
+      }
+    } else {
+      if (ans.kind !== "doc") {
+        failures.push(`${entry.id}: doc entry returned ${ans.kind} answer`);
+        continue;
+      }
+      const req = entry.request(state.fixed);
+      if (req.artifactId !== ans.artifactId) {
+        failures.push(
+          `${entry.id}: doc request artifactId ${req.artifactId} != answer artifactId ${ans.artifactId}`
+        );
+      }
+    }
+  }
+  return failures;
+}
+
+export function checkRow4EntriesFitKind(
+  entries: readonly InventoryEntry[],
+  states: ReadonlyMap<string, RegisteredState>,
+  rowList: readonly RowSpec[]
+): string[] {
+  if (entries.length === 0) {
+    return ["UNKNOWN: inventory holds 0 entries"];
+  }
+  const failures: string[] = [];
+  const entriesById = new Map(entries.map((e) => [e.id, e]));
+
+  for (const entry of entries) {
+    const state = states.get(entry.state);
+    if (state === undefined) continue;
+    const ans = entry.answer(state.fixed);
+
+    if (entry.kind === "http") {
+      if (ans.kind !== "http") continue;
+      const req = entry.request(state.fixed);
+
+      if (ans.route === "/auth/whoami") {
+        if (ans.method !== "GET") {
+          failures.push(`${entry.id}: /auth/whoami expects GET, got ${ans.method}`);
+        }
+      } else if (ans.route.startsWith(githubPrefix)) {
+        if (ans.method !== "GET") {
+          failures.push(`${entry.id}: GitHub proxy expects GET, got ${ans.method}`);
+        }
+        const subpath = req.path.slice(githubPrefix.length);
+        const match = githubReadable.exec(subpath);
+        if (match === null) {
+          failures.push(
+            `${entry.id}: GitHub proxy path ${req.path} is refused by proxy-contract.json`
+          );
+        } else {
+          const query = encodeQueryRecord(req.query);
+          if (match.groups?.[proxyContract.checkRunsGroup] !== undefined) {
+            if (!queryHolds(query, checkRunsParameter, "")) {
+              failures.push(
+                `${entry.id}: GitHub check-runs query ${JSON.stringify(query)} refused by proxy-contract.json`
+              );
+            }
+          } else if (match.groups?.[proxyContract.workflowRunsGroup] !== undefined) {
+            if (!queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit)) {
+              failures.push(
+                `${entry.id}: GitHub workflow-runs query ${JSON.stringify(query)} refused by proxy-contract.json`
+              );
+            }
+          }
+        }
+      } else {
+        const pathItem = openApiDoc.paths[ans.route];
+        if (pathItem === undefined) {
+          failures.push(`${entry.id}: route ${ans.route} is not in dispatch-openapi.json`);
+          continue;
+        }
+        const op = pathItem[ans.method.toLowerCase()];
+        if (op === undefined) {
+          failures.push(`${entry.id}: ${ans.method} ${ans.route} is not in dispatch-openapi.json`);
+          continue;
+        }
+        const responses = op.responses ?? {};
+        if (!Object.hasOwn(responses, String(ans.status)) && !Object.hasOwn(responses, "default")) {
+          failures.push(
+            `${entry.id}: status ${ans.status} is neither declared nor covered by default on ${ans.method} ${ans.route}`
+          );
+        }
+        if (ans.format === "bytes") {
+          if (!ans.contentType || ans.contentType.trim() === "") {
+            failures.push(`${entry.id}: bytes answer must declare a non-empty contentType`);
+          }
+          if (ans.bytes.length === 0) {
+            failures.push(`${entry.id}: bytes answer must carry non-empty bytes`);
+          }
+        } else if (ans.format === "empty" && ans.status !== 204) {
+          failures.push(`${entry.id}: empty answer must have status 204, got ${ans.status}`);
+        }
+      }
+    } else if (entry.kind === "live") {
+      if (ans.kind !== "live") continue;
+      if (LIVE_VIEW_KINDS[ans.view] !== true) {
+        failures.push(`${entry.id}: unknown live view kind ${JSON.stringify(ans.view)}`);
+      }
+    } else if (entry.kind === "doc") {
+      if (ans.kind !== "doc") continue;
+      const rowsServingDoc = rowList.filter((row) => rowEntryIds(row.entries).includes(entry.id));
+      if (rowsServingDoc.length === 0) {
+        failures.push(
+          `${entry.id}: doc entry is served to no row, cannot verify paired http text entry`
+        );
+        continue;
+      }
+      for (const row of rowsServingDoc) {
+        const rowIds = rowEntryIds(row.entries);
+        const hasPairedText = rowIds.some((otherId) => {
+          const other = entriesById.get(otherId);
+          if (other === undefined || other.kind !== "http") return false;
+          const otherState = states.get(other.state);
+          if (otherState === undefined) return false;
+          const otherAns = other.answer(otherState.fixed);
+          if (otherAns.kind !== "http" || otherAns.format !== "json") return false;
+          if (!otherAns.route.endsWith("/text")) return false;
+          const otherReq = other.request(otherState.fixed);
+          const params = matchRouteTemplate(otherAns.route, otherReq.path);
+          if (params?.id === ans.artifactId) return true;
+          const bodyId = resolveJsonPointer(otherAns.body, "/artifact_id");
+          return bodyId.found && bodyId.value === ans.artifactId;
+        });
+        if (!hasPairedText) {
+          failures.push(
+            `${entry.id}: row ${row.file} › ${row.title} serves doc for artifact ${ans.artifactId} without a matching http text entry`
+          );
+        }
+      }
+    }
+  }
+  return failures;
+}
+
+export function checkRow5WritesTable(
+  entries: readonly InventoryEntry[],
+  states: ReadonlyMap<string, RegisteredState>,
+  table: WritesTable
+): string[] {
+  const tableKeys = Object.keys(table);
+  if (tableKeys.length === 0) {
+    return ["UNKNOWN: writes.ts holds 0 write routes"];
+  }
+  const failures: string[] = [];
+
+  // Validate every line in WRITES_TABLE against dispatch-openapi.json / /auth/whoami.
+  for (const [writeKey, effect] of Object.entries(table)) {
+    if (effect === undefined) continue;
+    const spaceIdx = writeKey.indexOf(" ");
+    const writeRoute = spaceIdx === -1 ? writeKey : writeKey.slice(spaceIdx + 1);
+    const writeParams = new Set(templateParamNames(writeRoute));
+
+    if (effect.changes === "nothing") continue;
+    for (const read of effect.changes) {
+      if (read.route !== "/auth/whoami") {
+        const pathItem = openApiDoc.paths[read.route];
+        if (pathItem === undefined || pathItem.get === undefined) {
+          failures.push(
+            `writes.ts[${writeKey}]: read ${read.route} is not a GET route of dispatch-openapi.json or /auth/whoami`
+          );
+        }
+      }
+      const requiredParams = new Set(templateParamNames(read.route));
+      for (const param of requiredParams) {
+        if (!Object.hasOwn(read.bind, param)) {
+          failures.push(`writes.ts[${writeKey}] -> ${read.route}: missing binding for {${param}}`);
+        }
+      }
+      for (const [param, binding] of Object.entries(read.bind)) {
+        if (!requiredParams.has(param)) {
+          failures.push(
+            `writes.ts[${writeKey}] -> ${read.route}: binding names {${param}} not in route template`
+          );
+        }
+        if (binding.kind === "writePath" && !writeParams.has(binding.param)) {
+          failures.push(
+            `writes.ts[${writeKey}] -> ${read.route}: writePath param {${binding.param}} not in write route`
+          );
+        }
+        if (binding.kind === "stateRelation" && !writeParams.has(binding.fromParam)) {
+          failures.push(
+            `writes.ts[${writeKey}] -> ${read.route}: stateRelation fromParam {${binding.fromParam}} not in write route`
+          );
+        }
+      }
+    }
+  }
+
+  // Collect every non-GET HTTP inventory entry.
+  const writeEntries: Array<{
+    entry: InventoryEntry;
+    state: RegisteredState;
+    writeKey: string;
+    status: number;
+    pathParams: Record<string, string>;
+    reqBody: unknown;
+    ansBody: unknown;
+  }> = [];
+
+  for (const entry of entries) {
+    if (entry.kind !== "http") continue;
+    const state = states.get(entry.state);
+    if (state === undefined) continue;
+    const ans = entry.answer(state.fixed);
+    if (ans.kind !== "http" || ans.method === "GET") continue;
+    const req = entry.request(state.fixed);
+    const writeKey = `${ans.method} ${ans.route}`;
+    if (!Object.hasOwn(table, writeKey)) {
+      failures.push(`${entry.id}: write route ${writeKey} is missing from writes.ts`);
+      continue;
+    }
+    writeEntries.push({
+      entry,
+      state,
+      writeKey,
+      status: ans.status,
+      pathParams: matchRouteTemplate(ans.route, req.path) ?? {},
+      reqBody: req.body,
+      ansBody: ans.format === "json" ? ans.body : undefined,
+    });
+  }
+
+  if (writeEntries.length === 0) {
+    failures.push("UNKNOWN: inventory holds 0 write entries to exercise writes.ts");
+    return failures;
+  }
+
+  // Every read of every line in writes.ts must be exercised by at least one 2xx write entry.
+  for (const [writeKey, effect] of Object.entries(table)) {
+    if (effect === undefined || effect.changes === "nothing") continue;
+    const okWrites = writeEntries.filter(
+      (item) => item.writeKey === writeKey && item.status >= 200 && item.status < 300
+    );
+    for (const read of effect.changes) {
+      const exercised = okWrites.some((writeItem) => {
+        const bindings = Object.entries(read.bind);
+        if (bindings.length === 0) return true;
+        return bindings.every(([, binding]) => {
+          if (binding.kind === "writePath") {
+            const val = writeItem.pathParams[binding.param];
+            return typeof val === "string" && val.length > 0;
+          }
+          if (binding.kind === "answerPointer") {
+            const resolved = resolveJsonPointer(writeItem.ansBody, binding.pointer);
+            return (
+              resolved.found && typeof resolved.value === "string" && resolved.value.length > 0
+            );
+          }
+          if (binding.kind === "stateRelation") {
+            const keyVal = writeItem.pathParams[binding.fromParam];
+            if (typeof keyVal !== "string") return false;
+            const rel = writeItem.state.relations(writeItem.state.fixed)[binding.relation];
+            const list = rel?.[keyVal];
+            return Array.isArray(list) && list.length > 0;
+          }
+          if (binding.kind === "bodyList") {
+            const resolved = resolveJsonPointer(writeItem.reqBody, binding.pointer);
+            return resolved.found && Array.isArray(resolved.value) && resolved.value.length > 0;
+          }
+          const resolved = resolveJsonPointer(writeItem.reqBody, binding.pointer);
+          return (
+            resolved.found &&
+            typeof resolved.value === "string" &&
+            extractDispatchCitations(resolved.value).length > 0
+          );
+        });
+      });
+      if (!exercised) {
+        const bindDesc = JSON.stringify(read.bind);
+        failures.push(
+          `writes.ts[${writeKey}] -> ${read.route} (bind ${bindDesc}): no 2xx write entry exercises this read`
+        );
+      }
+    }
+  }
+
+  return failures;
+}
+
+export function checkRow6TextTrees(
+  entries: readonly InventoryEntry[],
+  states: ReadonlyMap<string, RegisteredState>
+): string[] {
+  if (entries.length === 0) {
+    return ["UNKNOWN: inventory holds 0 entries"];
+  }
+  const failures: string[] = [];
+  let checkedCount = 0;
+
+  for (const entry of entries) {
+    if (entry.kind !== "http") continue;
+    const state = states.get(entry.state);
+    if (state === undefined) continue;
+    const ans = entry.answer(state.fixed);
+    if (ans.kind !== "http" || ans.format !== "json") continue;
+    if (ans.status < 200 || ans.status >= 300) continue;
+    if (ans.route === "/auth/whoami" || ans.route.startsWith(githubPrefix)) continue;
+
+    const op = openApiDoc.paths[ans.route]?.[ans.method.toLowerCase()];
+    const resp = op?.responses?.[String(ans.status)];
+    const schema = resp?.content?.["application/json"]?.schema;
+    if (schema === undefined) continue;
+
+    const pointer = schemaPointer("trees", ans.route, ans.method.toLowerCase(), String(ans.status));
+    const validate = withTreesAjv.getSchema(pointer);
+    if (validate !== undefined) {
+      checkedCount += 1;
+      if (!validate(ans.body)) {
+        failures.push(
+          `${entry.id} (${ans.method} ${ans.route}): ${withTreesAjv.errorsText(validate.errors)}`
+        );
+      }
+    }
+
+    if (isEventList(schema) && Array.isArray(ans.body)) {
+      checkedCount += 1;
+      for (const event of ans.body as RecordedEvent[]) {
+        for (const textPath of eventTextPaths(event.payload, "payload", [])) {
+          if (isClaimReason(event, textPath) || isArtifactName(event, textPath)) continue;
+          const tree = event.trees?.[textPath];
+          if (!holdsContent(tree)) {
+            failures.push(
+              `${entry.id}: event ${event.id} (${event.type}) missing non-empty display tree for ${textPath}`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (checkedCount === 0) {
+    return ["UNKNOWN: inventory holds 0 OpenAPI 2xx JSON entries to check display trees on"];
+  }
+  return failures;
+}
+
+export function checkRow7NoRecordings(rootDir: string): string[] {
+  const failures: string[] = [];
+  const recordingsDir = join(rootDir, "e2e", "__recordings__");
+  if (existsSync(recordingsDir)) {
+    failures.push(`e2e/__recordings__ still exists at ${recordingsDir}`);
+  }
+
+  const forbiddenFiles: string[] = [];
+  const walk = (current: string): void => {
+    for (const item of readdirSync(current, { withFileTypes: true })) {
+      if (item.name === "node_modules" || item.name === "dist" || item.name === "dist-b") continue;
+      const full = join(current, item.name);
+      if (item.isDirectory()) {
+        walk(full);
+      } else if (
+        item.name.endsWith(".har") ||
+        item.name.endsWith(".scene.json") ||
+        item.name.endsWith(".sockets.json")
+      ) {
+        forbiddenFiles.push(relative(rootDir, full));
+      }
+    }
+  };
+  walk(rootDir);
+  if (forbiddenFiles.length > 0) {
+    failures.push(
+      `found ${forbiddenFiles.length} recording file(s) (.har / .scene.json / .sockets.json), e.g. ${forbiddenFiles.slice(0, 5).join(", ")}`
+    );
+  }
+
+  // Captured unit-test fixtures live under these three subdirectories as *.answer.json / *.frames.json.
+  for (const sub of ["server-answers", "live-frames", "doc-frames"]) {
+    const dir = join(rootDir, "e2e", "__tests__", "fixtures", sub);
+    if (!existsSync(dir)) continue;
+    const expectedSuffix = sub === "server-answers" ? ".answer.json" : ".frames.json";
+    const badFixtures: string[] = [];
+    const walkFixtures = (current: string): void => {
+      for (const item of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, item.name);
+        if (item.isDirectory()) {
+          walkFixtures(full);
+        } else if (!item.name.endsWith(expectedSuffix)) {
+          badFixtures.push(relative(rootDir, full));
+        }
+      }
+    };
+    walkFixtures(dir);
+    if (badFixtures.length > 0) {
+      failures.push(
+        `unexpected file(s) under e2e/__tests__/fixtures/${sub}: ${badFixtures.join(", ")}`
+      );
+    }
+  }
+
+  // No stub fixture or stubbed spec file may read unit-test fixtures.
+  const stubDir = join(rootDir, "e2e", "stub");
+  const e2eRoot = join(rootDir, "e2e");
+  const fixtureRefs = (file: string): void => {
+    const text = readFileSync(file, "utf8");
+    if (
+      text.includes("__tests__/fixtures") ||
+      text.includes(".answer.json") ||
+      text.includes(".frames.json")
+    ) {
+      failures.push(`${relative(rootDir, file)} reads unit-test fixtures`);
+    }
+  };
+  if (existsSync(stubDir)) {
+    const walkStub = (current: string): void => {
+      for (const item of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, item.name);
+        if (item.isDirectory()) walkStub(full);
+        else if (item.name.endsWith(".ts")) fixtureRefs(full);
+      }
+    };
+    walkStub(stubDir);
+  }
+  if (existsSync(e2eRoot)) {
+    for (const spec of listStubSpecFiles(e2eRoot)) {
+      fixtureRefs(spec);
+    }
+  }
+
+  return failures;
+}
+
+export function checkRow8RowStateRule(
+  rowList: readonly RowSpec[],
+  entriesById: ReadonlyMap<string, InventoryEntry>,
+  states: ReadonlyMap<string, RegisteredState>
+): string[] {
+  if (rowList.length === 0) {
+    return ["UNKNOWN: rows.ts holds 0 row lists"];
+  }
+  const failures: string[] = [];
+  for (const row of rowList) {
+    const resolvedEntries = rowEntryIds(row.entries)
+      .map((id) => entriesById.get(id))
+      .filter((entry): entry is InventoryEntry => entry !== undefined);
+
+    const okWrites = resolvedEntries.filter((entry) => {
+      if (entry.kind !== "http") return false;
+      const state = states.get(entry.state);
+      if (state === undefined) return false;
+      const ans = entry.answer(state.fixed);
+      return ans.kind === "http" && ans.method !== "GET" && ans.status >= 200 && ans.status < 300;
+    });
+    if (okWrites.length === 0) continue;
+
+    const writeStates = new Set(okWrites.map((entry) => entry.state));
+    if (writeStates.size > 1) {
+      failures.push(
+        `${row.file} › ${row.title}: 2xx writes span multiple states (${[...writeStates].join(", ")})`
+      );
+      continue;
+    }
+    const [writeState] = writeStates;
+    for (const entry of resolvedEntries) {
+      if (entry.state === writeState) continue;
+      const entryState = states.get(entry.state);
+      if (entryState === undefined) continue;
+      if (requestNeedsStateId(entry, entryState)) {
+        failures.push(
+          `${row.file} › ${row.title}: entry ${entry.id} (state ${entry.state}) needs state ids outside 2xx write state ${writeState}`
+        );
+      }
+    }
+  }
+  return failures;
+}
+
+export function checkRow9RowsValid(
+  rowList: readonly RowSpec[],
+  entriesById: ReadonlyMap<string, InventoryEntry>,
+  dir: string
+): string[] {
+  if (rowList.length === 0) {
+    return ["UNKNOWN: rows.ts holds 0 row lists"];
+  }
+  const failures: string[] = [];
+  for (const row of rowList) {
+    for (const id of rowEntryIds(row.entries)) {
+      if (!entriesById.has(id)) {
+        failures.push(`${row.file} › ${row.title}: unknown inventory entry id ${id}`);
+      }
+    }
+    if (row.file === "zz-readback.stub.e2e.ts") continue;
+    if (!row.file.endsWith(".stub.e2e.ts")) {
+      failures.push(`${row.file} › ${row.title}: row file must end with .stub.e2e.ts`);
+      continue;
+    }
+    if (!existsSync(join(dir, row.file))) {
+      failures.push(`${row.file} › ${row.title}: spec file e2e/${row.file} does not exist`);
+    }
+  }
+  return failures;
+}
+
+describe("stubbed answers inventory and class invariants", () => {
+  test("1. every stubbed spec file takes its answers from the fixture", () => {
+    const failures = checkRow1Specs(e2eDir);
+    if (failures.length > 0) {
+      failLines("stubbed spec files must take all API/socket answers from the fixture", failures);
+    }
+  });
+
+  test("2. no helper imported by a stubbed spec file answers an API or socket route itself", () => {
+    const failures = checkRow2Helpers(e2eDir, stubFixturePath);
+    if (failures.length > 0) {
+      failLines("helpers imported by stubbed specs must not answer API/socket routes", failures);
+    }
+  });
+
+  test("3. each inventory entry is complete and its pointers resolve", () => {
+    const failures = checkRow3EntriesComplete(inventory, statesById);
+    if (failures.length > 0) {
+      failLines("inventory entry completeness failures", failures);
+    }
+  });
+
+  test("4. each inventory entry fits its kind (OpenAPI, whoami, GitHub proxy, live, doc)", () => {
+    const failures = checkRow4EntriesFitKind(inventory, statesById, rows);
+    if (failures.length > 0) {
+      failLines("inventory entry kind failures", failures);
+    }
+  });
+
+  test("5. writes.ts covers every write entry, names only GET contract routes, and every line is exercised", () => {
+    const failures = checkRow5WritesTable(inventory, statesById, WRITES_TABLE);
+    if (failures.length > 0) {
+      failLines("writes.ts coverage failures", failures);
+    }
+  });
+
+  test("6. each text-bearing inventory answer carries a non-empty tree beside non-empty text and none beside empty text", () => {
+    const failures = checkRow6TextTrees(inventory, statesById);
+    if (failures.length > 0) {
+      failLines("display tree invariant failures", failures);
+    }
+  });
+
+  test("7. no recording is committed and no row fixture reads unit-test fixtures", () => {
+    const failures = checkRow7NoRecordings(dispatchRoot);
+    if (failures.length > 0) {
+      failLines("committed recordings still exist", failures);
+    }
+  });
+
+  test("8. a row with a 2xx write takes all state-dependent entries from that write's state", () => {
+    const failures = checkRow8RowStateRule(rows, inventoryById, statesById);
+    if (failures.length > 0) {
+      failLines("row single-state rule failures", failures);
+    }
+  });
+
+  test("9. every row list names valid inventory entry ids and existing stubbed spec files", () => {
+    const failures = checkRow9RowsValid(rows, inventoryById, e2eDir);
+    if (failures.length > 0) {
+      failLines("row list validity failures", failures);
+    }
+  });
+});

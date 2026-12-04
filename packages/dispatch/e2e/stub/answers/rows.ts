@@ -1,0 +1,44 @@
+/** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4).
+ *
+ *  Starts empty; later workers add each family's rows here as specs move onto builders. */
+import type { RowEntryItem, RowSpec } from "./types";
+
+export const rows: readonly RowSpec[] = [];
+
+/** Lookup key for one row by spec file basename and exact test title. */
+export function rowKey(file: string, title: string): string {
+  return `${file} › ${title}`;
+}
+
+/** Flattens a row's `entries` (single ids, ordered sequences, held entries) into entry ids. */
+export function rowEntryIds(entries: readonly RowEntryItem[]): string[] {
+  const ids: string[] = [];
+  for (const item of entries) {
+    if (typeof item === "string") {
+      ids.push(item);
+    } else if ("sequence" in item) {
+      ids.push(...item.sequence);
+    } else {
+      ids.push(item.hold);
+    }
+  }
+  return ids;
+}
+
+function buildRowIndex(list: readonly RowSpec[]): ReadonlyMap<string, RowSpec> {
+  const index = new Map<string, RowSpec>();
+  for (const row of list) {
+    const key = rowKey(row.file, row.title);
+    if (index.has(key)) {
+      throw new Error(`Duplicate stub row list for ${key}`);
+    }
+    index.set(key, row);
+  }
+  return index;
+}
+
+export const rowsByKey: ReadonlyMap<string, RowSpec> = buildRowIndex(rows);
+
+export function rowByKey(file: string, title: string): RowSpec | undefined {
+  return rowsByKey.get(rowKey(file, title));
+}
