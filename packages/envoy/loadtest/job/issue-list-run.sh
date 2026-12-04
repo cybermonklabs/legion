@@ -132,8 +132,12 @@
 #                 reads with gcloud storage cat. It prints the four runs' tables and c-heap-only's
 #                 verdict term by term, for each head run on its own: its HOT share of issues
 #                 updates at least the lower base share; the WAL records of each append of the
-#                 kinds phase, less the quiet window, at most the higher base value (the WAL
-#                 records per write request of the step's window stay in the tables, unjudged);
+#                 kinds phase, less the quiet window, at most the higher base value plus one for
+#                 the row of the issue in issue_last_event and one for each index of
+#                 issue_last_event in the head run's own snapshots (none for a run without that
+#                 table, as a base run is), its line giving the base values, that allowance with
+#                 the count of indexes, the bound and each head run's value (the WAL records per
+#                 write request of the step's window stay in the tables, unjudged);
 #                 the heap of issues and each index of issues the base has at its first snapshot
 #                 at most the larger base value plus the two base runs' difference of it (an index
 #                 a run has not counts 0 there); each index of issues the base lacks reported at
@@ -1835,8 +1839,9 @@ heap_only_formats='
 # heap_only_tables: the tables of the heap-only runs whose heap-only.json objects are the array on
 # stdin, a row a run in its order: each run's build and container, its requests and WAL, its two
 # tables' updates and sizes, each index's size in KiB at the first snapshot and at the second, each
-# index's definition, and the kinds phase's quiet window and kinds of write (a run without a kinds
-# object shows none).
+# index's definition, and the kinds phase's quiet window and kinds of write, each with the rows of
+# every run together, so the base's and the head's figures stand side by side (a run without a
+# kinds object shows none).
 heap_only_tables() {
   jq -r --arg kinds "${kinds[*]}" "$heap_only_formats"'
     "| run | side | Dispatch built at | PostgreSQL | CPU request / limit | kernel | first snapshot | span |",
@@ -1869,14 +1874,16 @@ heap_only_tables() {
       | group_by([.table != "issues", .index, .definition])[]
       | "| `\(.[0].index)` of `\(.[0].table)` | \(if .[0].definition == null then "-" else "`\(.[0].definition | gsub("\\|"; "\\|"))`" end) | \(map(.run) | join(", ")) |"),
     "",
-    "The kinds phase, after the load: the quiet window, with no request, and then each kind of write alone; for each write, its WAL raw / corrected (less the rate of the quiet window over the span of the kind):",
+    "The kinds phase, after the load: the quiet window, with no request, and then each kind of write alone, each with the rows of every run together; for each write, its WAL raw / corrected (less the rate of the quiet window over the span of the kind):",
     "",
     "| run | kind | request | writes | answers | span | WAL records | records per write | full-page images per write | WAL bytes per write |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    (.[] | .run as $run | .kinds | select(. != null) | . as $k
-      | "| \($run) | quiet | - | - | - | \($k.quiet.span_s | dec2) s | \($k.quiet.records | num) | - | \($k.quiet.full_page_images | num) in all | \($k.quiet.bytes | num) in all |",
-        ($kinds | split(" ")[] as $kind | $k[$kind]
-          | "| \($run) | \($kind) | `\(.request)` | \(.writes | num) | \(.answers | to_entries | map("\(.value) \(.key)") | join(", ")) | \(.span_s | dec2) s | \(.wal.records | num) | \(.per_write.records | dec2) / \(.corrected_per_write.records | dec2) | \(.per_write.full_page_images | dec2) / \(.corrected_per_write.full_page_images | dec2) | \(.per_write.bytes | num) / \(.corrected_per_write.bytes | num) |"))'
+    (. as $runs | ("quiet", ($kinds | split(" ")[])) as $kind | $runs[] | .run as $run | .kinds | select(. != null)
+      | if $kind == "quiet" then
+          "| \($run) | quiet | - | - | - | \(.quiet.span_s | dec2) s | \(.quiet.records | num) | - | \(.quiet.full_page_images | num) in all | \(.quiet.bytes | num) in all |"
+        else .[$kind]
+          | "| \($run) | \($kind) | `\(.request)` | \(.writes | num) | \(.answers | to_entries | map("\(.value) \(.key)") | join(", ")) | \(.span_s | dec2) s | \(.wal.records | num) | \(.per_write.records | dec2) / \(.corrected_per_write.records | dec2) | \(.per_write.full_page_images | dec2) / \(.corrected_per_write.full_page_images | dec2) | \(.per_write.bytes | num) / \(.corrected_per_write.bytes | num) |"
+        end)'
 }
 
 # heap_only_report: heap-only.json (heap_only_summary, with the kinds phase's kinds.json) and
@@ -1990,10 +1997,15 @@ heap_only_judge() {
     ([(spread(.issues.hot_share) as $s
         | {name: "the HOT share of issues updates", said: "the base runs \($s.values | map(pct) | join(" and ")), so at least \($s.low | pct), the lower base share",
            heads: [$head[] | {run, value: (.issues.hot_share | pct), pass: (.issues.hot_share >= $s.low)}]}),
+      # The append at the head also writes the row of its issue in issue_last_event, and an entry
+      # in each index of that table, as the snapshots of the head run itself count them; a run
+      # without issue_last_event, as a base run is, is allowed none.
       (spread(kind("append")) as $s
         | {name: "the WAL records of each append (a comment: an event append and its update of issues), less the quiet window",
-           said: "the base runs \($s.values | map(dec2) | join(" and ")), so at most \($s.high | dec2), the higher base value",
-           heads: [$head[] | {run, value: (kind("append") | dec2), pass: (kind("append") <= $s.high)}]}),
+           said: "the base runs \($s.values | map(dec2) | join(" and ")), so at most \($s.high | dec2), the higher base value, plus one for the row of the issue in issue_last_event and one for each index of issue_last_event in the head run (none for a run without issue_last_event)",
+           heads: [$head[] | (.issue_last_event | if . == null then 0 else 1 + ((.indexes // {}) | length) end) as $a | ($s.high + $a) as $bound
+             | {run, value: "\(kind("append") | dec2) against at most \($bound | dec2) (\($s.high | dec2) plus \($a): \(if $a == 0 then "no issue_last_event" else "its row and \($a - 1) indexes of issue_last_event" end))",
+                pass: (kind("append") <= $bound)}]}),
       size("the heap of issues at the first snapshot"; .issues.heap_bytes[0]),
       ($based[] as $i | size("the index \($i) of issues at the first snapshot"; .issues.indexes[$i][0])),
       (([$head[] | lacked[]] | unique)[] as $i

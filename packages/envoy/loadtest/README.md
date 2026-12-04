@@ -3755,6 +3755,9 @@ mode, which the script's header describes in full:
   It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
   its HOT share of `issues` updates at least the lower base share;
   the WAL records of each append of the kinds phase, less the quiet window, at most the higher base value
+  plus one for the row of the issue in `issue_last_event` and one for each index of `issue_last_event`,
+  counted from the head run's own snapshots (none for a run without that table, as a base run is),
+  its line giving the base values, that allowance with the count of indexes, the bound and each head run's value
   (the WAL records per write request of the step's window stay in the tables, unjudged);
   the heap of `issues` and each index of `issues` that the base has at its first snapshot
   at most the larger base value plus the two base runs' difference of it
