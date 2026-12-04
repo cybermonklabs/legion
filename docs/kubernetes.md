@@ -2443,28 +2443,7 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-
 
 #### Rolling back below the release that ends an issue pod's grown agent
 
-The release that moved an issue pod's default act share to 75, made an issue pod's guard end a role's grown agent and act again after it gave a rise up, and added the guard's and the guest watch's `processes` lines ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)) is the one that carries the daemon API contract entry 20261203014205, `guard-agent-kills` (dispatch://INFRA-7466).
-It adds no key and no store migration, so a rollback below it needs no step of its own.
-
-**An issue pod's default act share moves back to 85.**
-A `legion.yaml` that sets no `issue_pods.act_percent` gets the earlier release's default, 85, which the earlier daemon hands each launcher at its next hello, and a file that sets the key keeps its value under either release.
-To keep 75 across the rollback, set `issue_pods.act_percent: 75`, which the earlier loader reads.
-The controller's pod keeps 85 under either release.
-
-**A pod of this release's image ends no agent under an earlier daemon.**
-No launch replaces a running issue pod for an image change alone ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)), so the issue pods this release made go on running after the earlier daemon starts.
-That daemon's answer to each hello carries no `agentKills`, so each of their guards ends no role's agent and gives such a rise up as before, and its other kills and their reports go on unchanged.
-It still writes its `processes` lines and acts again after a give-up, which need nothing of the daemon, at the act share that daemon hands it.
-
-**A pod of an earlier image ignores `agentKills` under this release's daemon.**
-An issue pod that an earlier release made runs on under this release's daemon until a launch replaces it.
-Its launcher decodes the answer without the member it does not know, so its guard ends no agent, writes no `processes` line and gives a rise up as it did, at the act share this daemon hands it.
-Its hello does not say that its guard acts again after a give-up (`actsAfterGiveUp`), so where the file sets no `issue_pods.act_percent` this daemon hands it 85 rather than 75: such a guard reads nothing after a give-up while the reading stays at or above the mark, and at 75 a busy pod rests there.
-Where the file sets the key, it gets the file's value, as every issue pod launcher does.
-
-**Nothing in the database needs a statement.**
-The note of an agent's end is a `role_message` outbox row (`record.RoleMessage`), a kind the release before it decodes, so a note still queued at the rollback is delivered as any other role message.
-A launcher sends a `guard-agent` report only on a connection whose answer carried `agentKills`, so no earlier daemon receives one.
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent.md`](rollbacks/sections/rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent.md#rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent).
 
 ### Cutting over to the pod-owned disk
 
@@ -2713,27 +2692,7 @@ This section is a file of its own: [`docs/rollbacks/20261120012547_set_back_obse
 
 #### Rolling back the release that writes an acceptance before it records it
 
-In this release a `sign_off` that accepts the issue, and every `close_root`, write `retro` or `done` in Dispatch before the daemon records the act, under an `Idempotency-Key` for each request; a `sign_off` its plan moves to a later step writes nothing ahead.
-Before each request, the route queues a set-back of that request: the status Dispatch showed before the act, written back over the act's status, observed at the sequence the request is fenced on (`record.ReassertStatusWrite`, the route's `queueSetBack`).
-The act's fact drops it once taken, and a refusal of the request, or a write back that landed, deletes it.
-A set-back left standing is the undo of a write the daemon sent and did not record: a daemon that stopped between the write and the fact, a write Dispatch did not settle within the act, or a write back that failed.
-Where Dispatch still stands at the request's sequence, this release first posts a message to the issue (the outbox's `fenceUnlanded`), after which Dispatch refuses any request fenced on that sequence, and then judges the issue as Dispatch shows it.
-
-**Nothing is removed before the earlier image is pinned.**
-The row is a set-back as the release before writes one: the kind `reassert` with `observedSeq`, which that release decodes and runs.
-That release writes the status before the act back where Dispatch shows the act's status and no one but the daemon changed the issue's status after the request's sequence, and writes nothing where Dispatch shows another status.
-It does not post the fence.
-So a request still in flight in front of Dispatch when the earlier release runs the row can land after it, and nothing then moves that status back by itself: a late `retro` stays until a person or a status repair of the earlier release moves it, and a late `done` stays until a person moves it, because the status repair of the earlier release passes over an issue Dispatch shows done.
-That needs a write Dispatch did not answer, a stop or a rollback while it is in flight, and a request that reaches Dispatch after the row ran; Dispatch runs a keyed request for at most ten minutes.
-
-To see what a project carries before it rolls back, run this with `<PROJECT>` replaced by the project's key, as the block above takes it:
-
-```sql
--- The set-backs of one project over a retro or a done: those an acceptance or a close the daemon sent and did not record queued, and those of a session's retro or done.
-select id, issue, payload->>'status' as back, payload->>'observedStatus' as sent, payload->>'observedSeq' as seq from outbox where kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'observedStatus' in ('retro', 'done') and split_part(issue, '-', 1) = '<PROJECT>';
-```
-
-Each project rolls back on its own, as the set-backs above do.
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-writes-an-acceptance-before-it-records-it.md`](rollbacks/sections/rolling-back-the-release-that-writes-an-acceptance-before-it-records-it.md#rolling-back-the-release-that-writes-an-acceptance-before-it-records-it).
 
 #### Rolling back the release that tells a holder of an approved new version
 
