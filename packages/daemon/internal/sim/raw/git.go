@@ -21,6 +21,13 @@ const (
 	GitDoneLine    = "done"
 )
 
+// GitRuleReadHeads is the rule a done line names (GitDoneFields.Rule) where the block it ends
+// was written by a collector that merges with the base commits the heads a run reads the merge
+// state at and no others. A done line of a collector that merged every head names no rule at
+// all, so a resume can tell the two apart; no reading of a window reads the rule, which says
+// nothing of the heads the block holds that the block does not say itself.
+const GitRuleReadHeads = "read-heads"
+
 // Where a head of a pull request comes from (GitHead.From): a commit event of GitHub's timeline of
 // the pull request, at its committer's time; a force push's new head, at the push's time; or a
 // read of the pull request's merge state the window's log holds (MergeStateRead), at the read's
@@ -122,6 +129,7 @@ type GitMissing struct {
 type GitLine struct {
 	Kind    string
 	PR      int
+	Rule    string
 	Commit  GitCommit
 	Pull    GitPull
 	Heads   int
@@ -173,11 +181,13 @@ type (
 	GitDoneFields struct {
 		Kind string `json:"kind"`
 		PR   int    `json:"pr"`
+		Rule string `json:"rule,omitempty"`
 	}
 )
 
-// gitLineMembers is the members a line of each kind holds, and gitVerdictMembers those each
-// verdict of a reading line holds.
+// gitLineMembers is the members a line of each kind holds, gitLineLater those of them the
+// format gained after its first release, which a line an older collector wrote holds none of,
+// and gitVerdictMembers the members each verdict of a reading line holds.
 var (
 	gitLineMembers = map[string][]string{
 		GitCommitLine:  {"kind", "sha", "paths"},
@@ -185,8 +195,9 @@ var (
 		GitHeadLine:    {"kind", "pr", "sha", "at", "from"},
 		GitReadingLine: {"kind", "pr", "sha", "tip", "mergeBase", "paths", "verdicts"},
 		GitMissingLine: {"kind", "pr", "head", "base", "reason", "detail"},
-		GitDoneLine:    {"kind", "pr"},
+		GitDoneLine:    {"kind", "pr", "rule"},
 	}
+	gitLineLater      = map[string][]string{GitDoneLine: {"rule"}}
 	gitVerdictMembers = []string{"base", "conflict", "pathCount"}
 )
 
@@ -196,8 +207,10 @@ var (
 // them), a commit that is no whole commit id, a list of paths that is not sorted or holds a path
 // twice, a pull request numbered below one, a time that is zero or base changes out of order, a
 // head of no source the format names, a clean verdict that counts a conflicting path, a conflict
-// that counts none, and a missing input of no reason the format names. The order of the lines in a
-// file, their blocks, is the reader's to hold.
+// that counts none, and a missing input of no reason the format names. A member the format
+// gained after its first release (gitLineLater) is read where the line holds it and left empty
+// where it does not, so a file an older collector wrote reads as it stands. The order of the
+// lines in a file, their blocks, is the reader's to hold.
 func ParseGitLine(line []byte) (GitLine, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(line, &members); err != nil {
@@ -220,7 +233,7 @@ func ParseGitLine(line []byte) (GitLine, error) {
 		}
 	}
 	for _, name := range want {
-		if _, held := members[name]; !held {
+		if _, held := members[name]; !held && !slices.Contains(gitLineLater[kind], name) {
 			return GitLine{}, fmt.Errorf("a %s line has no %s", kind, name)
 		}
 	}
@@ -246,7 +259,7 @@ func ParseGitLine(line []byte) (GitLine, error) {
 		if err = decodeStrict(line, &l); err == nil && l.PR < 0 {
 			err = fmt.Errorf("a done line numbers its pull request %d", l.PR)
 		}
-		parsed.PR = l.PR
+		parsed.PR, parsed.Rule = l.PR, l.Rule
 	}
 	if err != nil {
 		return GitLine{}, err

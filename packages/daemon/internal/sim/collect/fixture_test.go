@@ -138,6 +138,11 @@ type fixture struct {
 	// fixtureSharedPull is based on: its commits are the first two of the main branch's, so the
 	// walks of the two branches share them.
 	sharedBranch string
+	// noReads, where set, has the daemon's lines hold no read of a merge state at all and the
+	// issue's phase moves in their place, as every window of a deployment before the release
+	// that wrote those reads holds: the reader of the raw directory builds a read at the end of
+	// each stretch of the issue's recorded work.
+	noReads bool
 	// afterRunOut, where set, gives the base branch the two commits it took after the window's
 	// run-out (fixtureAfterTheRunOut and fixturePastTheBound), has the subject of its second
 	// commit name fixtureWalkPull, the pull request that merged as it, and has GitHub list no
@@ -183,6 +188,15 @@ func newFixtureSharing(t *testing.T, out string) *fixture {
 func newFixtureAfterTheRunOut(t *testing.T, out string) *fixture {
 	t.Helper()
 	f := &fixture{afterRunOut: true}
+	return f.build(t, out)
+}
+
+// newFixtureWithoutReads is newFixture whose daemon lines hold no read of a merge state at all,
+// and hold the issue's phase moves instead: the window built from it holds the reads its reader
+// builds at the end of each stretch of the issue's recorded work.
+func newFixtureWithoutReads(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{noReads: true}
 	return f.build(t, out)
 }
 
@@ -361,22 +375,43 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 // request of ACME-1; a line of a kind the reader keeps none of; a second pull request, which a
 // queue line names and a read of its own merge state follows; a read of the merge state of the
 // pull request each repository of another owner holds; and a slot released.
+//
+// A fixture whose log holds no read of a merge state, as every window of a deployment before
+// the release that wrote those reads is, holds the issue's phase moves in their place: a
+// conflict sends it back from testing, which ends one stretch of its recorded work, and its
+// merge ends the next.
 func (f *fixture) daemonLog() string {
 	lines := []string{
 		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
 		`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
-		fmt.Sprintf(`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
-			`"issue":"ACME-1","repo":%q,"pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
-			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`,
-			f.namedRepo(), f.head10, f.head10, f.base2),
 		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
 			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
-		fmt.Sprintf(`{"time":"2001-03-05T11:35:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
-			`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
-			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:35:00Z"}`,
-			f.namedRepo(), f.head20, f.head20, f.base2),
 		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
+	}
+	if f.noReads {
+		for _, move := range [][3]string{
+			{"2001-03-05T10:20:00Z", "implementing testing", "implementation_ready"},
+			{"2001-03-05T11:20:00Z", "testing implementing", "conflict"},
+			{"2001-03-05T12:10:00Z", "implementing testing", "implementation_ready"},
+			{"2001-03-05T12:45:00Z", "testing merging", "tester_passed"},
+			{"2001-03-05T12:50:00Z", "merging done", "pull_request_merged"},
+		} {
+			from, to, _ := strings.Cut(move[1], " ")
+			lines = append(lines, fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"workflow: phase changed",`+
+				`"issue":"ACME-1","tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"}`,
+				move[0], from, to, move[2]))
+		}
+	} else {
+		lines = append(lines,
+			fmt.Sprintf(`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
+				`"issue":"ACME-1","repo":%q,"pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`,
+				f.namedRepo(), f.head10, f.head10, f.base2),
+			fmt.Sprintf(`{"time":"2001-03-05T11:35:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
+				`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:35:00Z"}`,
+				f.namedRepo(), f.head20, f.head20, f.base2))
 	}
 	for i, repo := range f.others {
 		lines = append(lines, fmt.Sprintf(`{"time":"2001-03-05T12:36:00Z","level":"INFO",`+

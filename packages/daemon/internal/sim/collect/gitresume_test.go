@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -107,7 +108,7 @@ func TestAResumeTakesTheWholeBlocksOfAGitFileAStopCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := []byte(`{"kind":"done","pr":10}` + "\n")
+	done := fmt.Appendf(nil, `{"kind":"done","pr":10,"rule":%q}`+"\n", raw.GitRuleReadHeads)
 	at := bytes.Index(content, done)
 	if at < 0 {
 		t.Fatalf("the git file holds no finished block of #10:\n%s", content)

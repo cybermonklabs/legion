@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -114,6 +115,58 @@ func TestAResumeMergesARepositoryItHasAlreadyReadNoMore(t *testing.T) {
 			t.Errorf("the resumed collection changed %s, which the collection before it had written whole", name)
 		}
 	}
+}
+
+// A collector that merged every head with the base commits it meets left git files of another
+// rule, whose blocks name none: the verdicts of such a file, where every head of it is a head
+// a read names, stand exactly where this collection's own would. A resume reads such a file
+// again whole, saying so on its standard error, and leaves the directory an uninterrupted
+// collection of this collector leaves.
+func TestAResumeReadsAgainAGitFileOfAnotherRule(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, older := filepath.Join(dirs, "whole"), filepath.Join(dirs, "older")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	cfg := fixture.cfg
+	cfg.Out = older
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the collection of the older directory: %v", err)
+	}
+	// The directory as a collector that named no rule left it: no manifest of its own, and
+	// every block of its git file ending at a done line that names no rule.
+	if err := os.Remove(filepath.Join(older, raw.RawManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	git := filepath.Join(older, raw.RawGitDir, "acme__repo-1.jsonl")
+	content, err := os.ReadFile(git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := fmt.Appendf(nil, `,"rule":%q}`, raw.GitRuleReadHeads)
+	if !bytes.Contains(content, named) {
+		t.Fatalf("the git file names this collector's rule nowhere, so this test proves nothing:\n%s", content)
+	}
+	if err := os.WriteFile(git, bytes.ReplaceAll(content, named, []byte("}")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var said strings.Builder
+	cfg.Resume = true
+	cfg.Stderr = &said
+	mark := len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	if ran := fixture.gitCommands()[mark:]; len(ran) == 0 {
+		t.Error("the resumed collection ran no git command of the repository whose git file names another rule")
+	}
+	if !strings.Contains(said.String(), "acme/repo-1") {
+		t.Errorf("the resumed collection did not say which repository it reads again: %q", said.String())
+	}
+	sameRawDirectories(t, whole, older)
 }
 
 // A raw directory an older collector left holds no marker of its own and no manifest, and the

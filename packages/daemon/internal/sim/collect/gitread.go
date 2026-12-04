@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -363,7 +362,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 			}
 		}
 		c.counts.Heads += len(pull.heads)
-		if err := add(raw.GitDoneFields{Kind: raw.GitDoneLine, PR: pull.number}); err != nil {
+		if err := add(raw.GitDoneFields{Kind: raw.GitDoneLine, PR: pull.number, Rule: raw.GitRuleReadHeads}); err != nil {
 			return nil, err
 		}
 		if err := keep(); err != nil {
@@ -412,7 +411,7 @@ func (c *collection) writeCommits(ctx context.Context, r *repoReads, git *cloneR
 			}
 		}
 	}
-	return add(raw.GitDoneFields{Kind: raw.GitDoneLine})
+	return add(raw.GitDoneFields{Kind: raw.GitDoneLine, Rule: raw.GitRuleReadHeads})
 }
 
 // reuseGit takes the repository's git file where a resume's directory holds it: the readings it
@@ -420,11 +419,18 @@ func (c *collection) writeCommits(ctx context.Context, r *repoReads, git *cloneR
 // readings', and the paths of each head are what the pair verdicts are chosen by. The pairs file
 // is taken with it where the directory holds that too; a directory that holds the git file alone
 // stopped between the two, and the pairs are merged. It says whether it took the git file.
+//
+// A file whose blocks name another rule than this collection's, which a collector that merged
+// every head wrote, is taken for none of it: the repository is read again, which it says on its
+// standard error, and git's verdict of each merge the file records stands, so that reading
+// costs no merge the file already holds.
 func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) (bool, error) {
-	lines, reused, err := c.reuseLines(rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl"))
-	if err != nil || !reused {
+	name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
+	content, held, err := c.held(name)
+	if err != nil || !held {
 		return false, err
 	}
+	lines := linesOf(content)
 	read := make([]raw.GitLine, 0, len(lines))
 	for at, line := range lines {
 		one, err := raw.ParseGitLine(line)
@@ -433,6 +439,16 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) 
 				at+1, r.name, err)
 		}
 		read = append(read, one)
+	}
+	if why := fitsPulls(read, pulls, c.readHeads(r, pulls)); why != "" {
+		fmt.Fprintf(c.stderr(), "collect: the git file of %s is no file this collection writes (%s), so it is read "+
+			"again whole; git's verdict of each merge it records stands, so those merges are made no more.\n",
+			r.name, why)
+		c.takeVerdictLines(read)
+		return false, nil
+	}
+	if err := c.took(name, content); err != nil {
+		return false, err
 	}
 	kept := newGitKept()
 	c.takeGitLines(read, kept)
@@ -577,11 +593,16 @@ func (c *collection) takeGit(r *repoReads, pulls []prGit) (*gitKept, error) {
 }
 
 // fitsPulls says why the blocks the lines hold are not the first blocks of the git file this
-// collection writes, "" where they are: the commits' block, then the first pull requests of
-// this collection's, in its own order, and a verdict at the heads this collection merges and
-// at no others (readHeads). A collector that merged every head wrote verdicts at the heads no
-// read names, which has the repository read again, and that reading costs no merge: the
-// verdicts those blocks hold are git's own (takeVerdictLines).
+// collection writes, "" where they are: each block ending at a done line that names this
+// collection's own rule (raw.GitRuleReadHeads), the commits' block first, then the first pull
+// requests of this collection's, in its own order, and a verdict at the heads this collection
+// merges and at no others (readHeads).
+//
+// The rule is what tells a block of a collector that merged every head from one of this
+// collection's where the verdicts alone cannot: a block whose every head is a head a read
+// names, one of them cut short at the bound that collector merged to, holds verdicts where
+// this collection holds verdicts and nowhere else. Reading such a block again costs no merge:
+// the verdicts it holds are git's own (takeVerdictLines).
 func fitsPulls(lines []raw.GitLine, pulls []prGit, reads map[headKey]bool) string {
 	at := -1
 	for _, line := range lines {
@@ -595,6 +616,9 @@ func fitsPulls(lines []raw.GitLine, pulls []prGit, reads map[headKey]bool) strin
 			continue
 		}
 		switch {
+		case line.Rule != raw.GitRuleReadHeads:
+			return fmt.Sprintf("its block %d ends naming the rule %q and not %q, so a collector of another rule "+
+				"wrote it", at+2, line.Rule, raw.GitRuleReadHeads)
 		case at < 0 && line.PR != 0:
 			return "the first block it holds is a pull request's and not the base commits'"
 		case at >= 0 && (at >= len(pulls) || pulls[at].number != line.PR):
@@ -675,7 +699,7 @@ func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
 		if c.canonicalRepo(c.issues[key].repo) != r.name {
 			continue
 		}
-		for _, end := range c.lines.work.Ends(key, c.reach) {
+		for _, end := range c.stretches[key] {
 			if pull := repo.PullAt(key, end.Move.At); pull != nil {
 				reaches(pull, pull.HeadAt(end.Move.At))
 			}
@@ -703,22 +727,30 @@ func (c *collection) windowRepository(r *repoReads, pulls []prGit) *window.Repos
 	return repo
 }
 
-// issuesOfPulls is the issue each pull request of the repository is of, by its number, as the
-// reader of the raw directory attributes them: the pull request a line of the window's log
-// names for an issue, then each move of a pull request from one issue to another, which takes
-// it away where it moves to an issue outside the window's project, and, for a pull request
-// nothing of those names, the issue of the project whose branch the head of the pull request
-// stands on.
+// issuesOfPulls is the issue each pull request of the repository is of, by its number, read as
+// the reader of the raw directory attributes them: for each issue of the window's project, in
+// the order of its key, the pull request each read of a merge state of it names, then each
+// move of a pull request to it, which takes the pull request away where it moves to an issue
+// outside the project; and, for a pull request none of those names, the issue of the project
+// whose branch the head of the pull request stands on.
+//
+// The reader names beside these the pull request each issue's Dispatch events link, which this
+// collection does not hold here.
 func (c *collection) issuesOfPulls(r *repoReads) map[int]string {
 	issues := map[int]string{}
-	for _, named := range slices.SortedFunc(maps.Keys(c.lines.pulls), func(a, b namedPull) int {
-		return cmp.Or(cmp.Compare(a.number, b.number), strings.Compare(a.issue, b.issue))
-	}) {
-		if facts, held := c.issues[named.issue]; held && c.canonicalRepo(facts.repo) == r.name && named.number > 0 {
-			issues[named.number] = named.issue
-		}
+	reads := map[string][]mergeStateRead{}
+	for _, read := range r.reads {
+		reads[read.issue] = append(reads[read.issue], read)
 	}
 	for _, key := range sortedKeys(c.issues) {
+		if !c.ofProject(key) {
+			continue
+		}
+		for _, read := range reads[key] {
+			if read.number > 0 {
+				issues[read.number] = key
+			}
+		}
 		for _, moved := range c.issues[key].attributions {
 			if c.canonicalRepo(moved.Repo) != r.name || moved.Number <= 0 {
 				continue

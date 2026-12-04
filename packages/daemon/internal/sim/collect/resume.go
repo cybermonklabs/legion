@@ -436,11 +436,10 @@ func (c *collection) takes(name string) bool {
 	return c.earlier != nil && c.earlier.takes[name]
 }
 
-// reuse is the content of the file the collection before this one wrote whole, where it holds
-// one: the answer this collection would otherwise read, which it derives everything from exactly
-// as from the answer, and whose sha256 it records as the file's own. The file stays as it is:
-// writing it again would write the same bytes.
-func (c *collection) reuse(name string) ([]byte, bool, error) {
+// held is the content of the file the collection before this one wrote whole, where it holds
+// one, read and not yet taken: the caller takes it with took, or reads the input it holds
+// again. The file stays as it is either way.
+func (c *collection) held(name string) ([]byte, bool, error) {
 	if !c.takes(name) {
 		return nil, false, nil
 	}
@@ -448,15 +447,33 @@ func (c *collection) reuse(name string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
 	}
+	return content, true, nil
+}
+
+// took records the file the caller read with held as one this collection reuses: the answer
+// this collection would otherwise read, which it derives everything from exactly as from the
+// answer, and whose sha256 it records as the file's own. The file stays as it is: writing it
+// again would write the same bytes.
+func (c *collection) took(name string, content []byte) error {
 	if err := c.claim(name); err != nil {
-		return nil, false, err
+		return err
 	}
 	digest := sha256.Sum256(content)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.files[name] = hex.EncodeToString(digest[:])
 	c.counts.Reused++
-	return content, true, nil
+	return nil
+}
+
+// reuse is the content of the file the collection before this one wrote whole, where it holds
+// one, taken as this collection's own.
+func (c *collection) reuse(name string) ([]byte, bool, error) {
+	content, held, err := c.held(name)
+	if err != nil || !held {
+		return nil, held, err
+	}
+	return content, true, c.took(name, content)
 }
 
 // reuseLines is reuse of a file of one JSON value a line: its values, as putLines wrote them.

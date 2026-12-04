@@ -44,23 +44,25 @@ type mergeStateRead struct {
 }
 
 // lineFacts is what the window's daemon lines name beside the lines themselves: every issue they
-// name, every pull request with the issue it is named for, every read of a merge state, and the
-// facts the stretches of each issue's recorded work rest on, which name the heads a run reads
-// the merge state at where the lines hold no read of one (readHeads).
+// name, every pull request with the issue it is named for, every read of a merge state, and
+// the lines themselves as their kinds read them, which the stretches of each issue's recorded
+// work are read from (readStretches). The lines are held only while they are read: a window of
+// millions of them would otherwise stand in memory for the whole collection.
 type lineFacts struct {
 	issues map[string]bool
 	pulls  map[namedPull]bool
 	reads  []mergeStateRead
-	work   raw.StretchWork
+	lines  []raw.LogLine
 }
 
 // readLogs reads the daemon's lines, the launcher's lines and the provider's minutes of the
 // inputs' reach from the files an operator gathered, writes each as an input of the raw
-// directory, and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
-// one of the three files reads it rather than the gathered files it was made from: the file
-// holds the lines the collection kept, which name what they named when they were gathered.
+// directory, keeps what the daemon's lines name (lineFacts) and reads the stretches of each
+// issue's recorded work from them (readStretches). A resume whose directory holds one of the
+// three files reads it rather than the gathered files it was made from: the file holds the
+// lines the collection kept, which name what they named when they were gathered.
 func (c *collection) readLogs() error {
-	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}, work: raw.StretchWork{}}
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
@@ -77,6 +79,7 @@ func (c *collection) readLogs() error {
 	if err := c.readDaemonLogs(digests); err != nil {
 		return err
 	}
+	c.readStretches()
 	if err := c.readLauncherLogs(digests); err != nil {
 		return err
 	}
@@ -157,6 +160,20 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	return c.putLines(raw.RawLogFile, content, true)
 }
 
+// readStretches reads the stretches of each issue's recorded work from the daemon's lines, and
+// lets the lines go: the collector merges the head standing at the end of each of them with
+// the base commits of its chain, for a window whose log holds no read of a merge state at all
+// (readHeads), and that is the one reading of the lines it makes beyond lineFacts.
+//
+// A window whose log holds a read of a merge state needs no stretch at all: its runs read the
+// heads those reads name, so the trace is not run and the lines go at once.
+func (c *collection) readStretches() {
+	if len(c.lines.reads) == 0 {
+		c.stretches = raw.StretchEndsOfLines(c.manifest(), c.lines.lines)
+	}
+	c.lines.lines = nil
+}
+
 // keep adds what one daemon line names to the facts the lines give.
 func (f *lineFacts) keep(line raw.LogLine) {
 	for _, key := range issuesOfLine(line) {
@@ -164,7 +181,7 @@ func (f *lineFacts) keep(line raw.LogLine) {
 			f.issues[key] = true
 		}
 	}
-	f.work.Keep(line)
+	f.lines = append(f.lines, line)
 	switch l := line.(type) {
 	case raw.QueueLeftNothingRead:
 		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true

@@ -398,6 +398,34 @@ func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
 	return out
 }
 
+// issueWork is the phase moves and the work segments of the issue's visits, as a window holds
+// them: one move for each visit the issue moved out of, and the work segment of each visit the
+// trace gave one. Two readings take them: the issue a window is built from (buildWindowIssue),
+// and the stretches of the issue's recorded work read from the daemon's lines alone
+// (StretchEndsOfLines).
+func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
+	var moves []window.PhaseMove
+	var segments []window.WorkSegment
+	for _, v := range iss.visits {
+		if v.out != nil {
+			moves = append(moves, window.PhaseMove{
+				At:           v.out.at,
+				From:         string(v.out.from),
+				To:           string(v.out.to),
+				RecordedFrom: string(v.out.recordedFrom),
+				RecordedTo:   string(v.out.recordedTo),
+				Trigger:      string(v.out.trigger),
+				Cause:        v.out.cause,
+				Drop:         v.out.drop,
+			})
+		}
+		if v.segment != nil {
+			segments = append(segments, *v.segment)
+		}
+	}
+	return moves, segments
+}
+
 func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Issue {
 	wi := &window.Issue{
 		Key:              iss.key,
@@ -422,24 +450,7 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 		},
 	}
 
-	// Moves and Segments from visits.
-	for _, v := range iss.visits {
-		if v.out != nil {
-			wi.Timeline.Moves = append(wi.Timeline.Moves, window.PhaseMove{
-				At:           v.out.at,
-				From:         string(v.out.from),
-				To:           string(v.out.to),
-				RecordedFrom: string(v.out.recordedFrom),
-				RecordedTo:   string(v.out.recordedTo),
-				Trigger:      string(v.out.trigger),
-				Cause:        v.out.cause,
-				Drop:         v.out.drop,
-			})
-		}
-		if v.segment != nil {
-			wi.Timeline.Segments = append(wi.Timeline.Segments, *v.segment)
-		}
-	}
+	wi.Timeline.Moves, wi.Timeline.Segments = issueWork(iss)
 
 	// Holds from waits of kind "held".
 	for _, w := range iss.waits {

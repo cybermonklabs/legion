@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,7 +72,7 @@ func TestOnlyAHeadAReadNamesIsMergedWithTheBaseCommits(t *testing.T) {
 				verdicts: map[commitPair]mergeVerdict{},
 				lines:    lineFacts{reads: row.reads}}
 			r, pulls := readHeadReads(t, bases, heads, row.reads)
-			lines := writeRepoGit(t, c, r, pulls, clone)
+			lines := writeRepoGit(t, c, r, pulls, clone, newGitKept())
 
 			var want []string
 			for place, head := range heads {
@@ -129,41 +130,36 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 	t.Parallel()
 	clone, bases, heads := readHeadRepository(t)
 	whole := []int{1, 2, 3}
-	// The issue's recorded work: a conflict sends it back from testing at one o'clock, which
-	// ends its first stretch, and its merge at six ends the second. The pushes at two and four
-	// stand between the two ends, so the head standing at the first is the first push and the
-	// head standing at the second is the last.
-	moves := []raw.PhaseChanged{
-		{LineHead: raw.LineHead{Time: headMoment(t, "11:00")}, Issue: "ACME-1",
-			From: raw.PhaseImplementing, To: raw.PhaseTesting, Trigger: raw.TriggerImplementationReady},
-		{LineHead: raw.LineHead{Time: headMoment(t, "13:00")}, Issue: "ACME-1",
-			From: raw.PhaseTesting, To: raw.PhaseImplementing, Trigger: raw.TriggerConflict},
-		{LineHead: raw.LineHead{Time: headMoment(t, "15:00")}, Issue: "ACME-1",
-			From: raw.PhaseImplementing, To: raw.PhaseTesting, Trigger: raw.TriggerImplementationReady},
-		{LineHead: raw.LineHead{Time: headMoment(t, "17:00")}, Issue: "ACME-1",
-			From: raw.PhaseTesting, To: raw.PhaseMerging, Trigger: raw.TriggerTesterPassed},
-		{LineHead: raw.LineHead{Time: headMoment(t, "18:00")}, Issue: "ACME-1",
-			From: raw.PhaseMerging, To: raw.PhaseDone, Trigger: raw.TriggerPullRequestMerged},
+	// The stretches the reader of the raw directory reads from these lines, and builds a read
+	// of a merge state at the end of each of: a conflict sends the issue back from testing at
+	// one o'clock, which ends the first, and its merge at six ends the second.
+	stretches := raw.StretchEndsOfLines(noReadManifest(t), noReadLines(t))
+	var ended []string
+	for _, end := range stretches["ACME-1"] {
+		ended = append(ended, end.Move.At.UTC().Format("15:04"))
+	}
+	if want := []string{"13:00", "18:00"}; !slices.Equal(ended, want) {
+		t.Fatalf("the stretches of ACME-1's recorded work end at %v, want %v, which these rows are of", ended, want)
 	}
 	for _, row := range []struct {
 		name string
-		// headRef is the branch the pull request's head stands on and named the pull request
-		// the window's log names for the issue, one of which tells whose pull request it is.
+		// headRef is the branch the pull request's head stands on, and moved says whether the
+		// issue's Dispatch events move the pull request to it: either tells whose it is.
 		headRef string
-		named   bool
+		moved   bool
 		want    [][]int
 	}{
 		{
 			name: "the heads standing at the two stretch ends are merged, and the head between them is not",
 			// The pull request is the issue's by the branch its head stands on, as the reader
-			// reads a pull request no line and no move of one names for an issue.
+			// reads a pull request nothing else names for an issue.
 			headRef: "legion/ACME-1",
 			want:    [][]int{whole, nil, whole},
 		},
 		{
-			name:    "a pull request a line of the log names for the issue is the issue's own",
+			name:    "a pull request moved to the issue is the issue's own",
 			headRef: "person-1/work",
-			named:   true,
+			moved:   true,
 			want:    [][]int{whole, nil, whole},
 		},
 		{
@@ -174,19 +170,16 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var argv [][]string
+			facts := &issueFacts{repo: "acme/repo-1"}
+			if row.moved {
+				facts.attributions = []raw.DispatchAttribution{{Repo: "acme/repo-1", Number: 10, To: "ACME-1"}}
+			}
 			c := &collection{out: t.TempDir(), files: map[string]string{},
-				cfg:      Config{Project: "ACME", OnGit: func(line []string) { argv = append(argv, line) }},
-				reach:    headMoment(t, "09:00"),
-				guard:    &gitGuard{limit: DefaultMemoryCap},
-				verdicts: map[commitPair]mergeVerdict{},
-				issues:   map[string]*issueFacts{"ACME-1": {repo: "acme/repo-1"}},
-				lines:    lineFacts{pulls: map[namedPull]bool{}, work: raw.StretchWork{}}}
-			for _, move := range moves {
-				c.lines.work.Keep(move)
-			}
-			if row.named {
-				c.lines.pulls[namedPull{issue: "ACME-1", number: 10}] = true
-			}
+				cfg:       Config{Project: "ACME", OnGit: func(line []string) { argv = append(argv, line) }},
+				guard:     &gitGuard{limit: DefaultMemoryCap},
+				verdicts:  map[commitPair]mergeVerdict{},
+				issues:    map[string]*issueFacts{"ACME-1": facts},
+				stretches: stretches}
 			r, pulls := readHeadReads(t, bases, heads, nil)
 			// The heads stand at ten, two and four, so the head standing at the end of the
 			// first stretch is the first and the head standing at the end of the second is the
@@ -196,7 +189,7 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 				r.timelines[10][place].At = headMoment(t, clock)
 			}
 			r.pulls = map[int]raw.PullRequest{10: {Number: 10, HeadRef: row.headRef, Created: headMoment(t, "10:00")}}
-			lines := writeRepoGit(t, c, r, pulls, clone)
+			lines := writeRepoGit(t, c, r, pulls, clone, newGitKept())
 
 			var want []string
 			for place, head := range heads {
@@ -238,6 +231,53 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 			}
 		})
 	}
+}
+
+// noReadManifest is the window the rows of a log that holds no read of a merge state collect:
+// a day of one part, which the boot line of noReadLines stands at.
+func noReadManifest(t *testing.T) raw.RawManifest {
+	t.Helper()
+	return raw.RawManifest{
+		Format:  raw.RawFormat,
+		Project: "ACME",
+		From:    headMoment(t, "09:00"),
+		To:      headMoment(t, "20:00"),
+		Parts: []raw.RawPart{{Start: headMoment(t, "09:00"), Release: "legion-v20.42.5",
+			Commit: strings.Repeat("a", 40), Rule: "legion-v20.42.5"}},
+	}
+}
+
+// noReadLines is the daemon's lines of that window: the boot its part stands at, the slot the
+// issue holds over its work, and the issue's phase moves, with no read of a merge state at all,
+// as every window of a deployment before the release that wrote those reads holds none.
+func noReadLines(t *testing.T) []raw.LogLine {
+	t.Helper()
+	moved := func(clock, from, to, trigger string) string {
+		return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"workflow: phase changed","issue":"ACME-1",`+
+			`"tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"}`,
+			headMoment(t, clock).Format(time.RFC3339), from, to, trigger)
+	}
+	texts := []string{
+		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+		`{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+		moved("11:00", "implementing", "testing", "implementation_ready"),
+		moved("13:00", "testing", "implementing", "conflict"),
+		moved("15:00", "implementing", "testing", "implementation_ready"),
+		moved("17:00", "testing", "merging", "tester_passed"),
+		moved("18:00", "merging", "done", "pull_request_merged"),
+	}
+	lines := make([]raw.LogLine, 0, len(texts))
+	for _, text := range texts {
+		line, err := raw.ParseLogLine([]byte(text))
+		if err != nil {
+			t.Fatalf("the line %s: %v", text, err)
+		}
+		if line == nil {
+			t.Fatalf("the reader keeps no line of %s, so these rows read nothing of it", text)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // A collection before this one that merged every head with the base commits of its chain kept
@@ -321,9 +361,155 @@ func TestAResumeLeavesOutAGitRecordThatMergedAHeadNoReadNames(t *testing.T) {
 	}
 }
 
-// gitRecord is the blocks of a repository's git file that a collection before this one kept:
-// the commits' block of two base commits, and a pull request of two heads, each read against
-// the base commits named.
+// The collector that merged a head with the bases up to the push that replaced it wrote blocks
+// whose verdicts this collection cannot tell from its own: a block whose every head is a head a
+// read names, one of them cut short at that bound, holds verdicts at the heads this collection
+// merges and nowhere else. So every block this collection writes names the rule it was written
+// under, and a resume reads again every block that names none, saying so on its standard error:
+// the reading again runs no merge the verdicts of that block already hold.
+func TestAResumeReadsAgainAGitRecordThatNamesNoRule(t *testing.T) {
+	t.Parallel()
+	clone, bases, heads := readHeadRepository(t)
+	for _, row := range []struct {
+		name  string
+		rule  string
+		taken bool
+		// want is the base commits the head's reading holds the verdicts of once the resume has
+		// written the repository's git file, and merged those it had to merge for them.
+		want, merged []int
+	}{
+		{
+			name: "a record that names no rule is read again, though its verdicts stand at a head a read names",
+			want: []int{1, 2, 3}, merged: []int{2, 3},
+		},
+		{
+			name: "a record that names this collection's own rule is taken as it stands",
+			rule: "read-heads", taken: true, want: []int{1},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var said strings.Builder
+			reads := []mergeStateRead{{repo: "acme/repo-1", number: 10, headSHA: heads[1], at: headMoment(t, "12:30")}}
+			c := &collection{out: t.TempDir(), cfg: Config{Resume: true, Stderr: &said},
+				guard: &gitGuard{limit: DefaultMemoryCap},
+				files: map[string]string{}, verdicts: map[commitPair]mergeVerdict{},
+				lines: lineFacts{reads: reads}}
+			record := rawPath(CollectGitDir, "acme__repo-1.jsonl")
+			var block []byte
+			for _, line := range cutRecord(t, bases, heads[1], row.rule) {
+				block = append(append(block, line...), '\n')
+			}
+			if err := c.keepRecord(record, block); err != nil {
+				t.Fatal(err)
+			}
+			merges := make([]raw.RawMerge, 0, len(bases)-1)
+			for i, when := range []string{"11:00", "13:00", "15:00"} {
+				merges = append(merges, raw.RawMerge{SHA: bases[i+1], At: headMoment(t, when), Branch: "main"})
+			}
+			r := &repoReads{name: "acme/repo-1", merges: merges, reads: reads,
+				timelines: map[int][]raw.TimelineEvent{10: {
+					{Kind: raw.EventCommitted, At: headMoment(t, "12:00"), Commit: heads[1]}}}}
+			pulls := []prGit{{number: 10, base: "main", tip: bases[len(bases)-1],
+				heads: []raw.GitHead{{SHA: heads[1], At: headMoment(t, "12:00"), From: raw.GitHeadCommit}}}}
+
+			kept, err := c.takeGit(r, pulls)
+			if err != nil {
+				t.Fatalf("the record of the collection before this one: %v", err)
+			}
+			if took := kept.pulls[10]; took != row.taken {
+				t.Errorf("the resume took the block of #10: %v, want %v (it wrote %q)", took, row.taken, said.String())
+			}
+			if said.Len() > 0 != !row.taken {
+				t.Errorf("the resume said %q on its standard error, and the record is taken: %v", said.String(), row.taken)
+			}
+			held := slices.Collect(maps.Keys(c.verdicts))
+			name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
+			lines := writeRepoGit(t, c, r, pulls, clone, kept)
+
+			var got []string
+			for _, verdict := range lines[heads[1]].Verdicts {
+				got = append(got, shaName(verdict.Base, bases, heads))
+			}
+			var want []string
+			for _, base := range row.want {
+				want = append(want, shaName(bases[base], bases, heads))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the reading of the head %s holds the verdicts %v; want %v",
+					shaName(heads[1], bases, heads), got, want)
+			}
+			// The verdicts the record held are git's own, so the reading again merges only what
+			// the memo did not already hold.
+			var merged []string
+			for pair := range c.verdicts {
+				if !slices.Contains(held, pair) {
+					merged = append(merged, shaName(pair.one, bases, heads)+"+"+shaName(pair.two, bases, heads))
+				}
+			}
+			var wantMerged []string
+			for _, base := range row.merged {
+				wantMerged = append(wantMerged, shaName(bases[base], bases, heads)+"+"+shaName(heads[1], bases, heads))
+			}
+			slices.Sort(merged)
+			if !slices.Equal(merged, wantMerged) {
+				t.Errorf("the resume merged %v; want %v, and no merge the record's own verdicts hold", merged, wantMerged)
+			}
+			// Every block this collection writes names the rule it was written under, so the
+			// resume after this one can tell them from another collector's.
+			for _, line := range rawLines(t, c.out, filepath.FromSlash(name)) {
+				if strings.Contains(line, `"kind":"done"`) && !strings.Contains(line, `"rule":"read-heads"`) {
+					t.Errorf("the git file holds the block end %s, which names no rule", line)
+				}
+			}
+		})
+	}
+}
+
+// cutRecord is the blocks of a repository's git file that the collector of the replacement
+// bound left: the commits' block of the chain's three commits after the merge base, and a pull
+// request of one head, a head a read of a merge state names, whose verdicts stop at the first
+// of them. Each block ends at a done line naming rule, and at one naming none where rule is "",
+// as the blocks of a collector that named no rule end.
+func cutRecord(t *testing.T, bases []string, head, rule string) []json.RawMessage {
+	t.Helper()
+	done := func(pr int) json.RawMessage {
+		if rule == "" {
+			return json.RawMessage(fmt.Sprintf(`{"kind":"done","pr":%d}`, pr))
+		}
+		return json.RawMessage(fmt.Sprintf(`{"kind":"done","pr":%d,"rule":%q}`, pr, rule))
+	}
+	lines := []any{
+		raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: bases[1], Paths: []string{"shared.txt"}},
+		raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: bases[2], Paths: []string{"shared.txt"}},
+		raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: bases[3], Paths: []string{"shared.txt"}},
+	}
+	out := make([]json.RawMessage, 0, len(lines)+6)
+	for _, line := range lines {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, encoded)
+	}
+	out = append(out, done(0))
+	for _, line := range []any{
+		raw.GitPullFields{Kind: raw.GitPullLine, PR: 10, Base: "main", BaseChanges: []time.Time{}, Heads: 1},
+		raw.GitHeadFields{Kind: raw.GitHeadLine, PR: 10, SHA: head, At: headMoment(t, "12:00"), From: raw.GitHeadCommit},
+		raw.GitReadingFields{Kind: raw.GitReadingLine, PR: 10, SHA: head, Tip: bases[3], MergeBase: bases[0],
+			Paths: []string{"shared.txt"}, Verdicts: []raw.GitVerdict{{Base: bases[1], Conflict: true, PathCount: 1}}},
+	} {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, encoded)
+	}
+	return append(out, done(10))
+}
+
+// gitRecord is the blocks of a repository's git file that a collection of this collector's own
+// rule kept: the commits' block of two base commits, and a pull request of two heads, each
+// read against the base commits named, each block ending at a done line naming that rule.
 func gitRecord(t *testing.T, read, unread []string, head1, head2, base2, base3 string) []json.RawMessage {
 	t.Helper()
 	reading := func(pr int, sha, tip, mergeBase string, bases []string) raw.GitReadingFields {
@@ -337,13 +523,13 @@ func gitRecord(t *testing.T, read, unread []string, head1, head2, base2, base3 s
 	lines := []any{
 		raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: base2, Paths: []string{"a.go"}},
 		raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: base3, Paths: []string{"a.go"}},
-		raw.GitDoneFields{Kind: raw.GitDoneLine},
+		raw.GitDoneFields{Kind: raw.GitDoneLine, Rule: raw.GitRuleReadHeads},
 		raw.GitPullFields{Kind: raw.GitPullLine, PR: 10, Base: "main", BaseChanges: []time.Time{}, Heads: 2},
 		raw.GitHeadFields{Kind: raw.GitHeadLine, PR: 10, SHA: head1, At: headMoment(t, "10:00"), From: raw.GitHeadCommit},
 		raw.GitHeadFields{Kind: raw.GitHeadLine, PR: 10, SHA: head2, At: headMoment(t, "12:00"), From: raw.GitHeadCommit},
 		reading(10, head1, base3, base2, read),
 		reading(10, head2, base3, base2, unread),
-		raw.GitDoneFields{Kind: raw.GitDoneLine, PR: 10},
+		raw.GitDoneFields{Kind: raw.GitDoneLine, PR: 10, Rule: raw.GitRuleReadHeads},
 	}
 	out := make([]json.RawMessage, 0, len(lines))
 	for _, line := range lines {
@@ -399,8 +585,10 @@ func shaName(sha string, bases, heads []string) string {
 }
 
 // writeRepoGit writes the repository's git file as a collection's git phase writes it, with the
-// clone given, and answers the reading of each head it holds, by the head's commit.
-func writeRepoGit(t *testing.T, c *collection, r *repoReads, pulls []prGit, clone string) map[string]raw.GitHead {
+// clone given and the blocks a resume kept, and answers the reading of each head it holds, by
+// the head's commit.
+func writeRepoGit(t *testing.T, c *collection, r *repoReads, pulls []prGit, clone string, kept *gitKept,
+) map[string]raw.GitHead {
 	t.Helper()
 	ctx := context.Background()
 	git := &cloneReads{clone: c.clone(clone), asked: map[string]bool{}}
@@ -418,7 +606,7 @@ func writeRepoGit(t *testing.T, c *collection, r *repoReads, pulls []prGit, clon
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.writeGit(ctx, r, out, git, pulls, newGitKept())
+	_, err = c.writeGit(ctx, r, out, git, pulls, kept)
 	if err := out.close(err); err != nil {
 		t.Fatalf("the repository's git file: %v", err)
 	}

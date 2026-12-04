@@ -238,11 +238,16 @@ type collection struct {
 	github     *githubReader
 	lines      lineFacts
 	issues     map[string]*issueFacts
-	missing    []string
-	ancestors  []string
-	repos      []*repoReads
-	skipped    []raw.RawSkipped
-	unread     []window.UnreadableInput
+	// stretches is the end of each stretch of each issue's recorded work, by the issue's key,
+	// which the reader of the raw directory builds a read of a merge state at for a window
+	// whose log holds none of its own: the collector merges the head standing at each of those
+	// ends with the base commits of its chain (readHeads). It is read for such a window alone.
+	stretches map[string][]raw.StretchEnd
+	missing   []string
+	ancestors []string
+	repos     []*repoReads
+	skipped   []raw.RawSkipped
+	unread    []window.UnreadableInput
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
 	renames map[string]string
@@ -514,6 +519,26 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 	c.unread = append(c.unread, window.UnreadableInput{Kind: kind, Subject: subject, Reason: reason, Detail: detail})
 }
 
+// manifest is the configuration the collection reads the window under, as the raw directory's
+// manifest holds it: the window's span and reach, the project, the parts and the settings the
+// caller gave. The readings of the record a collection makes of its own inputs take it, the
+// reader's trace among them (readStretches).
+func (c *collection) manifest() raw.RawManifest {
+	return raw.RawManifest{
+		Format:          raw.RawFormat,
+		Project:         c.cfg.Project,
+		From:            c.cfg.From.UTC(),
+		To:              c.cfg.To.UTC(),
+		Before:          window.Duration(c.cfg.Before),
+		After:           window.Duration(c.cfg.After),
+		Parts:           slices.Clone(c.cfg.Parts),
+		TickInterval:    window.Duration(c.cfg.TickInterval),
+		GateSteps:       slices.Clone(c.cfg.GateSteps),
+		DefaultAssignee: c.cfg.DefaultAssignee,
+		Collector:       c.cfg.Collector,
+	}
+}
+
 // writeManifest writes raw.json, the raw directory's manifest: the window's span and reach, the
 // settings and parts the caller gave, each collector commit that wrote part of the directory
 // where more than one did, the issues whose ancestors Dispatch does not have, the repositories
@@ -530,24 +555,12 @@ func (c *collection) writeManifest() error {
 			"holds: the window's inputs name them no more. Remove them and resume again, or collect the window into an "+
 			"empty directory", c.out, len(c.files), strings.Join(stale, ", "))
 	}
-	manifest := raw.RawManifest{
-		Format:           raw.RawFormat,
-		Project:          c.cfg.Project,
-		From:             c.cfg.From.UTC(),
-		To:               c.cfg.To.UTC(),
-		Before:           window.Duration(c.cfg.Before),
-		After:            window.Duration(c.cfg.After),
-		Parts:            slices.Clone(c.cfg.Parts),
-		TickInterval:     window.Duration(c.cfg.TickInterval),
-		GateSteps:        slices.Clone(c.cfg.GateSteps),
-		DefaultAssignee:  c.cfg.DefaultAssignee,
-		Collector:        c.cfg.Collector,
-		MissingAncestors: c.ancestors,
-		Skipped:          c.skipped,
-		Renamed:          c.renamed,
-		Unread:           c.unread,
-		Files:            maps.Clone(c.files),
-	}
+	manifest := c.manifest()
+	manifest.MissingAncestors = c.ancestors
+	manifest.Skipped = c.skipped
+	manifest.Renamed = c.renamed
+	manifest.Unread = c.unread
+	manifest.Files = maps.Clone(c.files)
 	if len(c.collectors) > 1 {
 		manifest.Collectors = slices.Clone(c.collectors)
 	}
