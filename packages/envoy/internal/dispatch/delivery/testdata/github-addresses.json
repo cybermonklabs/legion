@@ -206,30 +206,22 @@
   {
     "value": "https://github.com/o/r/issues/7/../8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https://github.com/o/r/issues/7/%2e%2e/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https://github.com/o/r/issues/7/.%2E/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https://github.com/o/r/issues/7/./",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https://github.com/x/../o/r/issues/7",
@@ -242,9 +234,7 @@
   {
     "value": "https:\\\\github.com/o/r/issues/7",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https:\\\\github.com\\o\\r\\issues\\7",
@@ -253,38 +243,27 @@
   {
     "value": "https://github.com/o/r/pull/7#github.com/o/r/issues/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/8"
-    ]
+    "cited": ["https://github.com/o/r/issues/8"]
   },
   {
     "value": "https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7",
-      "https://github.com/o/r/issues/8"
-    ]
+    "cited": ["https://github.com/o/r/issues/7", "https://github.com/o/r/issues/8"]
   },
   {
     "value": "https://%67ithub.com/o/r/issues/7#github.com/o/r/issues/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/8"
-    ]
+    "cited": ["https://github.com/o/r/issues/8"]
   },
   {
     "value": "https://github.com/o/r/pull/7#GitHub.COM/o/r/issues/8",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/8"
-    ]
+    "cited": ["https://github.com/o/r/issues/8"]
   },
   {
     "value": "https://github.com/o/r/issues/7?ref=github.com",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7"
-    ]
+    "cited": ["https://github.com/o/r/issues/7"]
   },
   {
     "value": "https://github.com/o/r/issues/7?u=github%2Ecom/o/r/issues/8",
@@ -298,24 +277,17 @@
   {
     "value": "https://github.com/o/r/issues/7?x=#12",
     "address": null,
-    "cited": [
-      "https://github.com/o/r/issues/7",
-      "https://github.com/acme/widgets/issues/12"
-    ]
+    "cited": ["https://github.com/o/r/issues/7", "https://github.com/acme/widgets/issues/12"]
   },
   {
     "value": "https://github.com/o/r/pull/7#x-#12",
     "address": null,
-    "cited": [
-      "https://github.com/acme/widgets/issues/12"
-    ]
+    "cited": ["https://github.com/acme/widgets/issues/12"]
   },
   {
     "value": "https://github.com/o/r/pull/7?#123456",
     "address": null,
-    "cited": [
-      "https://github.com/acme/widgets/issues/123456"
-    ]
+    "cited": ["https://github.com/acme/widgets/issues/123456"]
   },
   {
     "value": "https://github.com/o/r/issues/7#12",
@@ -345,6 +317,15 @@
     }
   },
   {
+    "value": "https://github.com/o/r/issues/7?x=##12",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
     "value": "https://github.com/o/r/issues/7?x=#1",
     "address": {
       "kind": "issue",
@@ -355,6 +336,15 @@
   },
   {
     "value": "https://github.com/o/r/issues/7?x=#1234567",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/issues/7?x=#012",
     "address": {
       "kind": "issue",
       "owner": "o",

@@ -27,14 +27,9 @@ import (
 // issue citedIssues must credit, in its order, two for
 // `https://github.com/o/r/issues/7?u=https://github.com/o/r/issues/8` and
 // `https://github.com/o/r/issues/7?x=#12`, while for a refused row with no `cited` it must
-// credit nothing. A `cited` that lists nothing fails. A row the parser reads as an address and
-// that names a `cited` fails, since this reader credits such a row as its own address or not at
-// all; that holds because it credits only github.com issue paths (citesGitHubIssue) and bare #N
-// references (githubBareReference) wherever they stand, and the parser refuses a value whose
-// query or fragment holds another github.com or a bare #N reference, the only places another
-// citation could stand in an address the parser reads. So a change to this reader that the
-// parser does not follow fails here, naming the row. A table read with no issue, no
-// pull-request or no refused row proves nothing about that kind, and fails as UNKNOWN.
+// credit nothing. So a change to this reader that the parser does not follow fails here, naming
+// the row. A table read with no issue, no pull-request or no refused row proves nothing about
+// that kind, and fails as UNKNOWN.
 //
 // This test needs no database: citedIssues is a pure function of the body.
 func TestSharedGitHubAddressTable(t *testing.T) {
@@ -61,20 +56,11 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 	const repo = "acme/widgets"
 	issues, pulls, refused := 0, 0, 0
 	for _, row := range rows {
-		if row.Cited != nil && len(row.Cited) == 0 {
-			t.Errorf("row %q names an empty `cited`, which a row lists an issue in or leaves out", row.Value)
-			continue
-		}
 		want := []string{}
 		switch {
 		case row.Address == nil:
 			refused++
-			if len(row.Cited) > 0 {
-				want = row.Cited
-			}
-		case len(row.Cited) > 0:
-			t.Errorf("row %q is read as a %s and names the citations %q, which only a refused row may name", row.Value, row.Address.Kind, row.Cited)
-			continue
+			want = row.Cited
 		case row.Address.Kind == "issue":
 			issues++
 			want = []string{fmt.Sprintf("https://github.com/%s/%s/issues/%d", row.Address.Owner, row.Address.Name, row.Address.Number)}

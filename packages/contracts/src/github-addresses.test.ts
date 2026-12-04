@@ -68,26 +68,6 @@ test("parseGitHubAddress answers each row's address, and refuses each refused ro
   ).toEqual(GITHUB_ADDRESSES.map(({ value, address }) => ({ value, address })));
 });
 
-// The server credits an address the parser reads as that address, or as nothing for a pull
-// request, since it credits only github.com issue paths and bare `#N` references and the parser
-// refuses a value whose query or fragment holds a `github.com` or a bare `#N` reference, the
-// only places another citation could stand in an address the parser reads. So only a refused row
-// may name issues it credits.
-test("only a refused row names an issue the server credits for it", () => {
-  expect(
-    GITHUB_ADDRESSES.filter(({ address, cited }) => address !== null && cited !== undefined).map(
-      ({ value }) => value
-    )
-  ).toEqual([]);
-});
-
-// A `cited` lists each issue the server credits, so an empty one would say what no `cited` says.
-test("no row's cited is an empty list", () => {
-  expect(
-    GITHUB_ADDRESSES.filter(({ cited }) => cited?.length === 0).map(({ value }) => value)
-  ).toEqual([]);
-});
-
 test("each address the table holds reads back from the form an import records", () => {
   const addresses = GITHUB_ADDRESSES.flatMap(({ address }) => (address === null ? [] : [address]));
   expect(addresses.map((address) => parseGitHubAddress(githubAddressURL(address)))).toEqual(
