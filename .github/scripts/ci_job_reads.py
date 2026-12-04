@@ -201,7 +201,7 @@ def darwin_vet_script(workdir):
             'done <<< "$flags"')
 
 
-def darwin_vet(job, step, workdir):
+def darwin_vet(job, step, workdir, workflow=""):
     """A step that vets every package of a module, its tests and every tagged file included, as
     darwin/arm64 compiles them: the vet each Go module's job runs so that a file compiling on
     linux alone fails the pull request, not a Mac. The step loops over the tag sets BUILD_TAGS
@@ -211,19 +211,23 @@ def darwin_vet(job, step, workdir):
     set, which makes the closure the one darwin compiles. check-ci-filters.sh's rule 20 then asks
     go list whether those vets between them pass over any file darwin builds under some tags.
 
+    `job` and `workflow` are the job and the file the citation names (pinned_step), the envoy
+    module's vet in DARWIN_VET_JOB of ENVOY_GO_BUILD_FILE beside that file's job envoy-go-build,
+    the daemon's and envoy-infra's in their own job's file.
+
     The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans;
     darwin_vet_reads names both for the gate's `reads`."""
     return pinned_step(job, step, workdir, darwin_vet_script(workdir), [
         (workdir, ["./..."], f"GOOS=darwin GOARCH=arm64 go vet -tags {','.join(tags) or '(none)'} ./...",
          {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "darwin", "GOARCH": "arm64"}})
         for tags in tag_sets(Path(workdir), "darwin", "arm64")
-    ])
+    ], workflow)
 
 
-def darwin_vet_reads(job, step, workdir):
+def darwin_vet_reads(job, step, workdir, workflow=""):
     return reads(
-        (BUILD_TAGS, f"{at(job, step)} runs it for the vet's tag sets"),
-        (f"{workdir}/**/*.go", f"{at(job, step)}: {BUILD_TAGS} reads the build constraint of each"),
+        (BUILD_TAGS, f"{at(job, step, workflow)} runs it for the vet's tag sets"),
+        (f"{workdir}/**/*.go", f"{at(job, step, workflow)}: {BUILD_TAGS} reads the build constraint of each"),
     )
 
 
@@ -231,6 +235,15 @@ def darwin_vet_reads(job, step, workdir):
 DAEMON_DARWIN_VET = "Vet the Go daemon for darwin, its e2e-tagged live proofs included"
 ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
 INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
+
+
+# ci.yaml's job envoy-go-build calls ENVOY_GO_BUILD_FILE, which holds the darwin vet of the envoy
+# module in DARWIN_VET_JOB, a job beside the file's job envoy-go-build
+# (.github/ci-notes/ci.md#the-darwin-vet-job-beside-envoy-go-build). Its gate stays on ci.yaml's
+# envoy-go-build, and each citation of that step names DARWIN_VET_JOB and that file, as the notices
+# step names NOTICES_JOB of LINT_FILE.
+ENVOY_GO_BUILD_FILE = job_file("envoy-go-build")
+DARWIN_VET_JOB = "darwin-vet"
 
 
 def reads(*entries):

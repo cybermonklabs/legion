@@ -972,16 +972,18 @@ testdata/engine-answers.json, which envoy-go-build checks.
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
 
 envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build): the
-format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
+format, generated-contract and pmdoc checks,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
 internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
 whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
-through the composite action .github/actions/spec-check. gofmt -l . walks every .go
+through the composite action .github/actions/spec-check. The vet of the module as darwin
+compiles it runs in the darwin-vet job beside this one
+(.github/ci-notes/ci.md#the-darwin-vet-job-beside-envoy-go-build). gofmt -l . walks every .go
 file under packages/envoy, and
-`go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
+`go build ./cmd/dispatch ./cmd/listener` compiles packages of that
 module alone, as the two actions' builds of their commands do.
 
 The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
@@ -3054,15 +3056,24 @@ commit; deleting the variable turns them on again.
 The go-notices cache restore, the release-path check and the notices step run in a job of their
 own, go-notices, beside the job lint of ci-job-lint.yaml.
 An unlabelled pull request's longest chain of jobs (each job from its start to its end, plus the
-longest chain of the jobs it needs) is held to 9 minutes at the median; at
-4a192712 three probe runs read 10.27, 7.80 and 9.07 minutes, and `lint / lint`, at 6.9 to 9.4
-minutes, set the chain. In those runs the restore took 64 to 75 s, the release-path check 2 s and
-the notices step 112 to 117 s. The
+longest chain of the jobs it needs) is held to 9 minutes at the median, and `lint / lint`, at 6.9
+to 9.4 minutes, set the chain, of which the notices step took 112 to 117 s. The
 cost is one more runner on every non-draft run, with its own checkout and Go setup; where the
 go_notices filter matched nothing, its three steps skip. The two jobs run side by side under
 ci.yaml's job lint, which still calls the one file and keeps the `if:` and the gates of these
 steps, each job ends with its own ci-ok report for lint, and lint's check run keeps its name,
 `lint / lint`, beside the new `lint / go-notices`.
+
+## The darwin vet job beside envoy-go-build
+
+The darwin cache restore and the vet of the envoy module as darwin compiles it run in a job of
+their own, darwin-vet, beside the job envoy-go-build of ci-job-envoy-go-build.yaml. An unlabelled
+pull request's longest chain of jobs is held to 9 minutes at the median, and the vet, at about
+4 minutes, set envoy-go-build's length. The cost is one more runner with its own checkout and Go
+setup on every run that selects the job. The two jobs run side by side under ci.yaml's job
+envoy-go-build, which still calls the one file and keeps the `if:` and the gates of these steps,
+each job ends with its own ci-ok report for envoy-go-build, and envoy-go-build's check run keeps
+its name, `envoy-go-build / envoy-go-build`, beside the new `envoy-go-build / darwin-vet`.
 
 ## Why every Biome step prints every warning and error
 
