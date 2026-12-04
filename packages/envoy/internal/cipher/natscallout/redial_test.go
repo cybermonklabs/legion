@@ -212,3 +212,30 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	require.True(t, first.pass == 1 && first.wait >= 0 && first.wait < 50*time.Millisecond,
 		"the new outage started at redial pass %d with a wait of %s, want pass 1 in [0s, 50ms)", first.pass, first.wait)
 }
+
+// A replica started as a deployment starts it, with no test's settings, waits each redial its
+// connection's schedule draws (bus.WithPromptReconnect): no take of a test's (bus.WithRedialWait)
+// stands in its place. The two tests above hand their replica a recorder, which answers
+// testRedialWait in place of each draw, so neither sees a replica whose own connection waits
+// something else: the merge base's backoff test, which counted the hub's refused dials over 5 s,
+// failed one that redials every 10 ms (415 dials where it allowed 9).
+func TestAReplicaWithNoTestSettingsWaitsTheBackoffItDraws(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	_, other := testnats.User(t)
+	_, url := testnats.StartNkeyAuthorizedServer(t, other)
+	service, err := Start(t.Context(), serviceSettings(t, url, keys), Deps{})
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	delay := service.conn.Opts.CustomReconnectDelayCB
+	require.NotNil(t, delay, "the replica's connection redials on nats.go's fixed wait, not the prompt backoff")
+	for pass := 1; pass <= 12; pass++ {
+		low, top := time.Duration(0), 50*time.Millisecond
+		if pass > 1 {
+			top = min(250*time.Millisecond<<(pass-2), 2*time.Second)
+			low = top / 2
+		}
+		wait := delay(pass)
+		require.True(t, wait >= low && wait < top, "redial pass %d waits %s, want [%s, %s)", pass, wait, low, top)
+	}
+}
