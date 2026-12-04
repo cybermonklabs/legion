@@ -360,6 +360,28 @@ for (const [title, tag, block, text] of [
   });
 }
 
+test("Shift+Tab outdents a selection across a continuation paragraph", async ({ page }) => {
+  const spec = "- Parent\n  - One\n  - Two\n\n  Between\n\n  - Three\n";
+  const editor = await openListSpec(page, spec, "Three");
+  const outerItems = editor.locator(":scope > ul > li");
+  await expect(outerItems.first().locator(":scope > ul + p + ul")).toHaveCount(1);
+  await selectEditorQuote(page, "TwoBetweenThree");
+  const selection = { anchor: ["Two", 0], focus: ["Three", 5] };
+  expect(await selectionInEditor(editor)).toEqual(selection);
+
+  await page.keyboard.press("Shift+Tab");
+
+  expect(await listItems(editor)).toEqual([
+    ["Parent", null],
+    ["One", "Parent"],
+    ["Two", null],
+    ["Three", null],
+  ]);
+  await expect(outerItems.nth(1).locator(":scope > p")).toHaveText(["Two", "Between"]);
+  expect(await selectionInEditor(editor)).toEqual(selection);
+  await expect(editor).toBeFocused();
+});
+
 // A selection can run from an item into an item of another depth: a parent and its children, or
 // a nested item and the next top-level item. Each selected item moves one level, where it can.
 for (const [label, key, spec, quote, expected] of [
@@ -636,17 +658,18 @@ test("Tab reads the new caret before indenting", async ({ page }) => {
   ]);
 });
 
-for (const [label, level] of [
-  ["at level 50", 50],
-  ["with descendants already at level 50", 49],
+for (const [title, level, hasChild, afterTab] of [
+  ["Tab stops at the document nesting limit: at level 50", 50, false, 50],
+  ["Tab stops at the document nesting limit: with descendants already at level 50", 49, true, 49],
+  ["Tab indents a list item from level 49 to level 50", 49, false, 50],
 ] as const) {
-  test(`Tab stops at the document nesting limit: ${label}`, async ({ page }) => {
+  test(title, async ({ page }) => {
     const indent = "  ".repeat(level - 1);
     const ancestors = Array.from(
       { length: level - 1 },
       (_, index) => `${"  ".repeat(index)}- Ancestor ${index + 1}\n`
     );
-    const deepest = level === 50 ? "" : `${indent}  - Deepest child\n`;
+    const deepest = hasChild ? `${indent}  - Deepest child\n` : "";
     const spec = `${ancestors.join("")}${indent}- Before target\n${indent}- Target item\n${deepest}`;
     const editor = await openListSpec(page, spec, "Target item");
     const depth = () =>
@@ -661,7 +684,7 @@ for (const [label, level] of [
     if (deepest) await expect(editor).toContainText("Deepest child");
     await placeCaret(page, "after", "Target item");
     await page.keyboard.press("Tab");
-    expect(await depth()).toBe(level);
+    expect(await depth()).toBe(afterTab);
   });
 }
 
@@ -794,8 +817,6 @@ for (const [kind, first, second, nested] of [
       ["row", row.and(page.locator(":focus"))],
       ["editor", editor.and(page.locator(":focus"))],
     ]);
-    // On main the editor stays open and changes the item into a paragraph. On the fixed
-    // build focus goes back to the row; reopen it to read the unchanged list.
     if (focus === "row") await page.keyboard.press("Enter");
     await expect(editor).toBeFocused();
     expect(await listItems(note)).toEqual([first, second]);

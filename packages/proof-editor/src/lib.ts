@@ -45,7 +45,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark, linkSchema, listItemKeymap } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
@@ -139,7 +139,7 @@ import {
   setReferencePicker as applyReferencePicker,
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
-import { listTabPlugin } from './list-tab';
+import { configureListTab, listTabPlugin } from './list-tab';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -618,24 +618,7 @@ async function theConstruction(
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
-      // Use our list Tab handler; leave the preset's other list shortcuts in place.
-      ctx.update(listItemKeymap.key, (prev) => {
-        function without(shortcuts: string | string[], key: string) {
-          if (typeof shortcuts === 'string') return shortcuts === key ? [] : shortcuts;
-          return shortcuts.filter((shortcut) => shortcut !== key);
-        }
-        return {
-          ...prev,
-          SinkListItem: {
-            ...prev.SinkListItem,
-            shortcuts: without(prev.SinkListItem.shortcuts, 'Tab'),
-          },
-          LiftListItem: {
-            ...prev.LiftListItem,
-            shortcuts: without(prev.LiftListItem.shortcuts, 'Shift-Tab'),
-          },
-        };
-      });
+      configureListTab(ctx);
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests

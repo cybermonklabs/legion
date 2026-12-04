@@ -652,13 +652,12 @@ export function useNodeEditing({
     // the editable before the block is drawn - no key that could edit reaches the editor at all,
     // and none does while the editor's hold is not on, where the row reads as one with no block.
     //
-    // Tab and Shift+Tab the editor leaves to the browser - Milkdown answers them in a list item
-    // alone, where it sinks and lifts the item - moved the focus on to whatever the editor draws
-    // next, the whole document's: driving a preview, Tab from a statement's caret went to a
-    // control another block draws, an ask's Copy reference, and the box scrolled to it, away from
-    // the statement. So each such key is read again once the editor has had it (the bubble
-    // phase): where its default stands, the focus goes where the browser would take it, past
-    // every control the editor draws outside the node's block (`tabStopsFrom`): to a control the
+    // The shared list handler consumes Tab and Shift+Tab only when it produces a list move. It
+    // leaves Shift+Tab on a top-level item to the browser. For keys left to the browser, focus
+    // used to move to whatever the whole editor draws next: in a preview, Tab from a statement's
+    // caret went to another block's Copy reference, and the box scrolled away from the statement.
+    // If the default still stands in the bubble phase, the row moves focus as the browser would,
+    // past every control the editor draws outside the node's block (`tabStopsFrom`): to a control the
     // block draws itself, or the action bar's while it shows the selection's acts, or back to the
     // editable, and past those Tab goes to the first tab stop after the editor's box and Shift+Tab
     // to the row. A stop that refuses the focus, one the page does not draw, is stepped past. Out

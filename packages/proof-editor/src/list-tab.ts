@@ -1,4 +1,5 @@
 import { schemaCtx } from "@milkdown/core";
+import type { Ctx } from "@milkdown/kit/ctx";
 import { type Node, type NodeType, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
   AllSelection,
@@ -9,10 +10,32 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { Mapping, ReplaceStep } from "@milkdown/kit/prose/transform";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
 import { readThePage } from "./progressive-build";
+
+function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
+  if (typeof shortcuts === "string") return shortcuts === key ? [] : shortcuts;
+  return shortcuts.filter((shortcut) => shortcut !== key);
+}
+
+/** Removes the preset's Tab bindings so Shift+Tab cannot lift a top-level item out of its list. */
+export function configureListTab(ctx: Ctx): void {
+  ctx.update(listItemKeymap.key, (prev) => ({
+    ...prev,
+    SinkListItem: {
+      ...prev.SinkListItem,
+      shortcuts: withoutShortcut(prev.SinkListItem.shortcuts, "Tab"),
+    },
+    LiftListItem: {
+      ...prev.LiftListItem,
+      shortcuts: withoutShortcut(prev.LiftListItem.shortcuts, "Shift-Tab"),
+    },
+  }));
+}
 
 function isList(node: Node): boolean {
   return node.type.name === "bullet_list" || node.type.name === "ordered_list";
@@ -20,22 +43,6 @@ function isList(node: Node): boolean {
 
 function hasOuterList($pos: ResolvedPos, depth: number, itemType: NodeType): boolean {
   return depth >= 3 && $pos.node(depth - 1).type === itemType && isList($pos.node(depth - 2));
-}
-
-function directItemListDepth($pos: ResolvedPos, itemType: NodeType): number | undefined {
-  if (
-    $pos.depth < 3 ||
-    $pos.parent.type.name !== "paragraph" ||
-    $pos.node(-1).type !== itemType ||
-    !isList($pos.node(-2))
-  ) {
-    return undefined;
-  }
-  const depth = $pos.depth - 2;
-  for (let level = depth - 1; level > 0; level--) {
-    if ($pos.node(level).type.name === "ask") return undefined;
-  }
-  return depth;
 }
 
 function countsTowardNesting(node: Node): boolean {
@@ -54,15 +61,6 @@ function subtreeFits(node: Node, depth: number): boolean {
   return true;
 }
 
-function indentDepth($pos: ResolvedPos, listDepth: number): number {
-  // Count the new parent item and sublist as well as every existing container on the path.
-  let depth = 2;
-  for (let level = 1; level <= listDepth; level++) {
-    if (countsTowardNesting($pos.node(level))) depth++;
-  }
-  return depth;
-}
-
 function touchesParagraph(item: Node, pos: number, from: number, to: number): boolean {
   pos++;
   for (let index = 0; index < item.childCount && pos < to; index++) {
@@ -71,10 +69,10 @@ function touchesParagraph(item: Node, pos: number, from: number, to: number): bo
     if (block.type.name === "paragraph") {
       const contentStart = pos + 1;
       const contentEnd = end - 1;
-      // An empty paragraph has one caret position and no content to overlap.
+      // A caret and an empty paragraph can touch the boundary without overlapping text.
       const selected =
-        contentStart === contentEnd
-          ? from <= contentStart && contentStart <= to
+        from === to || contentStart === contentEnd
+          ? from <= contentEnd && contentStart <= to
           : from < contentEnd && contentStart < to;
       if (selected) return true;
     }
@@ -86,25 +84,11 @@ function touchesParagraph(item: Node, pos: number, from: number, to: number): bo
 function moveSelectedItems(
   state: EditorState,
   selection: TextSelection | AllSelection,
-  itemType: NodeType,
-  command: Command,
+  { itemType, sink, lift }: { itemType: NodeType; sink: Command; lift: Command },
   outdent: boolean
 ): Transaction | undefined {
-  const { $from, $to, from, to } = selection;
-  let singleItem: number | undefined;
-  if (selection.empty || ($from.parent.isTextblock && $from.sameParent($to))) {
-    const depth = directItemListDepth($from, itemType);
-    if (depth === undefined) return undefined;
-    if (outdent) {
-      if (!hasOuterList($from, depth, itemType)) return undefined;
-    } else if (
-      $from.index(depth) === 0 ||
-      !subtreeFits($from.node(depth + 1), indentDepth($from, depth))
-    ) {
-      return undefined;
-    }
-    singleItem = $from.before(depth + 1);
-  }
+  const { from, to } = selection;
+  const command = outdent ? lift : sink;
   const tr = state.tr;
   let relocated: Mapping | undefined;
 
@@ -154,9 +138,10 @@ function moveSelectedItems(
   function visitList(list: Node, start: number, depth: number, nested: boolean): void {
     const left = Math.max(0, from - start);
     const right = Math.min(list.content.size, to - start);
+    // Sinking adds a containing item and a sublist to this item's path.
     const indent = depth + 2;
     const moved: { first: number; end: number }[] = [];
-    if (outdent ? nested : indent < maxBlockNesting) {
+    if (!outdent || nested) {
       let first = -1;
       let last = -1;
       let end = -1;
@@ -220,8 +205,7 @@ function moveSelectedItems(
     );
   }
 
-  if (singleItem === undefined) visitBlocks(state.doc, 0, 0);
-  else moveRun(singleItem, singleItem);
+  visitBlocks(state.doc, 0, 0);
   if (!tr.docChanged) return undefined;
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
   if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
@@ -229,16 +213,22 @@ function moveSelectedItems(
   return tr.scrollIntoView();
 }
 
-function tabKey(event: KeyboardEvent): boolean {
+function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
   return (
-    event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+    event.key === "Tab" &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.isComposing &&
+    view.editable &&
+    !view.composing &&
+    view.hasFocus()
   );
 }
 
 export const listTabPlugin = $prose((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
-  const sink = sinkListItem(itemType);
-  const lift = liftListItem(itemType);
+  const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
 
   return new Plugin({
     props: {
@@ -246,21 +236,20 @@ export const listTabPlugin = $prose((ctx) => {
         keydown(view, event) {
           // The DOM caret can move before selectionchange reaches ProseMirror. Read it
           // before any keymap reads the selection, including the table's cell navigation.
-          if (tabKey(event) && view.editable && !view.composing && view.hasFocus()) {
+          if (canHandleTab(view, event)) {
             readThePage(view);
           }
           return false;
         },
       },
       handleKeyDown(view, event) {
-        if (!tabKey(event) || !view.editable || view.composing || !view.hasFocus()) return false;
+        if (!canHandleTab(view, event)) return false;
         const { state } = view;
         const { selection } = state;
         if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
           return false;
         }
-        const outdent = event.shiftKey;
-        const tr = moveSelectedItems(state, selection, itemType, outdent ? lift : sink, outdent);
+        const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
         if (!tr) return false;
         view.dispatch(tr);
         return true;

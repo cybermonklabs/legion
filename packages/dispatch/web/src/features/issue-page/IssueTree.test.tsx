@@ -4087,9 +4087,9 @@ function listItem(blockId: string, block: LiveBlock): LiveBlock {
   return { attrs: { blockId }, content: [block], type: "list_item" };
 }
 
-// Milkdown sinks the list item the caret is in into the one before it for Tab and Ctrl+], and
-// lifts it out of its list for Shift+Tab and Ctrl+[. Each moves the node's block into another
-// item, which the editor refuses (`holdEditsToBlock`) for a block in a list item.
+// Tab and Milkdown's Ctrl+] try to indent the item. Ctrl+[ tries to lift it out of the list.
+// The row's hold refuses each move because the node's paragraph is the only block being edited.
+// The shared list handler leaves Shift+Tab on a top-level item to the browser, ending the edit.
 test("Tab and Shift+Tab in a list item leave the node's block in its list item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4107,30 +4107,29 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
   const before = blocksOf(view);
   for (const [key, modifiers] of [
     ["Tab", {}],
-    ["Tab", { shiftKey: true }],
     ["]", { ctrlKey: true }],
     ["[", { ctrlKey: true }],
+    ["Tab", { shiftKey: true }],
   ] as const) {
+    const name = `${Object.keys(modifiers).join("+")} ${key}`;
     await select(wordsOf(editable, "r1"), 5);
+    expect(view.hasFocus(), `the editor was not focused for ${name}`).toBe(true);
     await act(async () => {
       pressIn(editable, key, modifiers);
     });
-    const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
   }
 });
 
-// Milkdown sinks the list item its own selection is in for Tab (SinkListItem), and the editor
-// reads that selection from the page only once the browser reports a move of the caret, a task
-// later: a Tab right after ArrowDown to the next item, before that report, would sink the item the
-// caret had left. The row has the editor read the caret first (`confineKey`), so Tab sinks the item
-// the caret is in. The node's block is the list itself, so a sink of one of its items into the one
-// before it stays inside the block, and the editor lets it in (`holdEditsToBlock`). The items and
-// their paragraphs carry no id, so the caret in any of them is in the node's block (`caretBlock`);
-// the editor mints one for each block a sink makes or moves, so the case reads each paragraph by
-// its depth and its words alone. happy-dom moves no caret for an arrow, so the case makes the move
-// the browser would, in one task with the Tab, and drops happy-dom's report of it, as the
-// Backspace case above does.
+// The shared list Tab handler reads the caret from the page before moving anything. A Tab right
+// after ArrowDown indents the item the caret moved to, even before the browser reports the move.
+// The row also checks that the caret stays in the node's block (`confineKey`). Here that block
+// is the list itself. Indenting one of its items stays in that list, so the editor allows it
+// (`holdEditsToBlock`). The items and paragraphs have no ids, so their carets belong to the
+// node's block (`caretBlock`). The editor mints ids for the blocks it makes or moves, so the
+// case reads each paragraph by its depth and words alone. happy-dom moves no caret for an arrow,
+// so this case moves the caret and presses Tab in the same task. It drops the selection report,
+// as the Backspace case above does.
 test("Tab right after the caret moved to the next item of the node's list sinks that item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4209,9 +4208,9 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-// Milkdown answers Tab in a list item alone, and the browser moved the focus on from the row's
-// editor to the next control the editor draws: driving a preview, another block's, and the
-// editor's box scrolled to it, away from the node's block. Tab from the row's editor goes past
+// On a plain paragraph the shared list handler moves nothing and leaves Tab to the browser.
+// The browser would stop at the next control the editor draws, even in another block, and
+// scroll the box away from the node's block. Tab from the row's editor goes past
 // every control the editor draws outside the node's block, to the first tab stop after its box,
 // here a control of the page below the outline, and the editing ends as a Tab out of the outline
 // does: the row lets go of the editor, its body and its focused look. The document stays as it
@@ -4902,10 +4901,9 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
 
 // Until the editor's hold is on, no caret goes in, and a Tab from the row stops in the editable,
 // where the editor's own selection is wherever it was - here in the second item of a list above
-// the node's block. Milkdown sinks that item into the one before it for Tab and lifts it out of
-// its list for Shift+Tab (SinkListItem, LiftListItem), an edit no hold refuses yet, and prevents
-// the key's default, which holds the focus in the editor. The row keeps Tab from the editor and
-// leaves it to the browser (`confineKey`), which moves the focus on with it.
+// the node's block. The shared list handler reads the page's caret. Tab could indent that item
+// before the hold can refuse the move. Shift+Tab on a top-level item already goes to the browser.
+// The row keeps both keys from the editor (`confineKey`), so the browser remains free to move focus.
 for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],

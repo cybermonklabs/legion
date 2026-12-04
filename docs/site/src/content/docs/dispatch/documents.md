@@ -17,6 +17,14 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
+A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
+or failed. Point at it to read which. A document left open stays connected while nobody types in
+it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
+that can only read gets an empty answer, since it cannot change who is shown present), so neither
+the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+
+## Tab and Shift+Tab
+
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
 
 Put the caret in a list item's paragraph, or select text that includes list items.
@@ -43,12 +51,6 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 
 The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
 In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
-
-A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
-or failed. Point at it to read which. A document left open stays connected while nobody types in
-it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
-that can only read gets an empty answer, since it cannot change who is shown present), so neither
-the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
 ## Versions
 
