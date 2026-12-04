@@ -305,12 +305,13 @@ func TestAReaderReadsAnEventNamingAHiddenIssueAsOneWhereNoSuchIssueExists(t *tes
 }
 
 // TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow: each statement that pages an
-// issue's event feed leaves out an event whose subject is an issue its reader may not read, so a
-// page holds limit events wherever more events that reader is served follow, and the /api/v2
-// feed's total counts only those. rlsMember pages, one event at a time, a parent of rlsOpen whose
-// second event is the child.added of a child of rlsHush: the first page holds the parent's first
-// event, the next its third, and only the page past its last event is short, the page a client
-// that reads every event stops at.
+// issue's event feed leaves out an event whose subject is an issue its reader may not read and a
+// message.accepted of a session its reader does not see, so a page holds limit events wherever more
+// events that reader is served follow, and the /api/v2 feed's total counts only those. rlsMember
+// pages, one event at a time, an issue of rlsOpen whose second event is hidden (a child.added of a
+// child of rlsHush, and a message.accepted of a session that acted in rlsHush): the first page
+// holds the issue's first event, the next its third, and only the page past its last event is
+// short, the page a client that reads every event stops at.
 func TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow(t *testing.T) {
 	t.Parallel()
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -320,10 +321,24 @@ func TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow(t *testing
 			"project": project, "title": title, "force": true,
 		})).Key
 	}
+
 	parent := file(rlsOpen, "The parent of a hidden child")
 	hiddenChild := file(rlsHush, "The hidden child")
 	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+hiddenChild, map[string]any{"parent": parent}, http.StatusOK)
 	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"title": "The parent of a hidden child, retitled"}, http.StatusOK)
+
+	const hiddenSession = "ses_hidden_accept"
+	w.sessionActsIn(t, hiddenSession, rlsHush)
+	acceptedIssue := file(rlsOpen, "The issue of a hidden session's message.accepted")
+	appendTestEvent(t, w.rlsServer, model.Event{
+		IssueKey: &acceptedIssue, Type: "message.accepted",
+		Actor: model.Actor{Kind: "user", ID: rlsOwner},
+		Payload: model.MessageAcceptedEventPayload{
+			MessageID: "msg-hidden-accept", Attempt: 1, SessionID: hiddenSession,
+			AcceptedAs: "user_turn", Target: "session:" + hiddenSession,
+		},
+	})
+	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+acceptedIssue, map[string]any{"title": "The issue of a hidden session's message.accepted, retitled"}, http.StatusOK)
 
 	type feedEvent struct {
 		ID      int64           `json:"id"`
@@ -338,53 +353,66 @@ func TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow(t *testing
 		}
 		return out
 	}
-	feed := "/api/v1/issues/" + parent + "/events"
-	stored := decodeBody[[]feedEvent](t, w.asOK(t, rlsOwner, http.MethodGet, feed, nil, http.StatusOK))
-	if len(stored) < 3 || stored[1].Type != "child.added" || !strings.Contains(string(stored[1].Payload), `"`+hiddenChild+`"`) {
-		t.Fatalf("rlsOwner reads %s's feed as %+v, want its second event the child.added of %s and an event after it, so the row proves nothing",
-			parent, stored, hiddenChild)
-	}
-	want := slices.Delete(ids(stored), 1, 2)
-	if whole := ids(decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, feed, nil, http.StatusOK))); !slices.Equal(whole, want) {
-		t.Fatalf("rlsMember reads %s's whole feed as %v, want %v: every event but the hidden child's child.added", parent, whole, want)
-	}
 
-	t.Run("GET /api/v1/issues/{key}/events", func(t *testing.T) {
-		var got []int64
-		for after := int64(0); len(got) <= len(stored); {
-			target := feed + "?after=" + strconv.FormatInt(after, 10) + "&limit=1"
-			page := decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
-			if len(page) == 0 {
-				break
+	for _, row := range []struct {
+		name      string
+		issue     string
+		eventType string
+		names     string
+	}{
+		{"a hidden child's child.added", parent, "child.added", hiddenChild},
+		{"a hidden session's message.accepted", acceptedIssue, "message.accepted", hiddenSession},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			feed := "/api/v1/issues/" + row.issue + "/events"
+			stored := decodeBody[[]feedEvent](t, w.asOK(t, rlsOwner, http.MethodGet, feed, nil, http.StatusOK))
+			if len(stored) < 3 || stored[1].Type != row.eventType || !strings.Contains(string(stored[1].Payload), `"`+row.names+`"`) {
+				t.Fatalf("rlsOwner reads %s's feed as %+v, want its second event the %s of %s and an event after it, so the row proves nothing",
+					row.issue, stored, row.eventType, row.names)
 			}
-			got, after = append(got, page[0].ID), page[0].Seq
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("rlsMember pages %s's feed one event at a time, after the last seq of each page, as %v until the first short page, want %v",
-				parent, got, want)
-		}
-	})
-	t.Run("GET /api/v2/issues/{key}/events", func(t *testing.T) {
-		type v2Page struct {
-			Items []feedEvent `json:"items"`
-			Total int         `json:"total"`
-		}
-		var got []int64
-		for offset := 0; offset <= len(stored); offset++ {
-			target := "/api/v2/issues/" + parent + "/events?limit=1&offset=" + strconv.Itoa(offset)
-			page := decodeBody[v2Page](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
-			if page.Total != len(want) {
-				t.Errorf("%s totals %d events, want %d: the events rlsMember is served", target, page.Total, len(want))
+			want := slices.Delete(ids(stored), 1, 2)
+			if whole := ids(decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, feed, nil, http.StatusOK))); !slices.Equal(whole, want) {
+				t.Fatalf("rlsMember reads %s's whole feed as %v, want %v: every event but %s", row.issue, whole, want, row.name)
 			}
-			if len(page.Items) == 0 {
-				break
-			}
-			got = append(got, page.Items[0].ID)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("rlsMember pages %s's /api/v2 feed one event at a time, by offset, as %v until the first short page, want %v", parent, got, want)
-		}
-	})
+
+			t.Run("GET /api/v1/issues/{key}/events", func(t *testing.T) {
+				var got []int64
+				for after := int64(0); len(got) <= len(stored); {
+					target := feed + "?after=" + strconv.FormatInt(after, 10) + "&limit=1"
+					page := decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
+					if len(page) == 0 {
+						break
+					}
+					got, after = append(got, page[0].ID), page[0].Seq
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("rlsMember pages %s's feed one event at a time, after the last seq of each page, as %v until the first short page, want %v",
+						row.issue, got, want)
+				}
+			})
+			t.Run("GET /api/v2/issues/{key}/events", func(t *testing.T) {
+				type v2Page struct {
+					Items []feedEvent `json:"items"`
+					Total int         `json:"total"`
+				}
+				var got []int64
+				for offset := 0; offset <= len(stored); offset++ {
+					target := "/api/v2/issues/" + row.issue + "/events?limit=1&offset=" + strconv.Itoa(offset)
+					page := decodeBody[v2Page](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
+					if page.Total != len(want) {
+						t.Errorf("%s totals %d events, want %d: the events rlsMember is served", target, page.Total, len(want))
+					}
+					if len(page.Items) == 0 {
+						break
+					}
+					got = append(got, page.Items[0].ID)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("rlsMember pages %s's /api/v2 feed one event at a time, by offset, as %v until the first short page, want %v", row.issue, got, want)
+				}
+			})
+		})
+	}
 }
 
 // payloadWith is payload with each member of replaced in place of its own.

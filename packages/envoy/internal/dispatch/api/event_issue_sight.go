@@ -26,10 +26,11 @@ import (
 // issue a result was recorded on, on the check's issue, the other issue of a pull request's move,
 // and each node a graph write moved (references_changed): an issue, a document, an ask or a block
 // of a document. An event whose subject is the hidden issue - a child.* event of a hidden child, a
-// result recorded on a hidden issue - is not served: each statement that pages the log leaves it
-// out (servedEventsCondition), so a page's limit, its cursor and its count hold only the events
-// the reader is served, and the mask drops it from the live socket's frames, which no statement
-// pages. Every other field reads as it reads where the hidden issue does not exist, and
+// result recorded on a hidden issue - or a message.accepted event of a session the reader does not
+// see is not served: each statement that pages the log leaves it out (servedEventsCondition), so a
+// page's limit, its cursor and its count hold only the events the reader is served, and the masks
+// drop it from the live socket's frames, which no statement pages. Every other field reads as it
+// reads where the hidden issue does not exist, and
 // references_changed keeps only the nodes whose own rows the reader may read
 // (maskIssueNamingPayload). One statement under the reader's viewer reads which of the issues,
 // documents and asks a page names the reader may read (readableRowsOf), and a row it does not
@@ -280,9 +281,12 @@ var eventSubjectMembers = map[string]string{
 // servedEventsSQL is the condition servedEventsCondition adds, for a statement over events e: for
 // each member of eventSubjectMembers, an event of a type it names whose member is a string other
 // than "", as hiddenString reads it, that names no issue the statement's viewer may read is left
-// out. A part that is null - a payload with no such member, or one that is no string - is no
-// subject, so the whole is "is not true" rather than "not". The members and the types are this
-// file's constants.
+// out, and so is a message.accepted event whose session_id is a string other than "", as
+// deliverymask.ReadPosted reads it, that names a session the statement's viewer does not see
+// (public.dispatch_session_visible, the access.SessionClause rule hiddenDeliverySessions asks). A
+// part that is null - a payload with no such member, or one that is no string - is no subject, so
+// the whole is "is not true" rather than "not". The members and the types are this file's
+// constants.
 var servedEventsSQL = func() string {
 	types := map[string][]string{}
 	for eventType, member := range eventSubjectMembers {
@@ -295,15 +299,20 @@ var servedEventsSQL = func() string {
 			" and jsonb_typeof(e.payload->"+name+") = 'string' and e.payload->>"+name+" <> ''"+
 			" and not exists (select 1 from issues subject where subject.key = e.payload->>"+name+"))")
 	}
+	subjects = append(subjects, "(e.type = 'message.accepted'"+
+		" and jsonb_typeof(e.payload->'session_id') = 'string' and e.payload->>'session_id' <> ''"+
+		" and not public.dispatch_session_visible(e.payload->>'session_id'))")
 	return "\n\t\tand (" + strings.Join(subjects, " or ") + ") is not true"
 }()
 
 // servedEventsCondition is the condition a statement that pages the event log, over events e, adds
 // to its where clause: it leaves out each event whose subject is an issue the request's viewer may
 // not read (eventSubjectMembers), under that viewer's row security, as maskIssueNamingPayload drops
-// it, so that a page's limit, its cursor and a count of its events count only the events the page
-// serves, and a page holds limit events wherever more follow. With no viewer (the relay's page on
-// the system store), or one that reads every issue, it is "", as the mask drops nothing then.
+// it, and each message.accepted event of a session the viewer does not see
+// (public.dispatch_session_visible), as maskDeliveryEvents drops it, so that a page's limit, its
+// cursor and a count of its events count only the events the page serves, and a page holds limit
+// events wherever more follow. With no viewer (the relay's page on the system store), or one that
+// sees every project (readerReadsEveryIssue), it is "", as neither mask drops anything then.
 func servedEventsCondition(ctx context.Context) string {
 	if readerReadsEveryIssue(ctx) {
 		return ""
