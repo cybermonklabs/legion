@@ -8,7 +8,7 @@
  * each lane. An arrow leaves the right side of its `from` card at its middle and enters its `to`
  * card from the left at its middle; an arrow between two cards of one loop group, which stand in
  * one column, enters from the right. Between its ends it runs only through the free space, in
- * horizontal and vertical segments, and no segment comes within 4 px of a card or an obstacle
+ * horizontal and vertical segments, and no segment comes within 4 px of a card
  * other than its own two ends. Among valid routes the shortest wins, and a route pays more for
  * each px it runs along a segment of an arrow routed before it, so two arrows stay apart.
  * It does not pay for running along an arrow that shares its `from` or its `to` card, nor along
@@ -46,8 +46,6 @@ export interface RoutedArrow {
 interface ArrowLayout {
   /** The box of each card, by key, in the coordinates the paths are drawn in. */
   readonly cards: ReadonlyMap<string, Box>;
-  /** Other boxes that no segment may come within 4 px of. */
-  readonly obstacles: readonly Box[];
   readonly arrows: readonly MapArrow[];
   /** The free width between two columns, and at the left and the right of each lane. */
   readonly gutter: number;
@@ -55,7 +53,7 @@ interface ArrowLayout {
   readonly channel: number;
 }
 
-/** No segment comes within this of a card or an obstacle other than its own two ends. */
+/** No segment comes within this of a card other than its own two ends. */
 const CLEARANCE = 4;
 /** The radius of a corner, where the two segments it joins have room for it. */
 const CORNER = 8;
@@ -265,10 +263,9 @@ function file(groups: Map<string, Laid[]>, key: string, segment: Laid): void {
 }
 
 /**
- * The grid the routes run on: a line along each gutter and channel beside each box, along each
- * card's sides and middle, which the arrows start and end on, and along the edge of each
- * obstacle's clearance, since nothing promises a gutter round an obstacle. A route runs from node
- * to node, where a horizontal and a vertical line cross; an edge joins two neighbouring nodes.
+ * The grid the routes run on: a line along each gutter and channel beside each card, and along
+ * each card's sides and middle, which the arrows start and end on. A route runs from node to
+ * node, where a horizontal and a vertical line cross; an edge joins two neighbouring nodes.
  *
  * Each node records the box whose clearance covers it, if one does. Every box has a line inside
  * its clearance on each axis (its sides, and its middle), so a segment between two neighbouring
@@ -291,19 +288,17 @@ class Grid {
   private readonly byTo = new Map<string, Laid[]>();
   private readonly byPort = new Map<string, Laid[]>();
 
-  /** `boxes` holds the cards first, `cards` of them, then the obstacles. */
-  constructor(boxes: readonly Box[], cards: number, gutter: number, channel: number) {
+  constructor(boxes: readonly Box[], gutter: number, channel: number) {
     const gutterTracks = trackOffsets(gutter, GUTTER_MARGIN, GUTTER_STEP);
     const channelTracks = trackOffsets(channel, CLEARANCE, CHANNEL_STEP);
     const xMarks: LineMark[] = [];
     const yMarks: LineMark[] = [];
-    for (const [index, box] of boxes.entries()) {
-      const exact = index < cards;
+    for (const box of boxes) {
       xMarks.push(
-        { at: box.left, rank: SIDE_RANK, exact },
-        { at: box.right, rank: SIDE_RANK, exact }
+        { at: box.left, rank: SIDE_RANK, exact: true },
+        { at: box.right, rank: SIDE_RANK, exact: true }
       );
-      yMarks.push({ at: middleY(box), rank: exact ? 0 : SIDE_RANK, exact });
+      yMarks.push({ at: middleY(box), rank: 0, exact: true });
       for (const { offset, rank } of gutterTracks) {
         xMarks.push({ at: box.left - offset, rank, exact: false });
         xMarks.push({ at: box.right + offset, rank, exact: false });
@@ -311,12 +306,6 @@ class Grid {
       for (const { offset, rank } of channelTracks) {
         yMarks.push({ at: box.top - offset, rank, exact: false });
         yMarks.push({ at: box.bottom + offset, rank, exact: false });
-      }
-      if (!exact) {
-        xMarks.push({ at: box.left - CLEARANCE, rank: SIDE_RANK, exact: false });
-        xMarks.push({ at: box.right + CLEARANCE, rank: SIDE_RANK, exact: false });
-        yMarks.push({ at: box.top - CLEARANCE, rank: SIDE_RANK, exact: false });
-        yMarks.push({ at: box.bottom + CLEARANCE, rank: SIDE_RANK, exact: false });
       }
     }
     this.xs = lineSet(xMarks);
@@ -543,8 +532,8 @@ function pathThrough(points: readonly Point[]): string {
 export function routeArrows(layout: ArrowLayout): readonly RoutedArrow[] {
   if (layout.arrows.length === 0) return [];
   const keys = [...layout.cards.keys()];
-  const boxes = [...layout.cards.values(), ...layout.obstacles];
-  const grid = new Grid(boxes, keys.length, layout.gutter, layout.channel);
+  const boxes = [...layout.cards.values()];
+  const grid = new Grid(boxes, layout.gutter, layout.channel);
   const states = grid.nodes * KINDS;
   const search: Search = {
     cost: new Float64Array(states),

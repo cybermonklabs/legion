@@ -6,15 +6,15 @@ import { type Box, type MapArrow, type RoutedArrow, routeArrows } from "./issue-
  * The routing of the issue map's arrows, on the layout the map draws: each lane has a gutter of
  * 48 px at its left, between its columns and at its right, and a channel of 16 px above it,
  * between its rows and below it. Each row reads the route back out of its SVG path and holds it
- * to the rule: horizontal and vertical segments only, and no segment within 4 px of a card or an
- * obstacle other than the arrow's own two ends.
+ * to the rule: horizontal and vertical segments only, and no segment within 4 px of a card
+ * other than the arrow's own two ends.
  */
 
 const GUTTER = 48;
 const CHANNEL = 16;
 const CARD_WIDTH = 160;
 const CARD_HEIGHT = 40;
-/** No segment comes within this of a card or an obstacle other than its own two ends. */
+/** No segment comes within this of a card other than its own two ends. */
 const CLEARANCE = 4;
 /** The radius of a rounded corner, at most. */
 const CORNER = 8;
@@ -25,11 +25,10 @@ interface Lane {
   readonly columns: readonly (readonly string[])[];
 }
 
-/** The lanes of one map, top to bottom, the arrows it routes, and the obstacles it is given. */
+/** The lanes of one map, top to bottom, and the arrows it routes. */
 interface MapCase {
   readonly lanes: readonly Lane[];
   readonly arrows: readonly MapArrow[];
-  readonly obstacles?: readonly Box[];
 }
 
 /** Every card is 160 by 40 px. The first lane's top is at 0, and each lane starts where the one
@@ -62,21 +61,18 @@ function laneBoxes(lanes: readonly Lane[]): ReadonlyMap<string, Box> {
 
 interface Routed {
   readonly cards: ReadonlyMap<string, Box>;
-  readonly obstacles: readonly Box[];
   readonly arrows: readonly RoutedArrow[];
 }
 
 function routed(mapCase: MapCase): Routed {
   const cards = laneBoxes(mapCase.lanes);
-  const obstacles = mapCase.obstacles ?? [];
   const arrows = routeArrows({
     cards,
-    obstacles,
     arrows: mapCase.arrows,
     gutter: GUTTER,
     channel: CHANNEL,
   });
-  return { cards, obstacles, arrows };
+  return { cards, arrows };
 }
 
 type Point = readonly [number, number];
@@ -175,9 +171,9 @@ function axisFaults(d: string): string[] {
 }
 
 /** Every way the arrow breaks the rule: a piece that is not horizontal or vertical, a straight
- *  piece of no length, a corner rounded wider than 8 px, and a segment within 4 px of a card or an
- *  obstacle. The first segment may touch the arrow's `from` card and the last its `to` card, and
- *  no other segment may. */
+ *  piece of no length, a corner rounded wider than 8 px, and a segment within 4 px of a card.
+ *  The first segment may touch the arrow's `from` card and the last its `to` card, and no other
+ *  segment may. */
 function faults(arrow: RoutedArrow, result: Routed): string[] {
   const path = readPath(arrow.d);
   const found = axisFaults(arrow.d);
@@ -197,11 +193,6 @@ function faults(arrow: RoutedArrow, result: Routed): string[] {
         (index === 0 && key === arrow.from) || (index === segments.length - 1 && key === arrow.to);
       if (!ownEnd && comesWithin(segment, card)) {
         found.push(`segment ${segment.join(" to ")} within ${CLEARANCE} px of ${key}`);
-      }
-    }
-    for (const [index, obstacle] of result.obstacles.entries()) {
-      if (comesWithin(segment, obstacle)) {
-        found.push(`segment ${segment.join(" to ")} within ${CLEARANCE} px of obstacle ${index}`);
       }
     }
   }
@@ -269,13 +260,6 @@ const oneRowDown: MapCase = {
 const cardBetween: MapCase = {
   lanes: [{ columns: [["A"], ["C"], ["B"]] }],
   arrows: [{ from: "A", to: "B" }],
-};
-
-/** An obstacle in the gutter between A and B, across the line of their middles. */
-const obstacleBetween: MapCase = {
-  lanes: [{ columns: [["A"], ["B"]] }],
-  arrows: [{ from: "A", to: "B" }],
-  obstacles: [{ left: 220, top: 24, right: 244, bottom: 48 }],
 };
 
 /** F1 above F2 and T2 above T1: the arrows from F1 to T1 and from F2 to T2 both cross the
@@ -350,7 +334,6 @@ const EVERY_CASE: Readonly<Record<string, MapCase>> = {
   sideBySide,
   oneRowDown,
   cardBetween,
-  obstacleBetween,
   crossing,
   inOneColumn,
   backward,
@@ -389,18 +372,6 @@ test("a card between them is never crossed", () => {
   const points = readPath(arrow.d).points;
   expect(points[0]).toEqual([a.right, middle(a)]);
   expect(points[points.length - 1]).toEqual([b.left, middle(b)]);
-  expect(faults(arrow, result)).toEqual([]);
-});
-
-test("an obstacle it is given is never crossed", () => {
-  const result = routed(obstacleBetween);
-  const arrow = arrowOf(result, "A", "B");
-  const a = box(result.cards, "A");
-  const b = box(result.cards, "B");
-  const points = readPath(arrow.d).points;
-  expect(points[0]).toEqual([a.right, middle(a)]);
-  expect(points[points.length - 1]).toEqual([b.left, middle(b)]);
-  expect(points.length).toBeGreaterThan(2);
   expect(faults(arrow, result)).toEqual([]);
 });
 
@@ -538,19 +509,6 @@ describe("every case", () => {
       for (const arrow of result.arrows) expect(axisFaults(arrow.d)).toEqual([]);
     });
   }
-});
-
-test("an arrow with no route throws rather than crossing a card or an obstacle", () => {
-  // Four walls round B leave A no way in.
-  const walls: readonly Box[] = [
-    { left: 220, top: -20, right: 236, bottom: 92 },
-    { left: 436, top: -20, right: 452, bottom: 92 },
-    { left: 220, top: -20, right: 452, bottom: -4 },
-    { left: 220, top: 76, right: 452, bottom: 92 },
-  ];
-  expect(() => routed({ ...sideBySide, obstacles: walls })).toThrow(
-    "no route for the arrow from A to B"
-  );
 });
 
 test("an arrow to a card with no box throws", () => {

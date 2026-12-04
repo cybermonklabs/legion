@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import type { IssueMapResponse } from "@legion/contracts";
 import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { onFakeClock, tick } from "../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
 import {
   ApiError,
   api,
@@ -28,13 +28,6 @@ function scriptedFetch(answers: readonly (() => Response)[]): {
     },
     paths,
   };
-}
-
-/** Lets the promises each step released run to their end. */
-async function settle(): Promise<void> {
-  for (let index = 0; index < 20; index += 1) {
-    await Promise.resolve();
-  }
 }
 
 const EMPTY_MAP = { arrows: [], lanes: [], outside: [] };

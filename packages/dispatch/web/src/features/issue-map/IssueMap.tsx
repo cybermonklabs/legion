@@ -253,7 +253,6 @@ function ArrowLayer({
             cards: measured.cards,
             channel: measured.channel,
             gutter: measured.gutter,
-            obstacles: [],
           }),
     [arrows, measured]
   );
