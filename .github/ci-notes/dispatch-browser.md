@@ -1409,8 +1409,8 @@ the multiprocess job has a step that builds the same binary.
 
 ## The stub-values job, the lanes it runs on and its budgets
 
-The value test for the stubbed browser layer's typed builders (`packages/dispatch/e2e/stub/answers/values.ts`,
-`bun run e2e:stub:values`): it starts one real harness stack (Postgres, the Dispatch server with
+The value test for the stubbed browser layer's typed builders, which `bun run e2e:stub:values` runs
+(`packages/dispatch/e2e/stub/answers/values.ts`): it starts one real harness stack (Postgres, the Dispatch server with
 `DISPATCH_TEST_HOOKS=1`, and the fakes), makes each state on the real server, checks each state's
 declared `ancestors` against `GET /api/v1/issues/{key}`, compares every inventory entry's builder
 answer against the live server (HTTP answers, `/ws/live` subscriptions, `/ws/doc` syncs and the
