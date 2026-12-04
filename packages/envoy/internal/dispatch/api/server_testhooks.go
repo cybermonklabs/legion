@@ -106,6 +106,11 @@ type serverHooks struct {
 	// resets the event log across a start held there. A test sets it before the server's first
 	// subscription; nil, which every server dispatchd-test's main builds leaves it, holds nothing.
 	afterRelayStartRead func(ctx context.Context)
+	// resetFailAfter, when a test sets it on the server it built, makes the test reset hook's
+	// transaction (resetDatabaseForTest) fail right after its sequence statements, before it
+	// writes the harness's people, so a test reads what a reset that aborts there leaves. False,
+	// which every server dispatchd-test's main builds leaves it, fails nothing.
+	resetFailAfter atomic.Bool
 }
 
 // decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only

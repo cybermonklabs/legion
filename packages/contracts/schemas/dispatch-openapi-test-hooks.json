@@ -6,6 +6,57 @@
     "version": "test-hooks"
   },
   "paths": {
+    "/api/v1/_test/reset": {
+      "post": {
+        "description": "Test hook: {logins?} empties the database back to what the migrations, the servers' boot and the harness's people leave: every table but the boot's and the migrations' kept rows is emptied and its sequences restarted, the block schema and the rows a test dirtied are put back, and each login (alice and bob when none is named) is a person with a session at generation 0.",
+        "operationId": "postApiV1TestReset",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestResetInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/agents/{session_id}/stream/_test/publish": {
       "post": {
         "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
@@ -1450,6 +1501,57 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/reset": {
+      "post": {
+        "description": "Test hook: {logins?} empties the database back to what the migrations, the servers' boot and the harness's people leave: every table but the boot's and the migrations' kept rows is emptied and its sequences restarted, the block schema and the rows a test dirtied are put back, and each login (alice and bob when none is named) is a person with a session at generation 0.",
+        "operationId": "postApiV2TestReset",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestResetInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/settings/new-issue": {
       "post": {
         "description": "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
@@ -1840,6 +1942,20 @@
         "required": [
           "ok"
         ],
+        "type": "object"
+      },
+      "TestResetInput": {
+        "properties": {
+          "logins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       }
     },
