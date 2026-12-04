@@ -111,8 +111,10 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 ## Image
 
 The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
-build context is the repository root: a Bun stage builds the SPA and generates
-the Go contracts, then a Go stage builds `envoy-listener` and `envoy-dispatch`.
+build context is the repository root: Bun stages generate the Go contracts and
+build the SPA, and a Go stage builds `envoy-listener`, `envoy-dispatch`,
+`envoy-broker` and `agent-secrets` in one `go build` once the contracts are
+generated, while the SPA build and the license notices run at the same time.
 
 `ENVOY_IMAGE_TAG` has no Compose default. `scripts/up-listener.sh` and
 `scripts/up-dispatch.sh` set it to `local` for a checkout build. A host synced

@@ -11,10 +11,11 @@ In the text moved here, "this workflow" and "this file" refer to
 ## What the push paths list, and why
 
 Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
-(packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
-root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
-only one of them would otherwise publish no image, so no pin could name it.
+(packages/envoy/**), the bun-deps stage's frozen install (the root manifest, lockfile, patches and
+every root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources the
+gen and web stages generate the Go contracts and build the SPA from, the context's .dockerignore,
+and this workflow. A commit touching only one of them would otherwise publish no image, so no pin
+could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
 build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
 this release's binaries, and release-envoy-infra.yaml releases it.
@@ -165,11 +166,12 @@ image.
 
 The docker job keeps no BuildKit layer cache across runs. The Dockerfile passes LEGION_COMMIT (this
 run's github.sha) into the build stage's `go build -ldflags` step, so every new commit runs the
-build stage, and the web stage it copies from, again: a `mode=min` cache, which exports the final
-stage's layers alone, would serve only a re-run at the same commit, while each main run would add
-about 137 MB of Actions-cache entries (`mode=max` added about 1.6 GB) to a cache already past
-GitHub's 10 GB limit. Not a registry cache either: any run holding `packages: write` can write a tag
-main's attested build would read (GHSA-f2v9-hprr-32q3). Uncached, each leg takes 4.2-5.3 minutes
+build stage again, and the final stage copies its binaries: a `mode=min` cache, which exports the
+final stage's layers alone, and so none of the stages it copies from, would serve only a re-run at
+the same commit, while each main run would add about 137 MB of Actions-cache entries (`mode=max`
+added about 1.6 GB) to a cache already past GitHub's 10 GB limit. Not a registry cache either: any
+run holding `packages: write` can write a tag main's attested build would read
+(GHSA-f2v9-hprr-32q3). Uncached, each leg takes 4.2-5.3 minutes
 (docs/solutions/github/measure-a-build-cache-by-what-a-new-commit-invalidates-and-a-hit-by-same-run-job-reruns-pr2297.md).
 
 ## Why the image is pushed by a job of its own, and only on main
