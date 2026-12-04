@@ -108,7 +108,7 @@ import {
   SOCKET_PREFIX,
   type TabAnswer,
 } from "./tab-work/reads";
-import type { TabWorkVerdict } from "./tab-work/report";
+import type { TabWorkRun, TabWorkVerdict } from "./tab-work/report";
 import {
   accountSpan,
   afterStep,
@@ -225,12 +225,30 @@ function readSubjects(file: string): Subjects {
   };
 }
 
-function readRunOptions(file: string): { options: TabWorkOptions; out: string; subjects: string } {
+function readRunOptions(file: string): {
+  options: TabWorkOptions;
+  out: string;
+  runMeta: TabWorkRun;
+  subjects: string;
+} {
   const read: unknown = JSON.parse(readFileSync(file, "utf8"));
   const argv = list(field(read, "argv")).filter((item) => typeof item === "string");
   const parsed = parseTabWorkArgs(argv);
   if (!parsed.parsed) throw new Error(`the options file's arguments: ${parsed.why}`);
-  return { options: parsed.options, out: text(read, "out"), subjects: text(read, "subjects") };
+  const dirty = field(read, "dirty");
+  if (typeof dirty !== "boolean" && dirty !== "unknown") {
+    throw new Error('dirty is neither a boolean nor "unknown"');
+  }
+  return {
+    options: parsed.options,
+    out: text(read, "out"),
+    runMeta: {
+      commit: text(read, "commit"),
+      dirty,
+      web: text(read, "web"),
+    },
+    subjects: text(read, "subjects"),
+  };
 }
 
 /** The fake GitHub's answers for A's pull request, its checks and the card of A's comment. */
@@ -498,10 +516,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     checked: options.check,
     leftOut: leftOutLines(),
     lines,
+    run: run.runMeta,
     shape: options.shape,
     summary,
     unknowns,
-    verdictVersion: 1,
+    verdictVersion: 2,
   });
 
   if (subjects.empty) {

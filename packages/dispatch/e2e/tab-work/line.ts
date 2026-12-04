@@ -124,6 +124,34 @@ export function unknownLines(unknowns: readonly GroupUnknown[]): string[] {
   return unknowns.map(unknownText);
 }
 
+/** The fields of a page's `tab-work` line that its totals line reads. */
+export interface PageTotalsInput {
+  readonly page: TabWorkPage;
+  readonly load: { readonly requests: number; readonly bytes: number };
+  readonly classes: readonly {
+    readonly reads: readonly { readonly requests: number; readonly bytes: number }[];
+  }[];
+  readonly liveSockets: number;
+  readonly docSockets: number;
+}
+
+/** One page's totals line, as the summary block and `measure:tab-work:compare` print it. */
+export function pageTotalsLine(line: PageTotalsInput): string {
+  const classRequests = line.classes.reduce(
+    (sum, item) => sum + item.reads.reduce((total, read) => total + read.requests, 0),
+    0
+  );
+  const classBytes = line.classes.reduce(
+    (sum, item) => sum + item.reads.reduce((total, read) => total + read.bytes, 0),
+    0
+  );
+  return (
+    `${line.page}: load ${line.load.requests} requests ${line.load.bytes} bytes; ` +
+    `${line.classes.length} classes ${classRequests} requests ${classBytes} bytes; ` +
+    `/ws/live ${line.liveSockets}, /ws/doc ${line.docSockets}`
+  );
+}
+
 /** The summary block: for each page, its totals and each of its breaches and UNKNOWNs by name;
  *  then for each judged group, its counts, whether it is checked, what it lists apart, and its
  *  breaches of no page; and last each UNKNOWN of no page, and each of a page that has no line, as
@@ -137,19 +165,7 @@ export function summaryBlock(
 ): string[] {
   const out: string[] = ["tab-work summary"];
   for (const line of lines) {
-    const classRequests = line.classes.reduce(
-      (sum, item) => sum + item.reads.reduce((total, read) => total + read.requests, 0),
-      0
-    );
-    const classBytes = line.classes.reduce(
-      (sum, item) => sum + item.reads.reduce((total, read) => total + read.bytes, 0),
-      0
-    );
-    out.push(
-      `${line.page}: load ${line.load.requests} requests ${line.load.bytes} bytes; ` +
-        `${line.classes.length} classes ${classRequests} requests ${classBytes} bytes; ` +
-        `/ws/live ${line.liveSockets}, /ws/doc ${line.docSockets}`
-    );
+    out.push(pageTotalsLine(line));
     for (const group of verdicts) {
       for (const item of group.breaches)
         if (item.page === line.page) out.push(`  ${breachText(item)}`);

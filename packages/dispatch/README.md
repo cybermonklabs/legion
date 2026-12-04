@@ -544,6 +544,9 @@ A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict
 A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
+Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
+`bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
+
 A run at `production-10x` may not fit an issue pod's shared memory.
 Record the peak memory of a `production` run's own processes first; where it is above 3 GiB, run `production-10x` as a Job of the cluster's builds namespace with the same command and counts.
 

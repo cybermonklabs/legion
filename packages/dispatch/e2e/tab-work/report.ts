@@ -9,6 +9,7 @@
  * else 0. A run that wrote no verdict file is UNKNOWN as well, which the runner says itself.
  */
 
+import { spawnSync } from "node:child_process";
 import { isEventType } from "@legion/contracts";
 
 import { type Breach, type GroupUnknown, isTabWorkGroup, type TabWorkGroup } from "./bounds";
@@ -16,9 +17,17 @@ import { breachLines, unknownLines } from "./line";
 import { isTabWorkPage } from "./pages";
 import { plainObject } from "./reads";
 
-/** What `verdict.json` holds. */
+/** Which checkout and web build a run measured. */
+export interface TabWorkRun {
+  readonly commit: string;
+  readonly dirty: boolean | "unknown";
+  readonly web: string;
+}
+
+/** What `verdict.json` holds. Version 1 predates `run`; version 2 carries it. */
 export interface TabWorkVerdict {
-  readonly verdictVersion: 1;
+  readonly verdictVersion: 1 | 2;
+  readonly run?: TabWorkRun;
   readonly shape: string;
   readonly checked: readonly TabWorkGroup[];
   /** Every `tab-work` line, as the row printed it. */
@@ -95,11 +104,60 @@ function classOf(value: unknown, what: string): Breach["classType"] {
   throw new Error(`verdict.json's ${what} names no event type: ${type}`);
 }
 
+function readRun(value: unknown, what: string): TabWorkRun {
+  const item = plainObject(value);
+  if (item === undefined) throw new Error(`verdict.json's ${what} is no object`);
+  if (typeof item.commit !== "string" || item.commit === "") {
+    throw new Error(`verdict.json's ${what}.commit is no string`);
+  }
+  if (typeof item.dirty !== "boolean" && item.dirty !== "unknown") {
+    throw new Error(`verdict.json's ${what}.dirty is neither a boolean nor "unknown"`);
+  }
+  if (typeof item.web !== "string" || item.web === "") {
+    throw new Error(`verdict.json's ${what}.web is no string`);
+  }
+  return { commit: item.commit, dirty: item.dirty, web: item.web };
+}
+
+/** The checkout's commit and dirty state in `cwd`'s repository, or `"unknown"` where git is
+ *  missing or refuses; never throws. */
+export function readGitRun(cwd: string, web: string, gitBinary = "git"): TabWorkRun {
+  const git = (args: readonly string[]): string | null => {
+    try {
+      const result = spawnSync(gitBinary, [...args], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      if (result.error !== undefined || result.status !== 0) return null;
+      return result.stdout;
+    } catch {
+      return null;
+    }
+  };
+  const top = git(["rev-parse", "--show-toplevel"])?.trim();
+  const repoDir = top !== undefined && top !== "" ? top : cwd;
+  const head = git(["-C", repoDir, "rev-parse", "HEAD"])?.trim();
+  const status = git(["-C", repoDir, "status", "--porcelain", "--", "."]);
+  return {
+    commit: head !== undefined && head !== "" ? head : "unknown",
+    dirty: status === null ? "unknown" : status.trim() !== "",
+    web,
+  };
+}
 /** The verdict `text` holds; a file that holds none throws, naming what it lacks. */
 export function readVerdict(text: string): TabWorkVerdict {
   const file = plainObject(JSON.parse(text));
-  if (file === undefined || file.verdictVersion !== 1) {
-    throw new Error("verdict.json holds no verdict of version 1");
+  if (file === undefined || (file.verdictVersion !== 1 && file.verdictVersion !== 2)) {
+    throw new Error("verdict.json holds no verdict of version 1 or 2");
+  }
+  const version = file.verdictVersion;
+  let run: TabWorkRun | undefined;
+  if (version === 2) {
+    if (file.run === undefined) throw new Error("verdict.json of version 2 names no run");
+    run = readRun(file.run, "run");
+  } else if (file.run !== undefined) {
+    run = readRun(file.run, "run");
   }
   if (typeof file.shape !== "string") throw new Error("verdict.json names no shape");
   const breaches = listOf(file.breaches, "breaches").map((value, at): Breach => {
@@ -137,9 +195,10 @@ export function readVerdict(text: string): TabWorkVerdict {
     checked: listOf(file.checked, "checked").map((group, at) => groupOf(group, `checked[${at}]`)),
     leftOut: strings(file.leftOut, "leftOut"),
     lines: strings(file.lines, "lines"),
+    ...(run === undefined ? {} : { run }),
     shape: file.shape,
     summary: strings(file.summary, "summary"),
     unknowns,
-    verdictVersion: 1,
+    verdictVersion: version,
   };
 }

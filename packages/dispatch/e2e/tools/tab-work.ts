@@ -34,7 +34,7 @@ import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable, stackPostgres } from "../harness-postgres";
 import { armsStopListener } from "../signal-ignores";
 import { parseTabWorkArgs, TAB_WORK_USAGE, USAGE_EXIT } from "../tab-work/args";
-import { exitOf, readVerdict, reportLines } from "../tab-work/report";
+import { exitOf, readGitRun, readVerdict, reportLines } from "../tab-work/report";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const envoyPackage = fileURLToPath(new URL("../../../envoy", import.meta.url));
@@ -175,8 +175,19 @@ try {
   const [stack] = await startStacks(1, { env: { ...process.env, DATABASE_URL: database.url } });
   stacksUp = true;
   if (stack === undefined) throw new Error("the harness started no stack");
+  const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
   const optionsFile = join(scratch, "options.json");
-  writeFileSync(optionsFile, `${JSON.stringify({ argv, out, subjects: subjectsFile })}\n`);
+  writeFileSync(
+    optionsFile,
+    `${JSON.stringify({
+      argv,
+      commit: runMeta.commit,
+      dirty: runMeta.dirty,
+      out,
+      subjects: subjectsFile,
+      web: runMeta.web,
+    })}\n`
+  );
   const playwright = await run(
     [
       "bunx",
