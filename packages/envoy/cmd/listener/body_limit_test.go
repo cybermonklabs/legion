@@ -53,14 +53,15 @@ type bodyLimitRig struct {
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
 	// Every bound of a request this rig serves runs on fake, which nothing moves: the routes'
-	// (listenerDeps.clock), the Slack answer budget's and the bus's acknowledgement bound. The
+	// (listenerDeps.clock), the Slack answer budget's, the bus's acknowledgement bound and each call of
+	// the legion agent store. The
 	// rows assert what a body of each size is answered, not how soon, so a loaded machine ends no
 	// request (body_limit at the limit, merge-group runs 46921937800 and 47147023246).
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1), legionagents.WithClock(fake))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
