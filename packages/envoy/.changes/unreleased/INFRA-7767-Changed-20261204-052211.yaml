@@ -19,7 +19,10 @@ body: |-
   Migrations 0056 and 0057 build their indexes with a plain `create index if not exists`, which
   holds off inserts, updates and deletes on `grants` until the broker's migration transaction
   commits; an operator may build each index `CONCURRENTLY` before the deploy, and the migration
-  then skips it.
+  then skips it, though it still takes its brief `SHARE` lock on `grants`, held until that
+  transaction commits. A failed or interrupted `CREATE INDEX CONCURRENTLY` leaves an `INVALID`
+  index of the same name, which `if not exists` skips and the planner never uses, so the operator
+  checks `pg_index.indisvalid` for each index and drops an invalid one before the deploy.
 time: 2026-12-04T05:22:11Z
 custom:
     Issue: INFRA-7767

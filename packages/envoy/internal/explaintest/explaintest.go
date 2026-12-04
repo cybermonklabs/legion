@@ -273,20 +273,37 @@ func unkeyedScan(node planNode) bool {
 
 // scanRelation is the relation the node at position at of nodes, planNodes' walk, reads: the one
 // it names, or, for a "Bitmap Index Scan", which names only its index, the one named by the
-// "Bitmap Heap Scan" its bitmap feeds, directly or through the "BitmapAnd" and "BitmapOr" nodes
-// that combine it with other bitmaps. It is empty for a node that reads no relation.
+// "Bitmap Heap Scan" its bitmap feeds (bitmapHeapScanOf). It is empty for a node that reads no
+// relation.
 func scanRelation(nodes []planNode, at int) string {
 	if nodes[at].NodeType != "Bitmap Index Scan" {
 		return nodes[at].RelationName
 	}
-	above := nodes[at].parent
-	for above >= 0 && (nodes[above].NodeType == "BitmapAnd" || nodes[above].NodeType == "BitmapOr") {
-		above = nodes[above].parent
-	}
-	if above < 0 || nodes[above].NodeType != "Bitmap Heap Scan" {
+	heap := bitmapHeapScanOf(nodes, at)
+	if heap < 0 {
 		return ""
 	}
-	return nodes[above].RelationName
+	return nodes[heap].RelationName
+}
+
+// bitmapHeapScanOf is the position in nodes, planNodes' walk, of the "Bitmap Heap Scan" whose
+// bitmap the "Bitmap Index Scan" at position at feeds, directly or through the "BitmapAnd" and
+// "BitmapOr" nodes that combine it with other bitmaps, and -1 where it feeds none. A scan's bitmap
+// is its one child of parent relationship Outer, and a BitmapAnd or BitmapOr holds the bitmaps it
+// combines as its children of parent relationship Member, so the index scan climbs Member children
+// to an Outer child of a Bitmap Heap Scan (BitmapHeapScans).
+func bitmapHeapScanOf(nodes []planNode, at int) int {
+	for at >= 0 && nodes[at].ParentRelationship == "Member" {
+		at = nodes[at].parent
+	}
+	if at < 0 || nodes[at].ParentRelationship != "Outer" {
+		return -1
+	}
+	heap := nodes[at].parent
+	if heap < 0 || nodes[heap].NodeType != "Bitmap Heap Scan" {
+		return -1
+	}
+	return heap
 }
 
 // Scan is one node of a plan that reads a relation: which relation, through which index (empty
@@ -646,14 +663,8 @@ func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []
 		if node.NodeType != "Bitmap Index Scan" {
 			continue
 		}
-		top := position
-		for nodes[top].ParentRelationship == "Member" {
-			top = nodes[top].parent
-		}
-		if nodes[top].ParentRelationship == "Outer" {
-			if at, ok := scanAt[nodes[top].parent]; ok {
-				scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
-			}
+		if at, ok := scanAt[bitmapHeapScanOf(nodes, position)]; ok {
+			scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
 		}
 	}
 	return scans

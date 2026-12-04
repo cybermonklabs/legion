@@ -432,6 +432,11 @@ func requireReuseRowBounds(t testing.TB, subject string, plan json.RawMessage, r
 	}
 }
 
+// seqScanOff turns sequential scans off for the transaction a plan is read in. A fixture small
+// enough for a test is read fastest whole, so without it the planner answers a sequential scan
+// whatever indexes exist; analyzedPlans reads its planner-default plan without it.
+const seqScanOff = "set local enable_seqscan = off"
+
 // namedPlan is one analyzed plan of a statement, named for the log and for failure messages.
 type namedPlan struct {
 	name string
@@ -446,17 +451,12 @@ type namedPlan struct {
 func analyzedPlans(t *testing.T, ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn, label, preparedName, query string,
 	params, literals []string, args []any, schema ...string) []namedPlan {
 	t.Helper()
-	seqScanOff := "set local enable_seqscan = off"
-	var custom json.RawMessage
-	if len(schema) == 0 {
-		custom, _ = explaintest.AnalyzedPlan(t, ctx, pool, query, args...)
-	} else {
-		custom = explaintest.AnalyzedPlanUnder(t, ctx, pool, query, append([]string{seqScanOff}, schema...), args...)
-	}
-	generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, params, literals, append([]string{seqScanOff}, schema...)...)
+	withSeqScanOff := append([]string{seqScanOff}, schema...)
+	custom := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, withSeqScanOff, args...)
+	generic := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, query, params, literals, withSeqScanOff...)
 	planner := explaintest.AnalyzedPlanUnder(t, ctx, pool, query, schema, args...)
 	return []namedPlan{
-		{label + " (AnalyzedPlan, seqscan off)", custom},
+		{label + " (AnalyzedPlanUnder, seqscan off)", custom},
 		{label + " (AnalyzedGenericPlan, seqscan off)", generic},
 		{label + " (AnalyzedPlanUnder, planner defaults)", planner},
 	}
@@ -558,7 +558,6 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 
 	params := []string{"uuid", "int"}
 	literals := []string{"'" + caller + "'", "900"}
-	seqScanOff := "set local enable_seqscan = off"
 
 	genericPlan := explaintest.GenericPlan(t, ctx, conn, "reuse_lookup_generic", statement, params, literals, seqScanOff)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, genericPlan); len(unkeyed) > 0 {

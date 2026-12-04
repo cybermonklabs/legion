@@ -21,7 +21,10 @@
 -- builds: the runner applies every migration in one transaction, where CONCURRENTLY is refused
 -- (0008_lookup_indexes.up.sql and 0027_session_carry.up.sql take the same approach for the same
 -- reason). An operator may build the index CONCURRENTLY before the deploy, and the migration then
--- skips it (if not exists).
+-- skips it (if not exists), though it still takes its brief SHARE lock on grants, held until the
+-- migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
+-- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
+-- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
 --
 -- grants_enrollment_live stays beside this index, though it has the same leading column and the
 -- same predicate. Its one key column lets the B-tree deduplicate an enrollment's entries into a

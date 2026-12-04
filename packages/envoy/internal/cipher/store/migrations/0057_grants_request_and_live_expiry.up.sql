@@ -43,6 +43,9 @@
 -- builds, until the transaction the runner applies every pending migration in commits, where
 -- CONCURRENTLY is refused (0056_grants_live_expiry.up.sql takes the same approach for the same
 -- reason). An operator may build either index CONCURRENTLY before the deploy, and the migration
--- then skips it (if not exists).
+-- then skips it (if not exists), though it still takes its brief SHARE lock on grants, held until
+-- the migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
+-- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
+-- operator checks pg_index.indisvalid for each index and drops an invalid one before the deploy.
 create index if not exists grants_request on grants (request_id) where revoked_at is null;
 create index if not exists grants_live_expiry on grants (expires_at) where revoked_at is null;

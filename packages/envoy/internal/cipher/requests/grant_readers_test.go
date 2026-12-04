@@ -483,8 +483,8 @@ func withholdFrom(t *testing.T, ctx context.Context, pool *pgxpool.Pool, enrollm
 // plan of a read keyed by the enrollment reads through grants_live_expiry, the broker-wide index,
 // LiveGrants' order by expires_at included. Main's frozen statement fails the same bound on every
 // plan; Get's and GrantsForApprover's statements are main's own text, so their controls are that
-// text without the index this change adds for it (grants_request, grants_live_expiry), dropped in
-// the transaction the plan is measured in and rolled back with it. A last control rebuilds
+// text without the index migration 0057 builds for it (grants_request, grants_live_expiry), dropped
+// in the transaction the plan is measured in and rolled back with it. A last control rebuilds
 // grants_live_expiry on grantUnexpiredIndexed's expression and holds some plan of the enrollment
 // readers to failing its bound under it, so the bounds catch the broker-wide index keyed that way.
 func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
@@ -576,7 +576,6 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 		t.Fatalf("acquire connection for generic plans: %v", err)
 	}
 	defer conn.Release()
-	seqScanOff := "set local enable_seqscan = off"
 	quote := func(s string) string { return "'" + s + "'" }
 
 	// planCase is one statement measured over one argument set: main's frozen text and the text
