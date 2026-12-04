@@ -219,20 +219,23 @@ func forgetPodContainers(t *testing.T, g *rig, r *Runtime, name string) {
 func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		built  func(*Options)
-		now    func(*Options)
-		forget bool
+		built   func(*Options)
+		now     func(*Options)
+		forget  bool
+		dsnFile string
 	}{
-		"a pod created before the store was configured": {forget: true},
+		"a pod created before the store was configured": {forget: true, dsnFile: providersDSNFile},
 		"an IAM pod after a rollback to postgres": {
 			built: func(o *Options) {
 				o.SessionStore = cloudSQLWriterStore
 				o.ProviderKeys = nil
 				o.ProvidersSecrets = nil
 			},
+			dsnFile: providersDSNFile,
 		},
 		"a postgres pod after a move to IAM": {
-			now: func(o *Options) { o.SessionStore = cloudSQLStore },
+			now:     func(o *Options) { o.SessionStore = cloudSQLStore },
+			dsnFile: generationDir(3) + "/" + ompsessions.DSNFileName,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -283,6 +286,13 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 			}
 			if _, drifted := r2.movedSessionStore(g.pod(next.Sandbox.Name)); drifted {
 				t.Fatal("the replacement pod does not have the configured session store")
+			}
+			env := startEnv(startSent(t, g, 3))
+			if got := env[ompsessions.StorageVariable]; got != ompsessions.SQLStorage {
+				t.Errorf("replacement start sets %s=%q, want SQL storage", ompsessions.StorageVariable, got)
+			}
+			if got := env[ompsessions.DSNFileVariable]; got != tc.dsnFile {
+				t.Errorf("replacement start sets %s=%q, want %q", ompsessions.DSNFileVariable, got, tc.dsnFile)
 			}
 		})
 	}
