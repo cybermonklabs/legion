@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
@@ -57,6 +58,13 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // in the hash too, and so is an issue's created_at, so no two lists of one deploy can be given
 // one validator.
 //
+// An issue's comments bind the runs of their agent sessions' writes (actor_runs.go), and a run's
+// end record appends no event and moves no counter. So the same statement reads the issue's step
+// runs, the validator hashes their digest (runsDigest), and the answer is bound from that read
+// (bindRunsFrom): a reader holding the validator from before a run ended is answered the list with
+// the run, and never 304 or the bytes kept before it. A document's list binds none, since its
+// owner is a project document, whose writes are on no issue, and it reads no runs.
+//
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
@@ -94,6 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
 	ownerHeld := false
+	var runs map[string]workflowstore.IssueRuns
 	if !atCut {
 		basis, err := s.readCommentListBasis(r.Context(), owner)
 		if err != nil {
@@ -108,11 +117,12 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		ownerHeld = basis.ownerHeld
+		ownerHeld, runs = basis.ownerHeld, basis.runs
 	}
 	// The answer is kept and handed to every reader whose request names this owner and ETag
 	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// author must never be the answer kept for the next. Its runs are bound from the records the
+	// validator's statement read, so the answer kept under the validator holds the runs it hashes.
 	var reads any
 	var err error
 	if page == nil {
@@ -125,14 +135,14 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			reader := s.readDisplayTrees(r.Context(), trees)
 			shaped := shapedComments(comments, reader)
 			reader.resolve()
-			err = s.bindRuns(r.Context(), s.deps.Store.Pool, "", &shaped)
+			bindRunsFrom(r.Context(), runs, deref(owner.IssueKey), &shaped)
 			reads = shaped
 		}
 	} else {
 		var threads commentThreadPage
 		threads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 		if err == nil {
-			err = s.bindRuns(r.Context(), s.deps.Store.Pool, "", &threads)
+			bindRunsFrom(r.Context(), runs, deref(owner.IssueKey), &threads)
 		}
 		reads = threads
 	}
@@ -153,12 +163,14 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
-// a row holds the list's owner at all.
+// a row holds the list's owner at all, and the step runs of an issue owner that its answer binds
+// from.
 type commentListBasis struct {
 	watermark int64     // the list's own counter, which every write the list shows raises
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
 	ownerHeld bool
+	runs      map[string]workflowstore.IssueRuns // an issue's step runs; none for a document
 }
 
 // readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and
@@ -168,14 +180,17 @@ type commentListBasis struct {
 // one case in the answer. They are two for the server's own keeping: the empty list of an owner no
 // row holds is kept under no key, since that key is the path the caller spelled
 // (writeListAnswer). The issue's row is read once, joined to a one-row table so that a key no
-// issue holds still answers a row.
+// issue holds still answers a row. An issue's step runs are one more column of the same statement
+// (workflowstore.StepRunsJSON), which its validator hashes and its answer binds from; a
+// document's list reads none.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
 		query, value = `
 			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
-			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null,
+			       `+workflowstore.StepRunsJSON(`array[$1::text]`)+`
 			from (values (1)) as one(x) left join issues i on i.key = $1
 		`, *owner.IssueKey
 	case owner.ArtifactID != nil:
@@ -183,30 +198,37 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
-			       exists(select 1 from artifacts where id = $1)
+			       exists(select 1 from artifacts where id = $1),
+			       '[]'::json
 		`, *owner.ArtifactID
 	default:
 		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+	var runs []byte
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &runs); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.createdAt = timeOrZero(createdAt)
+	var err error
+	if basis.runs, err = workflowstore.RunsFromJSON(runs); err != nil {
+		return commentListBasis{}, err
+	}
 	return basis, nil
 }
 
 // commentListETag is a comment list answer's validator: the list it is of and its basis
-// (commentListBasis), closed with the lines both lists' ETags carry (listETag): one line per
-// part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
-// one count never share a validator. An issue's key alone does not name it, since a new issue
-// takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
+// (commentListBasis), the digest of an issue's step runs among it (runsDigest), closed with the
+// lines both lists' ETags carry (listETag): one line per part, then the hash of them. Unlike the
+// feed's, it names its owner, so two lists standing at one count never share a validator. An
+// issue's key alone does not name it, since a new issue takes the key of one gone
+// (answerCommentList), so its created_at is written beside the key as eventFeedETag writes it.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\nruns=%s\n",
+		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq,
+		runsDigest(basis.runs))
 	if page != nil {
 		before := ""
 		if page.before != nil {

@@ -521,6 +521,89 @@ func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum stri
 	return decodeBody[model.DecisionKeep](t, response)
 }
 
+// A decision names the maker of its changed version: changed_by is the authors of the decisions
+// document's version changed_version, a session's actor carrying the run bound at that version's
+// time. The spec is alice's; bob writes version 1 of decisions.md with two decisions; session C
+// writes version 2 during its run R, which changes the first decision alone. The first names C with
+// R, and the second bob, with no run, in v1 and in v2; a Keep of the first changes neither maker.
+func TestADecisionNamesTheMakerOfItsChangedVersion(t *testing.T) {
+	t.Parallel()
+	const sessionC = "session-decision-maker"
+	const table, cache = "Store notices in a table", "Keep the cache warm"
+	rig := newRunRig(t, "MAKER")
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rig.project, "title": "Decided twice", "spec": "# Spec\n\nThe spec alice wrote.\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("file the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	uploaded := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
+		"name": "decisions.md", "content": "## " + table + "\n\nChosen for the simplest storage.\n\n## " + cache + "\n\nChosen for the hit rate.\n",
+	}, "bob")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("bob writes decisions.md: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	document := jsonAt(t, jsonDoc(t, uploaded.Body.Bytes()), "artifact")
+	documentID, slug := jsonAt(t, document, "id").(string), jsonAt(t, document, "slug").(string)
+	now := time.Now().UTC()
+	run := rig.startRun(t, key, now.Add(-time.Hour))
+	rig.asOK(t, sessionC, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/"+slug+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "replace", "find": "Chosen for the simplest storage.", "with": "Chosen for the simplest storage, after measuring."}},
+		"summary": "Measured",
+	})
+	rig.endRun(t, key, run, sessionC, modelM, now.Add(time.Hour))
+
+	// requireMakers holds both versions of the read to the two makers, and answers the first
+	// decision as /api/v1 reads it.
+	requireMakers := func(t *testing.T, when string) any {
+		t.Helper()
+		var first any
+		for _, route := range []struct{ target, list string }{
+			{"/api/v1/issues/" + key + "/decisions", "decisions"},
+			{"/api/v2/issues/" + key + "/decisions", "items"},
+		} {
+			listed, _ := jsonAt(t, jsonDoc(t, rig.get(t, route.target)), route.list).([]any)
+			byHeading := map[string]any{}
+			for _, decision := range listed {
+				byHeading[jsonAt(t, decision, "heading").(string)] = decision
+			}
+			for _, want := range []struct {
+				heading string
+				version float64
+				kind    string
+				id      string
+				run     *wantRun
+			}{
+				{table, 2, "session", sessionC, &wantRun{run, key, modelM}},
+				{cache, 1, "user", "bob", nil},
+			} {
+				what := fmt.Sprintf("GET %s %s: %q", route.target, when, want.heading)
+				decision, found := byHeading[want.heading]
+				if !found {
+					t.Fatalf("%s: no such decision among %v", what, listed)
+				}
+				if version := jsonAt(t, decision, "changed_version"); version != want.version {
+					t.Errorf("%s: changed_version %v, want %v", what, version, want.version)
+				}
+				makers, _ := jsonAt(t, decision, "changed_by").([]any)
+				if len(makers) != 1 || jsonAt(t, makers[0], "kind") != want.kind || jsonAt(t, makers[0], "id") != want.id {
+					t.Errorf("%s: changed_by %v, want the %s %s alone", what, jsonAt(t, decision, "changed_by"), want.kind, want.id)
+					continue
+				}
+				requireRun(t, what+"'s maker", makers[0], want.run)
+			}
+			if first == nil {
+				first = byHeading[table]
+			}
+		}
+		return first
+	}
+	decided := requireMakers(t, "after version 2")
+	keepBlock(t, rig.handler, documentID, jsonAt(t, decided, "block_id").(string), jsonAt(t, decided, "text_sha256").(string))
+	requireMakers(t, "after alice keeps the first decision")
+}
+
 // A kept decision whose text changes without its changed version moving waits for review again,
 // and the spec blocks it linked are out of date. The version is the greatest of the blocks the
 // decision holds now, so a block taken out of it, and one moved from it into another decision,

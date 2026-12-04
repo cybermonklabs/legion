@@ -36,6 +36,11 @@ import (
 // sent, so its state is bounded whatever the backlog was, and it is freed with the subscription
 // when the page unsubscribes or the socket closes.
 //
+// A replay reads the events from the log, so it binds each event's own actor to its run in one
+// read of the step records (replayThrough), as GET /api/v1/events/log does, and leaves each
+// payload as stored. An event the relay sends live is sent as it was written, while its run is
+// open, and carries none.
+//
 // The event log can be reset under a reader (the browser suite's e2e/seed.ts deletes its rows and
 // restarts its ids; `truncate events restart identity` does the same): the ids restart at 1 and
 // the relay, which notices, ends the generation and with it every open subscription, and each page
@@ -323,6 +328,12 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	// (refs' visibility registry).
 	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
+		return eventReplay{}, err
+	}
+	// Each replayed event's own actor is bound to its run, in one read of the step records over
+	// the replay (bindRuns), as GET /api/v1/events/log binds it; the payloads stay as stored, and a
+	// run's end moves no event, so an event the relay sends live carries none.
+	if err := s.bindRuns(ctx, s.deps.Store.Pool, "", &missed); err != nil {
 		return eventReplay{}, err
 	}
 	replayed := make([]relayedEvent, 0, len(missed))

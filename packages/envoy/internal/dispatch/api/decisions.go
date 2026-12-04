@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -112,9 +113,10 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueDecisionsOf is the issue's decisions document, its dispatch:// address or nil where the
-// issue has none, and each decision it holds in document order, as both versions of GET
-// decisions read them for who: an issue with no decisions.md answers nil and no decision. spec is
-// the issue's spec where specFound, which the decisions' links point into.
+// issue has none, and each decision it holds in document order, each with the maker of its changed
+// version (decisionMakers), as both versions of GET decisions read them for who: an issue with no
+// decisions.md answers nil and no decision. spec is the issue's spec where specFound, which the
+// decisions' links point into.
 func (s *server) issueDecisionsOf(
 	ctx context.Context, who model.Actor, key string, spec model.Artifact, specFound bool, reader *displayTreeReader,
 ) (*string, []model.Decision, error) {
@@ -134,7 +136,63 @@ func (s *server) issueDecisionsOf(
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := decisionMakers(ctx, s.deps.Store.Pool, document.ID, decisions); err != nil {
+		return nil, nil, err
+	}
 	return &reference, decisions, nil
+}
+
+// decisionMakers sets each decision's changed_by to the authors of the decisions document's version
+// changed_version, and its ChangedVersionAt to that version's creation time, the time the binding
+// gives an agent session among them its run at (bindRuns). Every distinct version the decisions
+// name is read in one statement, as a block's node reads the authors of its changed version
+// (refs' loadBlockNodes). A decision whose version no stored row holds names no maker.
+func decisionMakers(ctx context.Context, q queryer, artifactID string, decisions []model.Decision) error {
+	versions := map[int]bool{}
+	for _, decision := range decisions {
+		if decision.ChangedVersion > 0 {
+			versions[decision.ChangedVersion] = true
+		}
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		select number, authors, created_at from artifact_versions
+		where artifact_id = $1::uuid and number = any($2::int[])
+	`, artifactID, sortedNumbers(versions))
+	if err != nil {
+		return fmt.Errorf("read the makers of the decisions' versions: %w", err)
+	}
+	defer rows.Close()
+	type maker struct {
+		authors []model.Actor
+		at      time.Time
+	}
+	makers := make(map[int]maker, len(versions))
+	for rows.Next() {
+		var number int
+		var authors []byte
+		var made maker
+		if err := rows.Scan(&number, &authors, &made.at); err != nil {
+			return fmt.Errorf("read the makers of the decisions' versions: %w", err)
+		}
+		if authors != nil {
+			if err := json.Unmarshal(authors, &made.authors); err != nil {
+				return fmt.Errorf("decode the authors of version %d of the decisions: %w", number, err)
+			}
+		}
+		makers[number] = made
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the makers of the decisions' versions: %w", err)
+	}
+	for index := range decisions {
+		if made, found := makers[decisions[index].ChangedVersion]; found {
+			decisions[index].ChangedBy, decisions[index].ChangedVersionAt = made.authors, &made.at
+		}
+	}
+	return nil
 }
 
 // artifactReference is a document's own dispatch:// address.

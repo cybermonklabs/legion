@@ -302,6 +302,18 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	if err != nil {
 		return read, err
 	}
+	// A body that holds an agent session's actor of a write on an issue is bound to its run as the
+	// matching GET route's answer is (bindBody, the one call WriteJSON makes), so a snapshot and
+	// the route's body stay one body. None of the five views' bodies holds such an actor today, and
+	// the call then reads nothing; a delta resends what a read produced and reads no step records,
+	// so a run that ends while a view stays open shows at the view's next read.
+	started = time.Now()
+	bound, err := h.server.bindBody(ctx, pool, func() string { return spec.issue }, body)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: the runs of a live view were not bound", "view", spec.kind, "error", err)
+	}
+	body = bound
+	read.times.read += time.Since(started)
 	started = time.Now()
 	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
 	read.times.encode = time.Since(started) - read.times.revision

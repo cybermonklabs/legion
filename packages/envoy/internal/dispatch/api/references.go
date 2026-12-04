@@ -1022,18 +1022,25 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Each row's name reaches a caller that sent Dispatch-Trees: 1 with its tree, read where it
-	// stands (newIssueReferencesRead). The answer is encoded once, exactly as WriteJSON writes it,
-	// trailing newline and all, so the token hashes the bytes it validates and those are the bytes
-	// written; the token names the reading and the parser that read the trees too
-	// (referencesETag), so a validator given for one reading never answers the other.
+	// stands (newIssueReferencesRead). The answer's actors are bound to their runs before it is
+	// encoded (bindRuns), and it is encoded once, exactly as WriteJSON writes it, trailing newline
+	// and all, so the token hashes the bytes it validates and those are the bytes written: a run
+	// that ends moves the bytes, and with them the token, though no event is appended for it. The
+	// token names the reading and the parser that read the trees too (referencesETag), so a
+	// validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
-	var answer bytes.Buffer
-	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
+	shaped := newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
-	}, trees)); err != nil {
+	}, trees)
+	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, "", &shaped); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var answer bytes.Buffer
+	if err := json.NewEncoder(&answer).Encode(shaped); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}

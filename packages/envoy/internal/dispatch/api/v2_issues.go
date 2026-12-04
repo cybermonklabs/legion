@@ -1024,7 +1024,8 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 // whole, as its JSON encoding, under lines naming the version and the relation, so no validator
 // one version or one list gave matches another's answer. A row carries its node's name, last change
 // and parent, and a document's newest version, and another node's new link to the issue adds a
-// row: none of that moves the issue's own last_seq, so the page is hashed whole.
+// row: none of that moves the issue's own last_seq, so the page is hashed whole, its actors' runs
+// (actor_runs.go) among it.
 func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
@@ -1060,6 +1061,12 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
+	// The page is bound to its runs before its validator hashes it, so a run that ends moves the
+	// validator though no event is appended for it (bindRuns).
+	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, "", &answer); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	etag, err := issueReferencesV2ETag(query.Relation, answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

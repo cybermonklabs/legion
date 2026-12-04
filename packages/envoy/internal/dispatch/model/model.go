@@ -4941,9 +4941,12 @@ type DecisionLink struct {
 // it up to the next heading of its level or higher. Kind is "person" when its blocks mention an
 // ask (a person's decision links the answered ask) and "agent" otherwise; Unsure is set by a
 // paragraph that starts "Unsure:"; Replaced is set by sitting under the section headed exactly
-// "## Replaced". ChangedVersion and ChangedAt are the greatest of its blocks'. TextSHA256 is the
-// sum of Text, which a Keep carries back to say which text it agreed with. WaitingReview is an
-// agent's decision, not replaced, whose text nobody has kept as it stands.
+// "## Replaced". ChangedVersion and ChangedAt are the greatest of its blocks'. ChangedBy is the
+// authors of the decisions document's version ChangedVersion, and ChangedVersionAt that version's
+// creation time, which an agent session's actor among them is bound to its run at (api's
+// bindRuns); a decision whose version no stored row holds has none. TextSHA256 is the sum of
+// Text, which a Keep carries back to say which text it agreed with. WaitingReview is an agent's
+// decision, not replaced, whose text nobody has kept as it stands.
 type Decision struct {
 	BlockID string `json:"block_id"`
 	Heading string `json:"heading"`
@@ -4961,8 +4964,12 @@ type Decision struct {
 	Links          []DecisionLink `json:"links"`
 	ChangedVersion int            `json:"changed_version"`
 	ChangedAt      *time.Time     `json:"changed_at"`
+	ChangedBy      []Actor        `json:"changed_by,omitempty"`
 	Kept           *DecisionKeep  `json:"kept"`
 	WaitingReview  bool           `json:"waiting_review"`
+	// ChangedVersionAt is the creation time of version ChangedVersion: the time of the write
+	// ChangedBy made, which only the binding of their runs reads.
+	ChangedVersionAt *time.Time `json:"-"`
 }
 
 // DocumentRead is one person's last read version of a document: null when they have read none.

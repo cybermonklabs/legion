@@ -21395,6 +21395,12 @@
               "string"
             ]
           },
+          "changed_by": {
+            "items": {
+              "$ref": "#/components/schemas/Actor"
+            },
+            "type": "array"
+          },
           "changed_version": {
             "type": "integer"
           },

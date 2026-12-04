@@ -350,10 +350,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 // /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
-// the query that pages it, read as read names it, under a line naming the version, so no
-// validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence, the
+// digest of its step runs and the query that pages it, read as read names it, under a line naming
+// the version, so no validator one version gave matches the other's answer.
+func (s *server) eventFeedV2ETag(basis issueEventBasis, read ownerEventsRead, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -361,8 +361,8 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 		return strconv.FormatInt(*value, 10)
 	}
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
-		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nruns=%s\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
+		basis.createdAt.UnixMicro(), basis.lastSeq, runsDigest(basis.runs), position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -377,22 +377,22 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
+	basis, err := s.issueEventSequence(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !held {
+	if !basis.held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	read, err := ownerEventsReadOf(r, v2Query[ownerEventsV2Query](r), int64(lastSeq))
+	read, err := ownerEventsReadOf(r, v2Query[ownerEventsV2Query](r), int64(basis.lastSeq))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	etag := s.eventFeedV2ETag(basis, read, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -408,10 +408,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, key, &events); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	bindRunsFrom(r.Context(), basis.runs, key, &events)
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

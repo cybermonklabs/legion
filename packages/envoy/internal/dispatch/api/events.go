@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -110,13 +111,14 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
 	issueHeld := false
+	var runs map[string]workflowstore.IssueRuns
 	if !atCut {
-		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
+		basis, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		etag := s.eventFeedETag(basis, options, trees)
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -124,7 +126,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		issueHeld = held
+		issueHeld, runs = basis.held, basis.runs
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
@@ -140,10 +142,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
 	reader.resolve()
-	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, r.PathValue("key"), &events); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	bindRunsFrom(r.Context(), runs, r.PathValue("key"), &events)
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -157,9 +156,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence and the query that pages it, closed with the lines
-// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
-// key: a validator is compared against the one URL that gave it.
+// it is, that issue's newest event sequence, the digest of its step runs (runsDigest) and the query
+// that pages it, closed with the lines both lists' ETags carry (listETag): one line per part, then
+// the hash of them. It names no issue key: a validator is compared against the one URL that gave
+// it.
 //
 // The issue is named by its created_at rather than its key, because the key is the one part of it
 // that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at
@@ -173,10 +173,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+//
+// The runs are in it because the feed binds each event's actor to its run (actor_runs.go) and a
+// run's end record appends no event, so no last_seq moves for it.
+func (s *server) eventFeedETag(basis issueEventBasis, options eventListOptions, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
-		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
+	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nruns=%s\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
+		basis.createdAt.UnixMicro(), basis.lastSeq, runsDigest(basis.runs), options.after, options.before, options.hasBefore, options.descending, options.limit)
 	for _, id := range options.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -186,25 +189,40 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	return s.listETag(hash, trees)
 }
 
-// issueEventSequence is the newest event sequence of the issue key names and the created_at that
-// tells that issue from the next one to take its key, with whether any issue holds that key at
-// all. A key no issue holds reads zero for both, and its feed is the empty page readEvents
-// answers rather than a refusal; the server keeps that page under no key, since the key is the
-// path the caller spelled (writeListAnswer). Every append to the issue advances the column in
-// the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
-// statement is the whole of what the feed's validator reads.
-func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
-	var lastSeq int
-	var createdAt time.Time
+// issueEventBasis is what an issue's feed validator is built on: the issue's newest event
+// sequence, the created_at that tells it from the next issue to take its key, whether any issue
+// holds the key, and the issue's step runs, which the feed's events bind their actors' runs from.
+type issueEventBasis struct {
+	lastSeq   int
+	createdAt time.Time
+	held      bool
+	runs      map[string]workflowstore.IssueRuns
+}
+
+// issueEventSequence is the basis of the issue key names, read in one statement. A key no issue
+// holds reads zero for both counters, and its feed is the empty page readEvents answers rather
+// than a refusal; the server keeps that page under no key, since the key is the path the caller
+// spelled (writeListAnswer). Every append to the issue advances the sequence in the append's own
+// transaction (events/broker.go), and nothing moves the stamp; the issue's step runs are one more
+// column of the same statement (workflowstore.StepRunsJSON), so this one statement is the whole of
+// what the feed's validator reads.
+func (s *server) issueEventSequence(ctx context.Context, key string) (issueEventBasis, error) {
+	var basis issueEventBasis
+	var runs []byte
 	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select last_seq, created_at from issues where key = $1`, key).Scan(&lastSeq, &createdAt)
+		`select last_seq, created_at, `+workflowstore.StepRunsJSON(`array[$1::text]`)+` from issues where key = $1`, key).
+		Scan(&basis.lastSeq, &basis.createdAt, &runs)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, time.Time{}, false, nil
+		return issueEventBasis{}, nil
 	}
 	if err != nil {
-		return 0, time.Time{}, false, fmt.Errorf("read the issue's event sequence: %w", err)
+		return issueEventBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
 	}
-	return lastSeq, createdAt, true, nil
+	if basis.runs, err = workflowstore.RunsFromJSON(runs); err != nil {
+		return issueEventBasis{}, err
+	}
+	basis.held = true
+	return basis, nil
 }
 
 // listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,

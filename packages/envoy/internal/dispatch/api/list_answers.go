@@ -23,6 +23,14 @@ import (
 // keep what they last answered here, so an unchanged list costs this server no encode and no
 // compression either.
 //
+// Each of them binds an agent session's actor to its step run (actor_runs.go), and a run's end
+// record appends no event and moves no counter, so neither answer's validator could tell a list
+// read while the run was open from the same list read after it ended. So each reads the issue's
+// step runs in the statement that reads its validator's counters (commentListBasis,
+// issueEventBasis), hashes a digest of them into the validator (runsDigest), and binds the answer
+// it writes, and so keeps, from that same read: an answer kept before a run ended is under the old
+// validator, and the one a reader holding that validator is sent is made again with the run.
+//
 // Where this sits against the compression layer: the kept bytes are the bytes that go on the
 // wire, compressed, so writing them sets `Content-Encoding` here rather than leaving the layer
 // above to compress them a second time. compressAnswers leaves an answer that already carries an

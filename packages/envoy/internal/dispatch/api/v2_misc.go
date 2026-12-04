@@ -215,6 +215,12 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
+	// The members' authors are bound to their runs before the tag hashes them (bindRuns), so a run
+	// that ends moves the tag though no event is appended for it.
+	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, "", &answer); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}

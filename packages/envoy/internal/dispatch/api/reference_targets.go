@@ -104,6 +104,12 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.resolve()
+	// The members' authors are bound to their runs before the tag hashes them (bindRuns), so a run
+	// that ends moves the tag though no event is appended for it.
+	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, "", &targets); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
@@ -675,10 +681,14 @@ func etagTime(at *time.Time) string {
 }
 
 // etagActor is actor as referenceTargetsETag hashes it, a post's deleter or a member's author:
-// "-" for no actor, else its kind and id.
+// "-" for no actor, else its kind and id, and the run its answer binds to it (actor_runs.go), whose
+// id, issue and model move the tag with it.
 func etagActor(actor *model.Actor) string {
 	if actor == nil {
 		return "-"
+	}
+	if actor.Run != nil {
+		return actor.Kind + "/" + actor.ID + "/" + actor.Run.ID + "/" + actor.Run.Issue + "/" + actor.Run.Model
 	}
 	return actor.Kind + "/" + actor.ID
 }

@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +41,11 @@ import (
 // reads the step records of every issue it collected in one statement, and sets the run on the
 // actors that exactly one run matches. bindRunsFrom does the same from records a handler read
 // inside a statement of its own. WriteJSON binds an answer of a route whose declared answer holds
-// an Actor, once, unless the handler has bound it itself (answerBinder).
+// an Actor, once, unless the handler has bound it itself (answerBinder). An answer that is kept
+// (listAnswers) or answered under an ETag is bound before its validator is made, so the runs it
+// binds move the validator: from records read in the validator's own statement, folded in as their
+// digest (runsDigest), or bound into the bytes the validator hashes. The live socket binds where
+// it reads stored records: the events view's replay, and each delivery view's read (bindBody).
 
 // issueFrom is where the issue of an actor's write comes from. It is named per entry and never
 // taken by position in an answer:
@@ -157,6 +165,7 @@ var actorWrites = []actorWrite{
 	writeAt[postHistoryEntry]("EditedBy", "EditedAt", routeIssue()),
 	writeAt[postHistoryRead]("DeletedBy", "DeletedAt", routeIssue()),
 	writeAt[postCorrectionsV2]("DeletedBy", "DeletedAt", routeIssue()),
+	writeAt[model.Decision]("ChangedBy", "ChangedVersionAt", routeIssue()),
 }
 
 // actorFieldsOfNoIssue are the Actor fields of the wire that bind no run, each with its reason:
@@ -651,6 +660,45 @@ func bindRunsFrom(ctx context.Context, records map[string]workflowstore.IssueRun
 	applyRuns(records, sites, routeIssue, answers)
 }
 
+// runsDigest is the digest of the runs in records that can bind an actor: each ended run whose
+// record names its session, by its issue, id, session, model, start and end, in the order the runs
+// happened. An answer that is kept (listAnswers) or answered under an ETag, and that binds from
+// records read in its validator's own statement (workflowstore.StepRunsJSON), folds it into that
+// validator beside what else the answer is made of (commentListETag, eventFeedETag): a run's end
+// record appends no event and moves no counter, so a validator without it would answer 304, or the
+// kept bytes, with no run after the run ended. Records that hold no such run digest to "".
+func runsDigest(records map[string]workflowstore.IssueRuns) string {
+	hash := sha256.New()
+	held := false
+	for _, issue := range slices.Sorted(maps.Keys(records)) {
+		for _, step := range records[issue].Steps {
+			if step.Session == "" || step.StartedAt == nil || step.EndedAt == nil {
+				continue
+			}
+			held = true
+			_, _ = fmt.Fprintf(hash, "%q %q %q %q %d %d\n", issue, step.ID, step.Session, step.Model,
+				step.StartedAt.UnixMicro(), step.EndedAt.UnixMicro())
+		}
+	}
+	if !held {
+		return ""
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// bindBody is body with the runs of its session actors bound, as WriteJSON binds a route's answer
+// (bindAnswer): the values it holds are copied before a run is set in them (bindingTargets), so the
+// caller's own keep none, and a body that can hold no actor of a write reads nothing. It answers
+// body as it stood, rebuilt from its copies, when the read of the step records fails.
+func (s *server) bindBody(ctx context.Context, q workflowstore.Queryer, routeIssue func() string, body any) (any, error) {
+	targets, rebuild := bindingTargets(body)
+	if len(targets) == 0 {
+		return body, nil
+	}
+	err := s.bind(ctx, q, routeIssue, targets)
+	return rebuild(), err
+}
+
 // issuesOf is the distinct issues of sites.
 func issuesOf(sites []actorSite) []string {
 	var issues []string
@@ -766,18 +814,12 @@ func binderOf(w http.ResponseWriter) *answerBinder {
 
 // bindAnswer is the body of an answer with the runs of its session actors bound, for WriteJSON: a
 // request whose route's wrapper installed an answerBinder, and whose handler has not bound the
-// answer, binds it in one read of the step records. The body is copied before a run is set in it,
-// as every pointer, slice and actor the answer shares is (runWalk), so the handler's own values
-// keep no run. A read of the step records that fails does not fail the answer: a write has
-// committed, and a reader that finds no run is told what it is told for an open run, that none is
-// recorded yet; the failure is logged.
+// answer, binds it in one read of the step records (bindBody). A read of the step records that
+// fails does not fail the answer: a write has committed, and a reader that finds no run is told
+// what it is told for an open run, that none is recorded yet; the failure is logged.
 func bindAnswer(w http.ResponseWriter, body any) any {
 	binder := binderOf(w)
 	if binder == nil || binder.bound || body == nil {
-		return body
-	}
-	targets, rebuild := bindingTargets(body)
-	if len(targets) == 0 {
 		return body
 	}
 	ctx := binder.request.Context()
@@ -788,7 +830,7 @@ func bindAnswer(w http.ResponseWriter, body any) any {
 		}
 		return issue
 	}
-	err := binder.server.bind(ctx, binder.server.deps.Store.Pool, routeIssue, targets)
+	bound, err := binder.server.bindBody(ctx, binder.server.deps.Store.Pool, routeIssue, body)
 	if err == nil {
 		err = binder.issueErr
 	}
@@ -796,7 +838,7 @@ func bindAnswer(w http.ResponseWriter, body any) any {
 		slog.WarnContext(ctx, "dispatch: the runs of an answer were not bound",
 			"route", binder.route.Method+" "+binder.route.Pattern, "error", err)
 	}
-	return rebuild()
+	return bound
 }
 
 // bindingTargets is pointers to copies of the values an answer body holds, and the function that

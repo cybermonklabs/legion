@@ -632,12 +632,12 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
 // issue, its created_at (so an issue key recycled across resets never shares a validator with the
 // issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, and the page, under a line naming the version, so no
-// validator one version gave matches the other's answer.
+// watermark, the issue's event sequence, the digest of its step runs (runsDigest) and the page,
+// under a line naming the version, so no validator one version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nruns=%s\nlimit=%d\noffset=%d\n",
+		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, runsDigest(basis.runs), query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -684,10 +684,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
 	page := newPage(reads, listed.Total, query.pageQuery)
-	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, key, &page); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	bindRunsFrom(r.Context(), basis.runs, key, &page)
 	encoded, err := encodeListAnswer(page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

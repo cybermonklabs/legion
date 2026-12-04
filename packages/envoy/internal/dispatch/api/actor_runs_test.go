@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // actor_runs_test.go holds the run binding (actor_runs.go) to spec R2, "Server": each Actor of an
@@ -1456,6 +1457,302 @@ func TestASearchHitNamesTheRunOfThePostItFound(t *testing.T) {
 	}
 }
 
+// readUnder reads target as alice through handler, under the validator etag where it is not "".
+func readUnder(t *testing.T, handler http.Handler, target, etag string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	if etag != "" {
+		request.Header.Set("If-None-Match", etag)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// sessionActorsAt adds to found, by its RFC 6901 pointer under pointer, every actor in doc of the
+// agent session session, or of any session where session is "". An event's payload is left out: it
+// is stored bytes, and carries no run.
+func sessionActorsAt(doc any, pointer, session string, found map[string]any) {
+	switch doc := doc.(type) {
+	case map[string]any:
+		if doc["kind"] == "session" && (session == "" || doc["id"] == session) {
+			found[pointer] = doc
+			return
+		}
+		for key, value := range doc {
+			if key != "payload" {
+				sessionActorsAt(value, pointer+"/"+key, session, found)
+			}
+		}
+	case []any:
+		for index, value := range doc {
+			sessionActorsAt(value, pointer+"/"+strconv.Itoa(index), session, found)
+		}
+	}
+}
+
+// An answer the server keeps, or gives under an ETag, shows a run that ended after it was first
+// read. A run's end record appends no event and moves no counter, so each such route reads the
+// step records its answer binds from before it makes its validator, and folds them into it. Each
+// row reads its answer while S's run is open (so S's actors carry no run), keeps its ETag, records
+// the run's end, and reads again under that ETag, from the server that kept the answer and from a
+// fresh server on the same database: each answers 200 under a new ETag, every actor of S carrying
+// the run of the issue its write is on. A project document's comment list binds no run, before
+// the end or after it, and its validator does not move.
+func TestAnETagAnswerChangesWhenARunEnds(t *testing.T) {
+	t.Parallel()
+	rig := newRunRig(t, "ETAGRUN")
+	fresh, _, _ := newTestServer(t, testServerOptions{store: rig.database, settle: time.Hour})
+	start := time.Now().UTC().Add(-time.Hour)
+	// file files an issue as alice past the duplicate check, since every row files two of one title.
+	file := func(t *testing.T, title string) string {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": rig.project, "title": title, "force": true}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("file issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response).Key
+	}
+
+	comment := func(t *testing.T, issue, body string) string {
+		t.Helper()
+		id, _ := rig.commentOnIssue(t, issue, sessionS, body)
+		return id
+	}
+	// targetsOf is the reference-targets read of route naming the comment S wrote on other.
+	targetsOf := func(t *testing.T, route, other string) string {
+		t.Helper()
+		id := comment(t, other, "A comment a reference names.")
+		return route + "?" + url.Values{"ref": {"dispatch://" + other + "/comment/" + id}}.Encode()
+	}
+	// documentComments has S write a project document and a comment on it, and answers the comment
+	// list of route for that document.
+	documentComments := func(t *testing.T, route, name string) string {
+		t.Helper()
+		document := jsonDoc(t, rig.asOK(t, sessionS, http.MethodPost, "/api/v1/projects/"+rig.project+"/artifacts", map[string]any{
+			"name": name, "content": "# Handbook\n\nWritten by a session.\n",
+		}))
+		id := jsonAt(t, document, "artifact", "id").(string)
+		rig.asOK(t, sessionS, http.MethodPost, "/api/v1/artifacts/"+id+"/comments", map[string]any{"body": "A remark on the handbook."})
+		return route + id + "/comments"
+	}
+	// Each row writes what its read shows and answers the read's target and the issue whose run S's
+	// actors in it carry, "" where none binds one.
+	rows := []struct {
+		name string
+		seed func(t *testing.T, issue, other string) (target, runIssue string)
+	}{
+		{"GET /api/v1/issues/{key}/comments", func(t *testing.T, issue, _ string) (string, string) {
+			comment(t, issue, "A comment of the session.")
+			return "/api/v1/issues/" + issue + "/comments", issue
+		}},
+		{"GET /api/v1/issues/{key}/comments?order=activity", func(t *testing.T, issue, _ string) (string, string) {
+			comment(t, issue, "A thread of the session.")
+			return "/api/v1/issues/" + issue + "/comments?order=activity", issue
+		}},
+		{"GET /api/v2/issues/{key}/comments", func(t *testing.T, issue, _ string) (string, string) {
+			comment(t, issue, "A comment of the session.")
+			return "/api/v2/issues/" + issue + "/comments", issue
+		}},
+		{"GET /api/v1/issues/{key}/events", func(t *testing.T, issue, _ string) (string, string) {
+			comment(t, issue, "A comment whose event the feed shows.")
+			return "/api/v1/issues/" + issue + "/events", issue
+		}},
+		{"GET /api/v2/issues/{key}/events", func(t *testing.T, issue, _ string) (string, string) {
+			comment(t, issue, "A comment whose event the feed shows.")
+			return "/api/v2/issues/" + issue + "/events", issue
+		}},
+		{"GET /api/v1/issues/{key}/references", func(t *testing.T, issue, other string) (string, string) {
+			comment(t, other, "It cites dispatch://"+issue+" here.")
+			return "/api/v1/issues/" + issue + "/references", other
+		}},
+		{"GET /api/v2/issues/{key}/references", func(t *testing.T, issue, other string) (string, string) {
+			comment(t, other, "It cites dispatch://"+issue+" here.")
+			return "/api/v2/issues/" + issue + "/references?relation=linked_from", other
+		}},
+		{"GET /api/v1/reference-targets", func(t *testing.T, _, other string) (string, string) {
+			return targetsOf(t, "/api/v1/reference-targets", other), other
+		}},
+		{"GET /api/v2/reference-targets", func(t *testing.T, _, other string) (string, string) {
+			return targetsOf(t, "/api/v2/reference-targets", other), other
+		}},
+		{"GET /api/v1/artifacts/{id}/comments", func(t *testing.T, _, _ string) (string, string) {
+			return documentComments(t, "/api/v1/artifacts/", "handbook-v1.md"), ""
+		}},
+		{"GET /api/v2/artifacts/{id}/comments", func(t *testing.T, _, _ string) (string, string) {
+			return documentComments(t, "/api/v2/artifacts/", "handbook-v2.md"), ""
+		}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			issue, other := file(t, "The issue read"), file(t, "Another issue")
+			runs := map[string]string{issue: rig.startRun(t, issue, start), other: rig.startRun(t, other, start)}
+			target, runIssue := row.seed(t, issue, other)
+
+			first := readUnder(t, rig.handler, target, "")
+			etag := first.Header().Get("ETag")
+			if first.Code != http.StatusOK || etag == "" {
+				t.Fatalf("the first read of %s: status=%d ETag=%q body=%s, want 200 under an ETag", target, first.Code, etag, first.Body.String())
+			}
+			before := map[string]any{}
+			sessionActorsAt(jsonDoc(t, first.Body.Bytes()), "", sessionS, before)
+			if len(before) == 0 {
+				t.Fatalf("the first read of %s holds no actor of %s, so the row holds nothing: %s", target, sessionS, first.Body.String())
+			}
+			for pointer, actor := range before {
+				requireRun(t, "while the run is open, "+pointer, actor, nil)
+			}
+
+			end := time.Now().UTC().Add(time.Hour)
+			for key, id := range runs {
+				rig.endRun(t, key, id, sessionS, modelM, end)
+			}
+			for _, server := range []struct {
+				name    string
+				handler http.Handler
+			}{{"the server that kept the answer", rig.handler}, {"a fresh server", fresh}} {
+				again := readUnder(t, server.handler, target, etag)
+				if runIssue == "" {
+					if again.Code != http.StatusNotModified {
+						t.Errorf("%s, under the ETag read before the run's end: status=%d body=%s, want 304: no run binds an actor of a project document",
+							server.name, again.Code, again.Body.String())
+					}
+					whole := readUnder(t, server.handler, target, "")
+					requireNoRunAnywhere(t, server.name+" after the run's end", jsonDoc(t, whole.Body.Bytes()))
+					continue
+				}
+				if again.Code != http.StatusOK || again.Header().Get("ETag") == etag {
+					t.Errorf("%s, under the ETag read before the run's end: status=%d ETag=%q (was %q), want 200 under a new ETag",
+						server.name, again.Code, again.Header().Get("ETag"), etag)
+					continue
+				}
+				after := map[string]any{}
+				sessionActorsAt(jsonDoc(t, again.Body.Bytes()), "", sessionS, after)
+				if len(after) != len(before) {
+					t.Errorf("%s answers %d actors of %s, want the %d the first read held", server.name, len(after), sessionS, len(before))
+				}
+				for pointer, actor := range after {
+					requireRun(t, server.name+", after the run's end, "+pointer, actor, &wantRun{runs[runIssue], runIssue, modelM})
+				}
+			}
+		})
+	}
+}
+
+// A socket that resumes the events view is replayed the events it missed with their runs: session
+// S opens an ask during its open run, the run's end is recorded, and a page that resumes from an
+// id before the ask's event is replayed ask.opened with its top-level actor carrying the run's id
+// and model, and its payload's author as the ask stores it, with no run.
+func TestALiveResumeReplaysEventsWithTheirRuns(t *testing.T) {
+	t.Parallel()
+	socket := newLiveSocketRig(t, testServerOptions{}, nil)
+	rig := &runRig{handler: socket.handler, database: socket.database, served: socket.served, project: "LIVERUN"}
+	rig.createProject(t, rig.project)
+	issue := rig.issue(t, "An issue a session asks on")
+	now := time.Now().UTC()
+	run := rig.startRun(t, issue, now.Add(-time.Hour))
+	since := eventHead(t, rig.database)
+	created := rig.asOK(t, sessionS, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		"question": "Which way?", "options": []map[string]string{{"label": "Yes"}},
+	})
+	askID := jsonAt(t, jsonDoc(t, created), "id").(string)
+	rig.endRun(t, issue, run, sessionS, modelM, now.Add(time.Hour))
+	var stored []byte
+	if err := rig.database.Pool.QueryRow(context.Background(), `select author from asks where id = $1`, askID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored author: %v", err)
+	}
+
+	// The resume replays (since, published], published the relay's cursor when the subscription
+	// begins, which a relay that starts then takes at the log's head: so every event above is the
+	// replay's, read from the log, and none reaches the page live, as the relay encoded it.
+	head := eventHead(t, rig.database)
+	relay := socket.served.eventRelay
+	testwait.Until(t, fmt.Sprintf("the event stream relay idle or published through event %d", head), func() (bool, bool) {
+		relay.mu.Lock()
+		running := relay.generation != nil
+		relay.mu.Unlock()
+		return true, !running || relayPublished(relay) >= head
+	})
+	client := socket.dial(t, withBearer("agent-token"))
+	if start := subscribeEventsStart(t, client, "events", &since); start != liveEventsStart("events", since, true) {
+		t.Fatalf("events_start = %+v, want the replay from %d, complete", start, since)
+	}
+	frame, _ := eventOfType(t, client, "events", "ask.opened")
+	event := jsonDoc(t, frame.Event)
+	requireRun(t, "the replayed event's actor", jsonAt(t, event, "actor"), &wantRun{run, issue, modelM})
+	payloadAuthor := jsonAt(t, event, "payload", "author")
+	requireRun(t, "the replayed event's payload's author", payloadAuthor, nil)
+	if !reflect.DeepEqual(payloadAuthor, jsonDoc(t, stored)) {
+		t.Errorf("the replayed payload's author is %v, want the stored author %s", payloadAuthor, stored)
+	}
+}
+
+// Each delivery view's snapshot is its own GET route's body at the same resolved window, bound as
+// that route binds it. After a run's end, the snapshot of every view kind is compared with its
+// route's answer (requireSameBody, which leaves out the computed_at each compute stamps), and every
+// actor of an agent session in either body is compared exactly, its run included. The kinds are a
+// literal list, which fails on a kind deliveryLiveKinds holds and it does not, or the reverse.
+func TestEveryLiveViewSnapshotIsItsRoutesBody(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedHubSettings(t, rig.database)
+	fixed := time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC)
+	upsertPR(t, rig.database, hubPR(1, fixed))
+	upsertDeploy(t, rig.database, 100, fixed.Add(time.Hour), fixed.Add(2*time.Hour))
+	seedLegionProjects(t, rig.handler, "INFRA")
+	writes := &runRig{handler: rig.handler, database: rig.database, deps: rig.deps, project: "INFRA"}
+	// The board's daemon setting and a session group are writes of session S, so each body that
+	// shows one holds a session's actor.
+	writes.asOK(t, sessionS, http.MethodPut, "/api/v1/projects/INFRA/legion/daemon", map[string]any{"state_url": "http://legion-infra.internal:13370"})
+	seedLegionBoard(t, rig.database, "INFRA", rig.clock.Now())
+	writes.asOK(t, sessionS, http.MethodPost, "/api/v2/session-groups", map[string]any{"name": "A group", "sessions": []string{"session-grouped"}})
+	// A run of S on the issue one view shows the Legion state of, ended before any view is read.
+	writes.runAroundNow(t, "INFRA-4", sessionS, modelM)
+
+	from, to := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC)
+	at := fixed.Add(30 * time.Hour)
+	rows := []struct {
+		kind  string
+		view  DeliveryLiveView
+		query string
+	}{
+		{deliveryLiveTimeline, timelineRange(from, to, ""), ""},
+		{deliveryLiveMeasures, measuresRange(from, to, ""), ""},
+		{deliveryLivePipeline, livePipelineView(&at), "at=" + at.Format(time.RFC3339Nano)},
+		{legionBoardView, legionView("INFRA"), ""},
+		{legionIssueView, legionIssueSubscription("INFRA-4"), ""},
+	}
+	listed := map[string]bool{}
+	for _, row := range rows {
+		listed[row.kind] = true
+		if _, served := deliveryLiveKinds[row.kind]; !served {
+			t.Errorf("the list names the view kind %s, which deliveryLiveKinds does not hold", row.kind)
+		}
+	}
+	for kind := range deliveryLiveKinds {
+		if !listed[kind] {
+			t.Errorf("deliveryLiveKinds holds the view kind %s, which the list does not name", kind)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.kind, func(t *testing.T) {
+			conn := newFakeLiveConn()
+			rig.hub.Subscribe(conn, subscribeFrame(row.kind, row.view))
+			snapshot := conn.snapshot(t, row.kind)
+			route := getBody(t, rig.handler, windowTarget(t, row.kind, snapshot.Body, row.query))
+			requireSameBody(t, row.kind, snapshot.Body, route)
+			live, got := map[string]any{}, map[string]any{}
+			sessionActorsAt(jsonDoc(t, snapshot.Body), "", "", live)
+			sessionActorsAt(jsonDoc(t, route), "", "", got)
+			if !reflect.DeepEqual(live, got) {
+				t.Errorf("the snapshot's session actors %v, the GET route's %v: want the same actors, each with the same run", live, got)
+			}
+			t.Logf("%s: %d actors of a session in the body", row.kind, len(got))
+		})
+	}
+}
+
 // The inventory of every answer that holds an Actor.
 //
 // runR and noRun are what a row expects of the actors of session S in its answer: run R, the one
@@ -1971,6 +2268,8 @@ func (f *rowFixture) seed() {
 	f.ids["plan"], f.ids["planslug"] = plan, stringAtJSON(t, planUpload, "artifact", "slug")
 	f.write("S", http.MethodPost, "/api/v1/artifacts/"+plan+"/plan-reviews", map[string]any{"version": 1})
 	f.write("S", http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": "verification.md", "content": twoChecks})
+	// The decisions document is S's, so each decision's changed_by names S.
+	f.write("S", http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": "decisions.md", "content": "## A decision of the session\n\nChosen for the test.\n"})
 	retracted := recordResultAsSession(t, f.handler, issue, sessionS, resultBody("k1", "pass", headCommit, nil))
 	if response := retractAsSession(t, f.handler, retracted.ID, sessionS, "The run was against the wrong commit."); response.Code != http.StatusCreated {
 		t.Fatalf("seed a retraction: status=%d body=%s", response.Code, response.Body.String())

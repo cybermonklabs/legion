@@ -7179,6 +7179,8 @@ Each item below names a path with its method and identity, then its purpose.
   `members` is the documents of `links`, each with its versions and its row's via, and `truncated` is false: a member's `depth` is always 1, since the read reads one hop, and both fields stay for the clients that read them.
   Every statement of the read shares one 2 s budget, and a read that reaches it reads nothing and answers `503 REFERENCES_TIMEOUT`, to be asked again later.
   An `If-None-Match` value equal to the response ETag returns `304`; the ETag moves when a row of either list changes, as a new link into the issue's content or an edit of a linked node changes one.
+  It moves too when a run ends that an agent session's write on a row's node was made in: the answer is bound to its runs (`bindRuns`, `internal/dispatch/api/actor_runs.go`) before it is hashed, and a run's end appends no event.
+  The comment lists, the event feeds and `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, each of which answers under an ETag too, bind the same way, and the comment lists and event feeds read the issue's step runs in the statement that reads their validators and fold a digest of them into it.
   `versions=latest` leaves each member's `artifact.versions` holding only its latest version and carries its own ETag;
   absent, empty or `all` is the full answer; any other value, or `versions` given more than once, is `400 INVALID_QUERY`.
 
