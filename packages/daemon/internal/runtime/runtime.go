@@ -270,7 +270,8 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
 // R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
+// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round

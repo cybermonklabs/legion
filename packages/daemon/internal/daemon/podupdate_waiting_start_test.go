@@ -1,12 +1,14 @@
 package daemon
 
-// A role the deployment adds is no drift of a live issue pod built before it: the pod keeps
-// working until its release. Only a start of that role that waits on the pod (the outbox's
-// roleWaitsForItsPod, whose retry records the wait in the row's awaits_pod_since) opens the pod's
-// update round, at once, over a reason of runtime.DriftRoles, which drains (waitingStartDrift).
-// That round's reasons carry no runtime.BreakingDrift, so its read of the workspace keeps a pod
-// that holds work origin does not hold (roundKeeps), and the walk opens it again only once that
-// keep has ended (podKeepStands). A start's wait is dated by its row's awaits_pod_since alone.
+// A role the deployment adds is no drift of a live issue pod built before it, and neither is a
+// recorded contract below the task-branch adoption entry: the pod keeps working until its release.
+// Only a start that waits on the pod, of that role (the outbox's roleWaitsForItsPod) or on a task's
+// own branch (taskBranchWaitsForItsPod), whose retry records the wait in the row's
+// awaits_pod_since, opens the pod's update round, at once, over a reason of runtime.DriftRoles,
+// which drains (waitingStartDrift). That round's reasons carry no runtime.BreakingDrift, so its
+// read of the workspace keeps a pod that holds work origin does not hold (roundKeeps), and the walk
+// opens it again only once that keep has ended (podKeepStands). A start's wait is dated by its
+// row's awaits_pod_since alone.
 
 import (
 	"context"

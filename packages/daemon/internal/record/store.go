@@ -5320,8 +5320,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because the
-// issue's pod was built before the deployment defined them: a supervise start whose
+// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+// issue's pod, built before the deployment defined them or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch: a supervise start whose
 // awaits_pod_since RetryOutbox set (pods.StartWaitsForPodSQL, the one test the idle view and the
 // release read too). Each role once, in the order of its rows. It answers the roles alone; the
 // column holds when each wait began, by the daemon's clock, and no row's last error is read.
