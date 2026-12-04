@@ -82,6 +82,9 @@ function dispatchListeners(): HarnessListener[] {
   }
   const sharedKey = randomBytes(32).toString("base64url");
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
+  // The asset walks use two builds of this tree. An older server may not support the override
+  // with dev sign-in, and the OIDC test uses the production cookie mode, which must refuse it.
+  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
     portEnv: "DISPATCH_E2E_SERVER_PORT",
@@ -101,6 +104,7 @@ function dispatchListeners(): HarnessListener[] {
   // harness's with these on top.
   const inputs = (webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
+    ...rumInputs,
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
   });
@@ -125,6 +129,7 @@ function dispatchListeners(): HarnessListener[] {
       argv: ["bun", script("round-robin-proxy.ts")],
       bootMs: listenerBootMs,
       deployed: false,
+      env: rumInputs,
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",

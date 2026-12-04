@@ -1,4 +1,4 @@
-import type { DatadogRum, RumEvent, RumInitConfiguration } from "@datadog/browser-rum";
+import type { DatadogRum, RumEvent, RumInitConfiguration } from "@datadog/browser-rum-slim";
 
 import { runningBuild } from "../api/build";
 import { importRumSDK } from "./rum-sdk-loader";

@@ -367,6 +367,12 @@ other), and reads which process served what from the proxy's `/_proxy/requests` 
 contract. Any
 `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
+Both route walks in `e2e/two-builds.multiprocess.e2e.ts` load every script and stylesheet, including the optional RUM SDK, from the opposite Dispatch.
+The two current-build servers use fixture RUM settings and forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
+Each walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
+The receiver refuses a direct browser POST.
+The harness does not enable RUM for the OIDC sign-in test or when B is a previous server release.
+
 To run one build's page against another build's server, give B a previous release, as CI's
 `dispatch-two-builds` job does with the directory `packages/envoy/scripts/build-dispatch-build.sh`
 writes:
@@ -1058,6 +1064,7 @@ To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`,
 Use the browser client token, not a Datadog API key.
 Dispatch serves these settings in the dashboard shell at runtime.
 The browser sends its batches to the same-origin `/api/v2/rum/forward` route.
+The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.
 Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
 It logs one startup warning with the affected setting names, not their values.
 If all four settings and the test override are empty, Dispatch disables RUM without a warning.

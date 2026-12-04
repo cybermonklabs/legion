@@ -1,6 +1,8 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import type { DatadogRum } from "@datadog/browser-rum-slim";
+
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -32,6 +34,7 @@ import {
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
 import { sql } from "./psql";
+import type { ProxiedRequest } from "./round-robin-proxy";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
@@ -43,7 +46,9 @@ import { signIn } from "./users";
  * of the same source with another build id (`bun run e2e:multiprocess`), and every route of the
  * app is opened with its page from one process and every `/assets/` request pinned to the other.
  * Each must render, ask for no asset that fails, and between the routes ask for every script and
- * stylesheet its build emitted. Then every file of both builds is fetched from both processes.
+ * stylesheet its build emitted. The Inbox also checks that Dispatch forwards the real SDK's
+ * view to the loopback intake. The Go test TestDashboardServesEveryFileOfEitherBuildFromBothProcesses
+ * separately checks direct HTTP responses for every asset in both of its fixture builds.
  */
 
 /** Each process's web dist, as e2e/run-server.sh serves it, and the entry chunk that dist's
@@ -563,6 +568,49 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
+const rumForwardPath = "/api/v2/rum/forward";
+
+async function expectInboxRum(
+  page: Page,
+  rumReplies: ReadonlyMap<string, number>,
+  pageProcess: DispatchProcess
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (window as Window & { DD_RUM?: DatadogRum }).DD_RUM?.getInternalContext()?.view?.name
+        ),
+      { message: "the real RUM SDK has started the Inbox view" }
+    )
+    .toBe("/");
+  const direct = await page.evaluate(async () => {
+    const response = await fetch("/api/v2/rum", { method: "POST" });
+    return response.status;
+  });
+  expect(direct, "a browser cannot post directly to the fixture intake").toBe(403);
+  // Trigger the SDK's own page-exit flush, keeping the page alive to read the forward's answer.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide"));
+  });
+  await expect
+    .poll(() => [...rumReplies.values()], {
+      message: "Dispatch's same-origin forward returned the local intake's Inbox view receipt",
+    })
+    .toContain(202);
+  const log = await fetch(new URL("/_proxy/requests", baseUrl));
+  expect(log.status).toBe(200);
+  const forwarded = (await log.json()) as ProxiedRequest[];
+  expect(
+    forwarded.some(
+      ({ method, path, upstream }) =>
+        method === "POST" && upstream === pageProcess && rumReplies.get(path) === 202
+    ),
+    `Dispatch ${pageProcess.toUpperCase()} forwarded the Inbox view`
+  ).toBe(true);
+}
+
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
  *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
  *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
@@ -589,6 +637,16 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  const offOriginRum = new Set<string>();
+  await context.route(
+    (url) =>
+      url.origin !== dashboardOrigin &&
+      (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+    (route) => {
+      offOriginRum.add(new URL(route.request().url()).origin);
+      return route.abort();
+    }
+  );
   await context.route(isAsset, (route) =>
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
@@ -596,6 +654,7 @@ async function walk(
 
   /** Every status each asset path was answered with, across the walk. */
   const answers = new Map<string, number[]>();
+  const rumReplies = new Map<string, number>();
   /** Asset requests not yet finished: a visit ends only once none is, so the next navigation
    *  never cancels one and reads as a failed request. Each is keyed to the document that made it
    *  (`documents`, counted at the main-frame commit each `goto` makes): a page being left can
@@ -630,6 +689,13 @@ async function walk(
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
+    if (
+      url.origin === dashboardOrigin &&
+      url.pathname === rumForwardPath &&
+      response.request().method() === "POST"
+    ) {
+      rumReplies.set(`${url.pathname}${url.search}`, response.status());
+    }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
     if (response.status() >= 400) {
@@ -658,6 +724,7 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          if (visit.route === "/") await expectInboxRum(page, rumReplies, pageProcess);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -674,6 +741,7 @@ async function walk(
     await context.close();
   }
 
+  expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   const build = builds[pageProcess];
   expect
     .soft(

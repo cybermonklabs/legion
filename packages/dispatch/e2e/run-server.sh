@@ -160,6 +160,21 @@ case "${DISPATCH_E2E_SIGNIN:-}" in
     ;;
 esac
 
+# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
+# as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
+rum_env=()
+rum_application_id=''
+rum_client_token=''
+if [ "${DISPATCH_E2E_RUM_FIXTURE:-}" = "1" ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = "2" ] && [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
+  rum_application_id=$(bun -e 'process.stdout.write(crypto.randomUUID())')
+  rum_client_token="pub$(openssl rand -hex 16)"
+  rum_env=(
+    DISPATCH_RUM_SITE=us3.datadoghq.com
+    DISPATCH_RUM_ENV=rolling-release-e2e
+    DISPATCH_TEST_RUM_INTAKE_ORIGIN="$dashboard_origin"
+  )
+fi
+
 # The secrets broker the server relays credential requests to, read before
 # the sweep below drops every DISPATCH_* variable. DISPATCH_E2E_AGENT_SECRETS_URL
 # is the harness's one switch, which e2e/harness-broker.ts reads the same way
@@ -452,11 +467,16 @@ fi
 # the machine reads for as long as each runs. Every other setting is env's, as before.
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
+if [ -n "$rum_application_id" ]; then
+  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
+  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+fi
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
   "${signin_env[@]}" \
+  "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \

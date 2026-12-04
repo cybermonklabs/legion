@@ -2309,9 +2309,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if iapAudience != "" && boot.IAPAudience == "" {
 		return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
 	}
-	if boot.RUM, err = resolveRUMConfig(env, boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr)); err != nil {
-		return bootConfig{}, err
-	}
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
@@ -2380,6 +2377,10 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		}
 		boot.DevSignIn = true
 	}
+	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
@@ -2398,12 +2399,12 @@ var rumIntakeHosts = map[string]string{
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
 // Neither a refusal nor a warning includes setting values.
-func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMConfig, error) {
+func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
 	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
 	if override := env.get(overrideSetting); override != "" {
-		if !localHeaderServer {
-			return nil, errors.New(overrideSetting + " requires trusted-header identity and a loopback listener")
+		if !localFixture {
+			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
 		}
 		origin, err := url.Parse(strings.TrimSpace(override))
 		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||

@@ -228,20 +228,32 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	values := rumFixtureSettings()
 	values[setting] = origin + "/"
 	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
-	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(values)))
-	if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
-		t.Fatal("the loopback test origin did not replace the intake origin")
-	}
-	got := rumShellConfig(t, boot)
-	if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
-		t.Fatal("the dashboard must still use the same-origin forward with a local intake")
-	}
-	for _, value := range got {
-		if strings.Contains(value, origin) {
-			t.Fatal("the loopback origin reached the browser configuration")
-		}
+	for _, fixture := range []struct {
+		name string
+		env  settingValues
+	}{
+		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
+		{"dev_sign_in", devSignInEnvironment(values)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(fixture.env)
+			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
+				t.Fatal("the loopback test origin did not replace the intake origin")
+			}
+			got := rumShellConfig(t, boot)
+			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
+			}
+			for _, value := range got {
+				if strings.Contains(value, origin) {
+					t.Fatal("the loopback origin reached the browser configuration")
+				}
+			}
+		})
 	}
 	assertRUMRefusal(t, bootEnvironment(values), values, setting)
+	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
 	partial := withOverrides(values, map[string]string{
 		"DISPATCH_RUM_APPLICATION_ID": "",
 		"DISPATCH_RUM_CLIENT_TOKEN":   "",
@@ -252,6 +264,11 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
 	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
 	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
+	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
+		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
+	}
+	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
+	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
 	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
 	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
 	for _, invalid := range []string{
@@ -268,6 +285,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	} {
 		wrong := withOverrides(values, map[string]string{setting: invalid})
 		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
+		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
 	}
 }
 
@@ -325,9 +343,15 @@ const rumShellHTML = "<!doctype html><html><head></head><body></body></html>"
 func rumShell(t *testing.T, boot bootConfig) string {
 	t.Helper()
 	path := writeFile(t, "index.html", rumShellHTML)
-	handler := routerFor(t, boot, routes.AppContextOptions{WebDistDir: filepath.Dir(path)})
+	options := routes.AppContextOptions{WebDistDir: filepath.Dir(path)}
+	url := "/"
+	if boot.DevSignIn {
+		options.ServerURL = devSignInOrigin
+		url = devSignInOrigin + "/"
+	}
+	handler := routerFor(t, boot, options)
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, url, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("dashboard shell status = %d, want 200", response.Code)
 	}

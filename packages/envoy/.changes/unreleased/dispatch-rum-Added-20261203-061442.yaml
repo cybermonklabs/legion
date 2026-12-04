@@ -2,15 +2,16 @@ kind: Added
 body: |-
   Dispatch can serve Datadog Browser Real User Monitoring settings in the dashboard shell at runtime.
   Dispatch forwards signed-in browsers' batches to Datadog without their cookies, authorization or client address.
-  The dashboard times opening an uncached Inbox thread, answering an ask in the issue's Conversation tab, posting an issue comment and sending in the agent live view.
-  It joins each observed result to its request log line.
+  The dashboard uses the slim RUM SDK, which keeps views, actions and vitals without session replay or profiling code.
+  The dashboard times opening an Inbox thread, answering an issue ask, posting an issue comment and sending in the agent live view.
+  It joins each result that waited for its own request to that request's log line.
+  An Inbox open served by a cached or already-running read has a draw time but no request of its own.
   A live update can draw the result of a write before its HTTP response arrives.
   The dashboard keeps that draw across navigation or tab hiding.
-  It reports the draw when the response confirms the result and supplies the exact request timing ID.
+  For a write, it reports the draw when the response confirms the result and supplies the exact request timing ID.
   The report ranks press-to-draw time separately from the browser request and server handler.
   First-screen timing prefers the browser's actual paint timestamp; the report keeps animation-frame bounds separate.
   Only clicks on answer buttons use the fixed Issue answer RUM action name. Interaction to Next Paint (INP) is a view metric.
-  No margin submission produces a named timing mark.
   In the issue margin, an unanchored issue-level ask leaves Needs you when the answer goes out, before the response.
   Original direct Send logs name the message ID and the first attempt's Envoy envelope ID when available.
   Keyed replays return the original message but log neither ID.
