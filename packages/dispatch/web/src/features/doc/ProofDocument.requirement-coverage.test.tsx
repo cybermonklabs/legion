@@ -3,7 +3,6 @@ import type { NodeView } from "@milkdown/kit/prose/view";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import {
@@ -19,6 +18,11 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import {
+  coverageRow,
+  drawRequirement as drawRequirementBlock,
+  requirementSchema,
+} from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
 import type { RequirementCoverage } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
@@ -62,30 +66,9 @@ const WORDS: Readonly<Record<string, string>> = {
   r3: "A second unserved requirement carries a mark of its own.",
 };
 
-/** The requirement block of the spec, as the editor's schema holds one. */
-const schema = new Schema({
-  nodes: {
-    doc: { content: "block+" },
-    paragraph: { content: "inline*", group: "block" },
-    text: { group: "inline" },
-    requirement: {
-      attrs: { blockId: { default: null } },
-      content: "paragraph+",
-      group: "block",
-    },
-  },
-});
-
 /** The coverage read's row for the requirement `blockId`, which lacks `gaps`. */
 function row(blockId: string, gaps: readonly string[]): RequirementCoverage {
-  return {
-    block_id: blockId,
-    checks: gaps.includes("has no check") ? 0 : 1,
-    gaps: [...gaps],
-    plan_tasks: gaps.includes("has no plan task") ? 0 : 1,
-    ref: `dispatch://CORE-1/spec#b-${blockId}`,
-    text: WORDS[blockId] ?? blockId,
-  };
+  return coverageRow(blockId, WORDS[blockId] ?? blockId, gaps);
 }
 
 /** The read the rows answer by default: `r1` lacks nothing, and `r2` lacks a check and a plan
@@ -140,33 +123,12 @@ async function syncedEditor(fake: FakeDocumentRuntime, count: number): Promise<F
 /** The editor `editor` draws the requirement `blockId` as ProseMirror does: its node view, the
  *  block's words in the view's content hole, and the block in the editor's root, last, or just
  *  before the block of `before`. */
-async function drawRequirement(
+function drawRequirement(
   editor: FakeEditor,
   blockId: string,
   before?: NodeView
 ): Promise<NodeView> {
-  const nodeViews = editor.viewProps.nodeViews as Record<
-    string,
-    ((node: ProseMirrorNode) => NodeView) | undefined
-  >;
-  const construct = nodeViews.requirement;
-  if (construct === undefined) throw new Error("the editor installed no requirement node view");
-  const words = WORDS[blockId] ?? blockId;
-  const drawn: NodeView[] = [];
-  await act(async () => {
-    const view = construct(
-      schema.node("requirement", { blockId }, [
-        schema.node("paragraph", null, [schema.text(words)]),
-      ])
-    );
-    const paragraph = document.createElement("p");
-    paragraph.textContent = words;
-    view.contentDOM?.append(paragraph);
-    if (before === undefined) editor.root.append(view.dom);
-    else before.dom.before(view.dom);
-    drawn.push(view);
-  });
-  return drawn[0] as NodeView;
+  return drawRequirementBlock(editor, blockId, WORDS[blockId] ?? blockId, before);
 }
 
 /** The block of the requirement `blockId` the page draws, where it draws one. */
@@ -377,8 +339,8 @@ test("C7: a block drawn again under another id carries the marks of that id", as
     // and destroys the view it had.
     expect(
       old.update?.(
-        schema.node("requirement", { blockId: "r3" }, [
-          schema.node("paragraph", null, [schema.text(WORDS.r2 ?? "")]),
+        requirementSchema.node("requirement", { blockId: "r3" }, [
+          requirementSchema.node("paragraph", null, [requirementSchema.text(WORDS.r2 ?? "")]),
         ]),
         [],
         null as never

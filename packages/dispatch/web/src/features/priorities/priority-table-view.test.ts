@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import type { ColumnFiltersState, GroupingState, SortingState } from "@tanstack/react-table";
 
-import type { TableAddressView } from "../../lib/page-address";
+import { expectTableAddress } from "../../__tests__/table-address";
 import { PRIORITY_COLUMNS, PRIORITY_SORTING } from "./priorities-model";
 import type { TableColumn } from "./priority-table-model";
 import { priorityTableGrammar } from "./priority-table-view";
@@ -63,15 +63,9 @@ type Fixture = readonly [
   withoutFilters: string | null,
 ];
 
-/** An address as the rows compare it: each name with every value it holds. The order of the
- *  names is the grammar's own; the order of one name's values is what a link says. */
-function addressValues(params: URLSearchParams): Record<string, string[]> {
-  return Object.fromEntries([...new Set(params.keys())].map((name) => [name, params.getAll(name)]));
-}
-
-// Every spelling of the priorities table's address, with what the grammar read and wrote at
-// `main` 6fe28d84be4f, before the table took the shared grammar: a link a reader saved then
-// opens the same view now, and a write leaves the same address.
+// Every spelling a saved link holds for the priorities table reads and writes as these rows say;
+// the rows were captured from the table's grammar before it took the shared one, so a saved link
+// opens the same view and a write leaves the same address.
 test.each<Fixture>([
   ["", ORDER, [], [], "", 0, 50, "", "", null],
   ["?p.sort=-rank", ORDER, [], [], "", 0, 50, "", "", null],
@@ -240,19 +234,13 @@ test.each<Fixture>([
 ])(
   "the link %p opens the view it opened before, and each write leaves the address it left",
   (link, sorting, grouping, filters, search, page, pageSize, rewritten, fromEmpty, cleared) => {
-    const params = new URLSearchParams(link);
-    const view: TableAddressView = PRIORITIES.read(params);
-    expect(view).toEqual({ sorting, grouping, filters, search, page, pageSize });
-    expect(addressValues(PRIORITIES.write(params, view))).toEqual(
-      addressValues(new URLSearchParams(rewritten))
+    expectTableAddress(
+      PRIORITIES,
+      link,
+      { sorting, grouping, filters, search, page, pageSize },
+      rewritten,
+      fromEmpty,
+      cleared
     );
-    expect(addressValues(PRIORITIES.write(new URLSearchParams(), view))).toEqual(
-      addressValues(new URLSearchParams(fromEmpty))
-    );
-    if (cleared !== null) {
-      expect(addressValues(PRIORITIES.write(params, { ...view, filters: [] }))).toEqual(
-        addressValues(new URLSearchParams(cleared))
-      );
-    }
   }
 );

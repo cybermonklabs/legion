@@ -15,7 +15,7 @@ import * as shellClasses from "./shell-classes";
  */
 const DIST_CSS_DIR = join(import.meta.dir, "..", "..", "dist", "assets");
 
-function collectClassTokens(): Set<string> {
+export function collectClassTokens(): Set<string> {
   const tokens = new Set<string>();
   for (const value of [...Object.values(classes), ...Object.values(shellClasses)]) {
     if (typeof value === "string") {
@@ -88,4 +88,4 @@ function main(): void {
   console.log(`Checked ${tokens.length} class tokens across ${cssFiles.length} built CSS assets.`);
 }
 
-main();
+if (import.meta.main) main();

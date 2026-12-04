@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import type { NodeView } from "@milkdown/kit/prose/view";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import type { Node as ProseMirrorNode } from "prosemirror-model";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -14,6 +14,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { requirementSchema } from "../../__tests__/requirement-blocks";
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -261,21 +262,11 @@ test("the outline's editor of a document draws a requirement with no slot", asyn
       string,
       ((node: ProseMirrorNode) => NodeView) | undefined
     >;
-    const schema = new Schema({
-      nodes: {
-        doc: { content: "block+" },
-        paragraph: { content: "inline*", group: "block" },
-        text: { group: "inline" },
-        requirement: {
-          attrs: { blockId: { default: null } },
-          content: "paragraph+",
-          group: "block",
-        },
-      },
-    });
     const drawn = nodeViews.requirement?.(
-      schema.node("requirement", { blockId: "r1" }, [
-        schema.node("paragraph", null, [schema.text("The page draws each requirement once.")]),
+      requirementSchema.node("requirement", { blockId: "r1" }, [
+        requirementSchema.node("paragraph", null, [
+          requirementSchema.text("The page draws each requirement once."),
+        ]),
       ])
     ).dom as HTMLElement | undefined;
     expect(drawn?.dataset.blockId, "the editor drew no requirement").toBe("r1");

@@ -81,13 +81,18 @@ async function servingCounts(
   );
 }
 
+/** An issue whose spec marks `r1`, `r2` and `r3`. */
+async function seedSpec() {
+  await createProject({ key: "COV", name: "Coverage" });
+  return createIssue({ project: "COV", spec, title: "Requirement coverage" });
+}
+
 /** An issue whose spec marks `r1`, `r2` and `r3`, whose Verification document's check `c1` and
  *  whose plan's task `t1` serve `r1`, once the coverage read counts them: `r1` lacks nothing, and
  *  `r2` and `r3` each lack a check and a plan task. The read counts from the block index of the
  *  versions just written, so it is polled until it answers that. */
 async function seedIssue() {
-  await createProject({ key: "COV", name: "Coverage" });
-  const issue = await createIssue({ project: "COV", spec, title: "Requirement coverage" });
+  const issue = await seedSpec();
   const verification = await createIssueArtifact(issue.key, {
     content: checkC1(issue.key),
     name: "verification.md",
@@ -128,10 +133,8 @@ function linkTo(region: Locator, key: string, slug: string, blockId: string): Lo
   return region.locator(`a[href="/issues/${key}/artifacts/${slug}#b-${blockId}"]`);
 }
 
-/** Waits for the two things both the drawing before this change and this one draw before a row
- *  counts what the Spec tab shows: the live spec built, every block of it in the editor, and the
- *  coverage read's first gap mark. Only then are both copies of a requirement's words on a page
- *  that draws them twice. */
+/** Waits for the built spec and the coverage read's first gap mark, so a count cannot run before
+ *  every copy of a requirement's words could be drawn. */
 async function specTabDrawn(page: Page): Promise<void> {
   await expect(liveSpec(page)).toHaveAttribute(DOCUMENT_DRAWN, "true");
   await expect(page.getByText("has no check").first()).toBeVisible();
@@ -289,13 +292,13 @@ test("a plan task that goes leaves its requirement's Referenced by list after a 
   }
 });
 
-// SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec tab, and a coverage read
-// that fails three times before its line is drawn: its first fetch and two retries, 500 ms apart
+// SLOW(>=2s): one sign-in, one spec seeded, one load of the Spec tab, and a coverage read that
+// fails three times before its line is drawn: its first fetch and two retries, 500 ms apart
 // (`queryRetry`, web/src/api/query-client.ts).
 test("a coverage read that fails is said once on the Spec tab, and each requirement's words are still drawn once", async ({
   browser,
 }) => {
-  const { issue } = await seedIssue();
+  const issue = await seedSpec();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();

@@ -261,14 +261,10 @@ function SpecDocument({
     <div className="space-y-4">
       <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
       {live && coverage.isError ? (
-        <p className={dangerText} data-testid="spec-requirements-error">
-          Could not load the requirement coverage.
-        </p>
+        <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
       {live && requirements?.length === 0 ? (
-        <div data-testid="spec-no-requirements">
-          <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
-        </div>
+        <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
       ) : null}
     </div>
   );

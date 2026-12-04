@@ -6,6 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { renderAddress } from "../__tests__/render-address";
+import { addressValues, expectTableAddress } from "../__tests__/table-address";
 import {
   AddressRedirect,
   type AddressRedirectProps,
@@ -21,7 +22,6 @@ import {
   numberParam,
   repeatedParam,
   type TableAddressColumn,
-  type TableAddressGrammar,
   type TableAddressOptions,
   type TableAddressView,
   tableAddressGrammar,
@@ -469,38 +469,6 @@ test("two prefixed table addresses on one page do not read each other", () => {
   }
 });
 
-/** An address as the fixture rows compare it: each name with every value it holds. The order of
- *  the names is the grammar's own; the order of one name's values is what a link says. */
-function addressValues(params: URLSearchParams): Record<string, string[]> {
-  return Object.fromEntries([...new Set(params.keys())].map((name) => [name, params.getAll(name)]));
-}
-
-/** Holds `grammar` to what it makes of `link`: the whole view it reads, the address it writes
- *  back over the link, the one it writes over an empty address, and, unless `withoutFilters` is
- *  `null`, the one it writes over the link with every filter taken off. An address is spelled as
- *  a link spells it, `""` for none. */
-function expectTableAddress(
-  grammar: TableAddressGrammar,
-  link: string,
-  view: TableAddressView,
-  rewritten: string,
-  fromEmpty: string,
-  withoutFilters: string | null
-): void {
-  const params = copyAddress(link);
-  const read = grammar.read(params);
-  expect(read).toEqual(view);
-  expect(addressValues(grammar.write(params, read))).toEqual(addressValues(copyAddress(rewritten)));
-  expect(addressValues(grammar.write(copyAddress(), read))).toEqual(
-    addressValues(copyAddress(fromEmpty))
-  );
-  if (withoutFilters !== null) {
-    expect(addressValues(grammar.write(params, { ...read, filters: [] }))).toEqual(
-      addressValues(copyAddress(withoutFilters))
-    );
-  }
-}
-
 /** The grammars of the rows below that give no option of a table's own: the bare names a
  *  single-table page writes, and a table under a prefix that opens with ten rows a page. */
 const FIXTURE_TABLES = {
@@ -526,8 +494,9 @@ type NoColumnsFixture = readonly [
   withoutFilters: string | null,
 ];
 
-// A table that gives no column, default sort or page sizes reads and writes every spelling as
-// the grammar did at `main` 6fe28d84be4f, before it took them: such a page keeps its links.
+// Every spelling a saved link holds reads and writes as these rows say, for a table that gives no
+// column, default sort or page sizes; the rows were captured from the grammar before it took those
+// options, so such a page keeps its links.
 test.each<NoColumnsFixture>([
   ["plain", "", [], [], [], "", 0, 25, "", "", null],
   [

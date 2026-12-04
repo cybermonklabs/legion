@@ -5,15 +5,15 @@ import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import * as classes from "../../theme/classes";
+import { collectClassTokens } from "../../theme/classes-in-build-css";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
 import { isRawColorUtility } from "../../theme/raw-color-pattern";
-import * as shellClasses from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { RequirementMarks } from "./requirement-marks";
@@ -43,21 +43,6 @@ afterEach(() => {
   getReferences.mockRestore();
 });
 
-/** Every class token a string export of the two theme files gives, collected as
- *  `theme/classes-in-build-css.ts` collects them: each string export, each string an object export
- *  holds, and both strings `inputClasses` answers. */
-function exportedClassTokens(): Set<string> {
-  const strings: string[] = [true, false].map((recessed) => shellClasses.inputClasses(recessed));
-  for (const value of [...Object.values(classes), ...Object.values(shellClasses)]) {
-    if (typeof value === "string") {
-      strings.push(value);
-    } else if (typeof value === "object" && value !== null) {
-      strings.push(...Object.values(value).filter((nested) => typeof nested === "string"));
-    }
-  }
-  return new Set(strings.flatMap((value) => value.split(/\s+/)).filter((token) => token !== ""));
-}
-
 /** The name of each `--color-*` token an `@theme` block of `styles.css` declares, without its
  *  `--color-`. */
 function themeColorTokens(): Set<string> {
@@ -81,6 +66,7 @@ const COLOR_UTILITIES = [
   "ring",
   "ring-offset",
   "inset-ring",
+  "inset-ring-offset",
   "placeholder",
   "divide",
   "outline",
@@ -110,14 +96,6 @@ function namesThemeColor(name: string, tokens: ReadonlySet<string>): boolean {
 /** A requirement's block, as the editor draws it with the slots asked for, in the page; answers
  *  the host its view published. */
 async function requirementHost(): Promise<{ host: RequirementBlockHost; view: NodeView }> {
-  const schema = new Schema({
-    nodes: {
-      doc: { content: "block+" },
-      paragraph: { content: "inline*", group: "block" },
-      text: { group: "inline" },
-      requirement: { attrs: { blockId: { default: null } }, content: "paragraph+", group: "block" },
-    },
-  });
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const published: (readonly RequirementBlockHost[])[] = [];
   // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
@@ -127,7 +105,7 @@ async function requirementHost(): Promise<{ host: RequirementBlockHost; view: No
       dom: document.body,
       props,
       setProps: (next: Record<string, unknown>) => Object.assign(props, next),
-      state: { schema },
+      state: { schema: requirementSchema },
     } as unknown as EditorView,
     compiledBlockSchema,
     () => {},
@@ -139,8 +117,10 @@ async function requirementHost(): Promise<{ host: RequirementBlockHost; view: No
   const construct = props.nodeViews?.requirement;
   if (construct === undefined) throw new Error("no requirement node view was installed");
   const view = construct(
-    schema.node("requirement", { blockId: "r2" }, [
-      schema.node("paragraph", null, [schema.text("A requirement nothing serves.")]),
+    requirementSchema.node("requirement", { blockId: "r2" }, [
+      requirementSchema.node("paragraph", null, [
+        requirementSchema.text("A requirement nothing serves."),
+      ]),
     ])
   );
   document.body.append(view.dom);
@@ -189,7 +169,7 @@ test("every colour the coverage marks draw is an exported constant's or a theme 
     await within(host.references).findByText("Nothing references this yet.");
     const open = slotClasses(host);
 
-    const exported = exportedClassTokens();
+    const exported = collectClassTokens();
     const tokens = themeColorTokens();
     const colours = [...new Set([...closed, ...open])].filter(
       (name) => isRawColorUtility(name) || namesThemeColor(name, tokens)

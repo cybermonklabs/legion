@@ -37,6 +37,25 @@ function typedBlockView(
 /** The next key a mounted node view's host is published under, for React keys. */
 let nextHostKey = 0;
 
+/** Sorts `hosts` by the position of each host's DOM node in the document. */
+function inDocumentOrder<T>(hosts: Iterable<T>, at: (host: T) => Node): T[] {
+  return [...hosts].sort((left, right) =>
+    at(left).compareDocumentPosition(at(right)) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
+}
+
+/** One portal slot a node view gives React: a `not-prose` box ProseMirror does not edit, stamped
+ *  with one `data-*` attribute. */
+function portalSlot(document: Document, dataKey: string, value: string): HTMLElement {
+  const slot = document.createElement("div");
+  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as the
+  // decision shell's own slots do.
+  slot.className = "not-prose";
+  slot.contentEditable = "false";
+  slot.dataset[dataKey] = value;
+  return slot;
+}
+
 /**
  * A thread's host slot under the block it is anchored to: the element a React portal fills, and
  * which ProseMirror never reads back (`ignoreMutation`).
@@ -106,12 +125,7 @@ class AnchoredBlockView implements NodeView {
       this.dom = drawn.dom;
       return;
     }
-    const slot = document.createElement("div");
-    // `not-prose` keeps the editor's Typography off everything React renders into the slot, as
-    // the decision shell's own slots do.
-    slot.className = "not-prose";
-    slot.contentEditable = "false";
-    slot.dataset.dispatchThreadSlot = blockId;
+    const slot = portalSlot(document, "dispatchThreadSlot", blockId);
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
     frame.append(drawn.dom, slot);
@@ -171,18 +185,6 @@ export interface RequirementSlots {
   onHostsChange(hosts: readonly RequirementBlockHost[]): void;
 }
 
-/** One slot of a requirement block: a `not-prose` box ProseMirror does not edit, named for what
- *  it holds. */
-function requirementSlot(document: Document, name: "marks" | "references"): HTMLElement {
-  const slot = document.createElement("div");
-  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as the
-  // decision shell's own slots do.
-  slot.className = "not-prose";
-  slot.contentEditable = "false";
-  slot.dataset.requirementSlot = name;
-  return slot;
-}
-
 /**
  * The node view of a requirement on the live spec, whose block carries the coverage read's marks
  * of it: `typedBlockView`'s drawing, the same DOM under the same `data-block-id`, with two slots a
@@ -212,8 +214,8 @@ class RequirementBlockView implements NodeView {
     const drawn = typedBlockView(node, document, type);
     this.dom = drawn.dom as HTMLElement;
     this.contentDOM = drawn.contentDOM ?? undefined;
-    this.marks = requirementSlot(document, "marks");
-    this.references = requirementSlot(document, "references");
+    this.marks = portalSlot(document, "requirementSlot", "marks");
+    this.references = portalSlot(document, "requirementSlot", "references");
     this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(this.marks);
     this.contentDOM?.after(this.references);
     const blockId = node.attrs.blockId;
@@ -459,13 +461,7 @@ export function installTypedBlocks(
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
-    onHostsChange(
-      [...registry.values()].sort((left, right) =>
-        left.header.compareDocumentPosition(right.header) & Node.DOCUMENT_POSITION_FOLLOWING
-          ? -1
-          : 1
-      )
-    );
+    onHostsChange(inDocumentOrder(registry.values(), (host) => host.header));
   };
   const nodeViews: Record<string, NodeViewConstructor> = {
     ...view.props.nodeViews,
@@ -488,20 +484,16 @@ export function installTypedBlocks(
     // its block's place in the document can be read. So the hosts are told on the next turn, once
     // the editor's update has placed every view it made, at once for every view that mounted or
     // went in this one.
-    let told = true;
+    let telling = false;
     const publishRequirements = () => {
-      if (!told) {
+      if (telling) {
         return;
       }
-      told = false;
+      telling = true;
       queueMicrotask(() => {
-        told = true;
+        telling = false;
         requirementSlots.onHostsChange(
-          [...requirements.values()].sort((left, right) =>
-            left.marks.compareDocumentPosition(right.marks) & Node.DOCUMENT_POSITION_FOLLOWING
-              ? -1
-              : 1
-          )
+          inDocumentOrder(requirements.values(), (host) => host.marks)
         );
       });
     };

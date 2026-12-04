@@ -3,12 +3,10 @@ import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
-import type { NodeView } from "@milkdown/kit/prose/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
@@ -28,12 +26,15 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
+  createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ArtifactText,
@@ -1825,32 +1826,6 @@ const REQUIREMENT_WORDS = {
 /** The id of a requirement of the rows' spec. */
 type RequirementId = keyof typeof REQUIREMENT_WORDS;
 
-/** The requirement block of the spec, as the editor's schema holds one. */
-const requirementSchema = new Schema({
-  nodes: {
-    doc: { content: "block+" },
-    paragraph: { content: "inline*", group: "block" },
-    text: { group: "inline" },
-    requirement: {
-      attrs: { blockId: { default: null } },
-      content: "paragraph+",
-      group: "block",
-    },
-  },
-});
-
-/** The coverage read's row for the requirement `blockId`, which lacks `gaps`. */
-function requirementRow(blockId: RequirementId, gaps: readonly string[]): RequirementCoverage {
-  return {
-    block_id: blockId,
-    checks: gaps.includes("has no check") ? 0 : 1,
-    gaps: [...gaps],
-    plan_tasks: gaps.includes("has no plan task") ? 0 : 1,
-    ref: `dispatch://CORE-1/spec#b-${blockId}`,
-    text: REQUIREMENT_WORDS[blockId],
-  };
-}
-
 /** The coverage read's answer for CORE-1's spec, whose requirements are `requirements`. */
 function coverageAnswer(requirements: readonly RequirementCoverage[]): IssueCoverage {
   return {
@@ -1864,12 +1839,12 @@ function coverageAnswer(requirements: readonly RequirementCoverage[]): IssueCove
 
 /** A read that answers: `r1` lacks nothing, and `r2` lacks a check and a plan task. */
 const ANSWERED = coverageAnswer([
-  requirementRow("r1", []),
-  requirementRow("r2", ["has no check", "has no plan task"]),
+  coverageRow("r1", REQUIREMENT_WORDS.r1, []),
+  coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
 ]);
 
 /** The coverage read's key in the page's cache (`issueCoverageQuery`). */
-const COVERAGE_KEY = ["issue", "CORE-1", "coverage"];
+const COVERAGE_KEY = issueCoverageQuery("CORE-1").queryKey;
 
 /** What one coverage read of the page is answered with: an answer, `500` for a read the server
  *  fails, or a promise of either, for a read the row holds until it lets it go. */
@@ -1890,13 +1865,6 @@ function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => numbe
     })
   );
   return () => sent;
-}
-
-/** The page's query client, as `renderIssuePage` makes it, for a row that refetches a read. */
-function issuePageQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
 }
 
 /** The Spec panel the page draws. */
@@ -1930,26 +1898,9 @@ async function drawRequirements(
   editor: FakeEditor,
   blockIds: readonly RequirementId[]
 ): Promise<void> {
-  const nodeViews = editor.viewProps.nodeViews as Record<
-    string,
-    ((node: ProseMirrorNode) => NodeView) | undefined
-  >;
-  const construct = nodeViews.requirement;
-  if (construct === undefined) throw new Error("the editor installed no requirement node view");
-  await act(async () => {
-    for (const blockId of blockIds) {
-      const words = REQUIREMENT_WORDS[blockId];
-      const drawn = construct(
-        requirementSchema.node("requirement", { blockId }, [
-          requirementSchema.node("paragraph", null, [requirementSchema.text(words)]),
-        ])
-      );
-      const paragraph = document.createElement("p");
-      paragraph.textContent = words;
-      drawn.contentDOM?.append(paragraph);
-      editor.root.append(drawn.dom);
-    }
-  });
+  for (const blockId of blockIds) {
+    await drawRequirement(editor, blockId, REQUIREMENT_WORDS[blockId]);
+  }
 }
 
 /** The live spec's article in `panel`, where the page shows it; a role query skips it while it
@@ -2080,7 +2031,7 @@ test("C12d: at the issue's own address with a `?v=1`, a coverage read that fails
 test("C12b: a coverage read that answers after one that failed takes the failure line away and marks the blocks", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(500, ANSWERED);
-  const queryClient = issuePageQueryClient();
+  const queryClient = createQueryClient();
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
@@ -2106,7 +2057,7 @@ test("C12c: a refetch keeps the marks while it is out, and once it fails every m
   const restore = stubIssuePage(issue);
   const refetch = Promise.withResolvers<IssueCoverage | 500>();
   const reads = answerCoverageReads(ANSWERED, refetch.promise);
-  const queryClient = issuePageQueryClient();
+  const queryClient = createQueryClient();
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
@@ -2175,7 +2126,7 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
     summary: null,
   });
   const reads = answerCoverageReads(answer);
-  const queryClient = issuePageQueryClient();
+  const queryClient = createQueryClient();
   const view = renderIssuePage(
     "/issues/CORE-1/artifacts/spec?v=1",
     undefined,

@@ -622,8 +622,8 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals("features/refs/Links.tsx", "<Link to={{ search: query }} />")).toEqual([]);
   });
 
-  // The Architecture page is one of the eight: the router's own hook it read its address through
-  // before, and the link to a query it drew, are refused there as on every other page of them.
+  // The Architecture page is one of the eight: the router's own hook and a link to a query of its
+  // own are refused there as on every other page of them.
   test("an Architecture page that reads `useSearchParams` or links to a query of its own is refused", () => {
     const source = [
       "export function Links() {",
