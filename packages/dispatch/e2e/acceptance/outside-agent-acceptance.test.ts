@@ -310,6 +310,146 @@ describe.skipIf(withoutTools)("the outside agent's acceptance legs", () => {
   );
 });
 
+/* The peer's prompt wait (outside-agent-peer.sh's peer_start and peer_prompt_drawn), each row in a
+ * bash child that sources outside-agent-lib.sh and outside-agent-peer.sh and runs only what the row
+ * needs, with a stand-in `tmux` first on PATH: its `capture-pane` answers the fixtures in the
+ * row's order and records each capture, and it records each `send-keys`. The fixtures are real
+ * captures of the peer's pane, taken on 2026-12-04 at Oh My Pi 18.18.6 in tmux 3.5a with the
+ * commands of peer-pane-captures.md, the scratch directory written as `<dir>`:
+ * fixtures/peer-pane-before.txt at once after `send-keys -l` of the prompt, which holds no word of
+ * it, and fixtures/peer-pane-after.txt 2 s later, which holds the whole prompt wrapped over three
+ * lines of the input box. */
+describe.skipIf(skipWithout("bash", "tr"))("the peer's prompt wait", () => {
+  for (const { name, mode, before, trace } of [
+    {
+      name: "the prompt function reads peer-pane-before.txt as not drawn",
+      mode: "function",
+      before: 1,
+      trace: ["before"],
+    },
+    {
+      name: "the prompt function reads peer-pane-after.txt as drawn",
+      mode: "function",
+      before: 0,
+      trace: ["after"],
+    },
+    {
+      name: "a pane that answers before twice and then after gets the prompt once and Enter once, after the first after",
+      mode: "start",
+      before: 2,
+      trace: ["type", "before", "pause", "before", "pause", "after", "enter"],
+    },
+    {
+      name: "a pane that answers only before gets no Enter, and the peer's start ends at its named bound naming the prompt wait",
+      mode: "start",
+      before: -1,
+      trace: null,
+    },
+    {
+      name: "a pane that answers after at once gets Enter once, with no wait",
+      mode: "start",
+      before: 0,
+      trace: ["type", "after", "enter"],
+    },
+  ]) {
+    test(
+      name,
+      async () => {
+        const bin = textToolPath(scratch);
+        const work = scratch("peer");
+        script(
+          join(bin, "tmux"),
+          `#!/usr/bin/env bash
+case $3 in
+  new-session) ;;
+  capture-pane)
+    # Before the prompt is typed, the pane names the peer's directory, as the TUI does once it runs.
+    if [ "$mode" = start ] && [ ! -e typed ]; then echo outside-e2e-peer-example; exit; fi
+    count=0
+    [ ! -f count ] || read -r count <count
+    echo "$((count + 1))" >count
+    if [ "$before" = -1 ] || [ "$count" -lt "$before" ]; then capture=before; else capture=after; fi
+    echo "$capture" >>trace
+    cat "$fixtures/peer-pane-$capture.txt"
+    ;;
+  send-keys)
+    case $6 in
+      -l) [ "$7" = "$expected_prompt" ] || exit 70; echo type >>trace; : >typed ;;
+      Enter) echo enter >>trace ;;
+      *) exit 70 ;;
+    esac
+    ;;
+  *) exit 70 ;;
+esac
+`
+        );
+        // The probe's session list names the peer at once.
+        script(join(bin, "bun"), "#!/bin/sh\nprintf '%s\\n' '{\"at_dir\":\"example-peer\"}'\n");
+        const run = await runBounded({
+          argv: [
+            "bash",
+            "-c",
+            `. "$here/outside-agent-lib.sh"
+. "$here/outside-agent-peer.sh"
+if [ "$mode" = function ]; then
+  peer_prompt_drawn "$(tmux -S unused capture-pane -p -J -S -5000 -t outside-e2e-peer)"
+  exit "$?"
+fi
+export expected_prompt="$peer_prompt"
+work=$PWD nonce=example project=EXAMPLE peer_kind=omp peer_problem='' background=''
+peer_tmux="$work/peer-tmux.sock" peer_sessions="$work/sessions" peer_plugin="$work"
+peer_vars=("PATH=$PATH") probe_env=("PATH=$PATH")
+say() { :; }
+omp_clear_screens() { :; }
+peer_watch() { :; }
+pause() { echo pause >>trace; sleep "$pause_s"; }
+peer_prompt_draw_s=2
+peer_start
+wait
+printf '%s\\n' "$peer_problem"
+`,
+          ],
+          bound: "short",
+          cwd: work,
+          env: {
+            ...noInput(),
+            PATH: bin,
+            here: acceptance,
+            fixtures: join(acceptance, "fixtures"),
+            mode,
+            before: String(before),
+            OUTSIDE_LISTENER_URL: "http://127.0.0.1:1",
+          },
+          from: import.meta.url,
+        });
+        expect(run.stderr).toBe("");
+        const calls = readFileSync(join(work, "trace"), "utf8").trim().split("\n");
+        if (trace === null) {
+          // The start ended by itself, exit 0 and no signal, at the 2 s bound the row sets, having
+          // read the pane at every pause and pressed no Enter.
+          expect(run.code).toBe(0);
+          expect(run.stdout).toBe(
+            "the peer's Oh My Pi TUI did not draw the typed prompt within 2 s\n"
+          );
+          expect(calls.slice(0, 4)).toEqual(["type", "before", "pause", "before"]);
+          expect(calls.filter((call) => call !== "before" && call !== "pause")).toEqual(["type"]);
+        } else if (mode === "function") {
+          // The function's own answer: exit 0 for a drawn prompt, 1 for none, read over one capture.
+          expect({ code: run.code, calls }).toEqual({ code: before === 0 ? 0 : 1, calls: trace });
+        } else {
+          expect({ code: run.code, stdout: run.stdout, calls }).toEqual({
+            code: 0,
+            stdout: "\n",
+            calls: trace,
+          });
+        }
+      },
+      // The row's bash child, a bounded child under the short bound.
+      rowGuard("short")
+    );
+  }
+});
+
 /* The shapes a leg starts its background children in, and the shared `reap` and `stop_child` that
  * stop them. Each shape's leaf is a `sleep` of a number no other process runs, so a leaf left
  * running after `reap` is found by that number. The shapes the legs use are a simple command, a
@@ -1327,6 +1467,112 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       // The two runs at once, each a bounded child under the short bound.
       rowGuard({ atOnce: ["short", "short"] })
     );
+
+    // T5's question on the owner's terminal, OUTSIDE_TTY, here a FIFO the row makes, with no
+    // OUTSIDE_OWNER_REMOVE_COMMAND: the T5 window of the stand-ins above, its public leg holding
+    // its window 10 s for the removal. The leg opens the FIFO once, read-write, so the open does
+    // not wait for a writer; it asks on standard error, since a question written into the FIFO
+    // would come back as the answer; and it waits for Enter at most OUTSIDE_OWNER_CONFIRM_SECONDS.
+    // In `confirm`, the row acts as the owner once the question is on standard error: it makes the
+    // removal through the stand-in Dispatch and writes Enter into the FIFO. A question read back as
+    // the answer would record a removal before any was made, with no question on standard error.
+    for (const [mode, name] of [
+      [
+        "preflight",
+        "T5's preflight finds the owner's terminal and does not block on a FIFO with no writer",
+      ],
+      [
+        "confirm",
+        "T5 goes on to the removal's time when Enter is written to the FIFO within the confirmation bound, and the question went to standard error and was not read back as that Enter",
+      ],
+      [
+        "timeout",
+        "with a FIFO that no one writes to, T5 reads UNKNOWN naming the owner's confirmation at the confirmation bound and records no removal",
+      ],
+    ] as const) {
+      test.skipIf(skipWithout("mkfifo"))(
+        name,
+        async () => {
+          const prepared = await prepareStandIn(scratch, {
+            ...passingControls,
+            window: { lastAnsweredAfter: 1000, holdSeconds: 10 },
+          });
+          const { env, leg, dispatch } = prepared;
+          const remove = env.OUTSIDE_OWNER_REMOVE_COMMAND?.slice("sh ".length) ?? "";
+          delete env.OUTSIDE_OWNER_REMOVE_COMMAND;
+          const tty = join(prepared.state, "owner-terminal");
+          const log = join(prepared.state, "terminal-stderr");
+          const wrapper = [
+            '"$1" "$OUTSIDE_TTY" || exit 70',
+            'if [ "$2" != confirm ]; then exec bash "$3" EXAMPLE; fi',
+            'bash "$3" EXAMPLE 2>"$4" &',
+            "pid=$!",
+            "until=$((SECONDS + 45))",
+            'while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$until" ]; do',
+            '  case $(<"$4") in',
+            `    *'then press Enter here.'*)`,
+            '      if sh "$5"; then printf "\\n" 8<>"$OUTSIDE_TTY" >&8; fi',
+            "      break ;;",
+            "  esac",
+            `  ${hostTool("sleep") ?? "sleep"} 0.05`,
+            "done",
+            'wait "$pid"',
+            "status=$?",
+            'cat "$4" >&2',
+            'exit "$status"',
+          ].join("\n");
+          try {
+            const run = await runBounded({
+              argv: [
+                "bash",
+                "-c",
+                wrapper,
+                "owner-terminal",
+                hostTool("mkfifo") ?? "mkfifo",
+                mode,
+                leg,
+                log,
+                remove,
+              ],
+              bound: "short",
+              cwd: scratch("cwd"),
+              env: {
+                ...env,
+                OUTSIDE_TTY: tty,
+                OUTSIDE_OWNER_CONFIRM_SECONDS: mode === "confirm" ? "10" : "2",
+              },
+              from: import.meta.url,
+            });
+            const prompt = "then press Enter here.";
+            const t5 = rowsOf(run.stdout).get("T5");
+            expect({ stderr: run.stderr, stdout: run.stdout }).toMatchObject({
+              stderr: expect.stringContaining(prompt),
+              stdout: expect.not.stringContaining(prompt),
+            });
+            expect(t5?.got).not.toContain("there is no terminal");
+            if (mode === "confirm") {
+              expect(run.stderr).toContain("T5: the removal made between");
+              expect(t5).toMatchObject({
+                got: expect.stringContaining("a trade was answered"),
+                verdict: "FAIL",
+              });
+              expect(dispatch.seen()).toContain("POST /_remove");
+            } else {
+              expect(t5).toEqual({
+                got: "the owner's confirmation of removal was not read within 2 s",
+                verdict: "UNKNOWN",
+              });
+              expect(run.stderr).not.toContain("T5: the removal made between");
+              expect(dispatch.seen()).not.toContain("POST /_remove");
+            }
+          } finally {
+            dispatch.stop();
+          }
+        },
+        // The run, a bounded child under the short bound.
+        rowGuard("short")
+      );
+    }
 
     test(
       "the public row holds the gate to the public leg's own verdict and end, a later PASS of a row hides no earlier FAIL, and P6's sub crossing stands",

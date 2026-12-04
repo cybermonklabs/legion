@@ -12,8 +12,9 @@ The script's header has every rule; this page says what a person running or chan
 ## What it needs
 
 The script is one file that sources nothing. It needs bash (3.2, as macOS ships it, or later),
-curl 8.4.0 or later, `mktemp`, and `sha256sum` or `shasum` to hash each answer's
-body. An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
+curl 8.4.0 or later, `mktemp`, `sha256sum` or `shasum` to hash each answer's body, and the
+system's `sleep`, run through `command -p` whatever `PATH` holds, to bound the read of each list.
+An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
 `--max-filesize` does not bound a body whose length the answer did not give first. Started by a
 shell that is not bash it prints `UNKNOWN: run this with bash` and stops.
 
@@ -47,6 +48,10 @@ whose path holds `//`, `%2f` or a literal dot segment, so no route could be plan
 `OUTSIDE_EDGE_CONNECT_SECONDS` and `OUTSIDE_EDGE_READ_SECONDS` bound each probe as curl's
 `--connect-timeout` and `--max-time`, 3 and 10 s when unset or empty.
 Each accepts whole seconds from 2 to 999999; the script's header explains why.
+`OUTSIDE_EDGE_LIST_SECONDS` bounds each whole list read, including opening its file. It accepts
+whole seconds from 2 to 999999 and defaults to 10 s when unset or empty. If a list does not
+finish in time, the script names the list setting, file, and bound, prints UNKNOWN, and exits
+2 before it sends a request.
 `OUTSIDE_EDGE_ALLOW_HTTP=1` lets the address be `http://127.0.0.1:<port>`, and nothing else, for the
 script's own tests.
 

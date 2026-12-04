@@ -136,10 +136,10 @@ export interface StandIns {
   /** The commit the stand-in Dispatch's /healthz names: its pin's (default), another one, or its
    *  pin's on this process while `fleet_commit` names another. */
   readonly serving?: "pinned" | "other" | "split";
-  /** The T5 window: a scripted peer that sees the window open, an owner removal, a public leg that
-   *  ends once that removal is made, and a public T5-agent row whose last answered trade is
-   *  `lastAnsweredAfter` s after the leg started. */
-  readonly window?: { readonly lastAnsweredAfter: number };
+  /** A scripted peer that sees T5's window open, a public leg that ends on removal or after
+   *  `holdSeconds` (default 30), and a T5-agent row that last traded `lastAnsweredAfter` seconds
+   *  after the leg started. */
+  readonly window?: { readonly lastAnsweredAfter: number; readonly holdSeconds?: number };
   /** How the public leg starts: the local command (default), or the workflow through `gh`, its
    *  other inputs those `OUTSIDE_WORKFLOW_INPUTS` holds (default the invite link alone), its
    *  repository's visibility as `gh repo view` reads it (default PRIVATE; INTERNAL and PUBLIC as
@@ -844,10 +844,11 @@ echo ${standIns.sweep?.exit ?? 0} >"$out/restricted-sweep.exit"
 ${
   standIns.window === undefined
     ? ""
-    : `# The window stays open until the owner's removal, which ends a real run's, for at most 30 s.
-closes=$((SECONDS + 30))
+    : `# The stand-in keeps the window open until the owner removes the person or this bound.
+hold_seconds=${standIns.window.holdSeconds ?? 30}
+closes=$((SECONDS + hold_seconds))
 while [ ! -f '${state}/removed' ] && [ "$SECONDS" -lt "$closes" ]; do sleep 0.05; done
-[ -f '${state}/removed' ] || echo 'the stand-in public leg: no removal within 30 s of its window' >&2`
+[ -f '${state}/removed' ] || echo "the stand-in public leg: no removal within $hold_seconds s of its window" >&2`
 }
 exit ${standIns.publicExit ?? 0}
 `

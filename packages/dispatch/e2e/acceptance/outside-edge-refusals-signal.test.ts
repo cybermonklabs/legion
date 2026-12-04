@@ -34,6 +34,53 @@ import {
 const { check, directoryOf, listFile, planLists } = edgeFixtures(import.meta.url);
 
 describe(`${scriptName}: a signal`, () => {
+  // With no signal at all, a list read that never ends ends at its own bound: the wrapper holds the
+  // refusal list, a named pipe, open read-write with nothing written, so the script's reader waits
+  // in its read, and OUTSIDE_EDGE_LIST_SECONDS is 2. The run must end by itself after 2 s, at its
+  // verdict naming the list, the file and the bound, exit 2, with no request sent to the edge. The
+  // rows below set the bound to 60 s, so their signal, not the bound, ends the read.
+  test.skipIf(withoutTools)(
+    "a refusal list that is a pipe held open with nothing written ends the run at its named list-read bound, UNKNOWN naming the list and the bound, exit 2, with no signal sent",
+    async () => {
+      const fifo = join(directoryOf("fifo"), "refusals");
+      const edge = await standIn(production);
+      const wrapper = [
+        'mkfifo "$3" || exit 70',
+        // Read-write holds the pipe open with no data without waiting for the reader to open it.
+        'exec 3<>"$3"',
+        '"$1" "$2" 3>&-',
+      ].join("\n");
+      try {
+        const started = performance.now();
+        const run = await check(
+          "list read bound",
+          {
+            OUTSIDE_EDGE_ADDRESS: edge.address,
+            OUTSIDE_EDGE_ROUTED: listFile(routedTable),
+            OUTSIDE_EDGE_REFUSALS: fifo,
+            OUTSIDE_EDGE_LIST_SECONDS: "2",
+          },
+          {
+            argv: [bash, "-c", wrapper, "held-list-read", bash, script, fifo],
+            bound: "short",
+          }
+        );
+        expect(run.stdout, said(run)).toBe(
+          `UNKNOWN: OUTSIDE_EDGE_REFUSALS names ${fifo}, which could not be read whole within 2 s (OUTSIDE_EDGE_LIST_SECONDS)\n`
+        );
+        expect(run.stderr, said(run)).toBe("");
+        expect(run.code, said(run)).toBe(2);
+        expect(performance.now() - started).toBeGreaterThanOrEqual(2000);
+        expect(await edge.seen()).toEqual([]);
+      } finally {
+        await edge.stop();
+      }
+    },
+    // The wrapper, a bounded child under the short bound, which runs the script inside it: the
+    // script stops before any probe.
+    rowGuard("short")
+  );
+
   // A signal can come while the script reads its lists, before any probe, and a signal sent to the
   // script's own bash alone must end the run at once. Here a bash wrapper sends SIGTERM to that
   // bash alone while the refusal list, a named pipe, is read. In `held open`, the wrapper holds the
@@ -83,6 +130,7 @@ describe(`${scriptName}: a signal`, () => {
             OUTSIDE_EDGE_ADDRESS: `http://127.0.0.1:${await closedPort()}`,
             OUTSIDE_EDGE_ROUTED: mode === "held open" ? listFile(routedTable) : routedPipe,
             OUTSIDE_EDGE_REFUSALS: fifo,
+            OUTSIDE_EDGE_LIST_SECONDS: "60",
           },
           {
             argv: [

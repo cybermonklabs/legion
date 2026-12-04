@@ -298,6 +298,7 @@ complete() {
 }
 
 read_log
+# Give access logs time to arrive, checking every 30 s for up to 600 s.
 pauses=0
 until complete || ((pauses >= log_pauses)); do
   sleep "$log_pause_s"

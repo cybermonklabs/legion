@@ -146,12 +146,12 @@ switch (command) {
 }
 `;
 
-/** One run of a copy of the public leg against the stand-ins, as `scenario` says; with
- *  `shimFirst`, `asked` is each name the leg asked the version manager for, one a line. */
+/** One run of a copy of the public leg against the stand-ins, as `scenario` says; `tradesMade`
+ *  counts its T5 samples. With `shimFirst`, `asked` lists the names read from the version manager. */
 async function publicStandInRun(
   scenario: PublicScenario,
   bound: BoundName = "publicRun"
-): Promise<LegRun & { readonly asked?: string }> {
+): Promise<LegRun & { readonly tradesMade: number; readonly asked?: string }> {
   const leg = copyLeg(scratch, publicLeg);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
   await Bun.write(join(legDir, "outside-agent-probe.ts"), standInProbe);
@@ -247,9 +247,17 @@ exit 0
     },
     from: import.meta.url,
   });
-  if (scenario.shimFirst !== true) return { code, stdout, stderr };
+  const count = Bun.file(join(legDir, "trades.count"));
+  const tradesMade = (await count.exists()) ? Number(await count.text()) : 0;
+  if (scenario.shimFirst !== true) return { code, stdout, stderr, tradesMade };
   const file = Bun.file(asked);
-  return { code, stdout, stderr, asked: (await file.exists()) ? await file.text() : "" };
+  return {
+    code,
+    stdout,
+    stderr,
+    tradesMade,
+    asked: (await file.exists()) ? await file.text() : "",
+  };
 }
 
 /** P9 needs no login or probe; leave the inputs of the other rows unset. */
@@ -423,6 +431,33 @@ describe.skipIf(skipWithout("bash", "bun"))(
       rowGuard({
         atOnce: ["publicRun", "publicRun", "publicRun", "publicRun", "publicRun", "publicRun"],
       })
+    );
+
+    // With no socket open at the refusal (the stand-in's socket closes as it opens), the leg still
+    // takes one more trade, one pace (trade_every_s, 10 s) after the refusal: a deliberate sample,
+    // not a retry. That trade is answered here, so T5-agent reads FAIL, at least 10 s after the
+    // refusal, after exactly three trades.
+    test(
+      "with no open socket, T5 takes one more trade one pace after the refusal, and a trade that is not refused reads FAIL",
+      async () => {
+        const run = await publicStandInRun({
+          trades: [true, false, true],
+          holdCode: 4401,
+          holdClosesAtOpen: true,
+        });
+        const agent = rowsOf(run.stdout).get("T5-agent");
+        expect(agent).toMatchObject({ verdict: "FAIL" });
+        expect(agent?.got).toContain("socket_opened_at=none");
+        expect(agent?.got).toContain("socket_closed_at=none");
+        const lag = /a trade was answered at \d+, (\d+) s after the first refusal/.exec(
+          agent?.got ?? ""
+        );
+        expect(Number(lag?.[1])).toBeGreaterThanOrEqual(10);
+        expect(run.tradesMade).toBe(3);
+        expect(run.code).toBe(1);
+      },
+      // The run, a bounded child under the public leg's own bound.
+      rowGuard("publicRun")
     );
 
     test(

@@ -224,6 +224,11 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       env: { OUTSIDE_EDGE_READ_SECONDS: "ten" },
       says: "OUTSIDE_EDGE_READ_SECONDS must be a whole number of seconds from 2 to 999999, not ten",
     },
+    ...["two", "0", "1", "1000000"].map((value) => ({
+      name: `a list bound of ${value}`,
+      env: { OUTSIDE_EDGE_LIST_SECONDS: value },
+      says: `OUTSIDE_EDGE_LIST_SECONDS must be a whole number of seconds from 2 to 999999, not ${value}`,
+    })),
   ];
   for (const { name, env, says } of refusedInputs) {
     test.skipIf(withoutTools)(

@@ -103,7 +103,8 @@ and the run spends. GitHub refuses a run with an input the workflow does not dec
 
 Each leg's header lists every input it reads. The tailnet leg's optional inputs are
 `OUTSIDE_PEER`, `OUTSIDE_PEER_SESSION`, `OUTSIDE_PEER_PLUGIN_DIR`, `OUTSIDE_PEER_AGENT_DIR`,
-`OUTSIDE_PEER_AGENT_FILES`, `OUTSIDE_PEER_ENV`, `OUTSIDE_OWNER_REMOVE_COMMAND`,
+`OUTSIDE_PEER_AGENT_FILES`, `OUTSIDE_PEER_ENV`, `OUTSIDE_OWNER_REMOVE_COMMAND`, `OUTSIDE_TTY`,
+`OUTSIDE_OWNER_CONFIRM_SECONDS`,
 `OUTSIDE_IMAGE_REVISION_COMMAND`, `OUTSIDE_TAILNET_TSV`, `OUTSIDE_RESULT_ISSUE` (an issue that gets
 the result as one comment), `OUTSIDE_LEGION_CHECKOUT` and `OUTSIDE_ALLOW_HTTP`.
 
@@ -217,10 +218,13 @@ The tailnet leg does these steps, in this order:
    any exit, its cleanup revokes that login, so the full member's credential never outlives the leg.
 8. During the public run's T5 window it runs T5's removal. Once the peer's transcript holds
    `outside-e2e t5-open <nonce>`, it reads the test person on the access list (the control), asks
-   the owner on this terminal to remove them and waits for Enter; with
-   `OUTSIDE_OWNER_REMOVE_COMMAND` set, it runs that command instead, as a harness acting as the
-   owner's browser does on a local stack. It reads its clock before it asks and after the owner
-   answers: the removal was made between the two. Re-adding the person is the owner's own act.
+   the owner to remove them and waits for Enter on `OUTSIDE_TTY` (default `/dev/tty`). The wait is
+   120 seconds by default; set `OUTSIDE_OWNER_CONFIRM_SECONDS` to a positive whole number of
+   seconds up to 999999 to change it. Without confirmation, T5 reads UNKNOWN and records no
+   removal. With `OUTSIDE_OWNER_REMOVE_COMMAND` set, it runs that command instead, as a harness
+   acting as the owner's browser does on a local stack. It reads its clock before it asks and
+   after the owner answers: the removal was made between the two. Re-adding the person is the
+   owner's own act.
 9. It waits for the public run to end, at most two hours (the workflow's budget is 115 minutes;
    a run not ended by then reads as no end, and the public row UNKNOWN), downloads its artifacts
    `outside-agent-public`, `outside-edge-revocations` and `restricted-sweep`, stops the sweep's

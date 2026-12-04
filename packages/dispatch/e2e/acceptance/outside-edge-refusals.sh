@@ -9,8 +9,10 @@
 # as well as one it forwards. See outside-edge-refusals.md for how to run this check and its tests.
 #
 # It is one file that sources nothing, and needs bash (3.2, as macOS ships it, or later), curl
-# 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body.
-# bash, mktemp and a hasher are on a stock macOS or Linux; an older curl refuses the run by name,
+# 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body,
+# and the system's sleep, which it runs through `command -p` (the system's default PATH, whatever
+# PATH holds) to bound the read of each list. bash, mktemp, sleep and a hasher are on a stock
+# macOS or Linux; an older curl refuses the run by name,
 # since before 8.4.0 `--max-filesize` does not bound a body whose length the answer did not give
 # first, as curl's manual says. No curl it runs reads the terminal (stdin is /dev/null), the
 # device's curl configuration (`-q` ignores ~/.curlrc, whose `header`, `proxy`, `resolve` or
@@ -58,6 +60,9 @@
 # resolves a name, 127.0.0.1 included, with under 1000 ms left, which a 1 s bound reaches once 1 ms
 # has passed. Curl reads 0 as no bound, and curl 7.55 and later refuse a bound past 2147483 s
 # where a long has 32 bits.
+# OUTSIDE_EDGE_LIST_SECONDS bounds each read of a whole list, including opening the file.
+# It defaults to 10 s and accepts whole seconds from 2 to 999999. If a list does not finish,
+# the check names the list and its bound, prints UNKNOWN and exits 2 without probing the edge.
 # OUTSIDE_EDGE_ALLOW_HTTP=1 lets OUTSIDE_EDGE_ADDRESS be http://127.0.0.1:<port>, and nothing
 # else, for this script's own tests: each probe then goes over HTTP to that port.
 #
@@ -245,23 +250,41 @@ byte_hex() {
 }
 
 # read_whole SETTING FILE: sets `text` to the whole of FILE, the list SETTING names, read once
-# before anything goes on the network. A job of its own reads it, and this shell waits for that
-# job in `wait`, which a trapped signal interrupts on every bash (the header says why); the EXIT
-# trap kills a job a signal left reading. One `read -d ''` reads the whole list: it stops at a NUL
+# before anything goes on the network. A job of its own reads it, beside a timer job, a sleep of
+# list_seconds that the reader ends with TERM once it has read the list or failed to open it. This
+# shell waits for the timer in `wait`, which a trapped signal interrupts on every bash (the header
+# says why), and then for the reader, so both are reaped here. A timer that ended any other way
+# than by the reader's TERM ran out its bound: the reader is killed, and the run reads UNKNOWN
+# naming the list and the bound. The EXIT trap kills either job a signal left running. One
+# `read -d ''` reads the whole list: it stops at a NUL
 # byte and succeeds only when it found one, fails with status 1 at the end of the list, and says
 # so on stderr only for a read error. Any other status is a read that stopped before the end,
 # such as a timeout. The job writes the read's stderr, its status and the text to files of
 # `work`, and exits 0 only once all three are written. A job that wrote no status could not open
 # the file, and bash says why on stderr; words of bash's own on the read's stderr refuse the run.
 read_whole() {
-  local base="$work/$1" status said=''
+  local base="$work/$1" status said='' timer timer_end reader
+  command -p sleep "$list_seconds" &
+  timer=$!
   {
-    IFS= read -r -d '' text 2>"$base.said"
-    printf '%s' "$?" >"$base.status" && printf '%s' "$text" >"$base.text"
-  } <"$2" &
-  wait "$!"
+    {
+      IFS= read -r -d '' text 2>"$base.said"
+      printf '%s' "$?" >"$base.status" && printf '%s' "$text" >"$base.text"
+    } <"$2"
+    status=$?
+    kill -TERM "$timer" 2>/dev/null
+    exit "$status"
+  } &
+  reader=$!
+  wait "$timer" 2>/dev/null
+  timer_end=$?
+  # 143 is 128 + TERM (15): the reader ended the timer. Any other end is the bound passing.
+  [ "$timer_end" -eq 143 ] || kill -KILL "$reader" 2>/dev/null
+  wait "$reader" 2>/dev/null
   status=$?
   if [ "$status" -ne 0 ]; then
+    [ "$timer_end" -eq 143 ] ||
+      unknown "$1 names $2, which could not be read whole within $list_seconds s (OUTSIDE_EDGE_LIST_SECONDS)"
     [ -f "$base.status" ] || unknown "$1 names $2, which could not be read: could not open it"
     unknown "$1 names $2, which could not be read whole: what was read could not be written under $work"
   fi
@@ -377,8 +400,14 @@ read_list() {
 
 connect=${OUTSIDE_EDGE_CONNECT_SECONDS:-3}
 max_time=${OUTSIDE_EDGE_READ_SECONDS:-10}
+# A list is a short local file, read whole in well under a second. Ten seconds is a bound on an
+# open or a read that never ends (a pipe with no writer, or one held open with nothing written),
+# not a measurement.
+readonly list_default_s=10
+list_seconds=${OUTSIDE_EDGE_LIST_SECONDS:-$list_default_s}
 check_seconds OUTSIDE_EDGE_CONNECT_SECONDS "$connect"
 check_seconds OUTSIDE_EDGE_READ_SECONDS "$max_time"
+check_seconds OUTSIDE_EDGE_LIST_SECONDS "$list_seconds"
 
 given=$OUTSIDE_EDGE_ADDRESS
 case $given in
@@ -428,9 +457,9 @@ fi
 
 # The directory each list's reader writes what it read to, and each probe its headers, body and
 # curl's stderr, files of its own; removed when the run exits, once every job the run started, a
-# reader a signal left reading included, is killed. `jobs -p` lists a reader from the moment it
-# is forked, so a signal before the script has its process id leaves none behind. The three
-# signals are ignored first, so a second one cannot cut the cleanup short.
+# reader a signal left reading and its timer included, is killed. `jobs -p` lists a job from the
+# moment it is forked, so a signal before the script has its process id leaves none behind. The
+# three signals are ignored first, so a second one cannot cut the cleanup short.
 work=$(mktemp -d "${TMPDIR:-/tmp}/outside-edge-refusals.XXXXXX" 2>/dev/null) && [ -d "$work" ] ||
   unknown "mktemp could not make a directory under ${TMPDIR:-/tmp} for the answers"
 trap 'trap "" HUP INT TERM; left=$(jobs -p); [ -z "$left" ] || { kill -KILL $left; wait $left; } 2>/dev/null; rm -rf "$work"' EXIT
