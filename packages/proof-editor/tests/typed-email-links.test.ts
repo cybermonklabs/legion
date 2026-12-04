@@ -38,6 +38,7 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import type { DocumentJSON, DocumentMarkJSON } from "../src/lib";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
@@ -882,29 +883,229 @@ test("row 19: a y-prosemirror undo whose own later syncs render the room over th
   });
 });
 
-test("row 20: a link the fix puts on that joins a link beside it with the same target is read again with the joined link (the generated test's sequence 14506)", async () => {
-  await inEditor(REVIEW_SHAPES[14506].markdown, async ({ press, view }) => {
-    placeCaret(view, 39);
-    typeText(view, ":");
-    select(view, 6, 19);
-    press("Backspace");
-    select(view, 24, 42);
-    press("Backspace");
-    select(view, 31, 35);
-    typeText(view, "-");
-    placeCaret(view, 20);
-    withHTMLElementGlobal(() => pasteWithShift(view, "", "alice@example.com"));
-    placeCaret(view, 9);
-    typeText(view, "a");
-    for (let undo = 0; undo < 2; undo += 1) {
-      press("Mod-z");
-      await microtasks();
+test("row 20: a link the fix would put on that joins a link beside it with the same target is read with the joined link, as Go's reader reads it, and is not put on", async () => {
+  // `a@b.co` is linked whole, and a writer's link `!` to `mailto:a@b.com` stands right after it; a
+  // plain web address keeps every spelling of the block from reading back, so Go's writer keeps
+  // its first writing. Typing `m` makes `a@b.com`, which that writing reads as an email link joined
+  // with the `!` link beside it, one link to `mailto:a@b.com` over `a@b.com!`, and Go's
+  // `EmailLinksInText` leaves out a link over text the block holds linked: no link on the address
+  // (the typed-textblock row "a link the reader makes beside a written link with the same target",
+  // and Go's own). The fix that put `mailto:a@b.com` on `a@b.com` joined it with the `!` link, read
+  // the joined link again and took the writer's `!` link off with it.
+  const markdown = "Write to [a@b.co](mailto:a@b.co)[!](mailto:a@b.com) or www.example.com now";
+  const parsed = (await engine).parseMarkdown(markdown);
+  const unlinked = new Transform(parsed);
+  const web = at(parsed, "www.example.com");
+  unlinked.removeMark(web, web + "www.example.com".length, parsed.type.schema.marks.link);
+  await inEditor("Before.", ({ handle, view }) => {
+    handle.setDocumentJSON(unlinked.doc.toJSON());
+    expect(linksOf(view.state.doc), "the load").toEqual([
+      ["a@b.co", "mailto:a@b.co"],
+      ["!", "mailto:a@b.com"],
+    ]);
+    placeCaret(view, at(view.state.doc, "!"));
+    typeText(view, "m");
+    const text = "Write to a@b.com! or www.example.com now";
+    expect(texts(view.state.doc)).toEqual([text]);
+    expect(linksIn(view.state.doc, text)).toEqual([["!", "mailto:a@b.com"]]);
+  });
+});
+
+/** `markdown` typed key by key into an empty paragraph, as the probe's typed run types a shape:
+ *  each character offered to the input rules, each newline an Enter, and an Enter after the last
+ *  line. */
+function typeKeyByKey(editor: MarksEditor, markdown: string): void {
+  const { view, press } = editor;
+  view.dispatch(
+    view.state.tr.replaceWith(
+      0,
+      view.state.doc.content.size,
+      view.state.schema.nodes.paragraph.create()
+    )
+  );
+  placeCaret(view, 1);
+  for (const character of markdown.endsWith("\n") ? markdown : `${markdown}\n`) {
+    if (character === "\n") press("Enter");
+    else typeText(view, character);
+  }
+}
+
+/**
+ * The deep review's shapes whose typed version the probe's typed run at the head left with an
+ * address plain that both readers link whole (Go's `EmailLinksInText` and `emailLinksInText`,
+ * whose typed rows hold these textblocks): each typed key by key, the textblock that holds the
+ * address, and its links once the shape is typed. In 11, 477, 566, 769 and 825 the engine read the
+ * room's textblock otherwise than Go, writing an `@` escaped that Go's writer leaves as it is where
+ * no spelling reads back; in 195 and 982 it placed no link where the read-back of the address's
+ * run differs from its text past the address, when the space after it was typed. In 365 (the
+ * probe's typed run over 5,000 shapes) the rule links `x@y.co` only once the block holds the links
+ * it put on `c@d.co` and `ex-ample.co.uk_c@d.co`, as the room's reader reads it, not with them off.
+ */
+const TYPED_SHAPE_ROWS: readonly [shape: number, textblock: string, links: Linked[]][] = [
+  [
+    11,
+    "| ***$www.a.b@e.co_:x<b>[**hosts^x@y.co@e.co-c@d.co y |",
+    [
+      ["www.a.b@e.co", "mailto:www.a.b@e.co"],
+      ["e.co-c@d.co", "mailto:e.co-c@d.co"],
+    ],
+  ],
+  [477, "<b>a#&@b)&#x2D;\\.-@b..[\\.@e.co_/www.q.r](http://l.k)", [[".@e.co", "mailto:.@e.co"]]],
+  [566, "  - q's&period;@e.c_o&#64;e.co__e_+www.a.b@e.co_,c@d.co_", [["c@d.co", "mailto:c@d.co"]]],
+  [
+    769,
+    "&lowbar;&lowbar;!@a.b.c.test/xx x@y.co\\-&amp;@www.e.co/x_a@b.co+^http://`@e.co and y@z.co_",
+    [
+      ["x@y.co", "mailto:x@y.co"],
+      ["y@z.co", "mailto:y@z.co"],
+    ],
+  ],
+  [
+    825,
+    "x -%@e.co-&#45;c@d.co_<x@y.co>b^$@www.e.co~_mailto:.#@e.co:x",
+    [
+      ["c@d.co", "mailto:c@d.co"],
+      ["x@y.co", "mailto:x@y.co"],
+    ],
+  ],
+  [
+    195,
+    "| * Z^&#45;@e.c_o&amp;c@d.co y[&lowbar;9@b@d.co](http://l.k) |",
+    [
+      ["c@d.co", "mailto:c@d.co"],
+      ["b@d.co", "mailto:b@d.co"],
+    ],
+  ],
+  [
+    982,
+    "x@y.co/&#x2D;http://a.b/!$@e.c_o-?@ex-ample.co.uk and y@z.co",
+    [
+      ["x@y.co", "mailto:x@y.co"],
+      ["y@z.co", "mailto:y@z.co"],
+    ],
+  ],
+  [
+    365,
+    "**a@b.co+a\\@xy.com,c@d.co<x@y.co>,9@ex-ample.co.uk_c@d.co*",
+    [
+      ["c@d.co", "mailto:c@d.co"],
+      ["x@y.co", "mailto:x@y.co"],
+      ["ex-ample.co.uk_c@d.co", "mailto:ex-ample.co.uk_c@d.co"],
+    ],
+  ],
+];
+
+for (const [shape, textblock, links] of TYPED_SHAPE_ROWS) {
+  test(`row 21: the deep review's shape ${shape} typed key by key holds each address both readers link whole linked`, async () => {
+    await inEditor("First.", (editor) => {
+      typeKeyByKey(editor, REVIEW_SHAPES[shape].markdown);
+      expect(linksIn(editor.view.state.doc, textblock)).toEqual(links);
+    });
+  });
+}
+
+test("row 22: an ended address the rule links once text typed in another word of its textblock keeps every spelling of Go's writer from reading back is linked then", async () => {
+  // Alone, `a@b.co_` is written `a\@b.co\_`, which reads back; a web address the room holds
+  // unlinked reads back linked in every spelling, so the writer keeps `a@b.co\_`, which links the
+  // address that the word typed last does not hold.
+  const [before] = await typedAtEnd("", "mail a@b.co_ ");
+  expect(before).toEqual([]);
+  const [after] = await typedAtEnd("", "mail a@b.co_ or www.example.com now ");
+  expect(after).toEqual([["a@b.co", "mailto:a@b.co"]]);
+});
+
+/** One inline node of a loaded paragraph: a text with its marks and link target, a line break,
+ *  or an inline HTML node. */
+type LoadedRun =
+  | { readonly text: string; readonly marks?: readonly string[]; readonly link?: string }
+  | { readonly node: "hardbreak" }
+  | { readonly node: "html"; readonly value: string };
+
+/** A document of one paragraph holding `runs`, as `setDocumentJSON` loads it. */
+function paragraphOf(runs: readonly LoadedRun[]): DocumentJSON {
+  const content = runs.map((run) => {
+    if ("node" in run) {
+      return run.node === "html"
+        ? { type: "html", attrs: { value: run.value } }
+        : { type: run.node };
     }
-    const text = "ht@e.c_o?xx@y.cox@y.om.%.=a--hosts`@e.co";
-    expect(texts(view.state.doc)).toContain(text);
-    expect(linksIn(view.state.doc, text)).toEqual([
-      ["ht", "http://a.b/!x"],
-      ["x@y.cox", "mailto:x@y.cox"],
+    const marks: DocumentMarkJSON[] = (run.marks ?? []).map((type) => ({ type }));
+    if (run.link !== undefined)
+      marks.push({ type: "link", attrs: { href: run.link, title: null } });
+    return { type: "text", text: run.text, marks };
+  });
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}
+
+/** Each `mailto:` link of `doc`, as its text and target. */
+function emailLinksOf(doc: ProseMirrorNode): Linked[] {
+  return linksOf(doc).filter(([, href]) => href.startsWith("mailto:"));
+}
+
+test("row 23: a link the rule makes once the links stand makes it link another run, which is linked in the same transaction (the generated test's sequence 782)", async () => {
+  // The block as the sequence left it before its last drop: `example.comple.com-c@d.co` linked
+  // whole. The drop puts `@a.b.c.test'c@d.co**{x@y.co/` inside that link, which comes off; with the
+  // links as they then stand the rule links the first `c@d.co`, and once it stands linked, the
+  // second, in `/-c@d.co`, so the fix reads the block again until it links no more.
+  await inEditor("Before.", ({ handle, view }) => {
+    handle.setDocumentJSON(
+      paragraphOf([
+        { text: "x" },
+        { node: "hardbreak" },
+        { node: "html", value: "</b>" },
+        { text: "@" },
+        { text: "example.comple.com-c@d.co", link: "mailto:example.comple.com-c@d.co" },
+        { text: "x", marks: ["inlineCode"] },
+        { text: " #_" },
+        { text: "www.http://m@e.", link: "http://www.http://@e.co&" },
+        { text: "x@y.co/[/-@a_", marks: ["emphasis"] },
+        { text: "b.c/b" },
+        { text: "ob-smith@e5", marks: ["emphasis"] },
+        { text: "+^@e.co-." },
+        { text: "http://a.b/'?_@a@", link: "http://a.b/'?_@a_b.c" },
+        { text: "co&", link: "http://www.http://@e.co&" },
+      ])
+    );
+    dropText(view, "@a.b.c.test'c@d.co**{x@y.co/", 23);
+    expect(texts(view.state.doc)).toEqual([
+      "x\n@example.comple.com@a.b.c.test'c@d.co**{x@y.co/-c@d.cox #_www.http://m@e.x@y.co/[/-@a_b.c/bob-smith@e5+^@e.co-.http://a.b/'?_@a@co&",
+    ]);
+    expect(emailLinksOf(view.state.doc)).toEqual([
+      ["example.comple.com@a.b.c.test", "mailto:example.comple.com@a.b.c.test"],
+      ["c@d.co", "mailto:c@d.co"],
+      ["x@y.co", "mailto:x@y.co"],
+      ["c@d.co", "mailto:c@d.co"],
+    ]);
+  });
+});
+
+test("row 24: a link the rule made once the links stood comes off where a link it then made takes that reading away (the generated test's sequence 4274)", async () => {
+  // The block as the sequence left it before it pasted `@a.b/x`. After the paste, the rule links
+  // `+-@e.co` while `.@a_b.c-c` has no link, and `.@a_b.c-c` once `+-@e.co` stands linked; with
+  // `.@a_b.c-c` linked, the rule no longer links `+-@e.co`, so that link comes off.
+  await inEditor("Before.", ({ handle, view }) => {
+    handle.setDocumentJSON(
+      paragraphOf([
+        { text: "e", marks: ["emphasis"] },
+        { text: "x@" },
+        { text: "y.co-@www.e.c", link: "mailto:y.co-@www.e.c" },
+        { text: "o@" },
+        { text: "d.coa@b.co", link: "mailto:d.coa@b.co" },
+        { text: "+-@e.co_/x" },
+        { text: "e", marks: ["emphasis"] },
+        { text: "*#.!.@a_b.c-c@d.co " },
+        { text: "y", marks: ["inlineCode"] },
+      ])
+    );
+    placeCaret(view, 17);
+    pastePlainText(view, "@a.b/x");
+    expect(texts(view.state.doc)).toEqual([
+      "ex@y.co-@www.e.c@a.b/xo@d.coa@b.co+-@e.co_/xe*#.!.@a_b.c-c@d.co y",
+    ]);
+    expect(emailLinksOf(view.state.doc)).toEqual([
+      ["y.co-@www.e.c", "mailto:y.co-@www.e.c"],
+      ["d.coa@b.co", "mailto:d.coa@b.co"],
+      [".@a_b.c-c", "mailto:.@a_b.c-c"],
     ]);
   });
 });

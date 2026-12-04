@@ -37,7 +37,13 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
-import { emailLinksInText, remarkWholeEmailLinks, textRunsOf } from "../src/whole-email-links.js";
+import {
+  emailLinksInText,
+  OBJECT_REPLACEMENT,
+  remarkWholeEmailLinks,
+  type TextRun,
+  textRunsOf,
+} from "../src/whole-email-links.js";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
@@ -726,5 +732,301 @@ for (const markdown of ENGINE_READING_ROWS) {
       (link): EmailSpan => [text.slice(link.from, link.to), link.href]
     );
     expect(got).toEqual([...(TYPED_READINGS[markdown] ?? emailSpans(block))]);
+  });
+}
+
+/**
+ * Textblocks a person typed key by key, as the room held them, which no markdown reading reaches:
+ * each as its runs, their marks and their links, with the email links `emailLinksInText` reads in
+ * them, which Go's `EmailLinksInText` reads too (the same rows in Go's
+ * `TestLinkifyReadsWhatTheEngineReads`), each as its text, its target and whether it is whole. The
+ * first are the deep review's shapes the probe's typed run at the head left plain where Go links an
+ * address whole: shapes 11, 477, 566, 769 and 825 as the room held them once typed, and 195 and
+ * 982 as it held them when the space after the address was typed, where the read-back of the
+ * address's run differs from its text past the address (`&#32;`, the reference the writer writes
+ * for that space, reads as those five characters inside a URL's path). Then two that show the
+ * writer's spellings: an escape it writes ends an address's domain (`a@b.co\_`), and it escapes
+ * the `@` too where that spelling reads back, but not where a web address the room holds unlinked
+ * keeps every spelling from reading back, since it then keeps its first writing. Last, review
+ * shapes whose run reads back only in one of the writer's later spellings, which links nothing the
+ * room does not: a letter beside a delimiter run written as its numeric reference (flanking), an
+ * escaped `~` as `&#126;`, a link's destination with a reference's `&` as `&amp;` and an email link
+ * as its address, and marks opened in the order the texts after carry them (byReach). Then the
+ * writer's nodes: an email link written as its address is still a node of its own, escaped as its
+ * own text; links read side by side with one target are one link; a `<` a later node's
+ * markdown closes into an autolink is escaped in a second writing; and a web link whose text is
+ * its href is written as that bare text.
+ */
+const TYPED_TEXTBLOCK_ROWS: readonly {
+  readonly name: string;
+  readonly runs: readonly TextRun[];
+  readonly links: readonly [text: string, href: string, whole: boolean][];
+}[] = [
+  {
+    name: "review shape 11",
+    runs: [
+      { text: "| ***$www.a.b@e.co_:x<b>[**hosts^x@y.co@e.co-c@d.co ", marks: [], link: null },
+      { text: "y", marks: ["inlineCode"], link: null },
+      { text: " |", marks: [], link: null },
+    ],
+    links: [
+      ["www.a.b@e.co", "mailto:www.a.b@e.co", false],
+      ["e.co-c@d.co", "mailto:e.co-c@d.co", true],
+    ],
+  },
+  {
+    name: "review shape 477",
+    runs: [
+      { text: "<b>a#&@b)", marks: [], link: null },
+      { text: "&#x2D;\\.-@b..", marks: ["strong"], link: null },
+      { text: "[\\.@e.co_/www.q.r](http://l.k)", marks: [], link: null },
+    ],
+    links: [[".@e.co", "mailto:.@e.co", true]],
+  },
+  {
+    name: "review shape 566",
+    runs: [
+      { text: "  - q'", marks: [], link: null },
+      { text: "s", marks: ["strike_through"], link: null },
+      { text: "&period;@e.c_o&#64;e.co__e_+www.a.b@e.co_,c@d.co_", marks: [], link: null },
+    ],
+    links: [["c@d.co", "mailto:c@d.co", true]],
+  },
+  {
+    name: "review shape 769",
+    runs: [
+      { text: "&lowbar;&lowbar;!@a.b.c.test/x", marks: [], link: null },
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " ", marks: [], link: null },
+      { text: "x@y.co", marks: [], link: "mailto:x@y.co" },
+      { text: "\\-&amp;@www.e.co/x_a@b.co+^http://`@e.co and y@z.co_", marks: [], link: null },
+    ],
+    links: [["y@z.co", "mailto:y@z.co", true]],
+  },
+  {
+    name: "review shape 825",
+    runs: [
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " -%", marks: [], link: null },
+      { text: "@e.co-&#45;c@d.co_<", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: ">b^", marks: ["emphasis"], link: null },
+      { text: "$@www.e.co~_mailto:.#@e.co:x", marks: [], link: null },
+    ],
+    links: [["c@d.co", "mailto:c@d.co", true]],
+  },
+  {
+    name: "review shape 195, a space typed after it",
+    runs: [
+      { text: "| * Z^&#45;@e.c_o&amp;", marks: [], link: null },
+      { text: "c@d.co", marks: [], link: "mailto:c@d.co" },
+      { text: " ", marks: [], link: null },
+      { text: "y", marks: ["inlineCode"], link: null },
+      { text: "[&lowbar;9@b@d.co](http://l.k) ", marks: [], link: null },
+    ],
+    links: [["b@d.co", "mailto:b@d.co", true]],
+  },
+  {
+    name: "review shape 982, a space typed after it",
+    runs: [{ text: "x@y.co/&#x2D;http://a.b/!$@e.c_o-?@ex-ample.co.uk ", marks: [], link: null }],
+    links: [["x@y.co", "mailto:x@y.co", true]],
+  },
+  {
+    name: "an escape the writer writes ends the domain",
+    runs: [{ text: "mail a@b.co_ now", marks: [], link: null }],
+    links: [],
+  },
+  {
+    name: "a web address keeps every spelling from reading back",
+    runs: [{ text: "mail a@b.co_ or www.example.com now", marks: [], link: null }],
+    links: [["a@b.co", "mailto:a@b.co", true]],
+  },
+  {
+    name: "review shape 536, a flanking spelling",
+    runs: [
+      { text: "  - ?éwww.&amp;@e.co'c@d.co", marks: [], link: null },
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " ", marks: [], link: null },
+      { text: "c", marks: ["inlineCode"], link: null },
+      { text: "\\", marks: [], link: null },
+      { text: "&#45;", marks: ["emphasis"], link: null },
+      { text: 'http://\\-@e.co_%</b>"^http://&amp;@a.b**', marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 577, a flanking spelling",
+    runs: [
+      { text: "<", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: ">", marks: ["emphasis"], link: null },
+      { text: "%.@e.co--", marks: [], link: null },
+      { text: "x", marks: ["emphasis", "inlineCode"], link: null },
+      { text: " \\", marks: ["emphasis"], link: null },
+      {
+        text: "q**b**&#45;9&@example.com and y@z.co_<br>\\*q/&#45;@ex-ample.co.uk<br>_",
+        marks: [],
+        link: null,
+      },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 788, a flanking spelling with escaped tildes as references",
+    runs: [
+      { text: "| ", marks: [], link: null },
+      { text: ",x &period;@e.c_o`", marks: ["emphasis"], link: null },
+      { text: "a/)&amp;&period;/@a_b.c y_~", marks: [], link: null },
+      { text: "s", marks: ["strike_through"], link: null },
+      { text: "~!/é@a.b and y@z.co_ |", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 780 pasted, a link's destination and email links written as their address",
+    runs: [
+      { text: "_", marks: [], link: null },
+      {
+        text: "www._www..\\-&#45;@x_y.com/bob-smith@example.com`x`",
+        marks: [],
+        link: "http://www._www..\\-&#45;@x_y.com/bob-smith@example.com`x`",
+      },
+      { text: " ~", marks: [], link: null },
+      { text: "e", marks: ["emphasis"], link: null },
+      { text: "~", marks: [], link: null },
+      { text: "9@example.com", marks: [], link: "mailto:9@example.com" },
+      { text: ".%c@d.co}x a/x@", marks: [], link: null },
+      { text: "y.coa_@e.co", marks: [], link: "mailto:y.coa_@e.co" },
+      { text: ")", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 825 pasted, marks opened by reach",
+    runs: [
+      { text: "x", marks: [], link: null },
+      { text: OBJECT_REPLACEMENT, node: "hardBreak", marks: [], link: null },
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " -%", marks: [], link: null },
+      { text: "@e.co--c@d.co_", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: "b", marks: ["emphasis", "strong"], link: null },
+      { text: "^", marks: ["emphasis"], link: null },
+      { text: "$@", marks: [], link: null },
+      {
+        text: "www.e.co~_mailto:.#@e.co:x",
+        marks: [],
+        link: "http://www.e.co~_mailto:.#@e.co:x",
+      },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 1981, an email link written as its address stays a node of its own",
+    runs: [
+      { text: "  - a.b???.b.c@e.co_&#45;", marks: [], link: null },
+      { text: "c@d.co_www", marks: [], link: "mailto:c@d.co_www" },
+      { text: ".;9x@", marks: [], link: null },
+      { text: "y.co9@e.co", marks: [], link: "mailto:y.co9@e.co" },
+      { text: "_]**\\_#\\", marks: [], link: null },
+      { text: "-@example.com", marks: [], link: "mailto:-@example.com" },
+      { text: "%c@d.co**", marks: [], link: null },
+    ],
+    links: [["c@d.co", "mailto:c@d.co", false]],
+  },
+  {
+    name: "review shape 2572, an email link written as its address stays a node of its own",
+    runs: [
+      { text: "<br>&amp;%}@", marks: [], link: null },
+      { text: "e.co-c@d.co", marks: [], link: "mailto:e.co-c@d.co" },
+      { text: "{a@b.co+)^@a.b.c.test/b-c@d.co_&#64;%@b,", marks: [], link: null },
+      { text: "c@d.co", marks: [], link: "mailto:c@d.co" },
+      { text: "_", marks: [], link: null },
+    ],
+    links: [["a@b.co", "mailto:a@b.co", false]],
+  },
+  {
+    name: "review shape 2856, an email link written as its address stays a node of its own",
+    runs: [
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " q/?.@e.co**x ", marks: [], link: null },
+      { text: "x@y.co.x", marks: [], link: "mailto:x@y.co.x" },
+      { text: "@", marks: [], link: null },
+      { text: "y.co@e.co", marks: [], link: "mailto:y.co@e.co" },
+      { text: "/b-c@d.co<br>&#45;", marks: [], link: null },
+      { text: "a@e.c_o", marks: [], link: "mailto:a@e.c_o" },
+      { text: "_", marks: [], link: null },
+    ],
+    links: [["c@d.co", "mailto:c@d.co", false]],
+  },
+  {
+    name: "review shape 3958, links read side by side with one target are one link",
+    runs: [
+      { text: '"&#64;', marks: [], link: null },
+      { text: "s", marks: ["strike_through"], link: null },
+      { text: "a=!@a_b.c`", marks: [], link: null },
+      { text: "http://a.b/^9é@www.e.co y", marks: ["emphasis"], link: null },
+      { text: "**", marks: [], link: null },
+      { text: "x@y.co", marks: [], link: "mailto:x@y.co" },
+      { text: "x@y.co/www.a.b~@www.e.co~", marks: ["emphasis"], link: null },
+      { text: "*", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 132, a `<` a later node closes into an autolink is escaped",
+    runs: [
+      { text: "<", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: ">[", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: "](mailto:", marks: ["emphasis"], link: null },
+      { text: "x@y.co", marks: ["emphasis"], link: "mailto:x@y.co" },
+      { text: ")$@a.b.c.test]", marks: ["emphasis"], link: null },
+      { text: "&#x2D;", marks: [], link: null },
+      { text: "e", marks: ["emphasis"], link: null },
+      { text: "&@example.com.,", marks: [], link: null },
+      { text: "c@d.co_e_x", marks: [], link: "mailto:c@d.co_e_x" },
+      { text: "@", marks: [], link: null },
+      { text: "y.co.www.a.b@e.c_o", marks: [], link: "mailto:y.co.www.a.b@e.c_o" },
+      { text: "%c@d.co", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "review shape 555 pasted, a web link written as its bare text",
+    runs: [
+      { text: "x", marks: ["inlineCode"], link: null },
+      { text: " ", marks: [], link: null },
+      { text: "http://a.b", marks: [], link: "http://a.b" },
+      { text: "-b.c@e.co", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    // The reader's email link on `a@b.com` and the writer's link `!` beside it, with the same
+    // target, read back as one link over `a@b.com!`, which holds text the block holds linked: no
+    // link (the editor's row 20). With the `!` read alone, the address is linked whole.
+    name: "a link the reader makes beside a written link with the same target",
+    runs: [
+      { text: "Write to a@b.com", marks: [], link: null },
+      { text: "!", marks: [], link: "mailto:a@b.com" },
+      { text: " or www.example.com now", marks: [], link: null },
+    ],
+    links: [],
+  },
+  {
+    name: "the same text with no link",
+    runs: [{ text: "Write to a@b.com! or www.example.com now", marks: [], link: null }],
+    links: [["a@b.com", "mailto:a@b.com", true]],
+  },
+];
+
+for (const { name, runs, links } of TYPED_TEXTBLOCK_ROWS) {
+  test(`emailLinksInText of the typed textblock of ${name} links what Go's EmailLinksInText links`, () => {
+    const text = runs.map((run) => run.text).join("");
+    expect(
+      emailLinksInText(runs).map((link) => [text.slice(link.from, link.to), link.href, link.whole])
+    ).toEqual([...links]);
   });
 }

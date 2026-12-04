@@ -2,9 +2,11 @@
  * The editor's property of a person's transaction (INFRA-4848, R1; `src/typed-email-links.ts`),
  * held by generated edit sequences: whatever kind of edit a person dispatches, in each word one of
  * its steps touched, no `mailto:` link whose text was its target's whole address covers less or
- * more than the run R1's rule links whole (`emailLinksInText`), or targets another address than
- * that run, and no word a space or a line end follows holds an unlinked run the rule links whole;
- * inside the text a plain-text paste puts in, each link is the engine's reading of that text.
+ * more than the run R1's rule links whole (`emailLinksInText`) with the rule-shaped links off, or
+ * with it alone off, or targets another address than that run, and in each textblock one of its
+ * steps touched, no word a space or a line end follows holds an unlinked run the rule links whole,
+ * with the rule-shaped links off or with the links as they stand; inside the text a plain-text
+ * paste puts in, each link is the engine's reading of that text.
  *
  * From a fixed seed it draws sequences of dispatches over the deep review's shapes
  * (`tests/review-shapes.ts`, the port of `pmdoc/reviewshapes`'s generator, which the sha256 of its
@@ -31,16 +33,19 @@
  * own steps' maps, it checks instead that each touched word wholly inside the pasted text holds,
  * in every character, the links the headless engine's reading of the pasted text gives it, and
  * that in the pasted characters of each other touched word the targets agree with that reading in
- * both directions, then the property in those edge words. After every dispatch no inline node that
- * is no text holds a mark in the editor's document (R4, `src/typed-leaf-marks.ts`). After a
- * y-prosemirror undo or redo, once the plugin's microtask has run, the room's Yjs document reads as
- * the editor's document and the undo and redo depths are as the undo left them. Every kind is drawn
- * and counted, and a kind that ran 0 times fails it. A failing sequence prints the seed, its index
- * and its dispatches, and `TYPED_EMAIL_LINKS_SEQUENCES=<index>` replays it alone.
+ * both directions, then the property in those edge words. The ended words it checks for an
+ * unlinked run the rule links are every ended word of a textblock a step touched, but those wholly
+ * inside the pasted text. After every dispatch no inline node that is no text holds a mark in the
+ * editor's document (R4, `src/typed-leaf-marks.ts`). After a y-prosemirror undo or redo, once the
+ * plugin's microtask has run, the room's Yjs document reads as the editor's document and the undo
+ * and redo depths are as the undo left them. Every kind is drawn and counted, and a kind that ran
+ * 0 times fails it. A failing sequence prints the seed, its index and its dispatches, and
+ * `TYPED_EMAIL_LINKS_SEQUENCES=<index>` replays it alone.
  *
- * Its default count is the most sequences that ran within half of the package's per-test timeout
- * (47 s, `package.json`) in the issue's pod; `TYPED_EMAIL_LINKS_FULL=1` runs one sequence from
- * every shape, each starting from its shape, for which the run needs its own `--timeout`.
+ * Its default count is a run that takes at most 23 s, half of the package's per-test timeout
+ * (47 s, `package.json`), in the issue's pod beside one other busy process; `TYPED_EMAIL_LINKS_FULL=1`
+ * runs one sequence from every shape, each starting from its shape, for which the run needs its own
+ * `--timeout`.
  */
 
 import { expect, test } from "bun:test";
@@ -75,8 +80,9 @@ import { REVIEW_SHAPES, REVIEW_SHAPES_SHA256 } from "./review-shapes";
 
 /** The draw's seed. */
 const SEED = 4848;
-/** The sequences of a default run: the most that ran within half of 47 s in the issue's pod. */
-const DEFAULT_SEQUENCES = 520;
+/** The sequences of a default run: a run of them takes at most 23 s, half of 47 s, in the issue's
+ *  pod with one other process busy on its second CPU. */
+const DEFAULT_SEQUENCES = 200;
 /** Dispatches drawn for each sequence. */
 const DISPATCHES = 10;
 const FULL = process.env.TYPED_EMAIL_LINKS_FULL === "1";
@@ -694,17 +700,32 @@ function check(
       return off ? { ...run, link: null } : run;
     });
     const rule = emailLinksInText(offRuns);
-    for (const link of ruleShaped) {
-      const match = rule.find(
-        (candidate) => candidate.from === link.from && candidate.to === link.to
+    // The rule's reading of the block with only `link` off, the other links as they stand.
+    const withOnlyOff = (link: LinkRun) => {
+      let at = 0;
+      return emailLinksInText(
+        runs.map((run) => {
+          const off = at >= link.from && at < link.to;
+          at += run.text.length;
+          return off ? { ...run, link: null } : run;
+        })
       );
-      if (match === undefined || match.href !== link.href) {
+    };
+    for (const link of ruleShaped) {
+      const isLink = (candidate: { from: number; to: number; href: string }) =>
+        candidate.from === link.from && candidate.to === link.to && candidate.href === link.href;
+      if (!rule.some(isLink) && !withOnlyOff(link).some(isLink)) {
         failures.push(
           `the rule-shaped link on ${JSON.stringify(text.slice(link.from, link.to))} (${link.href}) in ${JSON.stringify(text)} is not the rule's link there (${JSON.stringify(rule.map((candidate) => [text.slice(candidate.from, candidate.to), candidate.href]))})`
         );
       }
     }
-    for (const word of checked.filter((candidate) => candidate.ended)) {
+    // Every ended word of the textblock, as the rule reads the whole textblock, but those wholly
+    // inside the pasted text.
+    const ended = wordsOf(runs, index < blocks.length - 1).filter(
+      (word) => word.ended && !inside(word)
+    );
+    for (const word of ended) {
       for (const linked of rule.filter(
         (candidate) => candidate.from >= word.from && candidate.to <= word.to
       )) {
@@ -718,6 +739,18 @@ function check(
             `the ended word ${JSON.stringify(text.slice(word.from, word.to))} in ${JSON.stringify(text)} holds ${JSON.stringify(text.slice(linked.from, linked.to))} with no link ${linked.href}`
           );
         }
+      }
+    }
+    // The rule as the room's reader reads the block, its links as they stand: no ended word holds
+    // an unlinked run it links.
+    const standing = emailLinksInText(runs);
+    for (const word of ended) {
+      for (const linked of standing.filter(
+        (candidate) => candidate.from >= word.from && candidate.to <= word.to
+      )) {
+        failures.push(
+          `the ended word ${JSON.stringify(text.slice(word.from, word.to))} in ${JSON.stringify(text)} holds ${JSON.stringify(text.slice(linked.from, linked.to))} with no link ${linked.href}, read with its links as they stand`
+        );
       }
     }
   });

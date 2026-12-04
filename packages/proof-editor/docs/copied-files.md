@@ -104,7 +104,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 34. `src/lib.ts` installs the clipboard patch's `pasteDefaultAttrsCtx` after `clipboard` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), so a paste of text holds each at its default, as an upload of the same text stores it.
 
 35. The editor's property of a person's transaction (INFRA-4848, R1).
-    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` after `keepLineBreakTags` (right after `typedLeafMarksPlugin`, item 36), after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the words each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
+    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` after `keepLineBreakTags` (right after `typedLeafMarksPlugin`, item 36), after the link schema and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
     `setMarkdown` and `setDocumentJSON` put that module's load meta (`typedEmailLinksKey`, `LOAD`) on the transaction they dispatch, each with a comment saying why, so a load changes no word.
 
 36. A person's marks and redo key (INFRA-4848, R4).

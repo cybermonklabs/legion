@@ -34,6 +34,27 @@ import (
 // character reference or an escape, or an anchor the rendering does not write, is what the
 // reading of the row turns on, the row's text read as the renderer writes it links otherwise,
 // and typedReadings names what it links.
+//
+// The typed rows are textblocks a person typed key by key, as the room held them, which no
+// markdown reading reaches: each as its runs, their marks and their links, with the email links
+// EmailLinksInText reads in them, which the engine's emailLinksInText reads too (the same rows in
+// packages/proof-editor/tests/whole-email-links.test.ts, TYPED_TEXTBLOCK_ROWS). The first are the
+// deep review's shapes the probe's typed run at the head left plain where Go links an address
+// whole: shapes 11, 477, 566, 769 and 825 as the room held them once typed, and 195 and 982 as it
+// held them when the space after the address was typed, where the read-back of the address's run
+// differs from its text past the address (`&#32;`, the reference the writer writes for that space,
+// reads as those five characters inside a URL's path). Then two that show the writer's spellings:
+// an escape it writes ends an address's domain (`a@b.co\_`), and it escapes the `@` too where that
+// spelling reads back, but not where a web address the room holds unlinked keeps every spelling
+// from reading back, since it then keeps its first writing. Last, review shapes whose run reads
+// back only in one of the writer's later spellings, which links nothing the room does not: a
+// letter beside a delimiter run written as its numeric reference (flanking), an escaped `~` as
+// `&#126;`, a link's destination with a reference's `&` as `&amp;` and an email link as its
+// address, and marks opened in the order the texts after carry them (byReach). Then the writer's
+// nodes: an email link written as its address is still a node of its own, escaped as its own text;
+// links read side by side with one target are one link; a `<` a later node's markdown closes
+// into an autolink is escaped in a second writing; and a web link whose text is its href is written
+// as that bare text.
 func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{
@@ -109,6 +130,129 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 			t.Errorf("EmailLinksInText of %q's decoded text:\n got %s\nwant %s", test.markdown, got, want)
 		}
 	}
+	for _, test := range []struct {
+		name  string
+		runs  []typedRun
+		links []typedEmailLink
+	}{
+		{"review shape 11", []typedRun{
+			{text: "| ***$www.a.b@e.co_:x<b>[**hosts^x@y.co@e.co-c@d.co "}, {text: "y", marks: []string{"inlineCode"}}, {text: " |"},
+		}, []typedEmailLink{{"www.a.b@e.co", "mailto:www.a.b@e.co", false}, {"e.co-c@d.co", "mailto:e.co-c@d.co", true}}},
+		{"review shape 477", []typedRun{
+			{text: "<b>a#&@b)"}, {text: "&#x2D;\\.-@b..", marks: []string{"strong"}}, {text: "[\\.@e.co_/www.q.r](http://l.k)"},
+		}, []typedEmailLink{{".@e.co", "mailto:.@e.co", true}}},
+		{"review shape 566", []typedRun{
+			{text: "  - q'"}, {text: "s", marks: []string{"strike_through"}}, {text: "&period;@e.c_o&#64;e.co__e_+www.a.b@e.co_,c@d.co_"},
+		}, []typedEmailLink{{"c@d.co", "mailto:c@d.co", true}}},
+		{"review shape 769", []typedRun{
+			{text: "&lowbar;&lowbar;!@a.b.c.test/x"}, {text: "x", marks: []string{"inlineCode"}}, {text: " "},
+			{text: "x@y.co", link: "mailto:x@y.co"}, {text: "\\-&amp;@www.e.co/x_a@b.co+^http://`@e.co and y@z.co_"},
+		}, []typedEmailLink{{"y@z.co", "mailto:y@z.co", true}}},
+		{"review shape 825", []typedRun{
+			{text: "x", marks: []string{"inlineCode"}}, {text: " -%"}, {text: "@e.co-&#45;c@d.co_<", marks: []string{"emphasis"}},
+			{text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"}, {text: ">b^", marks: []string{"emphasis"}},
+			{text: "$@www.e.co~_mailto:.#@e.co:x"},
+		}, []typedEmailLink{{"c@d.co", "mailto:c@d.co", true}}},
+		{"review shape 195, a space typed after it", []typedRun{
+			{text: "| * Z^&#45;@e.c_o&amp;"}, {text: "c@d.co", link: "mailto:c@d.co"}, {text: " "},
+			{text: "y", marks: []string{"inlineCode"}}, {text: "[&lowbar;9@b@d.co](http://l.k) "},
+		}, []typedEmailLink{{"b@d.co", "mailto:b@d.co", true}}},
+		{"review shape 982, a space typed after it", []typedRun{
+			{text: "x@y.co/&#x2D;http://a.b/!$@e.c_o-?@ex-ample.co.uk "},
+		}, []typedEmailLink{{"x@y.co", "mailto:x@y.co", true}}},
+		{"an escape the writer writes ends the domain", []typedRun{{text: "mail a@b.co_ now"}}, nil},
+		{"a web address keeps every spelling from reading back", []typedRun{
+			{text: "mail a@b.co_ or www.example.com now"},
+		}, []typedEmailLink{{"a@b.co", "mailto:a@b.co", true}}},
+		// Go's writer keeps a spelling in which the run reads back, so the version holds no link the
+		// room does not: a letter beside a delimiter run that punctuation stands inside written as
+		// its numeric reference (flanking), with an escaped `~` written `&#126;` (shape 788).
+		{"review shape 536, a flanking spelling", []typedRun{
+			{text: "  - ?éwww.&amp;@e.co'c@d.co"}, {text: "x", marks: []string{"inlineCode"}}, {text: " "},
+			{text: "c", marks: []string{"inlineCode"}}, {text: "\\"}, {text: "&#45;", marks: []string{"emphasis"}},
+			{text: "http://\\-@e.co_%</b>\"^http://&amp;@a.b**"},
+		}, nil},
+		{"review shape 577, a flanking spelling", []typedRun{
+			{text: "<", marks: []string{"emphasis"}}, {text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"},
+			{text: ">", marks: []string{"emphasis"}}, {text: "%.@e.co--"}, {text: "x", marks: []string{"emphasis", "inlineCode"}},
+			{text: " \\", marks: []string{"emphasis"}}, {text: "q**b**&#45;9&@example.com and y@z.co_<br>\\*q/&#45;@ex-ample.co.uk<br>_"},
+		}, nil},
+		{"review shape 788, a flanking spelling with escaped tildes as references", []typedRun{
+			{text: "| "}, {text: ",x &period;@e.c_o`", marks: []string{"emphasis"}}, {text: "a/)&amp;&period;/@a_b.c y_~"},
+			{text: "s", marks: []string{"strike_through"}}, {text: "~!/é@a.b and y@z.co_ |"},
+		}, nil},
+		// A link's destination is written with each `&` that would open a reference as `&amp;`,
+		// and an email link as its address (shape 780, pasted); a mark the texts after carry
+		// furthest is opened outermost (shape 825, pasted: the emphasis outside the link).
+		{"review shape 780 pasted, a link's destination and email links written as their address", []typedRun{
+			{text: "_"}, {text: "www._www..\\-&#45;@x_y.com/bob-smith@example.com`x`", link: "http://www._www..\\-&#45;@x_y.com/bob-smith@example.com`x`"},
+			{text: " ~"}, {text: "e", marks: []string{"emphasis"}}, {text: "~"}, {text: "9@example.com", link: "mailto:9@example.com"},
+			{text: ".%c@d.co}x a/x@"}, {text: "y.coa_@e.co", link: "mailto:y.coa_@e.co"}, {text: ")"},
+		}, nil},
+		{"review shape 825 pasted, marks opened by reach", []typedRun{
+			{text: "x"}, {node: "hardbreak"}, {text: "x", marks: []string{"inlineCode"}}, {text: " -%"},
+			{text: "@e.co--c@d.co_", marks: []string{"emphasis"}}, {text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"},
+			{text: "b", marks: []string{"emphasis", "strong"}}, {text: "^", marks: []string{"emphasis"}}, {text: "$@"},
+			{text: "www.e.co~_mailto:.#@e.co:x", link: "http://www.e.co~_mailto:.#@e.co:x"},
+		}, nil},
+		// An email link the writer writes as its address is still a node of its own, escaped as
+		// its own text (shapes 1981, 2572 and 2856: the `_` after it stays as written, and that
+		// spelling reads back otherwise); links read side by side with one target are one link
+		// (shape 3958); and a `<` a later node's markdown closes into an autolink is escaped in a
+		// second writing (shape 132).
+		{"review shape 1981, an email link written as its address stays a node of its own", []typedRun{
+			{text: "  - a.b???.b.c@e.co_&#45;"}, {text: "c@d.co_www", link: "mailto:c@d.co_www"}, {text: ".;9x@"},
+			{text: "y.co9@e.co", link: "mailto:y.co9@e.co"}, {text: "_]**\\_#\\"}, {text: "-@example.com", link: "mailto:-@example.com"},
+			{text: "%c@d.co**"},
+		}, []typedEmailLink{{"c@d.co", "mailto:c@d.co", false}}},
+		{"review shape 2572, an email link written as its address stays a node of its own", []typedRun{
+			{text: "<br>&amp;%}@"}, {text: "e.co-c@d.co", link: "mailto:e.co-c@d.co"},
+			{text: "{a@b.co+)^@a.b.c.test/b-c@d.co_&#64;%@b,"}, {text: "c@d.co", link: "mailto:c@d.co"}, {text: "_"},
+		}, []typedEmailLink{{"a@b.co", "mailto:a@b.co", false}}},
+		{"review shape 2856, an email link written as its address stays a node of its own", []typedRun{
+			{text: "x", marks: []string{"inlineCode"}}, {text: " q/?.@e.co**x "}, {text: "x@y.co.x", link: "mailto:x@y.co.x"},
+			{text: "@"}, {text: "y.co@e.co", link: "mailto:y.co@e.co"}, {text: "/b-c@d.co<br>&#45;"},
+			{text: "a@e.c_o", link: "mailto:a@e.c_o"}, {text: "_"},
+		}, []typedEmailLink{{"c@d.co", "mailto:c@d.co", false}}},
+		{"review shape 3958, links read side by side with one target are one link", []typedRun{
+			{text: "\"&#64;"}, {text: "s", marks: []string{"strike_through"}}, {text: "a=!@a_b.c`"},
+			{text: "http://a.b/^9é@www.e.co y", marks: []string{"emphasis"}}, {text: "**"}, {text: "x@y.co", link: "mailto:x@y.co"},
+			{text: "x@y.co/www.a.b~@www.e.co~", marks: []string{"emphasis"}}, {text: "*"},
+		}, nil},
+		{"review shape 132, a `<` a later node closes into an autolink is escaped", []typedRun{
+			{text: "<", marks: []string{"emphasis"}}, {text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"},
+			{text: ">[", marks: []string{"emphasis"}}, {text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"},
+			{text: "](mailto:", marks: []string{"emphasis"}}, {text: "x@y.co", marks: []string{"emphasis"}, link: "mailto:x@y.co"},
+			{text: ")$@a.b.c.test]", marks: []string{"emphasis"}}, {text: "&#x2D;"}, {text: "e", marks: []string{"emphasis"}},
+			{text: "&@example.com.,"}, {text: "c@d.co_e_x", link: "mailto:c@d.co_e_x"}, {text: "@"},
+			{text: "y.co.www.a.b@e.c_o", link: "mailto:y.co.www.a.b@e.c_o"}, {text: "%c@d.co"},
+		}, nil},
+		// A web link whose text is its href is written as that bare text, which the address after
+		// it then reads on into (shape 555 pasted, as the paste's text was typed on after it).
+		{"review shape 555 pasted, a web link written as its bare text", []typedRun{
+			{text: "x", marks: []string{"inlineCode"}}, {text: " "}, {text: "http://a.b", link: "http://a.b"},
+			{text: "-b.c@e.co"},
+		}, nil},
+		// The reader's email link on `a@b.com` and the writer's link `!` beside it, with the same
+		// target, read back as one link over `a@b.com!`, which holds text the block holds linked:
+		// no link (the editor's row 20). With the `!` read alone, the address is linked whole.
+		{"a link the reader makes beside a written link with the same target", []typedRun{
+			{text: "Write to a@b.com"}, {text: "!", link: "mailto:a@b.com"}, {text: " or www.example.com now"},
+		}, nil},
+		{"the same text with no link", []typedRun{
+			{text: "Write to a@b.com! or www.example.com now"},
+		}, []typedEmailLink{{"a@b.com", "mailto:a@b.com", true}}},
+	} {
+		block := typedTextblock(test.runs)
+		text := inlineText(block.Children)
+		var got []typedEmailLink
+		for _, link := range EmailLinksInText(block) {
+			got = append(got, typedEmailLink{text[link.From:link.To], link.Href, link.Whole})
+		}
+		if !slices.Equal(got, test.links) {
+			t.Errorf("%s: EmailLinksInText of %q:\n got %v\nwant %v", test.name, text, got, test.links)
+		}
+	}
 	const split = "*agent*-hosts@example.com"
 	rule, err := Parse(split)
 	if err != nil {
@@ -142,9 +286,47 @@ var typedReadings = map[string]string{
 	"x@y.co&#45;*hosts@example.com": `text "x@y.co-*hosts@example.com"`,
 	// Typed, a web address starts at the `www.` (or the scheme) and reaches into the address, and
 	// the email link stays out: the first exception keeps the web reading.
-	"'_www.a.bhosts@example.com":     `text "'_www.a.bhosts@example.com"`,
+	"'_www.a.bhosts@example.com":      `text "'_www.a.bhosts@example.com"`,
 	"q/&#45;www.a.bhosts@example.com": `text "q/-www.a.bhosts@example.com"`,
 	"http://&#45;a.b@c.co":            `text "http://-a.b@c.co"`,
+}
+
+// typedRun is a run of a typed textblock of TestLinkifyReadsWhatTheEngineReads: its text, its
+// marks but its link, and its link's target, or "" for none; or, where node names one, an inline
+// node that is no text, such as a hardbreak.
+type typedRun struct {
+	text  string
+	marks []string
+	link  string
+	node  string
+}
+
+// typedEmailLink is an email link EmailLinksInText reads in a typed textblock: its text, its
+// target and whether it is whole.
+type typedEmailLink struct {
+	text, href string
+	whole      bool
+}
+
+// typedTextblock is the paragraph that holds runs.
+func typedTextblock(runs []typedRun) *Node {
+	paragraph := &Node{Type: "paragraph"}
+	for _, run := range runs {
+		if run.node != "" {
+			paragraph.Children = append(paragraph.Children, &Node{Type: run.node})
+			continue
+		}
+		node := &Node{Type: "text", Text: run.text}
+		for _, mark := range run.marks {
+			node.Marks = append(node.Marks, Mark{Type: mark})
+		}
+		if run.link != "" {
+			node.Marks = append(node.Marks, Mark{Type: "link", Attrs: Attrs{"href": run.link}})
+		}
+		sortNodeMarks(node)
+		paragraph.Children = append(paragraph.Children, node)
+	}
+	return paragraph
 }
 
 // Go links an email address whole, or not at all, as the browser editor's engine does (R4,

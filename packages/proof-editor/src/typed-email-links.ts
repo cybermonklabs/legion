@@ -11,8 +11,15 @@
  *   one rule, reading the block as Go reads the room's rendering), and the link goes onto the
  *   link the rule then makes on the run that holds the link's text as it was before the
  *   transaction, with that run's target, or comes off where the rule makes no such link;
- * - and no word that whitespace or a line end follows holds an unlinked run the rule links: such
- *   a word gets each link the rule makes on text that holds no link.
+ *
+ * and in each textblock one of its steps touched, no word that whitespace or a line end follows
+ * holds an unlinked run the rule links: such a word gets each link the rule makes on text that
+ * holds no link, whether the transaction touched it or not, reading the block with the rule-shaped
+ * links off and again with the links as they then stand, as the room's reader reads it. The rule
+ * reads the whole textblock as Go's writer writes it, which keeps its first writing of the block
+ * where no other spelling reads back, so text a transaction puts in one word, or a link on
+ * another, can make the rule link an address in another: `www.example.com` typed after an ended
+ * `a@b.co_` makes no spelling read back and links `a@b.co`.
  *
  * Inside the text a plain-text paste puts in, each link is the engine's reading of that text
  * instead: the clipboard plugin marks a transaction that puts in a slice its markdown reader read
@@ -416,8 +423,9 @@ function heldBefore(
 type LinkChange = readonly [from: number, to: number, href: string | null];
 
 /**
- * The link changes that keep the property in the touched words of the textblock `node`, whose
- * content starts at `start`.
+ * The link changes that keep the property in the textblock `node`, whose content starts at
+ * `start`: its rule-shaped links in the words a step touched, and the rule's links in each of its
+ * ended words outside the paste.
  */
 function keepTextblock(
   node: ProseMirrorNode,
@@ -432,14 +440,17 @@ function keepTextblock(
   const text = runs.map((run) => run.text).join("");
   const end = start + node.content.size;
   const pastedAt = (pos: number) => pasted.some(([from, to]) => pos >= from && pos < to);
-  const words = wordsOf(runs, followed).filter((word) => {
-    if (!touched.some(([from, to]) => start + word.from <= to && start + word.to >= from))
-      return false;
+  // The words of the textblock but those wholly inside the text the paste put in.
+  const outsidePaste = wordsOf(runs, followed).filter((word) => {
     if (pasted.length === 0 || word.to === word.from) return true;
     for (let offset = word.from; offset < word.to; offset += 1)
       if (!pastedAt(start + offset)) return true;
     return false;
   });
+  const words = outsidePaste.filter((word) =>
+    touched.some(([from, to]) => start + word.from <= to && start + word.to >= from)
+  );
+  const ended = outsidePaste.filter((word) => word.ended);
   if (words.length === 0 || start > end) return [];
   const holds = (link: LinkRun, set: Set<number>) => {
     for (let offset = link.from; offset < link.to; offset += 1)
@@ -481,9 +492,11 @@ function keepTextblock(
   }
   // The links each character should hold: as they stand, but each rule-shaped link's run plain, the
   // rule's link on the run that holds its text as it was before the transaction, and the rule's
-  // links in each ended word. A link put on can join a link beside it with the same target, which
-  // is then one link that holds a rule-shaped one's text, so the reading runs again on the links it
-  // leaves until they stand, for at most four rounds.
+  // links in each ended word, with the rule-shaped links off and then as they now stand: a link
+  // the room holds changes how the block is written, so the rule as the room's reader reads the
+  // block can link a run it did not link with them off. A link put on can join a link beside it
+  // with the same target, which is then one link that holds a rule-shaped one's text, so the
+  // reading runs again on the links it leaves until they stand, for at most four rounds.
   let current = original;
   for (let round = 0; round < 4; round += 1) {
     const ruleShaped = linksOf(linkedRuns(current, () => false)).filter(
@@ -495,7 +508,7 @@ function keepTextblock(
     if (
       round === 0 &&
       ruleShaped.length === 0 &&
-      !words.some((word) => word.ended && text.slice(word.from, word.to).includes("@"))
+      !ended.some((word) => text.slice(word.from, word.to).includes("@"))
     ) {
       return [];
     }
@@ -521,11 +534,50 @@ function keepTextblock(
       );
       if (onto !== undefined) place(onto.from, onto.to, onto.href);
     }
-    for (const word of words.filter((candidate) => candidate.ended)) {
+    for (const word of ended) {
       for (const linked of rule.filter(
         (candidate) => candidate.from >= word.from && candidate.to <= word.to
       )) {
         place(linked.from, linked.to, linked.href);
+      }
+    }
+    // The rule as the room's reader reads the block with the links as they then stand; a link it
+    // puts on can make it link another run, so it reads again until it puts on none, at most four
+    // times.
+    const fromStanding: { from: number; to: number; href: string }[] = [];
+    for (let reading = 0; reading < 4; reading += 1) {
+      const before = wanted.slice();
+      const standing = emailLinksInText(linkedRuns(wanted, () => false));
+      for (const word of ended) {
+        for (const linked of standing.filter(
+          (candidate) => candidate.from >= word.from && candidate.to <= word.to
+        )) {
+          if (wanted.slice(linked.from, linked.to).some((link) => link !== linked.href)) {
+            fromStanding.push(linked);
+          }
+          place(linked.from, linked.to, linked.href);
+        }
+      }
+      if (wanted.every((link, offset) => link === before[offset])) break;
+    }
+    // A link a later reading put on can take away the reading that made an earlier one: each link
+    // those readings put on stays only where the rule, as the room's reader reads the block with
+    // that link alone off, still makes it, or makes it with the rule-shaped links off.
+    const same = (
+      link: { from: number; to: number; href: string },
+      candidate: { from: number; to: number; href: string }
+    ) => candidate.from === link.from && candidate.to === link.to && candidate.href === link.href;
+    for (const link of fromStanding.length > 1 ? fromStanding : []) {
+      if (rule.some((candidate) => same(link, candidate))) continue;
+      const alone = wanted.map((href, offset) =>
+        offset >= link.from && offset < link.to ? null : href
+      );
+      if (
+        !emailLinksInText(linkedRuns(alone, () => false)).some((candidate) => same(link, candidate))
+      ) {
+        for (let offset = link.from; offset < link.to; offset += 1) {
+          if (!kept(offset)) wanted[offset] = null;
+        }
       }
     }
     if (wanted.every((link, offset) => link === current[offset])) break;
