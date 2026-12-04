@@ -2,11 +2,12 @@
 title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/dashboard, packages/envoy/internal/dispatch/processes, packages/envoy/internal/dispatch/roles, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/testlimits]
+paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes]
 ---
 `cmd/dispatch` reads boot configuration and assembles Dispatch.
 Most of the subsystems it assembles have child notes below.
 The server's wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency.
+Some packages it composes, for example `dashboard`, `processes`, `roles` and `testlimits`, have no note of their own and stay under the root note `envoy`; `roles` also serves the infra component (`infra/gcp/dispatch_roles.go`).
 
 `DISPATCH_ROLES` accepts a comma-separated list of distinct `api`, `rooms` and `worker` roles; `all` on its own or an empty setting selects all three.
 The `roles` package parses that set without folding case or trimming whitespace.
