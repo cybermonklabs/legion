@@ -626,7 +626,7 @@ test.each([
   ["whose key is spent", false],
   ["whose attempt ends with its key spent", true],
 ] as const)(
-  "a stopped draft upload %s is replaced by its Retry: after the Retry lands and the page reloads, no old row stays and nothing is sent again",
+  "a stopped draft upload %s is replaced by the Retry its expired note offers: after the Retry lands and the page reloads, no old row stays and nothing is sent again",
   async (_name, expiresWhileOut) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
@@ -654,6 +654,7 @@ test.each([
     try {
       const file = new File(["content"], "notes.md", { type: "text/markdown" });
       await act(async () => {
+        // user-event's paste carries text, never the file this field uploads.
         fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
       });
       await untilAttempted(uploadArtifact, 1);
@@ -675,6 +676,29 @@ test.each([
       ]);
       expect(keptWrites()).toEqual([`dispatch.write:${firstKey}`]);
       const attempts = uploadArtifact.mock.calls.length;
+      if (!expiresWhileOut) {
+        await user.click(screen.getByRole("button", { name: "Retry" }));
+        // The write asks the file store once, then Dispatch's key refuses it without a request.
+        await waitFor(() =>
+          expect(writesOf(view.queryClient).rows()).toEqual([
+            expect.objectContaining({
+              claimed: false,
+              key: firstKey,
+              refusal: expect.any(SendExpiredError),
+              status: "refused",
+            }),
+          ])
+        );
+        expect(uploadArtifact).toHaveBeenCalledTimes(attempts);
+        expect(ownerArtifactText).toHaveBeenCalledTimes(1);
+        expect(keptWrites()).toEqual([`dispatch.write:${firstKey}`]);
+      }
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the upload", "stored", {
+          method: "POST",
+          stopped: new SendExpiredError(),
+        })
+      );
       await answerNextUpload(uploadArtifact, () =>
         user.click(screen.getByRole("button", { name: "Retry" }))
       );

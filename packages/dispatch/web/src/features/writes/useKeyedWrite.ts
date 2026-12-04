@@ -170,8 +170,13 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
     wanted: (variables: TVariables) => boolean
   ) => KeyedPress<TVariables> | undefined;
   /** Makes `press` again under its key while Dispatch holds it, or under a new key once it
-   *  is spent. Returns false if the hook no longer holds that stopped press. */
-  readonly again: (press: KeyedPress<TVariables>) => boolean;
+   *  is spent. With `reportExpiry`, the first Retry under a spent key sends nothing and reports
+   *  that the key expired; a Retry after that refusal uses a new key. Returns false if the hook
+   *  no longer holds that stopped press. */
+  readonly again: (
+    press: KeyedPress<TVariables>,
+    options?: { readonly reportExpiry: true }
+  ) => boolean;
   /** Replaces a stopped press with new variables under a new key. Returns false if the hook
    *  no longer holds that stopped press. */
   readonly replace: (press: KeyedPress<TVariables>, variables: TVariables) => boolean;
@@ -512,15 +517,19 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     []
   );
   const makeAgain = useCallback(
-    (press: KeyedPress<TVariables>, variables: TVariables, replaceKey: boolean) => {
+    (
+      press: KeyedPress<TVariables>,
+      variables: TVariables,
+      keyMode: "replace" | "report-expiry" | "automatic"
+    ) => {
       const index = held.current.findIndex((each) => each.press === press);
       const stopped = held.current[index];
       if (stopped === undefined) return false;
       const { id, keyedSent, press: previous, refusal } = stopped;
       const newKey =
-        replaceKey ||
+        keyMode === "replace" ||
         !retriesUnderItsKey(refusal) ||
-        (keyedSent && keyExpired(previous.key, Date.now()));
+        (keyMode === "automatic" && keyedSent && keyExpired(previous.key, Date.now()));
       const made = { key: newKey ? newSendKey() : previous.key, replaces: id, variables };
       held.current.splice(index, 1);
       newestMade.current = made;
@@ -529,12 +538,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     },
     [makePress]
   );
-  const again = useCallback(
-    (press: KeyedPress<TVariables>) => makeAgain(press, press.variables, false),
+  const again = useCallback<KeyedWriteResult<TData, TVariables, TContext>["again"]>(
+    (press, options) =>
+      makeAgain(press, press.variables, options?.reportExpiry ? "report-expiry" : "automatic"),
     [makeAgain]
   );
   const replace = useCallback(
-    (press: KeyedPress<TVariables>, variables: TVariables) => makeAgain(press, variables, true),
+    (press: KeyedPress<TVariables>, variables: TVariables) => makeAgain(press, variables, "replace"),
     [makeAgain]
   );
   const newest = mutation.variables;

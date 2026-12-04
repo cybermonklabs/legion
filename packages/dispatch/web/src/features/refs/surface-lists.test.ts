@@ -2232,11 +2232,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "tone.text",
   },
   {
-    file: `${FEATURES}/inbox/useInboxSelection.ts`,
-    holds: "the server's own words for why it refused a snooze",
-    written: "first.reason",
-  },
-  {
     file: `${FEATURES}/issue-page/IssueActionsMenu.tsx`,
     holds:
       "the page's own words for one of the issue's actions, or for its write while it saves (`CONTROL_LABELS`, `ANSWER_LINES`), as the old header's Pin, Close and Reopen draw theirs",

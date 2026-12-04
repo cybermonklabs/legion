@@ -38,10 +38,9 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { keyExpired, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
+import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
 import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 /** Why a closed issue's Artifacts tab, or its document's repair, takes no upload: Dispatch refuses
@@ -328,7 +327,6 @@ export function useDraftUpload<Draft = void>(
   insert: (text: string, draft: Draft) => void
 ): DraftUpload<Draft> {
   const queryClient = useQueryClient();
-  const writes = useWrites();
   const [pending, setPending] = useState(0);
   const retryGuard = useSubmitGuard();
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
@@ -412,16 +410,13 @@ export function useDraftUpload<Draft = void>(
           else void send([file], owner, draft);
           return;
         }
-        // A key may have expired since the stop. A new key needs the document's current base.
-        const row = writes
-          .rows()
-          .find((row) => row.status === "refused" && row.refusal === upload.error);
-        const sameKey =
-          retriesUnderItsKey(upload.error ?? undefined) &&
-          !(row?.sent === true && keyExpired(row.key, Date.now()));
+        // A stopped press retries under its own key. If Dispatch no longer holds the key, that
+        // Retry sends nothing and shows the expired note. Only a Retry from that note reads the
+        // document's current base and uses a new key, keeping the old record until the new one is saved.
+        const sameKey = retriesUnderItsKey(upload.error ?? undefined);
         setPending((count) => count + 1);
         if (sameKey) {
-          upload.again(stopped);
+          upload.again(stopped, { reportExpiry: true });
           return;
         }
         void captureUploadBase(owner, file).then((base) => {

@@ -740,10 +740,20 @@ export class Writes {
     // tab's sign-in and then go out under a login nobody is signed in as. What waits for the
     // file is the record of the write and its first attempt (`#keep`, `#start`), so nothing
     // ever names a key IndexedDB holds no file under.
-    if (spec.file !== undefined && login !== undefined && !fileKept) {
-      this.#keepFile(entry, key, login, spec.file, () => {
-        if (this.#keep(entry)) this.#publish();
-      });
+    if (spec.file !== undefined && login !== undefined) {
+      // A Retry under the key of a write whose file the browser kept asks the store once more
+      // whether the file is there, as a first press asks it, and puts it again only where it is
+      // not: the file's row and its age stay as they were.
+      this.#keepFile(
+        entry,
+        key,
+        login,
+        spec.file,
+        () => {
+          if (this.#keep(entry)) this.#publish();
+        },
+        fileKept
+      );
     }
     this.#join(entry, "sending");
     return press.promise as Promise<T | null>;
@@ -851,7 +861,9 @@ export class Writes {
   }
 
   /** Keeps `file` under `key` for `entry`, records whether the browser kept it (`Entry.unkept`)
-   *  and tells `landed`, in the tick that answers. While it is in flight nothing may name
+   *  and tells `landed`, in the tick that answers. With `held`, the file is kept under `key`
+   *  already, and the store is asked only whether it is still there (`#heldOrKept`). While it is
+   *  in flight nothing may name
    *  `key`: `#keep` writes no record of a write already under it and `#start` sends no attempt,
    *  and letting the write go deletes `key` too (`#forget`). A keep whose write has gone
    *  meanwhile tells nothing. A `put` that rejects rather than answering is read as a browser
@@ -863,7 +875,14 @@ export class Writes {
    *  - `indexedDbFiles` answers every path, and its open is never blocked, the version being
    *  fixed at 1 - and an implementation of `KeptFiles` that may hang is a page bug this does
    *  not cover. */
-  #keepFile(entry: Entry, key: string, login: string, file: File, landed: () => void): void {
+  #keepFile(
+    entry: Entry,
+    key: string,
+    login: string,
+    file: File,
+    landed: () => void,
+    held = false
+  ): void {
     const answered = (kept: boolean) => {
       if (entry.keeping !== keeping) return;
       entry.keeping = undefined;
@@ -872,9 +891,22 @@ export class Writes {
     };
     const keeping: Keeping = {
       key,
-      settled: this.#files.put(key, login, file).then(answered, () => answered(false)),
+      settled: (held ? this.#heldOrKept(key, login, file) : this.#files.put(key, login, file)).then(
+        answered,
+        () => answered(false)
+      ),
     };
     entry.keeping = keeping;
+  }
+
+  /** Whether the browser holds `file` under `key`: it does when the store reads a file there, and
+   *  is asked to keep it again where it reads none or cannot read. */
+  async #heldOrKept(key: string, login: string, file: File): Promise<boolean> {
+    const held = await this.#files.get(key).then(
+      (found) => found !== undefined,
+      () => false
+    );
+    return held || this.#files.put(key, login, file);
   }
 
   /** Drops the write `id` the reader discards, and says whether there was one: a refused one, or
