@@ -69,6 +69,16 @@ func TestTheCatalogReaderReadsEachCapturedShape(t *testing.T) {
 		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "truncate_entries", "sql", sql)}, nil)[1]
 		wantError(t, result.Err, "unreadable body of truncate_entries: TRUNCATE CASCADE")
 	})
+	for _, tc := range []struct{ name, statement, kind string }{
+		{"procedure call in a stored body", `call p()`, "CallStmt"},
+		{"DDL in a stored body", `create index scratch on entries (id)`, "IndexStmt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := `create function scratch() returns void language plpgsql as $$ begin ` + tc.statement + `; end $$`
+			result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "scratch", "plpgsql", sql)}, nil)[1]
+			wantError(t, result.Err, "statement kind "+tc.kind+" has no rule in a stored body")
+		})
+	}
 	t.Run("embedded expressions and constant execute", func(t *testing.T) {
 		const sql = `create function embedded() returns void language plpgsql as $$
 		declare x int[] := array[default_value()];

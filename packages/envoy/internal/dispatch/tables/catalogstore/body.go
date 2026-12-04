@@ -38,13 +38,16 @@ func (b *body) readSQL(sql string) error {
 }
 
 // Walk protobuf message fields, not a hand-maintained list of expression positions.
-// This visits nested queries, writable CTEs, defaults, subexpressions and CALL arguments.
+// This visits nested queries, writable CTEs, defaults and subexpressions.
 func (b *body) walkSQL(tree protoreflect.Message) error {
 	return sqltree.Walk(tree, b.readSQLNode)
 }
 
 func (b *body) readSQLNode(tree protoreflect.Message) error {
 	node := tree.Interface()
+	if err := sqltree.CheckStoredStatement(node); err != nil {
+		return err
+	}
 	targets, readable := sqltree.WriteTargets(node)
 	if !readable {
 		return fmt.Errorf("%s", sqltree.TruncateCascade)
@@ -56,19 +59,10 @@ func (b *body) readSQLNode(tree protoreflect.Message) error {
 		b.writes[sqltree.RelationName(rel)] = struct{}{}
 	}
 	switch n := node.(type) {
-	case *pg.SelectStmt, *pg.ReturnStmt, *pg.InsertStmt, *pg.UpdateStmt, *pg.DeleteStmt,
-		*pg.MergeStmt, *pg.CopyStmt, *pg.TruncateStmt, *pg.VariableSetStmt, *pg.VariableShowStmt, *pg.LockStmt, *pg.CallStmt:
-		return nil // The statement's table writes and nested calls are visited separately.
 	case *pg.NotifyStmt:
 		b.notifies[n.Conditionname] = struct{}{}
 	case *pg.FuncCall:
 		return b.call(n)
-	case *pg.ExecuteStmt, *pg.DoStmt:
-		return fmt.Errorf("cannot read SQL statement %T", n)
-	default:
-		if kind := sqltree.StatementKind(node); kind != "" {
-			return fmt.Errorf("statement kind %s has no rule in a stored body", kind)
-		}
 	}
 	return nil
 }
@@ -83,7 +77,7 @@ func (b *body) call(fn *pg.FuncCall) error {
 		if b.objects == nil {
 			b.objects = make(map[sqltree.FunctionName][]string)
 		}
-		target := sqltree.RelationArgument(fn)
+		target := RelationArgument(fn)
 		var name string
 		if target != nil {
 			name = sqltree.RelationName(target)

@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
-	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 const BuiltinHeader = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins internal/dispatch/tables/sqltree/builtins.txt -migrate -dsn <database-url>\n"
@@ -160,29 +159,4 @@ func BuiltinCallRule(b Builtin) (pg.ObjectType, error) {
 		return kind, nil
 	}
 	return kind, fmt.Errorf("volatile built-in %s has no rule", b.FunctionName)
-}
-
-// RelationArgument reads a static regclass name, not a computed string or OID.
-func RelationArgument(fn *pg.FuncCall) *pg.RangeVar {
-	if len(fn.Args) == 0 {
-		return nil
-	}
-	arg := fn.Args[0]
-	if cast := arg.GetTypeCast(); cast != nil {
-		arg = cast.Arg
-	}
-	value := arg.GetAConst().GetSval()
-	if value == nil {
-		return nil
-	}
-	// Both indexes and sequences use this qualified relation-name grammar.
-	parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
-	if err != nil || len(parsed.Stmts) != 1 {
-		return nil
-	}
-	seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
-	if seq == nil || len(seq.Options) != 1 || seq.Options[0].GetDefElem().GetDefname() != "restart" {
-		return nil
-	}
-	return seq.Sequence
 }

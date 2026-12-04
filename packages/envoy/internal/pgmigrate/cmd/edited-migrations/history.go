@@ -55,6 +55,10 @@ type objectHistory struct {
 
 type objectHistories struct{ base, head *objectHistory }
 
+func (h objectHistories) clone() objectHistories {
+	return objectHistories{base: h.base.clone(), head: h.head.clone()}
+}
+
 // Apply each version in order. A deployment with a recorded version won't run a
 // replacement of that file, so base and head must each be able to explain a target.
 func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistories, error) {
@@ -63,7 +67,12 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 		versions[migration.Version] = true
 	}
 	before := newObjectHistory()
-	after := before
+	var after *objectHistory
+	fork := func() {
+		if after == nil {
+			after = before.clone()
+		}
+	}
 	for i, j := 0, 0; i < len(base) || j < len(head); {
 		if j < len(head) && versions[head[j].Version] {
 			j++ // Another added file's declarations are not part of either history.
@@ -71,17 +80,13 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 		}
 		switch {
 		case j == len(head) || i < len(base) && base[i].Version < head[j].Version:
-			if after == before {
-				after = before.clone()
-			}
+			fork()
 			if err := applyMigration(base[i], before); err != nil {
 				return objectHistories{}, err
 			}
 			i++
 		case i == len(base) || head[j].Version < base[i].Version:
-			if after == before {
-				after = before.clone()
-			}
+			fork()
 			if err := applyMigration(head[j], after); err != nil {
 				return objectHistories{}, err
 			}
@@ -92,9 +97,7 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 					return objectHistories{}, err
 				}
 			} else {
-				if after == before {
-					after = before.clone()
-				}
+				fork()
 				if err := applyMigration(base[i], before); err != nil {
 					return objectHistories{}, err
 				}
@@ -105,6 +108,9 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 			i++
 			j++
 		}
+	}
+	if after == nil {
+		after = before
 	}
 	return objectHistories{base: before, head: after}, nil
 }
@@ -121,35 +127,20 @@ func (h *objectHistory) clone() *objectHistory {
 		maps.Clone(h.constraints), maps.Clone(h.uncertain), slices.Clone(h.edges)}
 }
 
-func applyMigration(m pgmigrate.Migration, first *objectHistory, rest ...*objectHistory) error {
+func applyMigration(m pgmigrate.Migration, histories ...*objectHistory) error {
 	parsed, err := pgquery.Parse(m.SQL)
 	if err != nil {
 		return fmt.Errorf("read table objects in %s: %w", m.Name, err)
 	}
-	for _, raw := range parsed.Stmts {
-		first.apply(raw.Stmt)
-		for _, other := range rest {
-			if other != first {
-				other.apply(raw.Stmt)
-			}
+	for _, history := range histories {
+		if history == nil {
+			continue
+		}
+		for _, raw := range parsed.Stmts {
+			history.apply(raw.Stmt)
 		}
 	}
 	return nil
-}
-
-// Only statements that can change the bindings need a writable copy of history.
-func changesHistory(stmt *pg.Node) bool {
-	switch n := stmt.Node.(type) {
-	case *pg.Node_IndexStmt, *pg.Node_CreateSeqStmt, *pg.Node_AlterSeqStmt, *pg.Node_CreateStmt,
-		*pg.Node_CreateForeignTableStmt, *pg.Node_CreateTableAsStmt, *pg.Node_ViewStmt,
-		*pg.Node_AlterTableStmt, *pg.Node_RenameStmt, *pg.Node_AlterObjectSchemaStmt:
-		return true
-	case *pg.Node_SelectStmt:
-		return n.SelectStmt.IntoClause != nil
-	case *pg.Node_DropStmt:
-		return tableObject(n.DropStmt.RemoveType) || n.DropStmt.RemoveType == indexObject || n.DropStmt.RemoveType == sequenceObject
-	}
-	return false
 }
 
 func (h *objectHistory) apply(stmt *pg.Node) {
@@ -356,14 +347,7 @@ func (h *objectHistory) createTable(n *pg.CreateStmt) {
 	// Check all column-generated sequences before deriving constraint index names.
 	var constraints []indexConstraint
 	for _, element := range n.TableElts {
-		if col := element.GetColumnDef(); col != nil {
-			h.columnSequence(id, col)
-			for _, node := range col.Constraints {
-				if c := node.GetConstraint(); c != nil {
-					constraints = append(constraints, indexConstraint{col.Colname, c, c.Conname})
-				}
-			}
-		}
+		constraints = h.columnObjects(id, element.GetColumnDef(), constraints)
 		if c := element.GetConstraint(); c != nil {
 			constraints = append(constraints, indexConstraint{"", c, c.Conname})
 		}
@@ -384,14 +368,7 @@ func (h *objectHistory) alterTable(n *pg.AlterTableStmt) {
 		cmd := node.GetAlterTableCmd()
 		switch cmd.GetSubtype() {
 		case pg.AlterTableType_AT_AddColumn:
-			if col := cmd.Def.GetColumnDef(); col != nil {
-				h.columnSequence(id, col)
-				for _, node := range col.Constraints {
-					if c := node.GetConstraint(); c != nil {
-						constraints = append(constraints, indexConstraint{col.Colname, c, c.Conname})
-					}
-				}
-			}
+			constraints = h.columnObjects(id, cmd.Def.GetColumnDef(), constraints)
 		case pg.AlterTableType_AT_AddIdentity:
 			h.identitySequence(id, cmd.Name, cmd.Def.GetConstraint().GetOptions())
 		case pg.AlterTableType_AT_AddConstraint:
@@ -417,6 +394,19 @@ func (h *objectHistory) alterTable(n *pg.AlterTableStmt) {
 		}
 	}
 	h.recordConstraints(id, constraints)
+}
+
+func (h *objectHistory) columnObjects(table int, col *pg.ColumnDef, constraints []indexConstraint) []indexConstraint {
+	if col == nil {
+		return constraints
+	}
+	h.columnSequence(table, col)
+	for _, node := range col.Constraints {
+		if c := node.GetConstraint(); c != nil {
+			constraints = append(constraints, indexConstraint{col.Colname, c, c.Conname})
+		}
+	}
+	return constraints
 }
 
 func (h *objectHistory) addEdge(parent, child int, partition bool) {

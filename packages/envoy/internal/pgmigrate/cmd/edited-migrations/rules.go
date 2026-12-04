@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
+	"google.golang.org/protobuf/proto"
 )
 
 func (w *writeReader) createTable(n *pg.CreateStmt) error {
@@ -17,7 +19,7 @@ func (w *writeReader) createTable(n *pg.CreateStmt) error {
 
 func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 	table := relationOf(n.Relation)
-	action := "alter"
+	rowSecurity := false
 	recurse := false
 	for _, node := range n.Cmds {
 		cmd := node.GetAlterTableCmd()
@@ -61,10 +63,14 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 			}
 		case pg.AlterTableType_AT_EnableRowSecurity, pg.AlterTableType_AT_DisableRowSecurity,
 			pg.AlterTableType_AT_ForceRowSecurity, pg.AlterTableType_AT_NoForceRowSecurity:
-			action = "alter row-level security on"
+			rowSecurity = true
 		default:
 			return fmt.Errorf("ALTER TABLE subtype %s has no rule", cmd.GetSubtype())
 		}
+	}
+	action := "alter"
+	if rowSecurity {
+		action = "alter row-level security on"
 	}
 	switch {
 	case n.Objtype == indexObject:
@@ -73,7 +79,7 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 		return w.typeChange(action, typeName(n.Objtype), table, false)
 	case tableObject(n.Objtype):
 		var err error
-		if action != "alter" {
+		if rowSecurity {
 			err = w.tableChange(action, "table", table, table)
 		} else {
 			err = w.write(n.Relation)
@@ -176,6 +182,325 @@ func (w *writeReader) moveType(action string, kind pg.ObjectType, from, to relat
 	if w.createdTypes[from] {
 		delete(w.createdTypes, from)
 		w.createdTypes[to] = true
+	}
+	return nil
+}
+
+func (w *writeReader) alterObject(action string, kind pg.ObjectType, target *pg.RangeVar, object *pg.Node) error {
+	if target != nil {
+		name := relationOf(target)
+		switch {
+		case kind == indexObject || kind == sequenceObject:
+			return w.objectChange(action, kind, name)
+		case tableObject(kind):
+			return w.tableChange(action, "table", name, name)
+		}
+	}
+	return w.namedChange(action, kind, object)
+}
+
+func (w *writeReader) namedChange(action string, kind pg.ObjectType, target *pg.Node) error {
+	switch {
+	case kind == indexObject || kind == sequenceObject:
+		return w.objectChange(action, kind, objectRelation(target, false))
+	case functionObject(kind):
+		return w.functionChange(action, target.GetObjectWithArgs())
+	case tableObject(kind):
+		name := objectRelation(target, false)
+		return w.tableChange(action, "table", name, name)
+	case kind == pg.ObjectType_OBJECT_POLICY:
+		table, policy := memberTarget(target)
+		return w.tableChange(action, "policy", policy, table)
+	case tableMember(kind):
+		table := objectRelation(target, true)
+		return w.tableChange(action, "table", table, table)
+	case typeObject(kind):
+		return w.typeChange(action, typeName(kind), nameTarget(target), false)
+	case platformObject(kind):
+		return w.platformChange(action, platformKind(kind), nameTarget(target).name)
+	}
+	return noObjectRule(action, kind)
+}
+
+func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) error {
+	name := qualifiedName(target.GetObjname())
+	return w.checkOwner(action, "function", name, w.functionOwner(name))
+}
+
+func (w *writeReader) grant(n *pg.GrantStmt) error {
+	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+		return fmt.Errorf("REVOKE CASCADE has no statically readable targets")
+	}
+	if n.Targtype == pg.GrantTargetType_ACL_TARGET_DEFAULTS {
+		return w.platformChange("alter", "default privileges", "default privileges")
+	}
+	kind := n.Objtype
+	action := "grant on"
+	if !n.IsGrant {
+		action = "revoke on"
+	}
+	for _, target := range n.Objects {
+		if n.Targtype != pg.GrantTargetType_ACL_TARGET_OBJECT {
+			return fmt.Errorf("cannot attribute %s all objects in schema %q to one owner", action, target.GetString_().GetSval())
+		}
+		if rel := target.GetRangeVar(); rel != nil {
+			if err := w.alterObject(action, kind, rel, nil); err != nil {
+				return err
+			}
+		} else if err := w.namedChange(action, kind, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writeReader) writeTargets(node proto.Message) error {
+	targets, readable := sqltree.WriteTargets(node)
+	if !readable {
+		return fmt.Errorf("%s", sqltree.TruncateCascade)
+	}
+	for _, target := range targets {
+		if err := w.write(target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writeReader) truncate(n *pg.TruncateStmt) error {
+	if err := w.writeTargets(n); err != nil {
+		return err
+	}
+	for _, target := range n.Relations {
+		rv := target.GetRangeVar()
+		if rv.GetInh() {
+			table := relationOf(rv)
+			if err := w.checkChildren("truncate", "table", table, table, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *writeReader) createSchema(n *pg.CreateSchemaStmt) error {
+	name := n.Schemaname
+	if name == "" {
+		name = n.Authrole.GetRolename()
+	}
+	if len(n.SchemaElts) != 0 {
+		return fmt.Errorf("cannot attribute embedded statements in CREATE SCHEMA %q to one owner", name)
+	}
+	return w.platformChange("create", "schema", name)
+}
+
+func (w *writeReader) createExtension(n *pg.CreateExtensionStmt) error {
+	for _, option := range n.Options {
+		if option.GetDefElem().GetDefname() == "cascade" {
+			return fmt.Errorf("CREATE EXTENSION CASCADE has no statically readable targets")
+		}
+	}
+	return w.platformChange("create", "extension", n.Extname)
+}
+
+func (w *writeReader) define(n *pg.DefineStmt) error {
+	if n.Kind == pg.ObjectType_OBJECT_TYPE {
+		return w.typeChange("create", "type", qualifiedName(n.Defnames), true)
+	}
+	return noObjectRule("define", n.Kind)
+}
+
+func (w *writeReader) alterDomain(n *pg.AlterDomainStmt) error {
+	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+		return fmt.Errorf("ALTER DOMAIN CASCADE has no statically readable targets")
+	}
+	return w.typeChange("alter", "domain", qualifiedName(n.TypeName), false)
+}
+
+func (w *writeReader) createIndex(n *pg.IndexStmt) error {
+	table := relationOf(n.Relation)
+	index := inSchema(table, n.Idxname)
+	action, kind, target := "create", "index", index
+	if index.name == "" {
+		action, kind, target = "create index on", "table", table
+	}
+	if err := w.tableChange(action, kind, target, table); err != nil {
+		return err
+	}
+	if n.IfNotExists && w.liveObject(indexObject, index) {
+		if err := w.objectChange(action, indexObject, index); err != nil {
+			return err
+		}
+	}
+	if n.Relation.GetInh() {
+		return w.checkChildren(action, kind, target, table, true)
+	}
+	return nil
+}
+
+func (w *writeReader) createSequence(n *pg.CreateSeqStmt) error {
+	name := relationOf(n.Sequence)
+	if w.liveObject(sequenceObject, name) {
+		if err := w.objectChange("create", sequenceObject, name); err != nil {
+			return err
+		}
+	}
+	return w.tableChange("create", "sequence", name, ownedBy(n.Options))
+}
+
+func (w *writeReader) alterSequence(n *pg.AlterSeqStmt) error {
+	name := relationOf(n.Sequence)
+	if err := w.objectChange("alter", sequenceObject, name); err != nil {
+		return err
+	}
+	if table := ownedBy(n.Options); table.name != "" {
+		return w.tableChange("alter ownership of", "sequence", name, table)
+	}
+	return nil
+}
+
+func (w *writeReader) createFunction(n *pg.CreateFunctionStmt) error {
+	name := qualifiedName(n.Funcname)
+	owner := w.functionOwner(name)
+	if owner == "" {
+		if w.createdFunctions == nil {
+			w.createdFunctions = make(map[relation]bool)
+		}
+		w.createdFunctions[name] = true
+		owner = w.owner
+	}
+	action := "create"
+	if n.Replace {
+		action = "create or replace"
+	}
+	return w.checkOwner(action, "function", name, owner)
+}
+
+func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
+	table, trigger := relationOf(n.Relation), relation{name: n.Trigname}
+	action := "create"
+	if n.Replace {
+		action = "create or replace"
+		if previous, records := w.priorTrigger(table, trigger); previous.name != "" {
+			if err := w.triggerChange(action, trigger, table, previous, records); err != nil {
+				return err
+			}
+		}
+	}
+	return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname), w.head)
+}
+
+func (w *writeReader) createStatistics(n *pg.CreateStatsStmt) error {
+	if len(n.Relations) != 1 || n.Relations[0].GetRangeVar().GetRelname() == "" {
+		return fmt.Errorf("cannot attribute CREATE STATISTICS to one owner: cannot read its table")
+	}
+	table := relationOf(n.Relations[0].GetRangeVar())
+	name := qualifiedName(n.Defnames)
+	if name.name == "" {
+		return w.tableChange("create statistics on", "table", table, table)
+	}
+	return w.tableChange("create", "statistics", name, table)
+}
+
+func (w *writeReader) reindex(n *pg.ReindexStmt) error {
+	name := relationOf(n.Relation)
+	switch n.Kind {
+	case pg.ReindexObjectType_REINDEX_OBJECT_INDEX:
+		return w.objectChange("reindex", indexObject, name)
+	case pg.ReindexObjectType_REINDEX_OBJECT_TABLE:
+		return w.tableChange("reindex", "table", name, name)
+	default:
+		return fmt.Errorf("cannot attribute REINDEX of %q to one owner", n.Name)
+	}
+}
+
+func (w *writeReader) cluster(n *pg.ClusterStmt) error {
+	table := relationOf(n.Relation)
+	return w.tableChange("cluster", "table", table, table)
+}
+
+func (w *writeReader) rename(n *pg.RenameStmt) error {
+	if n.RenameType == indexObject || n.RenameType == sequenceObject {
+		return w.objectChange("rename", n.RenameType, relationOf(n.Relation))
+	}
+	if n.RenameType == pg.ObjectType_OBJECT_SCHEMA {
+		return w.platformChange("rename", "schema", n.Subname)
+	}
+	if typeObject(n.RenameType) {
+		from := nameTarget(n.Object)
+		return w.moveType("rename", n.RenameType, from, inSchema(from, n.Newname))
+	}
+	if n.RelationType == pg.ObjectType_OBJECT_TYPE {
+		return w.typeChange("rename attribute of", "type", relationOf(n.Relation), false)
+	}
+	if functionObject(n.RenameType) {
+		return w.namedChange("rename", n.RenameType, n.Object)
+	}
+	if n.RenameType == pg.ObjectType_OBJECT_POLICY {
+		return w.tableChange("rename", "policy", relation{name: n.Subname}, relationOf(n.Relation))
+	}
+	if n.Relation != nil && n.RelationType != pg.ObjectType_OBJECT_TYPE {
+		if tableObject(n.RenameType) {
+			rel := relationOf(n.Relation)
+			if err := w.check(rel, w.base, false); err != nil {
+				return err
+			}
+			rel.name = n.Newname
+			return w.check(rel, w.head, true)
+		}
+		return w.write(n.Relation)
+	}
+	return w.namedChange("rename", n.RenameType, n.Object)
+}
+
+func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
+	if typeObject(n.ObjectType) {
+		from := nameTarget(n.Object)
+		to := from
+		to.schema = n.Newschema
+		return w.moveType("set schema of", n.ObjectType, from, to)
+	}
+	if tableObject(n.ObjectType) {
+		rel := relationOf(n.Relation)
+		if err := w.check(rel, w.base, false); err != nil {
+			return err
+		}
+		rel.schema = n.Newschema
+		return w.check(rel, w.head, true)
+	}
+	return w.alterObject("set schema of", n.ObjectType, n.Relation, n.Object)
+}
+
+func (w *writeReader) alterExtensionContents(n *pg.AlterExtensionContentsStmt) error {
+	if err := w.platformChange("alter", "extension", n.Extname); err != nil {
+		return err
+	}
+	return w.namedChange("alter extension membership of", n.Objtype, n.Object)
+}
+
+func (w *writeReader) drop(n *pg.DropStmt) error {
+	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+		return fmt.Errorf("DROP %s CASCADE has no statically readable targets", n.RemoveType)
+	}
+	for _, target := range n.Objects {
+		var err error
+		switch {
+		case tableObject(n.RemoveType):
+			table := objectRelation(target, false)
+			err = w.check(table, w.base, false)
+			if err == nil && n.RemoveType == pg.ObjectType_OBJECT_TABLE {
+				err = w.checkChildren("drop", "table", table, table, true)
+			}
+		case n.RemoveType == pg.ObjectType_OBJECT_TRIGGER:
+			table, trigger := memberTarget(target)
+			function, records := w.priorTrigger(table, trigger)
+			err = w.triggerChange("drop", trigger, table, function, records)
+		default:
+			err = w.namedChange("drop", n.RemoveType, target)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

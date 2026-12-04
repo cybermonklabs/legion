@@ -56,13 +56,18 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 	liveSources := 0
 	t.Run("migrated function definitions", func(t *testing.T) {
 		db := storetest.Open(t)
-		schema, err := catalogstore.ReadSchema(testwait.Context(t), db.Pool)
+		ctx := testwait.Context(t)
+		definitions, err := catalogstore.ReadFunctionDefinitions(ctx, db.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, def := range schema.Definitions {
-			if def.HasSQLBody() {
-				parse("function "+def.Name, def.SQL)
+		functions, err := catalogstore.ReadFunctions(ctx, db.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fn := range functions {
+			if fn.HasSQLBody() {
+				parse("function "+fn.Name, definitions[fn.OID])
 				liveSources++
 			}
 		}
@@ -73,6 +78,11 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 	volatile := map[sqltree.FunctionName]bool{}
 	calls := map[sqltree.FunctionName]bool{}
 	for _, src := range sources {
+		for _, stmt := range src.parsed.Stmts {
+			if stmt.Stmt.GetDoStmt() != nil {
+				kinds["DoStmt"] = true
+			}
+		}
 		w := writeReader{ownership: &ownership{}, ownerJudge: grammarJudge{}, functions: functions}
 		w.report = func(node protoreflect.ProtoMessage, err error) error {
 			if kind := sqltree.StatementKind(node); kind != "" {
@@ -82,7 +92,8 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 			case *pg.AlterTableCmd:
 				subtypes[n.Subtype] = true
 			case *pg.FuncCall:
-				name, _, kind, builtin := sqltree.ResolveCall(n, functions)
+				name, _ := sqltree.CallName(n)
+				kind, _, builtin, _ := sqltree.ResolveFunction(name, functions, sqltree.LookupBuiltin, true)
 				calls[name] = true
 				if kind == sqltree.CallBuiltin && builtin.Volatility == sqltree.Volatile {
 					volatile[builtin.FunctionName] = true
@@ -93,7 +104,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 			}
 			return nil
 		}
-		if err := w.readParsedSQL(src.sql, src.parsed, false); err != nil {
+		if err := w.readParsedSQL(src.sql, src.parsed, migrationBlock); err != nil {
 			t.Errorf("%s: %v", src.name, err)
 		}
 	}

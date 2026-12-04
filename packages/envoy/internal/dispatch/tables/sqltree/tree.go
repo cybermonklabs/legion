@@ -2,6 +2,7 @@
 package sqltree
 
 import (
+	"fmt"
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -64,6 +65,25 @@ func StatementKind(node proto.Message) string {
 		return name
 	}
 	return ""
+}
+
+// IsStoredStatement reports whether a statement has a rule in stored SQL bodies.
+func IsStoredStatement(node proto.Message) bool {
+	switch node.(type) {
+	case *pg.SelectStmt, *pg.ReturnStmt, *pg.VariableSetStmt, *pg.VariableShowStmt,
+		*pg.NotifyStmt, *pg.LockStmt, *pg.InsertStmt, *pg.UpdateStmt, *pg.DeleteStmt,
+		*pg.MergeStmt, *pg.CopyStmt, *pg.TruncateStmt:
+		return true
+	}
+	return false
+}
+
+// CheckStoredStatement refuses unruled statement kinds, not expression nodes.
+func CheckStoredStatement(node proto.Message) error {
+	if kind := StatementKind(node); kind != "" && !IsStoredStatement(node) {
+		return fmt.Errorf("statement kind %s has no rule in a stored body", kind)
+	}
+	return nil
 }
 
 // WalkChildren visits only the immediate populated messages. skip is an optional
@@ -134,23 +154,26 @@ func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, 
 	if !ok {
 		return name, nil, CallUnreadable, Builtin{}
 	}
-	if name.MayBePublic() {
-		if writes, known := functions[name.Name]; known {
-			return name, writes, CallRecorded, Builtin{}
-		}
-	}
-	kind, builtin := ResolveNamedCall(name, false, LookupBuiltin)
-	return name, nil, kind, builtin
+	kind, writes, builtin, _ := ResolveFunction(name, functions, LookupBuiltin, false)
+	return name, writes, kind, builtin
 }
 
-// ResolveNamedCall resolves a name already extracted from SQL, with the
-// caller's function inventory and built-in catalog.
-func ResolveNamedCall(name FunctionName, recorded bool, lookup func(FunctionName) (Builtin, bool)) (CallKind, Builtin) {
-	if recorded && name.MayBePublic() {
-		return CallRecorded, Builtin{}
+// ResolveFunction resolves a name against the caller's public functions and
+// builtins. The migration and catalog readers give relation-changing builtin
+// rules precedence; the Go SQL analyzer keeps the public function precedence.
+func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool), objectRules bool) (CallKind, T, Builtin, pg.ObjectType) {
+	object := pg.ObjectType_OBJECT_TYPE_UNDEFINED
+	if objectRules {
+		object = ObjectCall(name)
 	}
+	if object == pg.ObjectType_OBJECT_TYPE_UNDEFINED && name.MayBePublic() {
+		if recorded, ok := public[name.Name]; ok {
+			return CallRecorded, recorded, Builtin{}, object
+		}
+	}
+	var zero T
 	if builtin, ok := lookup(name); ok {
-		return CallBuiltin, builtin
+		return CallBuiltin, zero, builtin, object
 	}
-	return CallUnresolved, Builtin{}
+	return CallUnresolved, zero, Builtin{}, object
 }

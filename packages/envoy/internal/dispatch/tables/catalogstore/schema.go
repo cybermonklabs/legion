@@ -14,12 +14,11 @@ import (
 
 // Schema is the inventory and body analysis of Dispatch's public schema.
 type Schema struct {
-	Tables      []Table
-	Triggers    []Trigger
-	Functions   []Function
-	Builtins    []BuiltinFunction
-	Effects     map[uint32]Effects
-	Definitions []Definition
+	Tables    []Table
+	Triggers  []Trigger
+	Functions []Function
+	Builtins  []BuiltinFunction
+	Effects   map[uint32]Effects
 }
 
 // Definition pairs a function's catalog identity with its CREATE FUNCTION statement.
@@ -80,7 +79,6 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	for i, fn := range schema.Functions {
 		definitions[i] = Definition{Function: fn, SQL: bodies[fn.OID]}
 	}
-	schema.Definitions = definitions
 	index := sqltree.IndexBuiltins(builtin)
 	schema.Effects = analyzeFunctions(definitions, func(name sqltree.FunctionName) (sqltree.Builtin, bool) {
 		fn, ok := index[name]
@@ -158,11 +156,7 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(writes, fn.writes)
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
-			var callees []*parsedFunction
-			if call.MayBePublic() && sqltree.ObjectCall(call) == pg.ObjectType_OBJECT_TYPE_UNDEFINED {
-				callees = public[call.Name]
-			}
-			callKind, b := sqltree.ResolveNamedCall(call, len(callees) > 0, builtin)
+			callKind, callees, b, _ := sqltree.ResolveFunction(call, public, builtin, true)
 			if callKind == sqltree.CallRecorded {
 				queue = append(queue, callees...)
 				continue

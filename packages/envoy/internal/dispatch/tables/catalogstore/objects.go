@@ -5,6 +5,7 @@ import (
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
+	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 type relationMutation struct {
@@ -49,4 +50,29 @@ func readObjectTargets(ctx context.Context, db DB) (map[relationMutation]string,
 		targets[relationMutation{kind, name}] = table
 	}
 	return targets, nil
+}
+
+// RelationArgument reads a static regclass name, not a computed string or OID.
+func RelationArgument(fn *pg.FuncCall) *pg.RangeVar {
+	if len(fn.Args) == 0 {
+		return nil
+	}
+	arg := fn.Args[0]
+	if cast := arg.GetTypeCast(); cast != nil {
+		arg = cast.Arg
+	}
+	value := arg.GetAConst().GetSval()
+	if value == nil {
+		return nil
+	}
+	// Both indexes and sequences use this qualified relation-name grammar.
+	parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
+	if err != nil || len(parsed.Stmts) != 1 {
+		return nil
+	}
+	seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
+	if seq == nil || len(seq.Options) != 1 || seq.Options[0].GetDefElem().GetDefname() != "restart" {
+		return nil
+	}
+	return seq.Sequence
 }

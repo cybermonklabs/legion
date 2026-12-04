@@ -129,10 +129,10 @@ func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, 
 	state := &ownership{
 		owner: owner, base: base.Records, head: head.Records,
 		baseFunctions: base.FunctionOwners, headFunctions: head.FunctionOwners,
-		history: history,
+		history: history.clone(),
 	}
 	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: functions, report: ruleError}
-	if err := reader.readParsedSQL(migration.SQL, parsed, true); err != nil {
+	if err := reader.readParsedSQL(migration.SQL, parsed, migrationFile); err != nil {
 		return nil, err
 	}
 	return tags, nil
