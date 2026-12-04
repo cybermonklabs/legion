@@ -65,7 +65,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		},
 		{
 			name: "load ask edits",
-			// loadInboxAskEdits at the present, which loadAskEdits reads for one ask.
+			// loadAskEditsByAsk at the present.
 			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 				from events e
 				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])

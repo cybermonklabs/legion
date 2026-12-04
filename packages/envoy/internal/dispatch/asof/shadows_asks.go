@@ -24,23 +24,22 @@ func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 // list of ask.opened alone implies the predicate of events_ask_payload_id too.
 func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
 
-// AskEventsAtCut is a from item for api's reads of the events of each ask whose id the text[]
+// AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
 // expression ids holds, at the cut cut (a timestamptz literal or parameter): the ask's state
 // events (askStateTypes) at or before the cut, aliased e, with their id, type, created_at, payload
-// and actor. A read of one type, such as an ask's edits or its answers, tests the type outside it,
-// with its other tests, its order and any distinct on. Each id is read once, as a test of
-// payload->>'id' = any(ids) reads each event once however many times ids holds its ask.
+// and actor. A read of some of the types, such as an ask's edits, its answers or its opening
+// event, tests the types outside it, with its other tests, its order, its grouping and any
+// distinct on. Each id is read once, as a test of payload->>'id' = any(ids) reads each event once
+// however many times ids holds its ask.
 //
 // It reads the events of each ask in a lateral read of its own, askEvents, which names the ask's
 // id and its state types alone, so the read goes through events_ask_state keyed by the ask's id at
-// every cut. It tests the cut outside that read: beside the ask's id, a test of the time was
+// every cut. It tests the cut outside that read: beside the ask's id, a test of the time can be
 // planned near the start of the log through events_created_at, every event before the cut, or
 // through another index by created_at (ownEvents says why). It names public.events for the same
 // reason, so that the binding at a cut (Bind) reads no events shadow in its place, whose test of
-// the cut would sit beside the ask's id. It serves a read at a cut alone: at the present, api reads
-// an ask's edits and answers from events by the ask's id and one type, through
-// events_ask_payload_id, and only a read at a cut may take events_ask_state, whose predicate
-// askEvents' test of created_at proves (migration 20261120004316).
+// the cut would sit beside the ask's id. It serves a read at a cut alone (api's askEventsSource
+// says why).
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
 		from (select distinct u.id from unnest(` + ids + `) as u(id)) u

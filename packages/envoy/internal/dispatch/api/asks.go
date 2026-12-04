@@ -1149,10 +1149,9 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
-// oldest first, so a reader can see each version the question went through: the inbox's read of
-// them (loadInboxAskEdits) for the one ask.
+// oldest first, so a reader can see each version the question went through.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	edits, err := s.loadInboxAskEdits(ctx, q, []string{askID})
+	edits, err := s.loadAskEditsByAsk(ctx, q, []string{askID})
 	if err != nil {
 		return nil, err
 	}
@@ -1161,16 +1160,14 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 
 // askEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
 // (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
-// that it needs, or empty. At the present it is `events e` and the test of each event's ask id,
-// which a read of one type takes through events_ask_payload_id. At the cut that ctx carries it is
-// asof.AskEventsAtCut, and no test: AskEventsAtCut reads each ask's events through
-// events_ask_state keyed by the ask's id and tests the cut outside that read. Through the events
-// shadow, the cut would sit beside the ask's id, and the planner could read every event before
-// the cut through events_created_at. Only a read at a cut may take events_ask_state (migration
+// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
+// and the test of each event's ask id, which a read of one type takes through
+// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
+// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
 // 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
 func askEventsSource(ctx context.Context) (from, filter string) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), ""
+		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
 	return `events e`, `e.payload->>'id' = any($1::text[])`
 }
@@ -1179,17 +1176,14 @@ func askEventsSource(ctx context.Context) (from, filter string) {
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
 // and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; from is the events it reads, aliased e, and filter narrows them further, or is
-// empty: `events e` and a test of the answer's person for listMyAnswers, and askEventsSource's
-// for loadAskAnswersByAsk.
+// the select list; from is the events it reads, aliased e, and filter narrows them further:
+// `events e` and a test of the answer's person for listMyAnswers, and askEventsSource's for
+// loadAskAnswersByAsk.
 func answerEventsQuery(columns, from, filter string) string {
-	if filter != "" {
-		filter = ` and ` + filter
-	}
 	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
 		from ` + from + `
 		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
-		  and e.actor->>'id' = e.payload->'answer'->>'user'` + filter + `
+		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
 		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
 }
 
