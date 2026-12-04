@@ -96,7 +96,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	body, status, header, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, pollResponseLimit)
+	body, status, header, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, PollResponseLimit)
 	if err != nil {
 		t.Fatalf("conditional read with the ETag: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 		t.Fatalf("If-None-Match sent = %q (present=%v), want %q", sent.ifNoneMatch, sent.sent, `"v1"`)
 	}
 
-	body, status, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", pollResponseLimit)
+	body, status, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", PollResponseLimit)
 	if err != nil || status != http.StatusOK || string(body) != `{"full_name":"acme/web"}` {
 		t.Fatalf("unconditional read: status=%d body=%q err=%v, want GitHub's whole 200", status, body, err)
 	}
@@ -260,17 +260,17 @@ func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 	}
 }
 
-// The polled reads are bounded by pollResponseLimit, not by responseLimit: an answer past it is
+// The polled reads are bounded by PollResponseLimit, not by responseLimit: an answer past it is
 // the typed error, never a partial page.
 func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, strings.Repeat("x", pollResponseLimit+1))
+		fmt.Fprint(w, strings.Repeat("x", PollResponseLimit+1))
 	})
 
 	_, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 1, "")
 	var tooLarge *ResponseTooLargeError
-	if !errors.As(err, &tooLarge) || tooLarge.Limit != pollResponseLimit {
-		t.Fatalf("a check-runs answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(pollResponseLimit))
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != PollResponseLimit {
+		t.Fatalf("a check-runs answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
 	}
 }
 
