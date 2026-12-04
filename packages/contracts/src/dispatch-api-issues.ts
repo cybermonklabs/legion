@@ -271,7 +271,8 @@ export const IssueEventPayloadSchema = z.object({
  * replaced or cleared, and why. `previous_claim` is present on a takeover (the holder's
  * session was no longer live), a release, and a close; the previous claimant's own agent
  * topic receives the event so it learns it no longer holds the work. `ancestors` is the issue's
- * parent chain, as on the other `issue.*` writes, absent from an event written before it existed.
+ * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
+ * written before it existed.
  */
 export const issueClaimEventPayloadFields = {
   key: z.string(),

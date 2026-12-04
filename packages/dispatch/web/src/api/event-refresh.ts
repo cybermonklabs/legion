@@ -1562,8 +1562,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
     // A card of the map names who holds its claim, and a claim moves the issue's `updated_at`,
     // which is the activity each card above it shows, so a claim and a release refresh the maps
-    // above the issue and its own, from the `ancestors` they carry as every other issue event
-    // does; one from a server that writes none refreshes every map.
+    // above the issue and its own, from the `ancestors` they carry as `issue.created`,
+    // `issue.updated` and `issue.closed` do; one from a server that writes none refreshes every map.
     // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
     // line to the issue's log. They still refresh the issue's project list, as every issue event
     // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,

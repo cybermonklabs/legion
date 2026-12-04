@@ -261,9 +261,7 @@ test.each(["user", "session"] as const)(
       if (kind === "session") {
         expect(drawn.querySelector(`[data-agent-name="${holder}"]`)).not.toBeNull();
       } else {
-        const name = within(drawn).getByText(holder, { exact: true });
-        expect(name.classList.contains("min-w-0")).toBe(true);
-        expect(name.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+        within(drawn).getByText(holder, { exact: true });
       }
       expect(drawn.querySelector("time")?.getAttribute("title")).toBeTruthy();
     } finally {

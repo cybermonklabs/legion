@@ -339,8 +339,8 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
 });
 
-// A claim and a release name the issue's ancestors as every other issue write does, [] for a
-// root, and an event written before the member existed carries none.
+// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
+// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
 test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
   const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
   const claimed = {
