@@ -30,6 +30,12 @@ import (
 // routeParameter is a wildcard of a route's pattern, which a call of the route names a value of.
 var routeParameter = regexp.MustCompile(`\{[^}]+\}`)
 
+// concretePath is pattern with each of its wildcards (routeParameter) filled with a fresh UUID, an
+// id no row names.
+func concretePath(pattern string) string {
+	return routeParameter.ReplaceAllStringFunc(pattern, func(string) string { return uuid.NewString() })
+}
+
 // signInOff is the description of every refusal of a step of a Dispatch sign-in on a broker that
 // serves none (oauth.DispatchSignInOff).
 const signInOff = "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"
@@ -234,10 +240,10 @@ func countRows(t *testing.T, rig *ciphertest.Rig, from string, args ...any) int 
 
 // launcherRouteCall calls the launcher route pattern names under credential with a launcher proof
 // the machine's key signs (launcherCall), each of the pattern's wildcards filled with a fresh UUID
-// and an empty JSON object as the body of a POST.
+// (concretePath) and an empty JSON object as the body of a POST.
 func launcherRouteCall(t *testing.T, rig *ciphertest.Rig, machine *deviceMachine, credential, method, pattern string) (int, []byte) {
 	t.Helper()
-	path := routeParameter.ReplaceAllStringFunc(pattern, func(string) string { return uuid.NewString() })
+	path := concretePath(pattern)
 	var body any
 	if method == http.MethodPost {
 		body = map[string]any{}
@@ -432,8 +438,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	// Approved where sign-ins are served, its device code is polled where they are not.
 	unpolledMachine, unpolled, unpolledRecord := openDispatchSignIn(t, rig, "a sign-in not yet polled", []string{oauthwire.ScopePerson})
 	approveSignIn(t, rig, rig.URL, unpolledRecord.RecordID, unpolled.UserCode, []string{oauthwire.ScopePerson})
-	unpolled.Interval = 1
-	if _, err := unpolledMachine.at(replica).config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err == nil {
+	if _, err := unpolledMachine.at(replica).redeem(t, unpolled); err == nil {
 		t.Fatal("the replica answered the device code grant of an approved sign-in, want DISPATCH_SIGNIN_OFF")
 	} else if code, description := oauthErrorCode(t, err); code != "invalid_scope" || description != signInOff {
 		t.Fatalf("the replica's device code grant of a sign-in = %s %q, want invalid_scope %q", code, description, signInOff)
@@ -482,7 +487,7 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	}
 	_, answer := m.traded(t, again.AccessToken)
 	requireConsented(t, "control: the trade of the sign-in where sign-ins are served", rig, answer, oauthwire.ScopePerson)
-	if _, err := unpolledMachine.config.DeviceAccessToken(unpolledMachine.ctx, unpolled); err != nil {
+	if _, err := unpolledMachine.redeem(t, unpolled); err != nil {
 		t.Fatalf("control: the device code grant of the same sign-in where sign-ins are served: %v", err)
 	}
 }
