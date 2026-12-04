@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter reads it through unreadablekeysettest.Read
+
 import (
 	"encoding/json"
 	"net/http"

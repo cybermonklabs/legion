@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json keySetOutage reads it through unreadablekeysettest.Read for TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken, TestAnEdgeRegistrationRelaysTheBrokersRetryAfter and TestAnEdgeRefreshWaitsOutA503sRetryAfter
+
 // edge_rig_test.go is the edge listener's test rig: the listener as an edge deployment runs it on
 // a real bus, with a stand-in for the broker's repository answer, and the helpers the edge rows
 // share (edge_mode_test.go, edge_roles_test.go, edge_repositories_test.go,

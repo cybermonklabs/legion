@@ -6,6 +6,8 @@
 // package's own suite drives.
 package api
 
+//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter reads it through unreadablekeysettest.Read
+
 import (
 	"bytes"
 	"encoding/json"

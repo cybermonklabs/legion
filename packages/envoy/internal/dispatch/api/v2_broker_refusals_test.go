@@ -12,6 +12,7 @@ package api
 //ci:reads packages/envoy/internal/cipher/helper/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
 //ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
 //ci:reads packages/envoy/internal/cipher/proxy/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, checkRefusalWrites)
+//ci:reads packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter reads it through unreadablekeysettest.Read
 
 import (
 	"encoding/json"
