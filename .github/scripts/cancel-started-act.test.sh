@@ -15,8 +15,10 @@
 # repository served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git, whose refs a
 # case sets, through a `git` that logs each call, and a stand-in `sleep` moves those refs at the
 # act's pause between its two reads, as a case says. GH_RETRY_SECONDS is 0, so the attempts are
-# made without the waits between them, and every case runs under `timeout`, so an act that hung
-# would fail its case instead of hanging the job.
+# made without the waits between them, and a stand-in `date` answers gh_read's window clock
+# (`date +%s%N`) with one fixed instant, so an attempt takes no time on that window and a count
+# of the ladder's attempts is its own however slow the machine; every case runs under `timeout`,
+# so an act that hung would fail its case instead of hanging the job.
 #
 # Run from anywhere: .github/scripts/cancel-started-act.test.sh
 # CI runs it in ci.yaml's test job.
@@ -162,7 +164,10 @@ cat > "$work/bin/git" <<GIT
 echo "git \$*" >> "$work/calls"
 exec "$real_git" "\$@"
 GIT
-chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
+# gh_read's window clock, held still; every other form of date is the real one's.
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s%%N ]; then echo 1000000000000000000; else exec %q "$@"; fi\n' \
+  "$(command -v date)" > "$work/bin/date"
+chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git" "$work/bin/date"
 
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
@@ -236,7 +241,7 @@ answers runs "$merge_group_runs"
 refuses runs always "$runs_500"
 run_started
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
-check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
+check "gh-read.sh made its six attempts, the read ladder's for a 500 that never ends" "$(is "$(reads runs)" 6)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
 # The removal act: merge-group-removed.yaml runs it with the deleted branch in REMOVED_REF. The
@@ -331,7 +336,8 @@ cp "$work/out" "$work/act.refs-unread"
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
 check "it says UNKNOWN: read refused, naming the read and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: .*refs/heads/$removed_ref")"
-check "it read the refs at each of gh-read.sh's three attempts" "$(is "$(calls 'git ls-remote')" 3)"
+check "it read the refs once: a remote that does not appear to be a git repository is an answer gh-read.sh does not ask again" \
+  "$(is "$(calls 'git ls-remote')" 1)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
 echo "case: removed: a read lists no main"

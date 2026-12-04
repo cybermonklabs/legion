@@ -290,7 +290,8 @@ jobs:
       # order a production build numbers its entries in is tested before it reaches main. The
       # checkout is one commit deep, and the order needs HEAD's history back to main's
       # first-parent line and main's own, so the first step fetches both, with no blob (the script
-      # reads commits and trees alone), and hands the stamp to the second as its output. The second
+      # reads commits and trees alone), through gh-read.sh's gh_read, which fetches again after a
+      # fault of the network, and hands the stamp to the second as its output. The second
       # is one go test line, which go-test-step-expansion.py's step reader reads: that reader
       # refuses a step whose $(…) call is not of go-tagged-tests.sh, and its test, which the
       # merge queue's test job runs, reads every go test step. The plain step compiled this test
@@ -302,7 +303,8 @@ jobs:
         id: contract-order
         run: |
           head=$(git rev-parse HEAD)
-          git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          source ../../.github/scripts/gh-read.sh
+          gh_read git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
           stamp=$(bash ../../scripts/daemon-contract-order.sh --stamp HEAD)
           echo "$stamp"
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"

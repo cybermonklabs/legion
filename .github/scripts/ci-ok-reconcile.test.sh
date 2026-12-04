@@ -46,7 +46,7 @@ case "\$*" in
     n=\$(find "$work" -maxdepth 1 -name 'patched.*.json' | wc -l)
     cp "\$body" "$work/patched.\$n.json"
     printf '%s\n' "\$id" >> "$work/patched-ids"
-    if [ -e "$work/patch-fails" ]; then echo "HTTP 403" >&2; exit 1; fi ;;
+    if [ -e "$work/patch-fails" ]; then cat "$work/patch-fails" >&2; exit 1; fi ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 GH
@@ -199,13 +199,23 @@ check "warns, naming this job's verdict" \
   "$(contains "$out" "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made")"
 
 echo "case: GitHub refuses a PATCH"
+# gh's own words for a refusal that is no rate limit: one PATCH, as a 4xx is an answer a retry
+# cannot change.
 check_runs "900=in_progress/null" "100=completed/failure"
-touch "$work/patch-fails"
+echo "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/check-runs/100)" > "$work/patch-fails"
+run_reconcile success
+check "exits 0 rather than failing the job" "$(is "$status" 0)"
+check "tried once" "$(is "$(calls)" 1)"
+check "warns, naming the check run and both verdicts" \
+  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 at every attempt gh-read.sh made, so it stands at failure while this attempt.s verdict is success')"
+
+echo "case: GitHub answers a PATCH with a 502"
+# A write GitHub may have received keeps today's three attempts on a 5xx.
+check_runs "900=in_progress/null" "100=completed/failure"
+echo "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/check-runs/100)" > "$work/patch-fails"
 run_reconcile success
 check "exits 0 rather than failing the job" "$(is "$status" 0)"
 check "tried three times" "$(is "$(calls)" 3)"
-check "warns, naming the check run and both verdicts" \
-  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 at every attempt gh-read.sh made, so it stands at failure while this attempt.s verdict is success')"
 
 echo "case: a conclusion that is no job.status"
 check_runs "900=in_progress/null" "100=completed/failure"

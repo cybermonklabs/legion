@@ -235,6 +235,12 @@ fi
 cat "$work/answer-\$(jq -r '.variables.after // "first"' "\$4").json"
 GH
 chmod +x "$work/bin/gh"
+# gh-read.sh's window clock (`date +%s%N`), held still, so an attempt takes no time on it and a
+# count of the ladder's attempts is its own however slow the machine; every other form of date
+# is the real one's.
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s%%N ]; then echo 1000000000000000000; else exec %q "$@"; fi\n' \
+  "$(command -v date)" > "$work/bin/date"
+chmod +x "$work/bin/date"
 
 # pull <number> <head> <reviewDecision as JSON> <isInMergeQueue>: one node of the label read.
 pull() {
@@ -485,7 +491,7 @@ run_pr "$m_new"
 check "it fails" "$(is "$status" 1)"
 check "it says it could not read" \
   "$(has_line "$err" "::error::GitHub's GraphQL API refused the read of the open pull requests labelled priority at every attempt, so this check cannot tell whether pull request #20 conflicts with a priority pull request, and fails rather than pass unread")"
-check "it tried three times" "$(is "$(gh_calls | wc -l)" 3)"
+check "it tried six times, the read ladder's for a 502 that never ends" "$(is "$(gh_calls | wc -l)" 6)"
 check "it fetches nothing" "$(is "$(fetched)" no)"
 
 echo "case: a priority pull request on the label read's second page is checked against"

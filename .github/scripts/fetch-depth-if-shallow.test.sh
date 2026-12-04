@@ -113,10 +113,13 @@ check "the commit is fetched" "$(holds "$shallow" "$tip")"
 check "the checkout is still shallow" "$(is "$(git -C "$shallow" rev-parse --is-shallow-repository)" true)"
 check "the commit's history is the 3 commits the depth names" "$(is "$(git -C "$shallow" rev-list --count "$tip")" 3)"
 
-echo "case: a fetch that git refuses exits with git's status"
+echo "case: a fetch that git refuses fails at once"
+# The fetch goes through gh-read.sh's gh_read, which reads a commit the origin does not serve as
+# an answer a retry cannot change: one fetch, and gh_read's status 1.
 fetch "$whole" --depth=1 -q --no-tags origin 1111111111111111111111111111111111111111
-check "it exits 128, git's status for a commit the origin does not serve" "$(is "$status" 128)"
-check "it prints git's message" "$(contains "$out" 'fatal: ')"
+check "it exits 1, gh_read's status for a fetch git refused" "$(is "$status" 1)"
+check "after one fetch, whose words it prints once" \
+  "$(is "$(grep -c '^fatal: remote error: upload-pack: not our ref ' <<<"$out")" 1)"
 
 echo "case: a first argument that is not --depth=<n> is refused, and nothing is fetched"
 fetch "$refused" -q --no-tags origin "$tip"

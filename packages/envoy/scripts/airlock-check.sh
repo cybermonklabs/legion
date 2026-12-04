@@ -2482,13 +2482,15 @@ check_k9() {
 		--header-file <(printf '%s\n' "$PLACEHOLDER") --out "$WORK_DIR/k9/upgrade.json" >/dev/null 2>&1
 
 	# The clone goes through the same proxy on an ordinary CONNECT: github.com is no bound host,
-	# so nothing is swapped into it and what is proved is that the tunnel carries a clone.
+	# so nothing is swapped into it and what is proved is that the tunnel carries a clone. It goes
+	# through .github/scripts/gh-read.sh's gh_read, as every git read of the network does, which
+	# clones again after a fault of the network and stops at once on a permanent answer, each
+	# attempt emptying the target first.
 	local clone_status clone_out
-	rm -rf "$WORK_DIR/k9/clone"
-	clone_out="$(GIT_CONFIG_COUNT=2 \
-		GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0="$proxy" \
-		GIT_CONFIG_KEY_1=http.sslCAInfo GIT_CONFIG_VALUE_1="$AIRLOCK_CA_CERT_FILE" \
-		git clone --depth 1 --quiet https://github.com/cybermonklabs/legion "$WORK_DIR/k9/clone" 2>&1 | tail -n 2 | tr '\n' ' ')"
+	# shellcheck source-path=SCRIPTDIR source=../../../.github/scripts/gh-read.sh
+	source "$SCRIPT_DIR/../../../.github/scripts/gh-read.sh"
+	clone_out="$(gh_read bash -c 'rm -rf -- "$1" && GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0="$2" GIT_CONFIG_KEY_1=http.sslCAInfo GIT_CONFIG_VALUE_1="$3" git clone --depth 1 --quiet https://github.com/cybermonklabs/legion "$1"' \
+		_ "$WORK_DIR/k9/clone" "$proxy" "$AIRLOCK_CA_CERT_FILE" 2>&1 | tail -n 2 | tr '\n' ' ')"
 	clone_status=$?
 	local cloned=0
 	[ -d "$WORK_DIR/k9/clone/.git" ] && cloned=1
