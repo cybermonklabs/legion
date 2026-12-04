@@ -2453,6 +2453,203 @@ func writtenBlockIDs(tree *pmdoc.Node) []string {
 	return ids
 }
 
+// The carry takes the halves of the split alone: the part of the matched textblock before the
+// match and the part after it, each standing where the write wrote. A sibling that already holds
+// the same id - two paragraphs of one callout under one id, as a peer's edit can leave them - is
+// no half, whether it stands after the written blocks or anywhere else among the blocks the
+// write changed, so the write leaves it alone and the repeat stays the settlement's to repair.
+//
+// The accept rows read the room's tree right after the write, before any settlement. A `replace`
+// cannot show the sibling's id kept, since its batch stamps the whole tree before its operations
+// and repairs the live repeat first; its row holds the result to one id a block, with the first
+// half under the id the paragraph held when the batch began.
+//
+// At the base the accept runs no carry, so the later half of the first row keeps the paragraph's
+// id and the row fails there; the other two rows pass there.
+func TestASplitLeavesAnUntouchedSiblingOfItsIDAlone(t *testing.T) {
+	t.Parallel()
+	// Two paragraphs of one callout under one id, which only the first is written over.
+	const shared = "Intro.\n\n:::callout{#k kind=\"note\" title=\"T\"}\nAlpha beta gamma.\n\nSecond.\n:::\n"
+	ids := []string{"intro", "k", "b", "b"}
+	for _, test := range []struct {
+		name, find, with string
+		replace          bool
+		want             []blockIDWant
+	}{
+		{
+			name: "an accept splitting the first of two paragraphs under one id",
+			find: "beta",
+			with: "one\n\ntwo",
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "gamma.", id: newBlockID},
+				{path: []int{1, 4}, typ: "paragraph", text: "Second.", id: "b"},
+			},
+		},
+		{
+			// The match runs to the end of the paragraph's text, so the splice leaves no part
+			// after the written blocks and the sibling that stands next is no half of it.
+			name: "an accept over the last words of the first paragraph",
+			find: "gamma.",
+			with: "one\n\ntwo",
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha beta", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "Second.", id: "b"},
+			},
+		},
+		{
+			name:    "a replace splitting the first of two paragraphs under one id",
+			find:    "beta",
+			with:    "one\n\ntwo",
+			replace: true,
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "gamma.", id: newBlockID},
+				// The batch's stamp repaired the live repeat before the replace ran, so the
+				// sibling stands under an id of its own.
+				{path: []int{1, 4}, typ: "paragraph", text: "Second.", id: newBlockID},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, shared)
+			writeBlockIDs(t, service, artifactID, ids)
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			if test.replace {
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: test.find, With: test.with},
+				}, actor, nil); err != nil {
+					t.Fatalf("replace %q with %q: %v", test.find, test.with, err)
+				}
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, err := joinedMarkQuote(service, artifactID, spec, test.find, nil); err != nil {
+					t.Fatalf("mark the suggestion on %q: %v", test.find, err)
+				}
+				if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, actor); err != nil {
+					t.Fatalf("accept %q: %v", test.with, err)
+				}
+			}
+
+			checkWrittenBlockIDs(t, ids, test.want, liveTree(t, service, artifactID))
+		})
+	}
+}
+
+// A write that replaces a paragraph's whole text with blocks of which one names that paragraph's
+// own id keeps the id on the block that names it: the carry gives the id to the first written
+// paragraph only where no block of the spliced tree holds it, so the write leaves one holder and
+// not two. It passes at the base, where the written holder is the only block the carry finds
+// under that id, and it is the regression row of the spec's rule that a written id is kept.
+func TestTheCarryLeavesAWrittenHolderOfTheIDAlone(t *testing.T) {
+	t.Parallel()
+	const document = "Intro.\n\nBeta gamma.\n\nGamma.\n"
+	const with = "A paragraph.\n\n:::callout{#b kind=\"note\" title=\"T\"}\nA note.\n:::"
+	ids := []string{"intro", "b", "c"}
+	want := []blockIDWant{
+		{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+		{path: []int{1}, typ: "paragraph", text: "A paragraph.", id: newBlockID},
+		{path: []int{2}, typ: "callout", id: "b"},
+		{path: []int{2, 0}, typ: "paragraph", text: "A note.", id: newBlockID},
+		{path: []int{3}, typ: "paragraph", text: "Gamma.", id: "c"},
+	}
+	for _, test := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "an accept"},
+		{name: "a replace", replace: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, document)
+			writeBlockIDs(t, service, artifactID, ids)
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			if test.replace {
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: "Beta gamma.", With: with},
+				}, actor, nil); err != nil {
+					t.Fatalf("replace the paragraph's whole text: %v", err)
+				}
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, err := joinedMarkQuote(service, artifactID, spec, "Beta gamma.", nil); err != nil {
+					t.Fatalf("mark the suggestion: %v", err)
+				}
+				if err := joinedAcceptSuggestion(service, artifactID, "s1", with, actor); err != nil {
+					t.Fatalf("accept the write over the paragraph's whole text: %v", err)
+				}
+			}
+
+			checkWrittenBlockIDs(t, ids, want, liveTree(t, service, artifactID))
+		})
+	}
+}
+
+// A write whose markdown names the id of the paragraph it splits is refused, by either path: the
+// splice leaves that id on the written block and on the part of the paragraph it left, which is
+// two blocks under one id, and the repeat check reads the splice's tree before the carry runs.
+// Nothing is written and the paragraph keeps its id.
+//
+// At the base the `replace` is taken: the carry runs first there and mints a fresh id for the
+// part the splice left, so the check sees one holder.
+func TestAWrittenIDThatWouldTakeTheSplitParagraphsIDIsRefused(t *testing.T) {
+	t.Parallel()
+	const document = "Intro.\n\nBeta gamma.\n\nGamma.\n"
+	const with = ":::callout{#b kind=\"note\" title=\"T\"}\nA note.\n:::"
+	ids := []string{"intro", "b", "c"}
+	for _, test := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "an accept"},
+		{name: "a replace", replace: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, document)
+			writeBlockIDs(t, service, artifactID, ids)
+			before := blockIDShapes(blocksInDocumentOrder(liveTree(t, service, artifactID)))
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			var err error
+			if test.replace {
+				_, err = joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: "Beta", With: with},
+				}, actor, nil)
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, marked := joinedMarkQuote(service, artifactID, spec, "Beta", nil); marked != nil {
+					t.Fatalf("mark the suggestion: %v", marked)
+				}
+				err = joinedAcceptSuggestion(service, artifactID, "s1", with, actor)
+			}
+
+			if err == nil || !strings.Contains(err.Error(), `block id "b" would name two blocks`) {
+				t.Fatalf("the write naming the split paragraph's id answered %v, want a refusal naming the id", err)
+			}
+			if after := blockIDShapes(blocksInDocumentOrder(liveTree(t, service, artifactID))); after != before {
+				t.Fatalf("the refused write left %s, want the document it found: %s", after, before)
+			}
+		})
+	}
+}
+
 // A comment pinned to a paragraph by its block id still points at that block after a replacement
 // that writes blocks inside it: the half holding the text before the match keeps the paragraph's
 // own id, and no other block takes it, so the row still names one block, the one holding the

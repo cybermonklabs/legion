@@ -14,8 +14,11 @@ import (
 // accept whose document would not read back as the live tree is refused, naming replace_with, with
 // nothing written and the suggestion left open. applySuggestion runs these in order: settleAccepted,
 // refuseCodePipeInTableCell, then outside an ask refuseUnreadableAccept and refuseReshapedAccept over
-// each document-level block the accept changed, the write's block-id check, refuseBrokenAsks, and
-// last refuseMisreadAccept over the whole document.
+// each document-level block the accept changed, the write's block-id check, the carry of the id of
+// the textblock the blocks split (carryReplacedBlockIDs, which the `replace` path runs too),
+// refuseBrokenAsks, and last refuseMisreadAccept over the whole document. The write itself then
+// gives an id to each block the splice made (stampWrittenBlockIDs), so an accept leaves every
+// block it wrote under an id of its own, as every other edit does.
 
 // settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
 // unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the

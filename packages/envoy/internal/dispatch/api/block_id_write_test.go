@@ -157,9 +157,10 @@ func TestAnAcceptRewritingATypedBlockUnderItsOwnIDIsTaken(t *testing.T) {
 }
 
 // A block replacement anchored inside a paragraph splits it, and the splice gives both halves the
-// paragraph's id until settlement's repair re-mints the second. That id is the document's, not
-// one the caller wrote, so the accept is taken. Each half keeps the space the split left at its
-// edge, written as a reference so it reads back.
+// paragraph's id until the accept's own carry leaves it on the half holding the text before the
+// match and mints a fresh id for the other. That id is the document's, not one the caller wrote,
+// so the accept is taken. Each half keeps the space the split left at its edge, written as a
+// reference so it reads back.
 func TestABlockReplacementInsideAParagraphIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, replaceWith, want string }{
@@ -190,6 +191,74 @@ func TestABlockReplacementInsideAParagraphIsTaken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A suggestion whose blocks stand over a heading's whole text writes a paragraph and a heading
+// where the heading stood, and the heading's id goes with the heading: no written block holds
+// it, since the first written paragraph does not hold the heading's text. Each written block
+// comes under the id its own parse minted, so the document still names one block an id. Read
+// right after the accept, before any settlement.
+func TestAnAcceptOverAHeadingsWholeTextGivesItsIDToNoWrittenBlock(t *testing.T) {
+	t.Parallel()
+	handler, _ := newInteractionHandler(t, nil)
+	issue := createInteractionIssue(t, handler, "TEST", "Blocks over a heading", "# T\n\n## Summary\n\nText.\n")
+	before := readVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	heading := blockWriting(t, before, "## Summary")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "an introduction first", "anchor": map[string]any{"artifact": "spec", "quote": "Summary"},
+		"suggestion": map[string]string{"replace_with": "New introduction.\n\n## Summary"}, "actor": sessionActor(),
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the suggestion: status=%d body=%s", created.Code, created.Body.String())
+	}
+	comment := decodeBody[model.Comment](t, created)
+
+	accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
+
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("accept the blocks over the heading's text: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	after := readVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	written := []model.ArtifactBlock{blockWriting(t, after, "New introduction."), blockWriting(t, after, "## Summary")}
+	for _, block := range written {
+		if block.ID == "" {
+			t.Fatalf("the block %q the accept wrote holds no id: %+v", after.Markdown[block.From:block.To], *after.Blocks)
+		}
+		if block.ID == heading.ID {
+			t.Fatalf("the block %q the accept wrote holds %q, the id of the heading it wrote over",
+				after.Markdown[block.From:block.To], heading.ID)
+		}
+	}
+	held := map[string]string{}
+	for _, block := range *after.Blocks {
+		text := after.Markdown[block.From:block.To]
+		if first, repeated := held[block.ID]; repeated {
+			t.Fatalf("the blocks %q and %q both hold the id %q", first, text, block.ID)
+		}
+		held[block.ID] = text
+	}
+	if text, taken := held[heading.ID]; taken {
+		t.Fatalf("the block %q holds %q, the id of the heading the accept wrote over, which went with the heading", text, heading.ID)
+	}
+}
+
+// blockWriting is the one block of an answer whose rendering in that answer's markdown opens
+// with text, which is how a test names the block it means where its id is the thing under test.
+func blockWriting(t *testing.T, answer versionBlocksAnswer, text string) model.ArtifactBlock {
+	t.Helper()
+	var found []model.ArtifactBlock
+	for _, block := range *answer.Blocks {
+		if block.From < 0 || block.To > len(answer.Markdown) || block.To < block.From {
+			t.Fatalf("block %+v does not index the markdown it came with (%q)", block, answer.Markdown)
+		}
+		if strings.HasPrefix(answer.Markdown[block.From:block.To], text) {
+			found = append(found, block)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d blocks of %+v write %q (markdown %q), want one", len(found), *answer.Blocks, text, answer.Markdown)
+	}
+	return found[0]
 }
 
 // A spec seeded at issue creation that names one block id twice is refused the same way: the

@@ -2342,16 +2342,21 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	if err != nil {
 		return nil, err
 	}
-	// What the block path wrote is settled and its block ids carried, on the tree the task
-	// box was set on: the settlement removes children and moves every position after them,
-	// so nothing that reads a position may run after it.
+	// A written id that would repeat is refused on the tree the splice made, before anything
+	// carries an id over it (refuseRepeatedWrittenBlockID). What the block path wrote is then
+	// settled and its block ids carried, on the tree the task box was set on: the settlement
+	// removes children and moves every position after them, so nothing that reads a position
+	// may run after it.
 	if blocks {
+		if err := refuseRepeatedWrittenBlockID(tree.node, next, with); err != nil {
+			return nil, err
+		}
 		next = settleBlockReplacement(valid, next, found, at, r, with, op.With)
 	}
 	// The two read-back checks below read the blocks this replace changed, and the block it
 	// lands in can hold the whole document's text: each block is rendered and parsed once for
 	// the two (blockReadBacks). What the block path wrote is judged after them, over the
-	// document as a whole (refuseWrittenBlocks).
+	// document as a whole (refuseMisreadWrittenBlocks).
 	backs := blockReadBacks{}
 	if code {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
@@ -2368,7 +2373,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	if !blocks {
 		return next, nil
 	}
-	return next, refuseWrittenBlocks(tree.node, next, with)
+	return next, refuseMisreadWrittenBlocks(tree.node, next)
 }
 
 // inlineReplacement parses replace's `with` as one textblock's inline content, which is what a
@@ -2514,20 +2519,29 @@ func holdsTextRun(node *pmdoc.Node) bool {
 	return held
 }
 
-// refuseWrittenBlocks runs over what the block path wrote the two guards every other path that
-// writes blocks runs (the insert arm, an accepted suggestion). `with` reaches the document through
-// the parse an insert's markdown reaches it through, so it can name a typed block's id, and it
-// lands blocks beside blocks they are rendered and read back with.
+// refuseRepeatedWrittenBlockID is the first of the two guards every path that writes blocks runs
+// (the insert arm, an accepted suggestion): `with` reaches the document through the parse an
+// insert's markdown reaches it through, so it can name a typed block's id. It reads the tree the
+// splice made, before any id is carried over it: the carry keeps the split textblock's id on the
+// first block that holds it, so a `with` that writes its own block under that id would read as
+// the one holder after the carry and go in, where the document then holds the id on the written
+// block and the split textblock keeps none of its own.
 //
 // A `with` that rewrites the typed block it lands in under that block's own id names one block of
-// the document still, so it passes both, as the fit and the third refusal of blockReplacement
-// leave it standing.
-func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
-	if err := pmdoc.RepeatedBlockID(before, next, fragment); err != nil {
+// the document still, so it passes, as the fit and the third refusal of blockReplacement leave it
+// standing.
+func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
+	if err := pmdoc.RepeatedBlockID(before, spliced, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
-	// What is stored is the document's rendering, so a write that leaves it reading back
-	// otherwise would store another document than the one it wrote.
+	return nil
+}
+
+// refuseMisreadWrittenBlocks is the second guard, over the document the block path would store:
+// what is stored is the document's rendering, so a write that leaves it reading back otherwise
+// would store another document than the one it wrote. It lands blocks beside blocks they are
+// rendered and read back with, so it is judged once the settlement has run.
+func refuseMisreadWrittenBlocks(before, next *pmdoc.Node) error {
 	return invalidSchemaOp("with", pmdoc.RefuseMisreadWrite(before, next))
 }
 
@@ -2546,35 +2560,83 @@ func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
 // of its own (carryReplacedBlockIDs).
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
-	held := blockID(at.Node)
-	trimSplitEdges(splitHalves(next, found, held), at, r)
+	trimSplitEdges(splitHalves(writtenBlockOrder(next), at, r, fragment), at, r)
 	next = settleAccepted(valid, next, found, with)
-	carryReplacedBlockIDs(next, found, held, fragment)
+	carryReplacedBlockIDs(next, at, r, fragment)
 	return next
 }
 
-// splitHalves are the parts of the textblock the match lay in that the write left, in document
-// order: the blocks carrying held, that textblock's own id, among the document-level blocks the
-// write changed (matchBlocks). The splice gives each half that one id - measured on 2026-11-11,
-// where `Alpha beta gamma.` split over `beta` left it on the first block and on the last - so a
-// match inside the text leaves two halves and one at an edge of it leaves one. Only the blocks
-// the write changed are read, so a repeat of that id the document already carried elsewhere is
-// left alone.
-func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node {
-	if held == "" {
+// splitHalves are the parts of the textblock the match lay in that the write left standing, in
+// document order: the part before the match, where the match starts after that textblock's text
+// starts, and the part after it, where the match ends before that text ends. The splice gives
+// each part the textblock's own id - measured on 2026-11-11, where `Alpha beta gamma.` split
+// over `beta` left it on the first block and on the last - so a match inside the text leaves two
+// halves and one at an edge of it leaves one.
+//
+// Each half is the nearest block under that id beside the blocks the write wrote: the nearest
+// before the first of them, and the nearest after the last, which is where the splice leaves the
+// text it kept, whatever the fit wrapped the written blocks in. So a block that already held the
+// same id and that the write did not touch - two paragraphs of one callout under one id, as a
+// peer's edit can leave them - is no half of this split and keeps its id, which is the
+// settlement's to repair.
+//
+// blocks is every block of the tree the write made, in document order (writtenBlockOrder), which
+// its caller reads once for this and for the written holder the carry looks for.
+func splitHalves(blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
+	held := blockID(at.Node)
+	if held == "" || len(fragment.Children) == 0 {
+		return nil
+	}
+	first := blockIndexUnderID(blocks, blockID(fragment.Children[0]))
+	last := blockIndexUnderID(blocks, blockID(fragment.Children[len(fragment.Children)-1]))
+	if first < 0 || last < 0 {
 		return nil
 	}
 	var halves []*pmdoc.Node
-	last := min(found.lastAfter(next), len(next.Children)-1)
-	for index := found.first; index <= last; index++ {
-		pmdoc.Walk(next.Children[index], func(node *pmdoc.Node) bool {
-			if blockID(node) == held {
-				halves = append(halves, node)
+	if r.From > at.Content.From {
+		for index := first - 1; index >= 0; index-- {
+			if blockID(blocks[index]) == held {
+				halves = append(halves, blocks[index])
+				break
 			}
-			return true
-		})
+		}
+	}
+	if r.To < at.Content.To {
+		for index := last + 1; index < len(blocks); index++ {
+			if blockID(blocks[index]) == held {
+				halves = append(halves, blocks[index])
+				break
+			}
+		}
 	}
 	return halves
+}
+
+// writtenBlockOrder is every block of tree in document order, the nodes an id stands on
+// (pmdoc.EnsureBlockIDs): what a write reads to find the blocks beside the ones it wrote.
+func writtenBlockOrder(tree *pmdoc.Node) []*pmdoc.Node {
+	var blocks []*pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
+			return true
+		}
+		blocks = append(blocks, node)
+		return true
+	})
+	return blocks
+}
+
+// blockIndexUnderID is where the block holding id stands among blocks, or -1 where none does.
+func blockIndexUnderID(blocks []*pmdoc.Node, id string) int {
+	if id == "" {
+		return -1
+	}
+	for index, block := range blocks {
+		if blockID(block) == id {
+			return index
+		}
+	}
+	return -1
 }
 
 // trimSplitEdges drops the whitespace run the split left at the inner edge of each half: the end
@@ -2629,27 +2691,36 @@ func trimTextStart(textblock *pmdoc.Node) {
 // carryReplacedBlockIDs gives held, the id of the textblock the match lay in, to the first block
 // in document order that still holds that textblock's text: the part before the match where one
 // is left, the part after it where the match opened the text, and the block the write wrote first
-// where it replaced the whole text and that block is a paragraph. Every other block the write
-// left under held takes a fresh id, so no id names two blocks; the blocks the write wrote carry
-// the ids their own parse minted. Where no block holds that text any more the textblock is gone,
-// and its id with it.
+// where it replaced the whole text of a paragraph. The other half of the split takes a fresh id,
+// so no id names two blocks; the blocks the write wrote carry the ids their own parse minted.
+// Where no block holds that text any more the textblock is gone, and its id with it.
 //
 // Both halves of a split carry held until this runs, and a paragraph written over a whole
 // textblock's text comes with an id of its own: over `Here is the plan.`, a `with` of
 // "Here is the plan:\n\n- first\n- second" left a minted id where the document held the
 // paragraph's, measured on 2026-11-11.
-func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fragment *pmdoc.Node) {
+//
+// Two writes keep their own id instead. Over a heading's whole text, which only an accept writes
+// blocks over, the written blocks keep the ids their parse minted and the heading's id goes with
+// the heading: the first written paragraph does not hold the heading's text, which was written
+// as a heading. And where a block the write wrote names held itself, that block keeps it, so the
+// write leaves one holder and not two.
+func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) {
+	held := blockID(at.Node)
 	if held == "" {
 		return
 	}
-	halves := splitHalves(next, found, held)
-	if len(halves) > 0 {
+	blocks := writtenBlockOrder(next)
+	if halves := splitHalves(blocks, at, r, fragment); len(halves) > 0 {
 		for _, half := range halves[1:] {
 			mintFreshBlockID(half)
 		}
 		return
 	}
-	if len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+	if at.Node.Type != "paragraph" || len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+		return
+	}
+	if blockIndexUnderID(blocks, held) >= 0 {
 		return
 	}
 	if written := blockWithID(next, blockID(fragment.Children[0]), "paragraph"); written != nil {
@@ -2657,12 +2728,54 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 	}
 }
 
-// mintFreshBlockID gives block the id pmdoc mints for a block carrying none (EnsureBlockIDs). It
+// mintFreshBlockID gives block the id pmdoc mints for a block carrying none (freshBlockID). It
 // stamps that block alone, so the rest of the document is left as it is: a repeat the document
 // already carried is settlement's to repair, not a write's.
 func mintFreshBlockID(block *pmdoc.Node) {
-	delete(block.Attrs, pmdoc.BlockIDAttr)
+	if block.Attrs == nil {
+		block.Attrs = pmdoc.Attrs{}
+	}
+	block.Attrs[pmdoc.BlockIDAttr] = freshBlockID()
+}
+
+// freshBlockID is the id pmdoc mints for a block that carries none (EnsureBlockIDs), read from a
+// block of its own so that stamping one block reads and changes no other: EnsureBlockIDs over a
+// subtree would also re-mint a repeat held inside it, which is the settlement's to repair.
+func freshBlockID() string {
+	block := &pmdoc.Node{Type: "paragraph"}
 	pmdoc.EnsureBlockIDs(block)
+	return blockID(block)
+}
+
+// stampWrittenBlockIDs gives an id of its own to each block with none among the document-level
+// blocks after differs from before in, which are the blocks the write changed: the unchanged
+// blocks at each end are found by comparing node by node from each end
+// (pmdoc.Node.EqualWithBlockIDs). A splice can make a block of its own to fit what it writes -
+// the leading paragraph of a list item a block replacement writes into - and a reject's padding
+// makes a cell and a paragraph, and each is a block the edit made, which is named at once rather
+// than at the settlement. No id a block holds is changed: a repeat the live document carries,
+// on a block the write left, stays the settlement's to repair.
+func stampWrittenBlockIDs(before, after *pmdoc.Node) {
+	first := 0
+	for first < len(before.Children) && first < len(after.Children) &&
+		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
+		first++
+	}
+	last, behind := len(after.Children)-1, len(before.Children)-1
+	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
+		last, behind = last-1, behind-1
+	}
+	for index := first; index <= last; index++ {
+		pmdoc.Walk(after.Children[index], func(node *pmdoc.Node) bool {
+			if node.Type == "text" || isInlineLeaf(node) {
+				return true
+			}
+			if blockID(node) == "" {
+				mintFreshBlockID(node)
+			}
+			return true
+		})
+	}
 }
 
 // blockSpliceRefusal words the refusal of a `with` whose blocks the fit cannot write where the

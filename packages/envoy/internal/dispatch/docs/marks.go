@@ -363,14 +363,17 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 
 		// An accept is one implicit operation, so every run its own update inserts is its own and
 		// no tree diff tells them apart: recordInsertedText reads the blocks it inserted into and
-		// this hands them straight back (editBatch.writes, LEGION-269). It stamps no block ids -
-		// a replacement's blocks are minted by pmdoc.Parse already, and EnsureBlockIDs would also
-		// repair a repeat the live document carries, which is settlement's to repair and a
-		// write's to leave as it found it (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text
-		// left in a block with no id at all - the far half of a split, which no caller can
-		// address either - is simply not tracked, so the check under-reports there rather than
-		// naming a block nobody can name.
+		// this hands them straight back (editBatch.writes, LEGION-269). Each block the splice
+		// made of its own - the leading paragraph of a list item a block replacement writes into,
+		// the cell and the paragraph a reject's padding writes - is given an id here, since every
+		// block an edit makes is named at once rather than at the settlement, and a block nobody
+		// can name is a block the check cannot track either. The ids of the replacement's own
+		// blocks are its parse's (pmdoc.Parse), and no id a block already holds is changed: a
+		// repeat the live document carries, on a block this write left, is settlement's to
+		// repair and a write's to leave as it found it
+		// (TestWritesBesideALiveRepeatedBlockIDAreTaken).
 		write := func(next *pmdoc.Node) error {
+			stampWrittenBlockIDs(tree, next)
 			written := editBatch{tree: next, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
 				var updateErr error
@@ -455,6 +458,18 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+		}
+		// An accept that writes blocks splits the textblock they land in, and the splice gives
+		// both halves that textblock's id: the carry the `replace` path runs leaves the id on
+		// the half holding the text the id was written about and mints a fresh one for the
+		// other, so the accept names each block once at the moment it writes, as every edit
+		// does, rather than leaving the repeat for the settlement. It runs after the check
+		// above, which reads the ids the splice left, and before the checks below, which read
+		// no id but an ask's, and no ask block is a half or a written paragraph. The trim of
+		// the whitespace the split leaves at each half's edge is the `replace` path's alone
+		// (trimSplitEdges): an accept writes the text it was given.
+		if !inline {
+			carryReplacedBlockIDs(next, at, range_, replacement)
 		}
 		if err := refuseBrokenAsks(tree, next); err != nil {
 			return err

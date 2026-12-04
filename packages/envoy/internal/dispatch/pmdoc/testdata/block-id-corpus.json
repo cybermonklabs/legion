@@ -1,0 +1,1222 @@
+{
+  "about": [
+    "The shared block-id corpus of dispatch://INFRA-7439 R1: one duplicated-id rule in Go and in the browser editor. Each case gives the document before a change and the id each block holds after it. Each side makes the change with its own edits and reads the same answer; no side generates the answer and no side reads the other's output.",
+    "before.markdown is the document the Go runner seeds (seedServiceText). before.blocks names every block of it in document order by path (the indexes from the document's root), node type and trimmed text, with label the name the forms address it by. A block's label is also its id, unless it names an id of its own: two blocks of one case share an id where the case is about a repeat.",
+    "after names every block of the document after the change, in document order, by path, type and trimmed text, with id the label whose id the block keeps, or new. A new block holds a non-empty id that no other block of the document holds and that is the id of no label of the case; two runners never compare two minted ids. A runner compares a block's text with the whitespace at its ends trimmed, since a browser split keeps the space at the split and a Go replace trims it. A runner fails on a block of the document the case does not name.",
+    "browser and go name the forms each side runs, each from the same document before the change, and says gives the plan's own words for the form. A case with forms on one side alone names that side in only. kinds names the kinds of change the case stands for, and each runner asserts that the corpus holds a case of each kind: copy-above, copy-below, copy-far, copy-equal, copy-with-a-difference, split-start, split-middle, split-end, split-by-blocks, split-by-split-block, move, two-equal-edit-one, two-equal-delete-one, two-equal-copy-between, delete-reinsert-typed, delete-reinsert-ordinary, list-item-copy, list-item-move, batch.",
+    "A Go form's kind is ops (one ApplyOps batch, whose ops are edit operations as the edit route takes them, each block reference naming a label, which is that block's id), accept (a suggestion marked on quote, at occurrence where the form names one, accepted with replace_with and read right after the accept), upload (ReplaceText of markdown) or settle (the room's settlement alone). The Go runner reads the answer right after the form's write and again after the settlement.",
+    "A browser form is a list of steps, each applied in a transaction of its own unless the step names one_transaction, which joins it to the step before. The step ops are: copy-block (tr.insert of a copy of the block's node with its attributes, its text changed where the step names text), insert-block (tr.insert of the step's node), delete-block, move-block (a delete and an insert of the block with its attributes in one transaction), split-block (splitBlock inside the block, after the step's after text or at its offset), paste-blocks (a paste of a closed slice of the step's nodes over the step's over text), insert-text (text written at the step's place in a block), load-document (tr.replaceWith over the whole document, as setDocumentJSON dispatches it), cut-blocks (the editor's own cut, which serializes the blocks to the clipboard and deletes them), copy-blocks (the same serialization with no delete), paste-cut (a paste of the html the last cut or copy wrote), paste-cut-text (a paste of its text/plain as plain text), paste-foreign (a paste of the html another document's view serialized for the step's nodes, which carry the ids the step names) and press (a key the real editor reads).",
+    "A step's where is {\"after\": \"<label>\"}, {\"before\": \"<label>\"}, {\"at\": \"start\"} or {\"at\": \"end\"}. A step that names after_step lists the blocks the document holds right after that step, as after lists them at the end. A browser form's harness is editor-state (the plain EditorState of createBlockIdsPlugin) unless it names editor-view (a paste through an EditorView in happy-dom) or marks-editor (the real editor)."
+  ],
+  "cases": [
+    {
+      "name": "copy-directly-above",
+      "kinds": ["copy-above", "copy-equal"],
+      "change": "a copy of b between a and b",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "copy",
+          "says": "copy",
+          "steps": [{"op": "copy-block", "block": "b", "where": {"before": "b"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert Before: block:b",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "Beta gamma.", "before": "block:b"}]
+        }
+      ]
+    },
+    {
+      "name": "copy-directly-below",
+      "kinds": ["copy-below", "copy-equal"],
+      "change": "a copy of b after b",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "copy",
+          "says": "copy",
+          "steps": [{"op": "copy-block", "block": "b", "where": {"after": "b"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert After: block:b",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "Beta gamma.", "after": "block:b"}]
+        }
+      ]
+    },
+    {
+      "name": "copy-far-above",
+      "kinds": ["copy-far", "copy-equal"],
+      "change": "a copy of c at the top",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Gamma.", "id": "new"},
+        {"path": [1], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "copy",
+          "says": "copy",
+          "steps": [{"op": "copy-block", "block": "c", "where": {"before": "a"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert Before: block:a",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "Gamma.", "before": "block:a"}]
+        }
+      ]
+    },
+    {
+      "name": "copy-with-a-difference-above",
+      "kinds": ["copy-above", "copy-with-a-difference"],
+      "change": "Beta gamma! between a and b",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma!", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "copy with a difference",
+          "says": "copy of b with its text changed",
+          "steps": [{"op": "copy-block", "block": "b", "text": "Beta gamma!", "where": {"before": "b"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "Beta gamma!", "before": "block:b"}]
+        }
+      ]
+    },
+    {
+      "name": "split-middle-by-blocks",
+      "kinds": ["split-middle", "split-by-blocks"],
+      "change": "b is Alpha beta gamma.; beta replaced by paragraphs one and two",
+      "before": {
+        "markdown": "Alpha.\n\nAlpha beta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Alpha beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Alpha", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "one", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "two", "id": "new"},
+        {"path": [4], "type": "paragraph", "text": "gamma.", "id": "new"},
+        {"path": [5], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "paste of blocks",
+          "says": "paste of a closed slice of the two paragraphs over beta (tr.replaceSelection(new Slice(…, 0, 0)))",
+          "steps": [{
+            "op": "paste-blocks",
+            "over": {"block": "b", "text": "beta"},
+            "nodes": [
+              {"type": "paragraph", "text": "one"},
+              {"type": "paragraph", "text": "two"}
+            ]
+          }]
+        }
+      ],
+      "go": [
+        {
+          "name": "replace",
+          "says": "replace Find: beta, With: one\\n\\ntwo",
+          "kind": "ops",
+          "ops": [{"op": "replace", "find": "beta", "with": "one\n\ntwo"}]
+        },
+        {
+          "name": "accept",
+          "says": "accept of a suggestion on beta with replace_with one\\n\\ntwo, read right after the accept",
+          "kind": "accept",
+          "quote": "beta",
+          "replace_with": "one\n\ntwo"
+        }
+      ]
+    },
+    {
+      "name": "split-start-by-blocks",
+      "kinds": ["split-start", "split-by-blocks"],
+      "change": "in Alpha beta gamma., Alpha replaced by paragraphs one and two; the Go forms name occurrence 1, zero-based, since a's Alpha. holds the first match",
+      "before": {
+        "markdown": "Alpha.\n\nAlpha beta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Alpha beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "one", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "two", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "beta gamma.", "id": "b"},
+        {"path": [4], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "paste of blocks",
+          "says": "paste of the closed slice over Alpha",
+          "steps": [{
+            "op": "paste-blocks",
+            "over": {"block": "b", "text": "Alpha"},
+            "nodes": [
+              {"type": "paragraph", "text": "one"},
+              {"type": "paragraph", "text": "two"}
+            ]
+          }]
+        }
+      ],
+      "go": [
+        {
+          "name": "replace",
+          "says": "replace",
+          "kind": "ops",
+          "ops": [{"op": "replace", "find": "Alpha", "occurrence": 1, "with": "one\n\ntwo"}]
+        },
+        {
+          "name": "accept",
+          "says": "accept",
+          "kind": "accept",
+          "quote": "Alpha",
+          "occurrence": 1,
+          "replace_with": "one\n\ntwo"
+        }
+      ]
+    },
+    {
+      "name": "split-end-by-blocks",
+      "kinds": ["split-end", "split-by-blocks"],
+      "change": "in Alpha beta gamma., gamma. replaced by paragraphs one and two",
+      "before": {
+        "markdown": "Alpha.\n\nAlpha beta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Alpha beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Alpha beta", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "one", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "two", "id": "new"},
+        {"path": [4], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "paste of blocks",
+          "says": "paste of the closed slice over gamma.",
+          "steps": [{
+            "op": "paste-blocks",
+            "over": {"block": "b", "text": "gamma."},
+            "nodes": [
+              {"type": "paragraph", "text": "one"},
+              {"type": "paragraph", "text": "two"}
+            ]
+          }]
+        }
+      ],
+      "go": [
+        {
+          "name": "replace",
+          "says": "replace",
+          "kind": "ops",
+          "ops": [{"op": "replace", "find": "gamma.", "with": "one\n\ntwo"}]
+        },
+        {
+          "name": "accept",
+          "says": "accept",
+          "kind": "accept",
+          "quote": "gamma.",
+          "replace_with": "one\n\ntwo"
+        }
+      ]
+    },
+    {
+      "name": "split-middle",
+      "kinds": ["split-middle", "split-by-split-block"],
+      "change": "b split after Beta",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "gamma.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "splitBlock",
+          "says": "splitBlock",
+          "steps": [{"op": "split-block", "block": "b", "after": "Beta"}]
+        }
+      ],
+      "go": [
+        {
+          "name": "replace",
+          "says": "replace Find: Beta gamma., With: Beta\\n\\ngamma. (the first written paragraph keeps the id, carryReplacedBlockIDs)",
+          "kind": "ops",
+          "ops": [{"op": "replace", "find": "Beta gamma.", "with": "Beta\n\ngamma."}]
+        },
+        {
+          "name": "accept",
+          "says": "accept of the same",
+          "kind": "accept",
+          "quote": "Beta gamma.",
+          "replace_with": "Beta\n\ngamma."
+        }
+      ]
+    },
+    {
+      "name": "move-down",
+      "kinds": ["move"],
+      "change": "a moved after c",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Alpha.", "id": "a"}
+      ],
+      "browser": [
+        {
+          "name": "move",
+          "says": "delete and insert of a with its attributes in one transaction",
+          "steps": [{"op": "move-block", "block": "a", "where": {"after": "c"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "move",
+          "says": "move Block: a, After: block:c",
+          "kind": "ops",
+          "ops": [{"op": "move", "block": "a", "after": "block:c"}]
+        }
+      ]
+    },
+    {
+      "name": "equal-edit-one",
+      "kinds": ["two-equal-edit-one"],
+      "change": "a and b both Same.; b changed to Same!",
+      "before": {
+        "markdown": "Same.\n\nSame.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Same.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Same.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Same.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Same!", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "insert of !",
+          "says": "insert of ! in b",
+          "steps": [{"op": "insert-text", "block": "b", "where": {"at": "end"}, "text": "!", "replaces": "."}]
+        }
+      ],
+      "go": [
+        {
+          "name": "replace",
+          "says": "replace Find: Same. at its second occurrence (Occurrence), With: Same!",
+          "kind": "ops",
+          "ops": [{"op": "replace", "find": "Same.", "occurrence": 1, "with": "Same!"}]
+        }
+      ]
+    },
+    {
+      "name": "equal-delete-one",
+      "kinds": ["two-equal-delete-one"],
+      "change": "a and b both Same.; b deleted",
+      "before": {
+        "markdown": "Same.\n\nSame.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Same.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Same.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Same.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "delete",
+          "says": "delete of b",
+          "steps": [{"op": "delete-block", "block": "b"}]
+        }
+      ],
+      "go": [
+        {
+          "name": "delete",
+          "says": "delete Block: b",
+          "kind": "ops",
+          "ops": [{"op": "delete", "block": "b"}]
+        }
+      ]
+    },
+    {
+      "name": "equal-copy-between",
+      "kinds": ["two-equal-copy-between", "copy-equal"],
+      "change": "a and b both Same.; a copy of a between them",
+      "before": {
+        "markdown": "Same.\n\nSame.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Same.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Same.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Same.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Same.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Same.", "id": "b"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "copy",
+          "says": "copy",
+          "steps": [{"op": "copy-block", "block": "a", "where": {"after": "a"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert After: block:a",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "Same.", "after": "block:a"}]
+        }
+      ]
+    },
+    {
+      "name": "delete-reinsert-typed",
+      "kinds": ["delete-reinsert-typed", "batch"],
+      "change": "a, a callout k ({#k}) holding a paragraph kp, c; in one batch, k deleted and a callout naming #k and holding the same paragraph inserted where it stood",
+      "before": {
+        "markdown": "Alpha.\n\n:::callout{#k kind=\"note\" title=\"T\"}\nKappa.\n:::\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "callout", "text": "", "label": "k", "attrs": {"kind": "note", "title": "T"}},
+          {"path": [1, 0], "type": "paragraph", "text": "Kappa.", "label": "kp"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "callout", "text": "", "id": "k"},
+        {"path": [1, 0], "type": "paragraph", "text": "Kappa.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "one transaction",
+          "says": "one transaction: delete, and insert of a callout with blockId: k whose paragraph has no id",
+          "steps": [
+            {"op": "delete-block", "block": "k"},
+            {
+              "op": "insert-block",
+              "one_transaction": true,
+              "where": {"after": "a"},
+              "node": {
+                "type": "callout",
+                "attrs": {"kind": "note", "title": "T", "blockId": "k"},
+                "children": [{"type": "paragraph", "text": "Kappa."}]
+              }
+            }
+          ]
+        }
+      ],
+      "go": [
+        {
+          "name": "batch",
+          "says": "one ApplyOps batch: delete Block: k, insert of :::callout{#k …}",
+          "kind": "ops",
+          "ops": [
+            {"op": "delete", "block": "k"},
+            {"op": "insert", "markdown": ":::callout{#k kind=\"note\" title=\"T\"}\nKappa.\n:::", "after": "block:a"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delete-reinsert-ordinary",
+      "kinds": ["delete-reinsert-ordinary", "batch"],
+      "change": "in one batch, b deleted and a paragraph Beta gamma. inserted where it stood",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "one transaction",
+          "says": "one transaction: delete, and insert of a paragraph with no id",
+          "steps": [
+            {"op": "delete-block", "block": "b"},
+            {
+              "op": "insert-block",
+              "one_transaction": true,
+              "where": {"after": "a"},
+              "node": {"type": "paragraph", "text": "Beta gamma."}
+            }
+          ]
+        }
+      ],
+      "go": [
+        {
+          "name": "batch",
+          "says": "one batch: delete, insert",
+          "kind": "ops",
+          "ops": [
+            {"op": "delete", "block": "b"},
+            {"op": "insert", "markdown": "Beta gamma.", "after": "block:a"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "list-item-copy",
+      "kinds": ["list-item-copy", "copy-equal"],
+      "change": "a, a list l of items i1 one and i2 two; a copy of i1 after i2",
+      "before": {
+        "markdown": "Alpha.\n\n- one\n- two\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "bullet_list", "text": "", "label": "l"},
+          {"path": [1, 0], "type": "list_item", "text": "", "label": "i1"},
+          {"path": [1, 0, 0], "type": "paragraph", "text": "one", "label": "i1p"},
+          {"path": [1, 1], "type": "list_item", "text": "", "label": "i2"},
+          {"path": [1, 1, 0], "type": "paragraph", "text": "two", "label": "i2p"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "bullet_list", "text": "", "id": "l"},
+        {"path": [1, 0], "type": "list_item", "text": "", "id": "i1"},
+        {"path": [1, 0, 0], "type": "paragraph", "text": "one", "id": "i1p"},
+        {"path": [1, 1], "type": "list_item", "text": "", "id": "i2"},
+        {"path": [1, 1, 0], "type": "paragraph", "text": "two", "id": "i2p"},
+        {"path": [1, 2], "type": "list_item", "text": "", "id": "new"},
+        {"path": [1, 2, 0], "type": "paragraph", "text": "one", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "copy of the item",
+          "says": "copy of the item",
+          "steps": [{"op": "copy-block", "block": "i1", "where": {"after": "i2"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "insert",
+          "says": "insert After: block:i2 of - one",
+          "kind": "ops",
+          "ops": [{"op": "insert", "markdown": "- one", "after": "block:i2"}]
+        }
+      ]
+    },
+    {
+      "name": "list-item-move",
+      "kinds": ["list-item-move", "move"],
+      "change": "i1 moved after i2",
+      "before": {
+        "markdown": "Alpha.\n\n- one\n- two\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "bullet_list", "text": "", "label": "l"},
+          {"path": [1, 0], "type": "list_item", "text": "", "label": "i1"},
+          {"path": [1, 0, 0], "type": "paragraph", "text": "one", "label": "i1p"},
+          {"path": [1, 1], "type": "list_item", "text": "", "label": "i2"},
+          {"path": [1, 1, 0], "type": "paragraph", "text": "two", "label": "i2p"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "bullet_list", "text": "", "id": "l"},
+        {"path": [1, 0], "type": "list_item", "text": "", "id": "i2"},
+        {"path": [1, 0, 0], "type": "paragraph", "text": "two", "id": "i2p"},
+        {"path": [1, 1], "type": "list_item", "text": "", "id": "i1"},
+        {"path": [1, 1, 0], "type": "paragraph", "text": "one", "id": "i1p"}
+      ],
+      "browser": [
+        {
+          "name": "move",
+          "says": "delete and insert of the item in one transaction",
+          "steps": [{"op": "move-block", "block": "i1", "where": {"after": "i2"}}]
+        }
+      ],
+      "go": [
+        {
+          "name": "move",
+          "says": "move Block: i1, After: block:i2",
+          "kind": "ops",
+          "ops": [{"op": "move", "block": "i1", "after": "block:i2"}]
+        }
+      ]
+    },
+    {
+      "name": "delete-one-copy-another",
+      "kinds": ["batch", "copy-equal"],
+      "change": "in one batch, a deleted and a copy of b put at the end",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "one transaction",
+          "says": "one transaction (block-ids.test.ts:203-230)",
+          "steps": [
+            {"op": "delete-block", "block": "a"},
+            {"op": "copy-block", "one_transaction": true, "block": "b", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": [
+        {
+          "name": "batch",
+          "says": "one batch: delete Block: a, insert After: end",
+          "kind": "ops",
+          "ops": [
+            {"op": "delete", "block": "a"},
+            {"op": "insert", "markdown": "Beta gamma.", "after": "end"}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enter-at-start",
+      "only": "browser",
+      "kinds": ["split-start", "split-by-split-block"],
+      "change": "splitBlock at offset 0 of b (the spec's Decision, the Tiptap difference)",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "splitBlock at offset 0",
+          "says": "splitBlock at offset 0 of b",
+          "steps": [{"op": "split-block", "block": "b", "offset": 0}]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "whole-tree-load-with-a-repeat",
+      "only": "browser",
+      "kinds": ["whole-tree-load"],
+      "change": "in the same EditorState harness, tr.replaceWith(0, doc.content.size, …) with no document-load meta, which is what setDocumentJSON dispatches, of a tree of a, b and c whose a and b both hold id a",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "whole-tree load",
+          "says": "tr.replaceWith(0, doc.content.size, …) with no document-load meta",
+          "steps": [{
+            "op": "load-document",
+            "nodes": [
+              {"type": "paragraph", "text": "Alpha.", "attrs": {"blockId": "a"}},
+              {"type": "paragraph", "text": "Beta gamma.", "attrs": {"blockId": "a"}},
+              {"type": "paragraph", "text": "Gamma.", "attrs": {"blockId": "c"}}
+            ]
+          }]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "upload-over-a-repeat",
+      "only": "go",
+      "kinds": ["upload"],
+      "change": "the live document holds id a on a and b (editLiveTree); an upload of its text with one paragraph Delta. added at the end, since an upload of equal text writes nothing",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b", "id": "a"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [3], "type": "paragraph", "text": "Delta.", "id": "new"}
+      ],
+      "browser": [],
+      "go": [
+        {
+          "name": "upload",
+          "says": "an upload (joinedReplaceText) of its text with one paragraph Delta. added at the end",
+          "kind": "upload",
+          "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n\nDelta.\n"
+        }
+      ]
+    },
+    {
+      "name": "settlement-of-a-repeat",
+      "only": "go",
+      "kinds": ["settlement"],
+      "change": "the room holds id a on a and b (editLiveTree), then settleCurrentGeneration",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b", "id": "a"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [],
+      "go": [
+        {
+          "name": "settlement",
+          "says": "settleCurrentGeneration",
+          "kind": "settle"
+        }
+      ]
+    },
+    {
+      "name": "paste-from-another-document",
+      "only": "browser",
+      "kinds": ["paste-foreign"],
+      "change": "the HTML of two paragraphs x1 and x2 of another document, created with ids this document does not hold, pasted after c",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [3], "type": "paragraph", "text": "x1", "id": "new"},
+        {"path": [4], "type": "paragraph", "text": "x2", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "paste from another document",
+          "says": "the HTML of two paragraphs x1 and x2 of another document, created with ids this document does not hold, pasted after c",
+          "harness": "editor-view",
+          "steps": [{
+            "op": "paste-foreign",
+            "where": {"after": "c"},
+            "nodes": [
+              {"type": "paragraph", "text": "x1", "attrs": {"blockId": "x1"}},
+              {"type": "paragraph", "text": "x2", "attrs": {"blockId": "x2"}}
+            ]
+          }]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "cut-and-paste",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "b cut, then its own HTML pasted after c",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"}
+      ],
+      "browser": [
+        {
+          "name": "cut and paste",
+          "says": "b cut, then its own HTML pasted after c",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["b"]},
+            {"op": "paste-cut", "where": {"after": "c"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "second-paste-of-a-cut",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "the cut and the paste of cut-and-paste, then a second paste of the same HTML over the block the first wrote",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "second paste of a cut",
+          "says": "a second paste of the same HTML over the block the first wrote; no block holds b",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["b"]},
+            {
+              "op": "paste-cut",
+              "where": {"after": "c"},
+              "after_step": [
+                {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+                {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+                {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"}
+              ]
+            },
+            {"op": "paste-cut", "over": {"path": [2]}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "paste-of-a-typed-block-from-another-document",
+      "only": "browser",
+      "kinds": ["paste-foreign"],
+      "change": "the HTML of another document's callout, created with an id this document does not hold, pasted after c",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [3], "type": "callout", "text": "", "id": "new"},
+        {"path": [3, 0], "type": "paragraph", "text": "Kappa.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "paste of a typed block from another document",
+          "says": "the HTML of another document's callout, created with an id this document does not hold, pasted after c",
+          "harness": "editor-view",
+          "steps": [{
+            "op": "paste-foreign",
+            "where": {"after": "c"},
+            "nodes": [{
+              "type": "callout",
+              "attrs": {"kind": "note", "title": "T", "blockId": "x"},
+              "children": [{"type": "paragraph", "text": "Kappa.", "attrs": {"blockId": "xp"}}]
+            }]
+          }]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "paste-of-another-block-under-a-cut-id",
+      "only": "browser",
+      "kinds": ["cut-and-paste", "paste-foreign"],
+      "change": "b cut; then the HTML of another document's paragraph Beta gamma. created with the id b, its content and id equal to the cut's, pasted after c; then the cut's own HTML pasted at the end. The first paste was the next paste after the cut and spent it (spec v27)",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "paste of another block under a cut id",
+          "says": "after the first paste no block holds b; after the second the last Beta gamma. holds a new id",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["b"]},
+            {
+              "op": "paste-foreign",
+              "where": {"after": "c"},
+              "nodes": [{"type": "paragraph", "text": "Beta gamma.", "attrs": {"blockId": "b"}}],
+              "after_step": [
+                {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+                {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+                {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+              ]
+            },
+            {"op": "paste-cut", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "paste-of-a-cut-after-the-first-paste-is-deleted",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "b cut, its own HTML pasted after c, the pasted Beta gamma. deleted, then the same HTML pasted after c again, though no block holds b at the second paste",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "paste of a cut after the first paste is deleted",
+          "says": "b cut, its own HTML pasted after c, the pasted Beta gamma. deleted, then the same HTML pasted after c again",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["b"]},
+            {"op": "paste-cut", "where": {"after": "c"}},
+            {"op": "delete-block", "at": {"path": [2]}},
+            {"op": "paste-cut", "where": {"after": "c"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "cut-and-plain-text-paste-of-a-typed-block",
+      "only": "browser",
+      "kinds": ["cut-and-paste", "plain-text-paste"],
+      "change": "a callout k holding Kappa. after c; the callout cut, then the text/plain the cut wrote pasted at the end as plain text",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n\n:::callout{#k kind=\"note\" title=\"T\"}\nKappa.\n:::\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"},
+          {"path": [3], "type": "callout", "text": "", "label": "k", "attrs": {"kind": "note", "title": "T"}},
+          {"path": [3, 0], "type": "paragraph", "text": "Kappa.", "label": "kp"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [3], "type": "callout", "text": "", "id": "k"},
+        {"path": [3, 0], "type": "paragraph", "text": "Kappa.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "cut and plain-text paste of a typed block",
+          "says": "the callout cut, then the text/plain the cut wrote pasted at the end as plain text",
+          "harness": "marks-editor",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["k"]},
+            {"op": "paste-cut-text", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "plain-text-paste-of-a-copy-of-a-typed-block",
+      "only": "browser",
+      "kinds": ["plain-text-paste"],
+      "change": "the callout k copied (serialized, no cut), then its text/plain pasted at the end as plain text while the callout stands",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n\n:::callout{#k kind=\"note\" title=\"T\"}\nKappa.\n:::\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"},
+          {"path": [3], "type": "callout", "text": "", "label": "k", "attrs": {"kind": "note", "title": "T"}},
+          {"path": [3, 0], "type": "paragraph", "text": "Kappa.", "label": "kp"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [3], "type": "callout", "text": "", "id": "k"},
+        {"path": [3, 0], "type": "paragraph", "text": "Kappa.", "id": "kp"},
+        {"path": [4], "type": "callout", "text": "", "id": "new"},
+        {"path": [4, 0], "type": "paragraph", "text": "Kappa.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "plain-text paste of a copy of a typed block",
+          "says": "the callout k copied (serialized, no cut), then its text/plain pasted at the end as plain text while the callout stands",
+          "harness": "marks-editor",
+          "steps": [
+            {"op": "copy-blocks", "blocks": ["k"]},
+            {"op": "paste-cut-text", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "cut-then-another-paste-then-the-cut",
+      "only": "browser",
+      "kinds": ["cut-and-paste", "paste-foreign"],
+      "change": "b cut; then the HTML of another document's paragraph Other. pasted after c, the next paste, which spends the cut; then the cut's own HTML pasted at the end",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Other.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Beta gamma.", "id": "new"}
+      ],
+      "browser": [
+        {
+          "name": "cut, another paste, then the cut",
+          "says": "the next paste spends the cut, so the cut's own HTML pasted after it gives a new id",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["b"]},
+            {
+              "op": "paste-foreign",
+              "where": {"after": "c"},
+              "nodes": [{"type": "paragraph", "text": "Other.", "attrs": {"blockId": "o"}}]
+            },
+            {"op": "paste-cut", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "cut-undo-redo-then-paste",
+      "only": "browser",
+      "kinds": ["cut-and-paste", "history"],
+      "change": "the history closed after the case's document is set; b and c cut together; Mod-z, after which b and c stand again; then Mod-Shift-z, after which no block holds b or c; then the cut's own HTML pasted after a",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+      ],
+      "browser": [
+        {
+          "name": "cut, undo, redo, then paste",
+          "says": "an undo or a redo between the cut and the paste spends nothing",
+          "harness": "marks-editor",
+          "steps": [
+            {"op": "close-history"},
+            {"op": "cut-blocks", "blocks": ["b", "c"]},
+            {
+              "op": "press",
+              "keys": "Mod-z",
+              "after_step": [
+                {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+                {"path": [1], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
+                {"path": [2], "type": "paragraph", "text": "Gamma.", "id": "c"}
+              ]
+            },
+            {
+              "op": "press",
+              "keys": "Mod-Shift-z",
+              "after_step": [
+                {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"}
+              ]
+            },
+            {"op": "paste-cut", "where": {"after": "a"}}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "cut-of-two-with-one-id-taken",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "a and b cut together; a callout created with the id a inserted at the start by a local transaction; then the cut's own HTML pasted at the end",
+      "before": {
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "callout", "text": "", "id": "a"},
+        {"path": [0, 0], "type": "paragraph", "text": "Kappa.", "id": "new"},
+        {"path": [1], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [2], "type": "paragraph", "text": "Alpha.", "id": "new"},
+        {"path": [3], "type": "paragraph", "text": "Beta gamma.", "id": "b"}
+      ],
+      "browser": [
+        {
+          "name": "cut of two with one id taken",
+          "says": "the count rule gives the pasted Alpha. a new id, since the callout holds a",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "cut-blocks", "blocks": ["a", "b"]},
+            {
+              "op": "insert-block",
+              "where": {"at": "start"},
+              "node": {
+                "type": "callout",
+                "attrs": {"kind": "note", "title": "T", "blockId": "a"},
+                "children": [{"type": "paragraph", "text": "Kappa."}]
+              }
+            },
+            {"op": "paste-cut", "where": {"at": "end"}}
+          ]
+        }
+      ],
+      "go": []
+    }
+  ]
+}

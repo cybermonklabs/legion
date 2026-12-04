@@ -90,14 +90,18 @@ func EnsureBlockIDs(tree *Node) bool {
 // RepeatedBlockID reports the first block id named carries, in named's document order, that next
 // carries on two or more blocks and on more blocks than live does, or nil. next is the document a
 // write would store over live (live is nil for a document with none before it), and named is what
-// the write itself wrote: the markdown's tree, or the fragment it splices in. Only named's ids are
-// judged, because a splice that splits a block gives both halves the block's id, which is the
-// document's to repair, not the caller's. A repeat live already carries is the document's own too
-// - a browser write can leave one until settlement repairs it. Any other is refused rather than
-// left to EnsureBlockIDs, which keeps the id for the first holder in document order: the write
-// would move the id, and the ask row or anchor keyed on it, onto whichever of the blocks comes
-// first. Only a typed block's markdown can name its id, so what this finds is markdown naming one
-// id twice, or naming an id live holds outside the text the write replaces.
+// the write itself wrote: the markdown's tree, or the fragment it splices in. It reads the tree
+// the splice made, before the write carries any id over it. Only named's ids are judged, because
+// a splice that splits a block gives both halves the block's id until the write's own carry
+// leaves it on the half holding the text it was written about and mints a fresh id for the other
+// (docs' carryReplacedBlockIDs): that repeat is the write's own to decide, not the caller's. A
+// repeat live already carries is the document's own - a browser write can leave one until
+// settlement repairs it. Any other is refused rather than left to EnsureBlockIDs, which keeps the
+// id for the first holder in document order: the write would move the id, and the ask row or
+// anchor keyed on it, onto whichever of the blocks comes first. Only a typed block's markdown can
+// name its id, so what this finds is markdown naming one id twice, naming an id live holds
+// outside the text the write replaces, or naming the id of the textblock the write splits, which
+// the carry would otherwise leave on the written block while the split textblock keeps none.
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
@@ -154,11 +158,20 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 // EnsureBlockIDsCount gives every block in tree a unique blockId and reports how many missing
 // (storedBlockID) or duplicate IDs it replaced. The ids come from the package-level generator
 // (SetBlockIDGenerator); ParseWithBlockIDs stamps a parse from a generator its caller holds.
+//
+// This is the one duplicated-id rule for a repeat no edit decided: the first holder in document
+// order keeps the id and each later holder takes a fresh one. An edit decides for itself as it
+// writes - a split keeps the id on the text it was written about (docs' carryReplacedBlockIDs),
+// a move keeps the block, a written id that would repeat is refused (RepeatedBlockID), and each
+// block an edit made is named when it is written - so a repeat that reaches this is one that
+// peers' merged edits or a client running no such rule left, and the settlement repairs it
+// whatever made it.
 func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, mintBlockID)
 }
 
-// ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
+// ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps. It walks in
+// document order, so the first holder of a repeated id is the one that keeps it.
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
