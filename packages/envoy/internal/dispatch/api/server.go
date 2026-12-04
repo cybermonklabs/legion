@@ -1207,9 +1207,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
-	if deps.AgentStream != nil || deps.AgentPublisher != nil {
-		s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
-	}
+	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -744,8 +745,8 @@ func messageDeliveryReceipt(
 		})
 }
 
-// completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
-// send did and appends the message.delivery receipt, holding no listener call.
+// completeMessageDelivery records what a targeted delivery did and appends its message.delivery
+// receipt. At the exit cutoff it instead leaves a still-owned attempt pending for the sweep.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -753,6 +754,14 @@ func (s *server) completeMessageDelivery(
 	pending pendingMessageDelivery,
 	outcome sendOutcome,
 ) (model.MessageDelivery, error) {
+	if outcome.queueCutoff != nil {
+		waiting, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return waiting, err
+		}
+		// The same fence below cannot match a row the release did not own. Read the actual
+		// row and pay its receipt if the recipient answered while this sender held the claim.
+	}
 	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	// The receipt this send owes, read off the row it is about to write.
 	receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
@@ -833,7 +842,8 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // (queueForUnknownSession) while this sender still holds the attempt, so every sender of a
 // targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
 // the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
-// immediately before it (holdMessageDeliveryClaim), as it does before every try. A last try the
+// immediately before it (holdMessageDeliveryClaim), as it does before every try. A publish cut
+// off by the exit deadline leaves the pinned attempt pending for the sweep. A last try the
 // listener refused for a role no session holds live, keeping nothing (sendOutcome.roleNotKept),
 // leaves the attempt pending and unclaimed for the delivery sweep to send again
 // (awaitRoleHolder) while it opened less than roleHolderWait ago, and is answered as it stands,
@@ -1007,28 +1017,37 @@ const roleHolderWait = bus.KeptRoleWindow
 func (s *server) awaitRoleHolder(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery,
 ) (model.MessageDelivery, bool, error) {
+	waiting, err := s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.MessageDelivery{}, false, nil
+	}
+	return waiting, err == nil, err
+}
+
+// releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt.
+// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate.
+func (s *server) releaseMessageDeliveryClaim(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery, maxAge time.Duration,
+) (model.MessageDelivery, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return model.MessageDelivery{}, false, err
+		return model.MessageDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
 	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set claimed_at = null
 		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		  and created_at > now() - make_interval(secs => $4)
+		  and ($4::float8 = 0 or created_at > now() - make_interval(secs => $4))
 		returning `+messageDeliveryColumns,
-		message.ID, pending.attempt, pending.claimedAt, roleHolderWait.Seconds(),
+		message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
 	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.MessageDelivery{}, false, nil
-	}
 	if err != nil {
-		return model.MessageDelivery{}, false, err
+		return model.MessageDelivery{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.MessageDelivery{}, false, err
+		return model.MessageDelivery{}, err
 	}
-	return waiting, true, nil
+	return waiting, nil
 }
 
 // messageReplyInput is the body of POST /api/v1/messages/{id}/reply and of POST

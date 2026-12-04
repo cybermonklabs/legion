@@ -88,7 +88,7 @@ type natsExitWait struct {
 }
 
 func (exit *natsExitWait) arm(deadline time.Time) {
-	if exit.ctx == nil || deadline.IsZero() {
+	if deadline.IsZero() {
 		return
 	}
 	if left := time.Until(deadline); left > 0 {

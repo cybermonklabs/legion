@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -77,7 +78,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			awaitParked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
 				select {
 				case got := <-published:
-					return "the queued publish finished before shutdown: " + got.outcome.failure
+					return fmt.Sprintf("the queued publish finished before shutdown: %+v", got.outcome)
 				default:
 					return ""
 				}
@@ -118,8 +119,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				t.Fatalf("publish returned %s after the exit deadline, want between 0 and 1s", late)
 			}
 			if got.outcome.queued || got.outcome.duplicate || got.outcome.envelopeID != nil ||
-				!strings.Contains(got.outcome.failure, "may hold the message") {
-				t.Fatalf("cutoff recorded %+v, want an unconfirmed publish with no envelope ID", got.outcome)
+				got.outcome.failure != "" || got.outcome.queueCutoff != errQueuedPublishWaitAtExit {
+				t.Fatalf("cutoff recorded %+v, want a recoverable unconfirmed publish with no envelope ID", got.outcome)
 			}
 			testnats.RequireLockHeld(t, conn)
 			if row.detached {
@@ -136,8 +137,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 					return nil
 				})
 				if late.queued || late.duplicate || late.envelopeID != nil ||
-					!strings.Contains(late.failure, errQueuedPublishNotStartedAtExit.Error()) {
-					t.Fatalf("late queue call recorded %+v, want a refusal before any publish", late)
+					late.failure != "" || late.queueCutoff != errQueuedPublishNotStartedAtExit {
+					t.Fatalf("late queue call recorded %+v, want a recoverable cutoff before any publish", late)
 				}
 			}
 			settled()
@@ -145,8 +146,9 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
 			warning := logged.Lines(queuedPublishExitWarning)
-			if strings.Count(warning, queuedPublishExitWarning) != 1 || !strings.Contains(warning, "level=WARN") {
-				t.Fatalf("shutdown logged %q, want one warning for the unconfirmed publish", logged.String())
+			if strings.Count(warning, queuedPublishExitWarning) != 1 || !strings.Contains(warning, "level=WARN") ||
+				!strings.Contains(warning, bus.ErrUnacknowledged.Error()) {
+				t.Fatalf("shutdown logged %q, want one warning that the stream may hold the message", logged.String())
 			}
 			t.Logf("the queued publish returned %s after the deadline with the write still held: %s",
 				got.at.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))

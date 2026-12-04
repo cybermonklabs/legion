@@ -80,9 +80,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // (behind), or the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
-	if s.natsExit.ctx != nil {
-		running.agentExit = &s.natsExit
-	}
+	running.agentExit = &s.natsExit
 	return running
 }
 

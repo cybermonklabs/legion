@@ -64,8 +64,9 @@ func (s *server) mayQueueForUnknownSession(
 // this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
 // not a second copy.
 //
-// The attempt settles failed on a publish error, with the refusal or the reason Dispatch could
-// not confirm the publish. An unconfirmed publish may still have stored the message.
+// The attempt settles failed on an ordinary publish error. If the exit deadline stops the
+// publish from starting or stops Dispatch waiting for it, the sweep can resume the same attempt
+// under the same key. A publish that started may still have stored the message.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
@@ -79,7 +80,11 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
-	if err != nil {
+	switch err {
+	case errQueuedPublishNotStartedAtExit, errQueuedPublishWaitAtExit:
+		return sendOutcome{queueCutoff: err}
+	case nil:
+	default:
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
 	// A duplicate names an envelope JetStream discarded, so the attempt records none, as a send's
@@ -103,9 +108,6 @@ const queuedPublishExitWarning = "dispatch: stopped waiting for message publish 
 func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	exit := s.natsExit.ctx
 	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
-	if exit == nil {
-		return publish(ctx, envelope)
-	}
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -132,9 +134,6 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 // queueFailure keeps the listener's "no live session <id>" and says why Dispatch could not
 // confirm the queued copy.
 func queueFailure(failure string, err error) string {
-	if errors.Is(err, errQueuedPublishWaitAtExit) {
-		return failure + "; " + err.Error()
-	}
 	return failure + "; Dispatch could not queue it for the session: " + err.Error()
 }
 
