@@ -65,6 +65,47 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	}
 }
 
+// TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
+// App's own JSON Web Token, which has no account and no permission: through the proxy it reads
+// every GET and HEAD route under /app of the GitHub API host, for every installation of the App.
+// The page says that in place of the accounts, repositories, permissions and target of a scoped
+// token, none of which the token has, and a profile of the token value still prints those four.
+func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
+	const grants = "Grants the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
+	scoped := []string{"GitHub accounts acme", "Repositories every repository the App's installations on these accounts reach", "Permissions metadata: read", "Target none: the whole profile above"}
+	for _, c := range []struct {
+		name, value  string
+		want, absent []string
+	}{
+		{"app", "app", []string{grants}, scoped},
+		{"the control: token", "token", scoped, []string{grants}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			local := r.machine.Secrets.(*memory.Store)
+			local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+				`{"name": "GITHUB_VALUE", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "`+c.value+`"}, "proxy": "github"}`,
+			))
+			enrollmentID, key := r.benSession(t, "ben-box")
+			p := r.request(t, enrollmentID, key, "read the App", nil, "", "GITHUB_VALUE")
+			b := r.browser(t)
+			b.SignIn(t, p.recordID, person(ada))
+			block := pageText(t, recordBlock(t, b.Page(t, p.recordID).Body, p.recordID))
+			for _, want := range c.want {
+				if !strings.Contains(block, want) {
+					t.Errorf("the record's block of a %s profile does not print %q:\n%s", c.value, want, block)
+				}
+			}
+			for _, absent := range c.absent {
+				if strings.Contains(block, absent) {
+					t.Errorf("the record's block of a %s profile prints %q:\n%s", c.value, absent, block)
+				}
+			}
+		})
+	}
+}
+
 // TestTheApprovalPagePrintsAGoogleProfilesScopes: a record for a profile of a
 // google-service-account source prints the profile's google scopes, which are what its token is
 // minted for and so what an approval grants, rather than the wider scopes its source's tag names.

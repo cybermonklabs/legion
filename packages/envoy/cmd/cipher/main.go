@@ -1004,7 +1004,13 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // (leasetime.RenewAfter), read on clk against the lease's end the broker answered, or a third of
 // model.Unit when that end has already passed. cmdRenew runs it on renewModel's model
 // (leasetime.Production in every ordinary build) and clock.Real: 2, 4, 8, 10, 10 … seconds after
-// failures, and a third of the lease, or of a second.
+// failures, and a third of the lease, or of a second. Where the broker answered a failed renewal
+// 503 ISSUER_UNAVAILABLE, it waits the wait that answer asked for where that is longer than its
+// backoff (apiError.RetryAfter, a minute at most): the broker answers so when it could not check
+// the pod's token because its issuer's key set could not be read, and asks for no renewal before
+// then. Only that answer of the broker's own is read: a broker that does not serve answers no such
+// code, so through a gap in its serving renew keeps the backoff the broker's lease bound walks
+// (leasetime), whatever wait a front door's 503 names.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
 	backoff := model.BackoffInitial
 	for {
@@ -1022,17 +1028,23 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 			if ctx.Err() != nil {
 				return 0
 			}
+			wait := backoff
 			var refused *apiError
-			if errors.As(err, &refused) && refused.Permanent() {
-				fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
-				return exitRenewRefused
+			if errors.As(err, &refused) {
+				if refused.Permanent() {
+					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
+					return exitRenewRefused
+				}
+				if refused.Code == issuerUnavailable {
+					wait = max(wait, refused.RetryAfter)
+				}
 			}
 			if tokenErr != nil {
-				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, tokenErr), backoff)
+				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, tokenErr), wait)
 			} else {
-				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, backoff)
+				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, wait)
 			}
-			if clk.Sleep(ctx, backoff) != nil {
+			if clk.Sleep(ctx, wait) != nil {
 				return 0
 			}
 			backoff = model.NextBackoff(backoff)

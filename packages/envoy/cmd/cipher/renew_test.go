@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -123,7 +124,7 @@ func (c noWaitClock) WithDeadline(_ context.Context, at time.Time) (context.Cont
 // exitRenewRefused so the worker shim can stop instead of restarting a renewer whose enrollment
 // has ended.
 func TestRenewSendsThePodsCurrentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -191,7 +192,7 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 // terminal set (here an iat-skewed PROOF_INVALID) reaches the retry wait, production's first
 // backoff of 2 s, rather than exit 76.
 func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	var mu sync.Mutex
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +235,7 @@ func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
 // The loop's clock fails the test at any wait (noWaitClock), so a terminal code that regresses to
 // a retry fails at once, and the fake under it was never armed nor moved.
 func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -267,13 +268,14 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 }
 
 // TestRenewRetriesEveryOtherRefusal: a refusal outside the terminal set keeps the retry backoff.
-// POD_IDENTITY_MISMATCH is among them because the broker also answers it for a token it could not
-// verify while its issuer or key set was unreachable; a real mismatch is bounded by the lease,
-// after which the next renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token
-// the file holds next, and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can
-// clear on its own. Each retry waits production's backoff, 2 s and then 4 s.
+// POD_IDENTITY_MISMATCH is among them because an older broker answers it for a token it could not
+// verify while its issuer or key set was unreachable (a current one answers 503 ISSUER_UNAVAILABLE,
+// whose Retry-After renew waits out); a real mismatch is bounded by the lease, after which the next
+// renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token the file holds next,
+// and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can clear on its own. Each
+// retry waits production's backoff, 2 s and then 4 s.
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -374,7 +376,7 @@ func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 // is a local transient error and starts the retry wait, printed as an ERROR naming the enrollment;
 // it never makes a second, bodyless request.
 func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -614,5 +616,97 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 	}
 	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
 		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
+	}
+}
+
+// TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer
+// when it could not check the pod's token because the issuer's key set could not be read, is tried
+// again after the larger of renew's own backoff (production's 2 s, doubling to 10 s) and that
+// wait, a wait above a minute read as a minute. Each answer is the broker's own
+// (unreadablekeysettest) with its Retry-After alone changed per row. "5 s at 2 s": the first retry
+// waits the 5 s over the 2 s backoff. "5 s at 10 s": the backoff passes the 5 s at its third step,
+// 8 s, and the fourth waits the backoff's 10 s. "90 s": 60 s. "a front door's 503": a 503 that is
+// not the broker's ISSUER_UNAVAILABLE, such as a front door's with no broker behind it, keeps the
+// 2 s backoff whatever wait it names, the schedule the broker's lease bound walks.
+//
+// The loop waits on a fake clock, which the test moves only once the loop has armed the wait the
+// row names (awaitRenewWait), so each wait is read to the nanosecond and no renewal can reach the
+// stand-in before the test moves the clock to the end of the wait before it. The stand-in answers
+// a row's 503s, one for each wait the row names, then the 200 a renewal gets in this file's other
+// tests, a lease of an hour on the fake clock, and counts the renewals it is sent: when the loop
+// arms its wait after the nth 503, the stand-in has been sent n renewals. The run ends on the
+// stand-in's 200, which the loop takes as a renewal: the wait it arms next is the lease's renewal
+// step, a third of the hour, and no retry wait.
+func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
+	fixture := unreadablekeysettest.Read(t).JSONRoute
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		frontDoor  bool
+		want       []time.Duration
+	}{
+		{"5 s at 2 s", "5", false, []time.Duration{5 * time.Second}},
+		{"5 s at 10 s", "5", false, []time.Duration{5 * time.Second, 5 * time.Second, 8 * time.Second, 10 * time.Second}},
+		{"90 s", "90", false, []time.Duration{time.Minute}},
+		{"a front door's 503", "30", true, []time.Duration{2 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte("a-pod-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answer := fixture.Asking(row.retryAfter)
+			fake := clocktest.New(renewStart)
+			var mu sync.Mutex
+			renewals := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				renewals++
+				n := renewals
+				mu.Unlock()
+				if n > len(row.want) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": fake.Now().Add(time.Hour)})
+					return
+				}
+				if row.frontDoor {
+					w.Header().Set("Retry-After", row.retryAfter)
+					http.Error(w, "no healthy upstream", http.StatusServiceUnavailable)
+					return
+				}
+				answer.Write(w)
+			}))
+			defer srv.Close()
+			sent := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return renewals
+			}
+			client, signer, enrollmentID, _ := renewalSession(t, srv.URL)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan int, 1)
+			go func() {
+				result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), io.Discard, fake)
+			}()
+			at := renewStart
+			for i, wait := range row.want {
+				at = at.Add(wait)
+				awaitRenewWait(t, fake, result, fmt.Sprintf("its %s wait after 503 %d asking %s s", wait, i+1, row.retryAfter), at)
+				if n := sent(); n != i+1 {
+					t.Fatalf("the stand-in was sent %d renewals when renew armed its wait after 503 %d, want %d", n, i+1, i+1)
+				}
+				fake.Set(at)
+			}
+			awaitRenewWait(t, fake, result, "the renewal the stand-in answered 200 with a lease of an hour", at.Add(leasetime.RenewAfter(time.Hour)))
+			if n, want := sent(), len(row.want)+1; n != want {
+				t.Fatalf("the stand-in was sent %d renewals, want %d: one for each 503, then the one it answered 200", n, want)
+			}
+			cancel()
+			if code := testwait.Receive(t, "renew loop exit after cancellation", result); code != 0 {
+				t.Fatalf("renew loop exit after cancellation = %d, want 0", code)
+			}
+		})
 	}
 }
