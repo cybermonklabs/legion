@@ -1,0 +1,324 @@
+{
+  "api-v1-ended": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}\n"
+  },
+  "auth-callback-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNCONFIGURED\",\"error\":\"Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)\"}\n"
+  },
+  "auth-params-issuer-error": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback access_denied: fixed issuer refusal\"}\n",
+    "r2": true
+  },
+  "auth-params-missing-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"missing code or state in callback\"}\n"
+  },
+  "auth-session-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SESSION_FAILED\",\"error\":\"session generation\"}\n"
+  },
+  "auth-signin-exchange-failed": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: oidc: exchange code: oauth2: \\\"invalid_grant\\\"\"}\n",
+    "r2": true
+  },
+  "auth-signin-record-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_RECORD_FAILED\",\"error\":\"record sign-in\"}\n"
+  },
+  "auth-signin-start-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_START_FAILED\",\"error\":\"state\"}\n",
+    "rendering_only": true
+  },
+  "auth-signin-superseded": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_SUPERSEDED\",\"error\":\"another Google account signed in to this address meanwhile; start over at /auth/start\"}\n"
+  },
+  "auth-signin-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"
+  },
+  "auth-start-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNCONFIGURED\",\"error\":\"Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)\"}\n"
+  },
+  "auth-state-bad-cookie": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_STATE_INVALID\",\"error\":\"invalid or expired state — start over at /auth/start\"}\n"
+  },
+  "auth-state-no-cookie": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AUTH_STATE_INVALID\",\"error\":\"invalid or expired state — start over at /auth/start\"}\n"
+  },
+  "dashboard-asset-store-busy": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "1"
+      ]
+    },
+    "body": "{\"code\":\"ASSET_STORE_BUSY\",\"error\":\"retained assets are at their memory cap; retry\"}\n"
+  },
+  "dashboard-asset-store-unavailable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ASSET_STORE_UNAVAILABLE\",\"error\":\"retained asset store unavailable\"}\n"
+  },
+  "dashboard-not-built": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DASHBOARD_NOT_BUILT\",\"error\":\"dashboard build not found\"}\n"
+  },
+  "dashboard-static-not-found": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+  },
+  "dashboard-static-read-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"STATIC_READ_FAILED\",\"error\":\"stat failed\"}\n"
+  },
+  "dev-signin-forbidden": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_FORBIDDEN\",\"error\":\"dev sign-in serves loopback peers only, not 192.0.2.1:40000\"}\n"
+  },
+  "dev-signin-input": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEV_SIGNIN_INPUT\",\"error\":\"login query parameter required\"}\n"
+  },
+  "document-socket-signin-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"
+  },
+  "forwarded-for-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+  },
+  "github-method-not-allowed": {
+    "status": 405,
+    "content_type": "application/json",
+    "headers": {
+      "Allow": [
+        "GET"
+      ]
+    },
+    "body": "{\"code\":\"METHOD_NOT_ALLOWED\",\"error\":\"the GitHub proxy reads only: use GET\"}\n"
+  },
+  "github-no-identity": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "github-path-refused": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_PATH_REFUSED\",\"error\":\"the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only\"}\n"
+  },
+  "github-rate-limited": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "7"
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_RATE_LIMITED\",\"error\":\"GitHub rate-limited the App; retry after 7s\"}\n"
+  },
+  "github-token-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_TOKEN_UNAVAILABLE\",\"error\":\"the GitHub App is not configured\"}\n"
+  },
+  "github-upstream-token-mint": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token: POST http://github.example.test/app/installations/12/access_tokens: status 502: {\\\"message\\\":\\\"fixed mint refusal\\\"}\\n\"}\n",
+    "r2": true
+  },
+  "github-upstream-too-large": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body exceeds the 1048576-byte limit\"}\n"
+  },
+  "github-upstream-undecodable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub answered the check runs with a body that does not decode\"}\n"
+  },
+  "host-mismatch": {
+    "status": 421,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"HOST_MISMATCH\",\"error\":\"request Host \\\"other.example.test\\\" is not the dashboard origin \\\"127.0.0.1:8777\\\"\"}\n"
+  },
+  "no-route/api/v1/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ],
+      "Sunset": [
+        "Fri, 01 Jan 2027 00:00:00 GMT"
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/api/v2/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
+  },
+  "no-route/api/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/auth/start-former-host": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/healthz/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/v1/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "no-route/ws/x": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+  },
+  "origin-refused-former-host": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/github/rest/repos/a/b/pulls/1": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v1/issues": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v2/issues": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/auth/logout": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "whoami-event-head-read-failed": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"EVENT_HEAD_READ_FAILED\",\"error\":\"the event log's head could not be read\"}\n"
+  },
+  "whoami-event-head-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"EVENT_HEAD_UNAVAILABLE\",\"error\":\"no event id is proven final yet; ask again\"}\n"
+  },
+  "whoami-no-identity": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  }
+}

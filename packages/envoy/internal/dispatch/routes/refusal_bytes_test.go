@@ -1,0 +1,327 @@
+package routes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+var updateRefusalGoldens = flag.Bool("update", false, "rewrite testdata/refusal-bytes.json")
+
+type routerRefusalBytes struct {
+	Status        int         `json:"status"`
+	ContentType   string      `json:"content_type"`
+	Headers       http.Header `json:"headers"`
+	Body          string      `json:"body"`
+	RenderingOnly bool        `json:"rendering_only,omitempty"`
+	R2            bool        `json:"r2,omitempty"`
+}
+
+type routerRefusalRows map[string]routerRefusalBytes
+
+func (rows routerRefusalRows) record(t *testing.T, name, code string, status int, response *httptest.ResponseRecorder, renderingOnly, r2 bool) {
+	t.Helper()
+	if _, exists := rows[name]; exists {
+		t.Fatalf("duplicate refusal row %q", name)
+	}
+	if got := errorCodeOf(t, response); response.Code != status || got != code {
+		t.Fatalf("%s: got %d %s, want %d %s", name, response.Code, response.Body.String(), status, code)
+	}
+	header := response.Result().Header
+	kept := make(http.Header)
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
+			kept[key] = values
+		}
+	}
+	rows[name] = routerRefusalBytes{response.Code, header.Get("Content-Type"), kept, response.Body.String(), renderingOnly, r2}
+}
+
+func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	rows := make(routerRefusalRows)
+	routerAdmissionRefusalRows(t, rows)
+	routerSignInRefusalRows(t, rows)
+	routerDashboardRefusalRows(t, rows)
+	routerGitHubRefusalRows(t, rows)
+
+	const path = "testdata/refusal-bytes.json"
+	if *updateRefusalGoldens {
+		data, err := json.MarshalIndent(rows, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want routerRefusalRows
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range want {
+		if got, ok := rows[name]; !ok {
+			t.Errorf("missing refusal row %q", name)
+		} else if !reflect.DeepEqual(got, expected) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, expected)
+		}
+	}
+	for name := range rows {
+		if _, ok := want[name]; !ok {
+			t.Errorf("extra refusal row %q", name)
+		}
+	}
+}
+
+func routerRefusalRequest(handler http.Handler, req *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	return response
+}
+
+const refusalOrigin = "http://dispatch.test"
+
+func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.ServerURL = refusalOrigin
+		options.FormerOrigins = []string{"http://former.dispatch.test"}
+		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	})
+	get := func(h http.Handler, target string) *httptest.ResponseRecorder {
+		return routerRefusalRequest(h, httptest.NewRequest(http.MethodGet, target, nil))
+	}
+	for _, path := range []string{"/api/x", "/v1/x", "/ws/x", "/healthz/x"} {
+		rows.record(t, "no-route"+path, "NOT_FOUND", 404, get(handler, refusalOrigin+path), false, false)
+	}
+	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"), false, false)
+	before, after := testAPIV1End.Add(-time.Hour), testAPIV1End.Add(time.Hour)
+	rows.record(t, "no-route/api/v1/x", "NOT_FOUND", 404, get(apiV1EndRouter(t, testAPIV1End, &before), refusalOrigin+"/api/v1/x"), false, false)
+	rows.record(t, "api-v1-ended", "API_V1_ENDED", 410, get(apiV1EndRouter(t, testAPIV1End, &after), refusalOrigin+"/api/v1/x"), false, false)
+	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"), false, false)
+
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/issues", "/auth/logout", "/api/github/rest/repos/a/b/pulls/1", "/", "/api/v2/issues"} {
+		request := httptest.NewRequest(http.MethodPost, refusalOrigin+path, nil)
+		request.Header.Set("Origin", "http://other.example.test")
+		request.AddCookie(cookie)
+		rows.record(t, "origin-refused"+path, "ORIGIN_REFUSED", 403, routerRefusalRequest(handler, request), false, false)
+	}
+	formerWrite := httptest.NewRequest(http.MethodPost, "http://former.dispatch.test/auth/logout", nil)
+	formerWrite.Header.Set("Origin", "http://former.dispatch.test")
+	formerWrite.AddCookie(cookie)
+	rows.record(t, "origin-refused-former-host", "ORIGIN_REFUSED", 403, routerRefusalRequest(handler, formerWrite), false, false)
+
+	forwarded := httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/whoami", nil)
+	forwarded.RemoteAddr = "127.0.0.1:40000"
+	forwarded.Header.Set("X-Forwarded-For", "not-an-address")
+	rows.record(t, "forwarded-for-invalid", "FORWARDED_FOR_INVALID", 400, routerRefusalRequest(handler, forwarded), false, false)
+
+	dev := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
+	wrongHost := devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
+	wrongHost.Host = "other.example.test"
+	rows.record(t, "host-mismatch", "HOST_MISMATCH", 421, routerRefusalRequest(dev, wrongHost), false, false)
+	wrongPeer := devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
+	wrongPeer.RemoteAddr = "192.0.2.1:40000"
+	rows.record(t, "dev-signin-forbidden", "DEV_SIGNIN_FORBIDDEN", 403, routerRefusalRequest(dev, wrongPeer), false, false)
+	rows.record(t, "dev-signin-input", "DEV_SIGNIN_INPUT", 400, routerRefusalRequest(dev, devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin")), false, false)
+}
+
+// unavailableRefusalIdentity makes socket admission take its JSON sign-in refusal path.
+type unavailableRefusalIdentity struct{}
+
+func (unavailableRefusalIdentity) Login(*http.Request) (string, error) {
+	return "", identity.ErrSignInUnavailable
+}
+
+func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	get := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		return routerRefusalRequest(h, httptest.NewRequest(http.MethodGet, refusalOrigin+path, nil))
+	}
+	handler, ctx := newTestRouter(t)
+	rows.record(t, "auth-start-unconfigured", "SIGNIN_UNCONFIGURED", 503, get(handler, "/auth/start"), false, false)
+	rows.record(t, "auth-callback-unconfigured", "SIGNIN_UNCONFIGURED", 503, get(handler, "/auth/callback?code=c&state=s"), false, false)
+	rows.record(t, "whoami-no-identity", "NO_IDENTITY", 401, get(handler, "/auth/whoami"), false, false)
+
+	for _, row := range []struct {
+		name, code string
+		err        error
+	}{
+		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", api.ErrEventHeadUnproven},
+		{"whoami-event-head-read-failed", "EVENT_HEAD_READ_FAILED", errors.New("event head read failed")},
+	} {
+		// New reads eventHead by value. Mount a router with this reader before sending the request.
+		copy := *ctx
+		copy.eventHead = func(context.Context) (int64, error) { return 0, row.err }
+		whoami, background := New(&copy)
+		cleanupRouterBackground(t, background)
+		request := httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/whoami", nil)
+		request.Header.Set("X-Dispatch-User", "alice@d.example")
+		rows.record(t, row.name, row.code, 503, routerRefusalRequest(whoami, request), false, false)
+	}
+
+	rig := newSignInRig(t, "")
+	rows.record(t, "auth-params-missing-code", "AUTH_PARAMS_INVALID", 400, get(rig.handler, "/auth/callback?state=s"), false, false)
+	rows.record(t, "auth-params-issuer-error", "AUTH_PARAMS_INVALID", 400, get(rig.handler, "/auth/callback?error=access_denied&error_description=fixed+issuer+refusal"), false, true)
+	rows.record(t, "auth-state-no-cookie", "AUTH_STATE_INVALID", 400, callbackOn(rig.handler, "fixed-code", "fixed-state", nil), false, false)
+	badCookie := &http.Cookie{Name: oauthStateCookie, Value: "invalid-cookie"}
+	rows.record(t, "auth-state-bad-cookie", "AUTH_STATE_INVALID", 400, callbackOn(rig.handler, "fixed-code", "fixed-state", badCookie), false, false)
+
+	// Only the final answer is recorded; the issuer's one-use codes and OAuth nonce are setup.
+	rig.issuer.SignInAs(personClaims(rigGroup))
+	authURL, stateCookie := rig.start(t, refusalOrigin+"/auth/start")
+	rows.record(t, "auth-signin-exchange-failed", "SIGNIN_FAILED", 502, callbackOn(rig.handler, "fixed-unissued-code", authURL.Query().Get("state"), stateCookie), false, true)
+	for _, row := range []struct {
+		name, code string
+		change     func(*AppContextOptions)
+	}{
+		{"auth-signin-record-failed", "SIGNIN_RECORD_FAILED", func(options *AppContextOptions) { options.People = failingSignIns{rig.people} }},
+		{"auth-session-failed", "SESSION_FAILED", func(options *AppContextOptions) { options.Sessions = failingSessions{rig.sessions} }},
+	} {
+		rig.issuer.SignInAs(personClaims(rigGroup))
+		authURL, stateCookie := rig.start(t, refusalOrigin+"/auth/start")
+		code, state := rig.issuer.Authorize(t, authURL.String())
+		rows.record(t, row.name, row.code, 500, callbackOn(rig.rebuilt(t, row.change), code, state, stateCookie), false, false)
+	}
+
+	domain := newDomainSignInRig(t)
+	domain.people.afterSignIn = func() {
+		if err := domain.people.SignInSubject(t.Context(), rigGoogleEmail, "other-subject", "other-refresh"); err != nil {
+			t.Errorf("record superseding sign-in: %v", err)
+		}
+	}
+	rows.record(t, "auth-signin-superseded", "SIGNIN_SUPERSEDED", 409, domain.signIn(t, googleClaims("original-subject")), false, false)
+
+	rig.issuer.FailDiscovery(http.StatusServiceUnavailable)
+	undiscovered, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "")
+		options.SignInRule = identity.GroupRule{Group: rigGroup}
+	})
+	rows.record(t, "auth-signin-unavailable", "SIGNIN_UNAVAILABLE", 503, get(undiscovered, "/auth/start"), false, false)
+	socket, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.Identity = unavailableRefusalIdentity{} })
+	rows.record(t, "document-socket-signin-unavailable", "SIGNIN_UNAVAILABLE", 503, get(socket, "/ws/doc/11111111-1111-4111-8111-111111111111"), false, false)
+
+	response := httptest.NewRecorder()
+	writeCodeError(response, http.StatusInternalServerError, "state", codeSigninStartFailed)
+	rows.record(t, "auth-signin-start-failed", "SIGNIN_START_FAILED", 500, response, true, false)
+}
+
+func routerDashboardRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	handler, ctx := newTestRouter(t)
+	get := func(path string) *httptest.ResponseRecorder {
+		return routerRefusalRequest(handler, httptest.NewRequest(http.MethodGet, refusalOrigin+path, nil))
+	}
+	rows.record(t, "dashboard-not-built", "DASHBOARD_NOT_BUILT", 404, get("/"), false, false)
+	ctx.WebDistDir = t.TempDir()
+	rows.record(t, "dashboard-static-not-found", "STATIC_NOT_FOUND", 404, get("/assets/missing.js"), false, false)
+	// A symlink to itself makes stat fail independently of the test user's permissions.
+	if err := os.Symlink("loop.js", filepath.Join(ctx.WebDistDir, "loop.js")); err != nil {
+		t.Fatal(err)
+	}
+	rows.record(t, "dashboard-static-read-failed", "STATIC_READ_FAILED", 500, get("/loop.js"), false, false)
+	ctx.AssetStore = &fakeAssetStore{err: errors.New("object store unavailable")}
+	rows.record(t, "dashboard-asset-store-unavailable", "ASSET_STORE_UNAVAILABLE", 502, get("/assets/unavailable.js"), false, false)
+	ctx.AssetStore = &fakeAssetStore{err: context.DeadlineExceeded}
+	rows.record(t, "dashboard-asset-store-busy", "ASSET_STORE_BUSY", 503, get("/assets/busy.js"), false, false)
+}
+
+func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	const prefix = "/api/github/rest/repos/a/"
+	const pull = prefix + "b/pulls/1"
+	request := func(h http.Handler, method, path, login string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, refusalOrigin+path, nil)
+		if login != "" {
+			req.Header.Set("X-Dispatch-User", login)
+		}
+		return routerRefusalRequest(h, req)
+	}
+	const person = "alice@d.example"
+	handler, _ := newTestRouter(t)
+	rows.record(t, "github-no-identity", "NO_IDENTITY", 401, request(handler, http.MethodGet, pull, ""), false, false)
+	rows.record(t, "github-method-not-allowed", "METHOD_NOT_ALLOWED", 405, request(handler, http.MethodPost, pull, person), false, false)
+	rows.record(t, "github-path-refused", "GITHUB_PATH_REFUSED", 404, request(handler, http.MethodGet, prefix+"b/commits", person), false, false)
+	rows.record(t, "github-token-unavailable", "GITHUB_TOKEN_UNAVAILABLE", 503, request(handler, http.MethodGet, pull, person), false, false)
+
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/a/b/installation":
+			_, _ = w.Write([]byte(`{"id":11,"permissions":{"pull_requests":"read","checks":"read"}}`))
+		case "GET /repos/a/mint/installation":
+			_, _ = w.Write([]byte(`{"id":12,"permissions":{"pull_requests":"read"}}`))
+		case "POST /app/installations/11/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"fixed-installation-token","expires_at":"2099-01-01T00:00:00Z"}`))
+		case "POST /app/installations/12/access_tokens":
+			http.Error(w, `{"message":"fixed mint refusal"}`, http.StatusBadGateway)
+		case "GET /repos/a/b/pulls/1":
+			_, _ = w.Write([]byte(strings.Repeat("x", 1<<20+1)))
+		case "GET /repos/a/b/commits/0123456789abcdef0123456789abcdef01234567/check-runs":
+			_, _ = w.Write([]byte("not JSON"))
+		case "GET /repos/a/b/pulls/2":
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	// The token-mint refusal includes the request URL. Keep that URL fixed and
+	// direct only its connection to the port chosen for this fake GitHub.
+	backend, err := url.Parse(github)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := &http.Client{Transport: refusalGitHubTransport{backend}}
+	_, pem := githubapptest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusal", PEM: pem},
+		"http://github.example.test", githubapp.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, ctx := newTestRouter(t)
+	ctx.apiDeps.GitHub = client
+	rows.record(t, "github-upstream-token-mint", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"mint/pulls/1", person), false, true)
+	rows.record(t, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person), false, false)
+	rows.record(t, "github-upstream-undecodable", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/commits/0123456789abcdef0123456789abcdef01234567/check-runs", person), false, false)
+	rows.record(t, "github-rate-limited", "GITHUB_RATE_LIMITED", 503, request(handler, http.MethodGet, prefix+"b/pulls/2", person), false, false)
+}
+
+type refusalGitHubTransport struct{ backend *url.URL }
+
+func (transport refusalGitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	local := request.Clone(request.Context())
+	local.URL.Scheme, local.URL.Host = transport.backend.Scheme, transport.backend.Host
+	return http.DefaultTransport.RoundTrip(local)
+}

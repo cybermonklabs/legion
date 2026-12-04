@@ -1,0 +1,706 @@
+v1 v2 ACCEPT_ALREADY_ACCEPTED 409, v1 ACCEPT_ALREADY_ACCEPTED 409	409	application/json	{}	{"code":"ACCEPT_ALREADY_ACCEPTED","error":"m"}
+v1 v2 ACCEPT_FAILED 409, v1 ACCEPT_FAILED 409	409	application/json	{}	{"code":"ACCEPT_FAILED","error":"m"}
+v1 v2 ACCEPT_FORBIDDEN 403, v1 ACCEPT_FORBIDDEN 403	403	application/json	{}	{"code":"ACCEPT_FORBIDDEN","error":"m"}
+v1 v2 ACCEPT_NOT_ASIDE_OR_STEER 409, v1 ACCEPT_NOT_ASIDE_OR_STEER 409	409	application/json	{}	{"code":"ACCEPT_NOT_ASIDE_OR_STEER","error":"m"}
+v1 v2 ACCEPT_NOT_DIRECT 409, v1 ACCEPT_NOT_DIRECT 409	409	application/json	{}	{"code":"ACCEPT_NOT_DIRECT","error":"m"}
+v1 v2 ACCEPT_NOT_REQUESTED_BY_AUTHOR 409, v1 ACCEPT_NOT_REQUESTED_BY_AUTHOR 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_AUTHOR","error":"m"}
+v1 v2 ACCEPT_NOT_REQUESTED_BY_PERSON 409, v1 ACCEPT_NOT_REQUESTED_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_PERSON","error":"m"}
+v1 v2 ACCEPT_NOT_WRITTEN_BY_PERSON 409, v1 ACCEPT_NOT_WRITTEN_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_WRITTEN_BY_PERSON","error":"m"}
+v1 v2 ACCEPT_STALE 409, v1 ACCEPT_STALE 409	409	application/json	{}	{"code":"ACCEPT_STALE","error":"m"}
+v1 v2 ACCEPT_SUPERSEDED 409, v1 ACCEPT_SUPERSEDED 409	409	application/json	{}	{"code":"ACCEPT_SUPERSEDED","error":"m"}
+v1 v2 ACCEPT_WRITTEN_BY_AGENT 409, v1 ACCEPT_WRITTEN_BY_AGENT 409	409	application/json	{}	{"code":"ACCEPT_WRITTEN_BY_AGENT","error":"m"}
+v1 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}
+v1 v2 ACTOR_SESSION_MISMATCH 403, v1 ACTOR_SESSION_MISMATCH 403	403	application/json	{}	{"code":"ACTOR_SESSION_MISMATCH","error":"m"}
+v1 v2 ADVANCES_INPUT 400, v1 ADVANCES_INPUT 400	400	application/json	{}	{"code":"ADVANCES_INPUT","error":"m"}
+v1 v2 ADVANCES_REVISION 409, v1 ADVANCES_REVISION 409	409	application/json	{}	{"code":"ADVANCES_REVISION","error":"m"}
+v1 v2 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE 500, v1 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE 500	500	application/json	{}	{"code":"AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE","error":"m"}
+v1 v2 AGENT_SECRETS_UNAVAILABLE 503, v1 AGENT_SECRETS_UNAVAILABLE 503	503	application/json	{}	{"code":"AGENT_SECRETS_UNAVAILABLE","error":"m"}
+v1 v2 AGENT_TOKEN_INPUT 400, v1 AGENT_TOKEN_INPUT 400	400	application/json	{}	{"code":"AGENT_TOKEN_INPUT","error":"m"}
+v1 v2 ALREADY_ACTIONED 409, v1 ALREADY_ACTIONED 409	409	application/json	{}	{"code":"ALREADY_ACTIONED","error":"m"}
+v1 v2 AMBIGUOUS_ISSUE_REF 400, v1 AMBIGUOUS_ISSUE_REF 400	400	application/json	{}	{"code":"AMBIGUOUS_ISSUE_REF","error":"m"}
+v1 v2 ANCHOR_MISSING 409, v1 ANCHOR_MISSING 409	409	application/json	{}	{"code":"ANCHOR_MISSING","error":"m"}
+v1 v2 ANCHOR_ORPHANED 409, v1 ANCHOR_ORPHANED 409	409	application/json	{}	{"code":"ANCHOR_ORPHANED","error":"m"}
+v1 v2 ANSWER_NOT_KEPT *, v1 ANSWER_NOT_KEPT *	200	application/json	{}	{"code":"ANSWER_NOT_KEPT","error":"m"}
+v1 v2 APPROVAL_WAITS_ON_HUMAN 409, v1 APPROVAL_WAITS_ON_HUMAN 409	409	application/json	{}	{"code":"APPROVAL_WAITS_ON_HUMAN","error":"m"}
+v1 v2 APPROVER_ME_ONLY 400, v1 APPROVER_ME_ONLY 400	400	application/json	{}	{"code":"APPROVER_ME_ONLY","error":"m"}
+v1 v2 APPROVE_ONLY_TOKEN 403, v1 APPROVE_ONLY_TOKEN 403	403	application/json	{}	{"code":"APPROVE_ONLY_TOKEN","error":"m"}
+v1 v2 ARTIFACT_AGENT_OWNED 400, v1 ARTIFACT_AGENT_OWNED 400	400	application/json	{}	{"code":"ARTIFACT_AGENT_OWNED","error":"m"}
+v1 v2 ARTIFACT_INPUT 400, v1 ARTIFACT_INPUT 400	400	application/json	{}	{"code":"ARTIFACT_INPUT","error":"m"}
+v1 v2 ARTIFACT_KIND_MISMATCH 400, v1 ARTIFACT_KIND_MISMATCH 400	400	application/json	{}	{"code":"ARTIFACT_KIND_MISMATCH","error":"m"}
+v1 v2 ARTIFACT_LINKED 400, v1 ARTIFACT_LINKED 400	400	application/json	{}	{"code":"ARTIFACT_LINKED","error":"m"}
+v1 v2 ARTIFACT_NAME_TAKEN 409, v1 ARTIFACT_NAME_TAKEN 409	409	application/json	{}	{"code":"ARTIFACT_NAME_TAKEN","error":"m"}
+v1 v2 ARTIFACT_NOT_FOUND 404, v1 ARTIFACT_NOT_FOUND 404	404	application/json	{}	{"code":"ARTIFACT_NOT_FOUND","error":"m"}
+v1 v2 ARTIFACT_NOT_UNTOUCHED 409, v1 ARTIFACT_NOT_UNTOUCHED 409	409	application/json	{}	{"code":"ARTIFACT_NOT_UNTOUCHED","error":"m"}
+v1 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}
+v1 v2 ARTIFACT_PROJECT_DOCUMENT 400, v1 ARTIFACT_PROJECT_DOCUMENT 400	400	application/json	{}	{"code":"ARTIFACT_PROJECT_DOCUMENT","error":"m"}
+v1 v2 ARTIFACT_REFERENCE_AMBIGUOUS 400, v1 ARTIFACT_REFERENCE_AMBIGUOUS 400	400	application/json	{}	{"code":"ARTIFACT_REFERENCE_AMBIGUOUS","error":"m"}
+v1 v2 ARTIFACT_ROLE_NAME 400, v1 ARTIFACT_ROLE_NAME 400	400	application/json	{}	{"code":"ARTIFACT_ROLE_NAME","error":"m"}
+v1 v2 ASK_ANSWERED 409, v1 ASK_ANSWERED 409	409	application/json	{}	{"code":"ASK_ANSWERED","error":"m"}
+v1 v2 ASK_ANSWERED 409, v1 ASK_CLOSED 409	409	application/json	{}	{"code":"ASK_CLOSED","error":"m"}
+v1 v2 ASK_ANSWER_CHANGED 409, v1 ASK_ANSWER_CHANGED 409	409	application/json	{}	{"code":"ASK_ANSWER_CHANGED","error":"m"}
+v1 v2 ASK_APPROVAL_REVIEW 409, v1 ASK_APPROVAL_REVIEW 409	409	application/json	{}	{"code":"ASK_APPROVAL_REVIEW","error":"m"}
+v1 v2 ASK_BLOCK_TEXT 400, v1 ASK_BLOCK_TEXT 400	400	application/json	{}	{"code":"ASK_BLOCK_TEXT","error":"m"}
+v1 v2 ASK_EDITED 409, v1 ASK_EDITED 409	409	application/json	{}	{"code":"ASK_EDITED","error":"m"}
+v1 v2 ASK_ID_INPUT 400, v1 ASK_ID_INPUT 400	400	application/json	{}	{"code":"ASK_ID_INPUT","error":"m"}
+v1 v2 ASK_KIND_FIXED 409, v1 ASK_KIND_FIXED 409	409	application/json	{}	{"code":"ASK_KIND_FIXED","error":"m"}
+v1 v2 ASK_KIND_INPUT 400, v1 ASK_KIND_INPUT 400	400	application/json	{}	{"code":"ASK_KIND_INPUT","error":"m"}
+v1 v2 ASK_NOT_DECLINABLE 409, v1 ASK_NOT_DECLINABLE 409	409	application/json	{}	{"code":"ASK_NOT_DECLINABLE","error":"m"}
+v1 v2 ASK_NOT_OPEN 409, v1 ASK_NOT_OPEN 409	409	application/json	{}	{"code":"ASK_NOT_OPEN","error":"m"}
+v1 v2 ASK_RESOLVED 409, v1 ASK_RESOLVED 409	409	application/json	{}	{"code":"ASK_RESOLVED","error":"m"}
+v1 v2 ASK_REVISION_REQUIRED 400, v1 ASK_REVISION_REQUIRED 400	400	application/json	{}	{"code":"ASK_REVISION_REQUIRED","error":"m"}
+v1 v2 ASK_STATE_INVALID 500, v1 ASK_STATE_INVALID 500	500	application/json	{}	{"code":"ASK_STATE_INVALID","error":"m"}
+v1 v2 ASSIGNEE_NOT_ALLOWED 400, v1 ASSIGNEE_NOT_ALLOWED 400	400	application/json	{}	{"code":"ASSIGNEE_NOT_ALLOWED","error":"m"}
+v1 v2 AS_OF_NOT_SERVED 400, v1 AS_OF_NOT_SERVED 400	400	application/json	{}	{"code":"AS_OF_NOT_SERVED","error":"m"}
+v1 v2 AS_OF_TOKEN_NOT_SERVED 403, v1 AS_OF_TOKEN_NOT_SERVED 403	403	application/json	{}	{"code":"AS_OF_TOKEN_NOT_SERVED","error":"m"}
+v1 v2 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400, v1 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_CONFLICT","error":"m"}
+v1 v2 AUTHOR_SESSION_OR_PROJECT_REQUIRED 400, v1 AUTHOR_SESSION_OR_PROJECT_REQUIRED 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_REQUIRED","error":"m"}
+v1 v2 BLOCKED_BY_INPUT 400, v1 BLOCKED_BY_INPUT 400	400	application/json	{}	{"code":"BLOCKED_BY_INPUT","error":"m"}
+v1 v2 BLOCK_NOT_FOUND 404, v1 TARGET_NOT_FOUND 404	404	application/json	{}	{"code":"TARGET_NOT_FOUND","error":"m"}
+v1 v2 BROADCAST_EMPTY 400, v1 BROADCAST_EMPTY 400	400	application/json	{}	{"code":"BROADCAST_EMPTY","error":"m"}
+v1 v2 BROADCAST_INPUT 400, v1 BROADCAST_INPUT 400	400	application/json	{}	{"code":"BROADCAST_INPUT","error":"m"}
+v1 v2 BROADCAST_NOT_FOUND 404, v1 BROADCAST_NOT_FOUND 404	404	application/json	{}	{"code":"BROADCAST_NOT_FOUND","error":"m"}
+v1 v2 BROKER_TOKEN_KEY_MISMATCH 401, v1 BROKER_TOKEN_KEY_MISMATCH 401	401	application/json	{}	{"code":"BROKER_TOKEN_KEY_MISMATCH","error":"m"}
+v1 v2 BROKER_TOKEN_NOT_ACTIVE 401, v1 BROKER_TOKEN_NOT_ACTIVE 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"m"}
+v1 v2 BROKER_TOKEN_NOT_A_SESSION 401, v1 BROKER_TOKEN_NOT_A_SESSION 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_A_SESSION","error":"m"}
+v1 v2 BROKER_TOKEN_PROOF_INVALID 401, v1 BROKER_TOKEN_PROOF_INVALID 401	401	application/json	{}	{"code":"BROKER_TOKEN_PROOF_INVALID","error":"m"}
+v1 v2 BROKER_TOKEN_RATE_LIMITED 429, v1 BROKER_TOKEN_RATE_LIMITED 429	429	application/json	{}	{"code":"BROKER_TOKEN_RATE_LIMITED","error":"m"}
+v1 v2 BROKER_UNAVAILABLE 503, v1 BROKER_UNAVAILABLE 503	503	application/json	{}	{"code":"BROKER_UNAVAILABLE","error":"m"}
+v1 v2 BROWSER_SIGN_IN_REQUIRED 403, v1 BROWSER_SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"BROWSER_SIGN_IN_REQUIRED","error":"m"}
+v1 v2 CAP_EXCEEDED 400, v1 CAP_EXCEEDED 400	400	application/json	{}	{"code":"CAP_EXCEEDED","error":"m"}
+v1 v2 CHECK_AMBIGUOUS 409, v1 CHECK_AMBIGUOUS 409	409	application/json	{}	{"code":"CHECK_AMBIGUOUS","error":"m"}
+v1 v2 CHECK_CONTENDED 409, v1 CHECK_CONTENDED 409	409	application/json	{}	{"code":"CHECK_CONTENDED","error":"m"}
+v1 v2 CHECK_PROVED_BY_CI 409, v1 CHECK_PROVED_BY_CI 409	409	application/json	{}	{"code":"CHECK_PROVED_BY_CI","error":"m"}
+v1 v2 CLAIM_CONTENDED 409, v1 CLAIM_CONTENDED 409	409	application/json	{}	{"code":"CLAIM_CONTENDED","error":"m"}
+v1 v2 COMMENT_ID_INPUT 400, v1 COMMENT_ID_INPUT 400	400	application/json	{}	{"code":"COMMENT_ID_INPUT","error":"m"}
+v1 v2 COMMENT_NOT_FOUND 404, v1 COMMENT_NOT_FOUND 404	404	application/json	{}	{"code":"COMMENT_NOT_FOUND","error":"m"}
+v1 v2 COMPONENTS_INPUT 400, v1 COMPONENTS_INPUT 400	400	application/json	{}	{"code":"COMPONENTS_INPUT","error":"m"}
+v1 v2 DATABASE_UNAVAILABLE 503, v1 DATABASE_UNAVAILABLE 503	503	application/json	{}	{"code":"DATABASE_UNAVAILABLE","error":"m"}
+v1 v2 DECISION_BLOCK_IN_BODY 400, v1 DECISION_BLOCK_IN_BODY 400	400	application/json	{}	{"code":"DECISION_BLOCK_IN_BODY","error":"m"}
+v1 v2 DECISION_CHANGED 409, v1 DECISION_CHANGED 409	409	application/json	{}	{"code":"DECISION_CHANGED","error":"m"}
+v1 v2 DELETE_CONTENDED 409, v1 DELETE_CONTENDED 409	409	application/json	{}	{"code":"DELETE_CONTENDED","error":"m"}
+v1 v2 DELIVERY_NOT_CONFIGURED 404, v1 DELIVERY_NOT_CONFIGURED 404	404	application/json	{}	{"code":"DELIVERY_NOT_CONFIGURED","error":"m"}
+v1 v2 DELIVERY_SETTINGS_ACCESS 409, v1 DELIVERY_SETTINGS_ACCESS 409	409	application/json	{}	{"code":"DELIVERY_SETTINGS_ACCESS","error":"m"}
+v1 v2 DELIVERY_SETTINGS_INPUT 400, v1 DELIVERY_SETTINGS_INPUT 400	400	application/json	{}	{"code":"DELIVERY_SETTINGS_INPUT","error":"m"}
+v1 v2 DEPLOY_COMMIT_UNKNOWN 400, v1 DEPLOY_COMMIT_UNKNOWN 400	400	application/json	{}	{"code":"DEPLOY_COMMIT_UNKNOWN","error":"m"}
+v1 v2 DEPLOY_INPUT 400, v1 DEPLOY_INPUT 400	400	application/json	{}	{"code":"DEPLOY_INPUT","error":"m"}
+v1 v2 DEPLOY_NOT_NEWEST 409, v1 DEPLOY_NOT_NEWEST 409	409	application/json	{}	{"code":"DEPLOY_NOT_NEWEST","error":"m"}
+v1 v2 DEPLOY_RUN_NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"NOT_FOUND","error":"m"}
+v1 v2 DOCUMENT_LIVE 409, v1 DOCUMENT_LIVE 409	409	application/json	{}	{"code":"DOCUMENT_LIVE","error":"m"}
+v1 v2 DOCUMENT_LOADS 409, v1 DOCUMENT_LOADS 409	409	application/json	{}	{"code":"DOCUMENT_LOADS","error":"m"}
+v1 v2 DOCUMENT_UNLOADABLE 409, v1 DOCUMENT_UNLOADABLE 409	409	application/json	{}	{"code":"DOCUMENT_UNLOADABLE","error":"m"}
+v1 v2 DOCUMENT_WRITER_NOT_ARCHITECT 403, v1 DOCUMENT_WRITER_NOT_ARCHITECT 403	403	application/json	{}	{"code":"DOCUMENT_WRITER_NOT_ARCHITECT","error":"m"}
+v1 v2 DOC_NEWER_CONTENT 409, v1 DOC_NEWER_CONTENT 409	409	application/json	{}	{"code":"DOC_NEWER_CONTENT","error":"m"}
+v1 v2 DOC_SCHEMA 409, v1 DOC_SCHEMA 409	409	application/json	{}	{"code":"DOC_SCHEMA","error":"m"}
+v1 v2 DOC_SERVICE_UNAVAILABLE 503, v1 DOC_SERVICE_UNAVAILABLE 503	503	application/json	{}	{"code":"DOC_SERVICE_UNAVAILABLE","error":"m"}
+v1 v2 DUE_DATE_INPUT 400, v1 DUE_DATE_INPUT 400	400	application/json	{}	{"code":"DUE_DATE_INPUT","error":"m"}
+v1 v2 DURATION_INPUT 400, v1 DURATION_INPUT 400	400	application/json	{}	{"code":"DURATION_INPUT","error":"m"}
+v1 v2 EDIT_LOST_TO_CONCURRENT_CHANGE 409, v1 EDIT_LOST_TO_CONCURRENT_CHANGE 409	409	application/json	{}	{"code":"EDIT_LOST_TO_CONCURRENT_CHANGE","error":"m"}
+v1 v2 EDIT_QUEUE_FULL 429, v1 EDIT_QUEUE_FULL 429	429	application/json	{}	{"code":"EDIT_QUEUE_FULL","error":"m"}
+v1 v2 ENVOY_REFILLING 503, v1 ENVOY_REFILLING 503	503	application/json	{}	{"code":"ENVOY_REFILLING","error":"m"}
+v1 v2 ENVOY_UNAVAILABLE 503, v1 ENVOY_UNAVAILABLE 503	503	application/json	{}	{"code":"ENVOY_UNAVAILABLE","error":"m"}
+v1 v2 ENVOY_UNSUBSCRIBE_FAILED 502, v1 ENVOY_UNSUBSCRIBE_FAILED 502	502	application/json	{}	{"code":"ENVOY_UNSUBSCRIBE_FAILED","error":"m"}
+v1 v2 EXCLUDE_ISSUE_INPUT 400, v1 EXCLUDE_ISSUE_INPUT 400	400	application/json	{}	{"code":"EXCLUDE_ISSUE_INPUT","error":"m"}
+v1 v2 EXTERNAL_LINK_TAKEN 409, v1 EXTERNAL_LINK_TAKEN 409	409	application/json	{}	{"code":"EXTERNAL_LINK_TAKEN","error":"m"}
+v1 v2 EXTERNAL_PROJECT_MISMATCH 400, v1 EXTERNAL_PROJECT_MISMATCH 400	400	application/json	{}	{"code":"EXTERNAL_PROJECT_MISMATCH","error":"m"}
+v1 v2 FEATURE_OFF 404, v1 FEATURE_OFF 404	404	application/json	{}	{"code":"FEATURE_OFF","error":"m"}
+v1 v2 FILE_MISSING 500, v1 FILE_MISSING 500	500	application/json	{}	{"code":"FILE_MISSING","error":"m"}
+v1 v2 FILE_STORE_UNAVAILABLE 502, v1 FILE_STORE_UNAVAILABLE 502	502	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v1 v2 FILE_STORE_UNCONFIGURED 503, v1 FILE_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v1 v2 FOLLOWER_FORBIDDEN 403, v1 FOLLOWER_FORBIDDEN 403	403	application/json	{}	{"code":"FOLLOWER_FORBIDDEN","error":"m"}
+v1 v2 FOLLOWER_INPUT 400, v1 FOLLOWER_INPUT 400	400	application/json	{}	{"code":"FOLLOWER_INPUT","error":"m"}
+v1 v2 FOLLOWER_NOT_FOUND 404, v1 FOLLOWER_NOT_FOUND 404	404	application/json	{}	{"code":"FOLLOWER_NOT_FOUND","error":"m"}
+v1 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}
+v1 v2 FORWARDED_FOR_INVALID 400, v1 FORWARDED_FOR_INVALID 400	400	application/json	{}	{"code":"FORWARDED_FOR_INVALID","error":"m"}
+v1 v2 FRAME_INPUT 400, v1 FRAME_INPUT 400	400	application/json	{}	{"code":"FRAME_INPUT","error":"m"}
+v1 v2 GITHUB_APP_UNCONFIGURED 503, v1 GITHUB_APP_UNCONFIGURED 503	503	application/json	{}	{"code":"GITHUB_APP_UNCONFIGURED","error":"m"}
+v1 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}
+v1 v2 GOING_ASKER_NAMES_NOBODY 403, v1 GOING_ASKER_NAMES_NOBODY 403	403	application/json	{}	{"code":"GOING_ASKER_NAMES_NOBODY","error":"m"}
+v1 v2 GOING_INPUT 400, v1 GOING_INPUT 400	400	application/json	{}	{"code":"GOING_INPUT","error":"m"}
+v1 v2 GOING_REQUEST_NOT_FOUND 404, v1 GOING_REQUEST_NOT_FOUND 404	404	application/json	{}	{"code":"GOING_REQUEST_NOT_FOUND","error":"m"}
+v1 v2 HANDOFF_FORBIDDEN 403, v1 HANDOFF_FORBIDDEN 403	403	application/json	{}	{"code":"HANDOFF_FORBIDDEN","error":"m"}
+v1 v2 HANDOFF_ID_INPUT 400, v1 HANDOFF_ID_INPUT 400	400	application/json	{}	{"code":"HANDOFF_ID_INPUT","error":"m"}
+v1 v2 HANDOFF_INPUT 400, v1 HANDOFF_INPUT 400	400	application/json	{}	{"code":"HANDOFF_INPUT","error":"m"}
+v1 v2 HANDOFF_NOT_FOUND 404, v1 HANDOFF_NOT_FOUND 404	404	application/json	{}	{"code":"HANDOFF_NOT_FOUND","error":"m"}
+v1 v2 HOST_MISMATCH 421, v1 HOST_MISMATCH 421	421	application/json	{}	{"code":"HOST_MISMATCH","error":"m"}
+v1 v2 IDENTITY_ERROR 500, v1 IDENTITY_ERROR 500	500	application/json	{}	{"code":"IDENTITY_ERROR","error":"m"}
+v1 v2 ID_AMBIGUOUS 409, v1 ID_AMBIGUOUS 409	409	application/json	{}	{"code":"ID_AMBIGUOUS","error":"m"}
+v1 v2 INTERNAL 500, v1 DOC_SCHEMA 500	500	application/json	{}	{"code":"DOC_SCHEMA","error":"m"}
+v1 v2 INTERNAL 500, v1 INTERNAL 500	500	application/json	{}	{"code":"INTERNAL","error":"m"}
+v1 v2 INVALID_ADVANCES 400, v1 INVALID_ADVANCES 400	400	application/json	{}	{"code":"INVALID_ADVANCES","error":"m"}
+v1 v2 INVALID_ANCHOR 400, v1 INVALID_ANCHOR 400	400	application/json	{}	{"code":"INVALID_ANCHOR","error":"m"}
+v1 v2 INVALID_ANSWER 400, v1 INVALID_ANSWER 400	400	application/json	{}	{"code":"INVALID_ANSWER","error":"m"}
+v1 v2 INVALID_ARTIFACT 400, v1 INVALID_ARTIFACT 400	400	application/json	{}	{"code":"INVALID_ARTIFACT","error":"m"}
+v1 v2 INVALID_ASK 400, v1 INVALID_ASK 400	400	application/json	{}	{"code":"INVALID_ASK","error":"m"}
+v1 v2 INVALID_ASK_BLOCK 400, v1 INVALID_ASK_BLOCK 400	400	application/json	{}	{"code":"INVALID_ASK_BLOCK","error":"m"}
+v1 v2 INVALID_ASK_STATE 400, v1 INVALID_ASK_STATE 400	400	application/json	{}	{"code":"INVALID_ASK_STATE","error":"m"}
+v1 v2 INVALID_ASK_THREAD 400, v1 INVALID_ASK_THREAD 400	400	application/json	{}	{"code":"INVALID_ASK_THREAD","error":"m"}
+v1 v2 INVALID_AUTHOR 400, v1 INVALID_AUTHOR 400	400	application/json	{}	{"code":"INVALID_AUTHOR","error":"m"}
+v1 v2 INVALID_BODY 400, v1 INVALID_BODY 400	400	application/json	{}	{"code":"INVALID_BODY","error":"m"}
+v1 v2 INVALID_CI_CHECK 400, v1 INVALID_CI_CHECK 400	400	application/json	{}	{"code":"INVALID_CI_CHECK","error":"m"}
+v1 v2 INVALID_CLOSED_BEFORE 400, v1 INVALID_CLOSED_BEFORE 400	400	application/json	{}	{"code":"INVALID_CLOSED_BEFORE","error":"m"}
+v1 v2 INVALID_CLOSED_SINCE 400, v1 INVALID_CLOSED_SINCE 400	400	application/json	{}	{"code":"INVALID_CLOSED_SINCE","error":"m"}
+v1 v2 INVALID_CLOSED_WINDOW 400, v1 INVALID_CLOSED_WINDOW 400	400	application/json	{}	{"code":"INVALID_CLOSED_WINDOW","error":"m"}
+v1 v2 INVALID_COMMENT 400, v1 INVALID_COMMENT 400	400	application/json	{}	{"code":"INVALID_COMMENT","error":"m"}
+v1 v2 INVALID_DECISION 400, v1 INVALID_DECISION 400	400	application/json	{}	{"code":"INVALID_DECISION","error":"m"}
+v1 v2 INVALID_ISSUE 400, v1 INVALID_ISSUE 400	400	application/json	{}	{"code":"INVALID_ISSUE","error":"m"}
+v1 v2 INVALID_ISSUE_REF 400, v1 INVALID_ISSUE_REF 400	400	application/json	{}	{"code":"INVALID_ISSUE_REF","error":"m"}
+v1 v2 INVALID_JSON 400, v1 INVALID_JSON 400	400	application/json	{}	{"code":"INVALID_JSON","error":"m"}
+v1 v2 INVALID_KEEP 400, v1 INVALID_KEEP 400	400	application/json	{}	{"code":"INVALID_KEEP","error":"m"}
+v1 v2 INVALID_KEYWORDS_ONLY 400, v1 INVALID_KEYWORDS_ONLY 400	400	application/json	{}	{"code":"INVALID_KEYWORDS_ONLY","error":"m"}
+v1 v2 INVALID_KIND 400, v1 INVALID_KIND 400	400	application/json	{}	{"code":"INVALID_KIND","error":"m"}
+v1 v2 INVALID_LIMIT 400, v1 INVALID_LIMIT 400	400	application/json	{}	{"code":"INVALID_LIMIT","error":"m"}
+v1 v2 INVALID_MARKDOWN 400, v1 INVALID_MARKDOWN 400	400	application/json	{}	{"code":"INVALID_MARKDOWN","error":"m"}
+v1 v2 INVALID_MESSAGE 400, v1 INVALID_MESSAGE 400	400	application/json	{}	{"code":"INVALID_MESSAGE","error":"m"}
+v1 v2 INVALID_NUMBER_PROJECT 400, v1 INVALID_NUMBER_PROJECT 400	400	application/json	{}	{"code":"INVALID_NUMBER_PROJECT","error":"m"}
+v1 v2 INVALID_OFFSET 400, v1 INVALID_OFFSET 400	400	application/json	{}	{"code":"INVALID_OFFSET","error":"m"}
+v1 v2 INVALID_OP 400, v1 INVALID_OP 400	400	application/json	{}	{"code":"INVALID_OP","error":"m"}
+v1 v2 INVALID_PRECONDITION 400, v1 INVALID_PRECONDITION 400	400	application/json	{}	{"code":"INVALID_PRECONDITION","error":"m"}
+v1 v2 INVALID_PRIORITY 400, v1 INVALID_PRIORITY 400	400	application/json	{}	{"code":"INVALID_PRIORITY","error":"m"}
+v1 v2 INVALID_PROJECT 400, v1 INVALID_PROJECT 400	400	application/json	{}	{"code":"INVALID_PROJECT","error":"m"}
+v1 v2 INVALID_QUERY 400, v1 INVALID_QUERY 400	400	application/json	{}	{"code":"INVALID_QUERY","error":"m"}
+v1 v2 INVALID_REFERENCE 400, v1 INVALID_REFERENCE 400	400	application/json	{}	{"code":"INVALID_REFERENCE","error":"m"}
+v1 v2 INVALID_REPOSITORY 400, v1 INVALID_REPOSITORY 400	400	application/json	{}	{"code":"INVALID_REPOSITORY","error":"m"}
+v1 v2 INVALID_RESOLUTION 400, v1 INVALID_RESOLUTION 400	400	application/json	{}	{"code":"INVALID_RESOLUTION","error":"m"}
+v1 v2 INVALID_REVIEW 400, v1 INVALID_REVIEW 400	400	application/json	{}	{"code":"INVALID_REVIEW","error":"m"}
+v1 v2 INVALID_ROLE_HOLDER 400, v1 INVALID_ROLE_HOLDER 400	400	application/json	{}	{"code":"INVALID_ROLE_HOLDER","error":"m"}
+v1 v2 INVALID_ROUTE_STATUS 400, v1 INVALID_ROUTE_STATUS 400	400	application/json	{}	{"code":"INVALID_ROUTE_STATUS","error":"m"}
+v1 v2 INVALID_SESSION_ID 400, v1 INVALID_SESSION_ID 400	400	application/json	{}	{"code":"INVALID_SESSION_ID","error":"m"}
+v1 v2 INVALID_SINCE 400, v1 INVALID_SINCE 400	400	application/json	{}	{"code":"INVALID_SINCE","error":"m"}
+v1 v2 INVALID_STATE 400, v1 INVALID_STATE 400	400	application/json	{}	{"code":"INVALID_STATE","error":"m"}
+v1 v2 INVALID_STATUS 400, v1 INVALID_STATUS 400	400	application/json	{}	{"code":"INVALID_STATUS","error":"m"}
+v1 v2 INVALID_SUGGESTION 400, v1 INVALID_SUGGESTION 400	400	application/json	{}	{"code":"INVALID_SUGGESTION","error":"m"}
+v1 v2 INVALID_UPDATED_SINCE 400, v1 INVALID_UPDATED_SINCE 400	400	application/json	{}	{"code":"INVALID_UPDATED_SINCE","error":"m"}
+v1 v2 INVALID_URL 400, v1 INVALID_URL 400	400	application/json	{}	{"code":"INVALID_URL","error":"m"}
+v1 v2 INVALID_UTF8 400, v1 INVALID_UTF8 400	400	application/json	{}	{"code":"INVALID_UTF8","error":"m"}
+v1 v2 INVALID_VERSION 400, v1 INVALID_VERSION 400	400	application/json	{}	{"code":"INVALID_VERSION","error":"m"}
+v1 v2 ISSUE_CHANGED 409, v1 ISSUE_CHANGED 409	409	application/json	{}	{"code":"ISSUE_CHANGED","error":"m"}
+v1 v2 ISSUE_CLAIMED 409, v1 ISSUE_CLAIMED 409	409	application/json	{}	{"code":"ISSUE_CLAIMED","error":"m"}
+v1 v2 ISSUE_CLOSED 409, v1 ISSUE_CLOSED 409	409	application/json	{}	{"code":"ISSUE_CLOSED","error":"m"}
+v1 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"DEPENDENCY_CYCLE","error":"m"}
+v1 v2 ISSUE_CYCLE 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"PARENT_INPUT","error":"m"}
+v1 v2 ISSUE_NOT_FOUND 404, v1 ISSUE_NOT_FOUND 404	404	application/json	{}	{"code":"ISSUE_NOT_FOUND","error":"m"}
+v1 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}
+v1 v2 KEY_COMMITTED 409, v1 KEY_COMMITTED 409	409	application/json	{}	{"code":"KEY_COMMITTED","error":"m"}
+v1 v2 KEY_INVALID 400, v1 KEY_INVALID 400	400	application/json	{}	{"code":"KEY_INVALID","error":"m"}
+v1 v2 KEY_IN_FLIGHT 409, v1 KEY_IN_FLIGHT 409	409	application/json	{}	{"code":"KEY_IN_FLIGHT","error":"m"}
+v1 v2 KEY_REUSED 422, v1 KEY_REUSED 422	422	application/json	{}	{"code":"KEY_REUSED","error":"m"}
+v1 v2 LABELS_INPUT 400, v1 LABELS_INPUT 400	400	application/json	{}	{"code":"LABELS_INPUT","error":"m"}
+v1 v2 LEGION_NOT_CONFIGURED 404, v1 LEGION_NOT_CONFIGURED 404	404	application/json	{}	{"code":"LEGION_NOT_CONFIGURED","error":"m"}
+v1 v2 LEGION_SETTING_INPUT 400, v1 LEGION_SETTING_INPUT 400	400	application/json	{}	{"code":"LEGION_SETTING_INPUT","error":"m"}
+v1 v2 LEGION_STATUS_SCOPE_REQUIRED 403, v1 LEGION_STATUS_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"LEGION_STATUS_SCOPE_REQUIRED","error":"m"}
+v1 v2 LOGIN_CHANGED 409, v1 LOGIN_CHANGED 409	409	application/json	{}	{"code":"LOGIN_CHANGED","error":"m"}
+v1 v2 MENTION_INPUT 400, v1 MENTION_INPUT 400	400	application/json	{}	{"code":"MENTION_INPUT","error":"m"}
+v1 v2 MESSAGE_ID_INPUT 400, v1 MESSAGE_ID_INPUT 400	400	application/json	{}	{"code":"MESSAGE_ID_INPUT","error":"m"}
+v1 v2 MESSAGE_INPUT 400, v1 MESSAGE_INPUT 400	400	application/json	{}	{"code":"MESSAGE_INPUT","error":"m"}
+v1 v2 MESSAGE_NOT_FOUND 404, v1 MESSAGE_NOT_FOUND 404	404	application/json	{}	{"code":"MESSAGE_NOT_FOUND","error":"m"}
+v1 v2 MESSAGE_TARGET_CHANGED 409, v1 MESSAGE_TARGET_CHANGED 409	409	application/json	{}	{"code":"MESSAGE_TARGET_CHANGED","error":"m"}
+v1 v2 NEAR_COPY_CHECK_ID_INPUT 400, v1 NEAR_COPY_CHECK_ID_INPUT 400	400	application/json	{}	{"code":"NEAR_COPY_CHECK_ID_INPUT","error":"m"}
+v1 v2 NEAR_COPY_CHECK_NOT_FOUND 404, v1 NEAR_COPY_CHECK_NOT_FOUND 404	404	application/json	{}	{"code":"NEAR_COPY_CHECK_NOT_FOUND","error":"m"}
+v1 v2 NOT_ANSWERER 403, v1 NOT_ANSWERER 403	403	application/json	{}	{"code":"NOT_ANSWERER","error":"m"}
+v1 v2 NOT_AN_ISSUE_MESSAGE 409, v1 NOT_AN_ISSUE_MESSAGE 409	409	application/json	{}	{"code":"NOT_AN_ISSUE_MESSAGE","error":"m"}
+v1 v2 NOT_AUTHOR 403, v1 NOT_AUTHOR 403	403	application/json	{}	{"code":"NOT_AUTHOR","error":"m"}
+v1 v2 NOT_DOCUMENT 400, v1 NOT_DOCUMENT 400	400	application/json	{}	{"code":"NOT_DOCUMENT","error":"m"}
+v1 v2 NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"NOT_FOUND","error":"m"}
+v1 v2 NOT_PLAN_DOCUMENT 409, v1 NOT_PLAN_DOCUMENT 409	409	application/json	{}	{"code":"NOT_PLAN_DOCUMENT","error":"m"}
+v1 v2 NOT_REMOVABLE 409, v1 NOT_REMOVABLE 409	409	application/json	{}	{"code":"NOT_REMOVABLE","error":"m"}
+v1 v2 NOT_SPEC_DOCUMENT 409, v1 NOT_SPEC_DOCUMENT 409	409	application/json	{}	{"code":"NOT_SPEC_DOCUMENT","error":"m"}
+v1 v2 NO_IDENTITY 401, v1 NO_IDENTITY 401	401	application/json	{}	{"code":"NO_IDENTITY","error":"m"}
+v1 v2 NO_VERIFICATION_DOCUMENT 409, v1 NO_VERIFICATION_DOCUMENT 409	409	application/json	{}	{"code":"NO_VERIFICATION_DOCUMENT","error":"m"}
+v1 v2 NO_VERSION 409, v1 NO_VERSION 409	409	application/json	{}	{"code":"NO_VERSION","error":"m"}
+v1 v2 NUL_CHARACTER 400, v1 NUL_CHARACTER 400	400	application/json	{}	{"code":"NUL_CHARACTER","error":"m"}
+v1 v2 OAUTH_SCOPE_REQUIRED 403, v1 OAUTH_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"OAUTH_SCOPE_REQUIRED","error":"m"}
+v1 v2 OIDC_ISSUER_UNAVAILABLE 503, v1 OIDC_ISSUER_UNAVAILABLE 503	503	application/json	{}	{"code":"OIDC_ISSUER_UNAVAILABLE","error":"m"}
+v1 v2 OIDC_TOKEN_INVALID 401, v1 OIDC_TOKEN_INVALID 401	401	application/json	{}	{"code":"OIDC_TOKEN_INVALID","error":"m"}
+v1 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}
+v1 v2 ORIGIN_REFUSED 403, v1 ORIGIN_REFUSED 403	403	application/json	{}	{"code":"ORIGIN_REFUSED","error":"m"}
+v1 v2 OWNER_INVALID 400, v1 OWNER_INVALID 400	400	application/json	{}	{"code":"OWNER_INVALID","error":"m"}
+v1 v2 PARENT_CONTENDED 409, v1 PARENT_CONTENDED 409	409	application/json	{}	{"code":"PARENT_CONTENDED","error":"m"}
+v1 v2 PARENT_INPUT 400, v1 PARENT_INPUT 400	400	application/json	{}	{"code":"PARENT_INPUT","error":"m"}
+v1 v2 PARENT_STATUS_CONFLICT 409, v1 PARENT_STATUS_CONFLICT 409	409	application/json	{}	{"code":"PARENT_STATUS_CONFLICT","error":"m"}
+v1 v2 PARENT_TOO_DEEP 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"PARENT_INPUT","error":"m"}
+v1 v2 PAUSE_ARMED 409, v1 PAUSE_ARMED 409	409	application/json	{}	{"code":"PAUSE_ARMED","error":"m"}
+v1 v2 PAUSE_NOT_ARMED 404, v1 PAUSE_NOT_ARMED 404	404	application/json	{}	{"code":"PAUSE_NOT_ARMED","error":"m"}
+v1 v2 PAUSE_POINT_INPUT 400, v1 PAUSE_POINT_INPUT 400	400	application/json	{}	{"code":"PAUSE_POINT_INPUT","error":"m"}
+v1 v2 PLAN_APPROVED_BY_REVIEW 409, v1 PLAN_APPROVED_BY_REVIEW 409	409	application/json	{}	{"code":"PLAN_APPROVED_BY_REVIEW","error":"m"}
+v1 v2 PLAN_INPUT 400, v1 PLAN_INPUT 400	400	application/json	{}	{"code":"PLAN_INPUT","error":"m"}
+v1 v2 PLAN_OTHER_ISSUE 409, v1 PLAN_OTHER_ISSUE 409	409	application/json	{}	{"code":"PLAN_OTHER_ISSUE","error":"m"}
+v1 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}
+v1 v2 POST_DELETED 409, v1 POST_DELETED 409	409	application/json	{}	{"code":"POST_DELETED","error":"m"}
+v1 v2 PRECONDITION_FAILED 409, v1 PRECONDITION_FAILED 409	409	application/json	{}	{"code":"PRECONDITION_FAILED","error":"m"}
+v1 v2 PRIORITY_CHANGED 409, v1 PRIORITY_CHANGED 409	409	application/json	{}	{"code":"PRIORITY_CHANGED","error":"m"}
+v1 v2 PRIORITY_EXISTS 409, v1 PRIORITY_EXISTS 409	409	application/json	{}	{"code":"PRIORITY_EXISTS","error":"m"}
+v1 v2 PRIORITY_INPUT 400, v1 PRIORITY_INPUT 400	400	application/json	{}	{"code":"PRIORITY_INPUT","error":"m"}
+v1 v2 PRIORITY_NOT_FOUND 404, v1 PRIORITY_NOT_FOUND 404	404	application/json	{}	{"code":"PRIORITY_NOT_FOUND","error":"m"}
+v1 v2 PROJECT_EXISTS 409, v1 PROJECT_EXISTS 409	409	application/json	{}	{"code":"PROJECT_EXISTS","error":"m"}
+v1 v2 PROJECT_NOT_FOUND 404, v1 PROJECT_NOT_FOUND 404	404	application/json	{}	{"code":"PROJECT_NOT_FOUND","error":"m"}
+v1 v2 PROJECT_SCOPE 403, v1 PROJECT_SCOPE 403	403	application/json	{}	{"code":"PROJECT_SCOPE","error":"m"}
+v1 v2 PROJECT_SCOPE_DEPLOYMENT 403, v1 PROJECT_SCOPE_DEPLOYMENT 403	403	application/json	{}	{"code":"PROJECT_SCOPE_DEPLOYMENT","error":"m"}
+v1 v2 QUERY_KEY_UNKNOWN 400, v1 QUERY_KEY_UNKNOWN 400	400	application/json	{}	{"code":"QUERY_KEY_UNKNOWN","error":"m"}
+v1 v2 QUEUED_ON_BUS 404, v1 QUEUED_ON_BUS 404	404	application/json	{}	{"code":"QUEUED_ON_BUS","error":"m"}
+v1 v2 RANK_INPUT 400, v1 RANK_INPUT 400	400	application/json	{}	{"code":"RANK_INPUT","error":"m"}
+v1 v2 READ_ONLY_TOKEN 403, v1 READ_ONLY_TOKEN 403	403	application/json	{}	{"code":"READ_ONLY_TOKEN","error":"m"}
+v1 v2 REASON_REQUIRED 400, v1 REASON_REQUIRED 400	400	application/json	{}	{"code":"REASON_REQUIRED","error":"m"}
+v1 v2 REFERENCES_TIMEOUT 503, v1 REFERENCES_TIMEOUT 503	503	application/json	{}	{"code":"REFERENCES_TIMEOUT","error":"m"}
+v1 v2 REPLACE_FIELDS 400, v1 REPLACE_FIELDS 400	400	application/json	{}	{"code":"REPLACE_FIELDS","error":"m"}
+v1 v2 REPLY_FORBIDDEN 403, v1 REPLY_FORBIDDEN 403	403	application/json	{}	{"code":"REPLY_FORBIDDEN","error":"m"}
+v1 v2 REQUEST_BODY_UNREADABLE 400, v1 REQUEST_BODY_UNREADABLE 400	400	application/json	{}	{"code":"REQUEST_BODY_UNREADABLE","error":"m"}
+v1 v2 REQUEST_TOO_LARGE 413, v1 CAP_EXCEEDED 413	413	application/json	{}	{"code":"CAP_EXCEEDED","error":"m"}
+v1 v2 REQUEST_TOO_LARGE 413, v1 REQUEST_TOO_LARGE 413	413	application/json	{}	{"code":"REQUEST_TOO_LARGE","error":"m"}
+v1 v2 RESULTS_ONLY_TOKEN 403, v1 RESULTS_ONLY_TOKEN 403	403	application/json	{}	{"code":"RESULTS_ONLY_TOKEN","error":"m"}
+v1 v2 RESULT_COMMIT_UNKNOWN 400, v1 RESULT_COMMIT_UNKNOWN 400	400	application/json	{}	{"code":"RESULT_COMMIT_UNKNOWN","error":"m"}
+v1 v2 RESULT_CONTRADICTS 400, v1 RESULT_CONTRADICTS 400	400	application/json	{}	{"code":"RESULT_CONTRADICTS","error":"m"}
+v1 v2 RESULT_ID_INPUT 400, v1 RESULT_ID_INPUT 400	400	application/json	{}	{"code":"RESULT_ID_INPUT","error":"m"}
+v1 v2 RESULT_INPUT 400, v1 RESULT_INPUT 400	400	application/json	{}	{"code":"RESULT_INPUT","error":"m"}
+v1 v2 RESULT_NOT_FOUND 404, v1 RESULT_NOT_FOUND 404	404	application/json	{}	{"code":"RESULT_NOT_FOUND","error":"m"}
+v1 v2 RESULT_RETRACTED 409, v1 RESULT_RETRACTED 409	409	application/json	{}	{"code":"RESULT_RETRACTED","error":"m"}
+v1 v2 RETRACTION_FORBIDDEN 403, v1 RETRACTION_FORBIDDEN 403	403	application/json	{}	{"code":"RETRACTION_FORBIDDEN","error":"m"}
+v1 v2 RETRACTION_INPUT 400, v1 RETRACTION_INPUT 400	400	application/json	{}	{"code":"RETRACTION_INPUT","error":"m"}
+v1 v2 REVIEW_VERSION_MOVED 409, v1 REVIEW_VERSION_MOVED 409	409	application/json	{}	{"code":"REVIEW_VERSION_MOVED","error":"m"}
+v1 v2 ROLE_HOLDER_FORBIDDEN 403, v1 ROLE_HOLDER_FORBIDDEN 403	403	application/json	{}	{"code":"ROLE_HOLDER_FORBIDDEN","error":"m"}
+v1 v2 ROLE_HOLDER_NOT_PROVEN 403, v1 ROLE_HOLDER_NOT_PROVEN 403	403	application/json	{}	{"code":"ROLE_HOLDER_NOT_PROVEN","error":"m"}
+v1 v2 ROUTE_CHANGED 409, v1 ROUTE_CHANGED 409	409	application/json	{}	{"code":"ROUTE_CHANGED","error":"m"}
+v1 v2 ROUTE_INVALID 400, v1 ROUTE_INVALID 400	400	application/json	{}	{"code":"ROUTE_INVALID","error":"m"}
+v1 v2 RUN_ID_INPUT 400, v1 RUN_ID_INPUT 400	400	application/json	{}	{"code":"RUN_ID_INPUT","error":"m"}
+v1 v2 SEARCH_BUSY 503, v1 SEARCH_BUSY 503	503	application/json	{}	{"code":"SEARCH_BUSY","error":"m"}
+v1 v2 SEARCH_COVERAGE_FOLD_BEHIND 503, v1 SEARCH_COVERAGE_FOLD_BEHIND 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_FOLD_BEHIND","error":"m"}
+v1 v2 SEARCH_COVERAGE_NOT_FILLED 503, v1 SEARCH_COVERAGE_NOT_FILLED 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_NOT_FILLED","error":"m"}
+v1 v2 SEARCH_COVERAGE_TIMEOUT 503, v1 SEARCH_COVERAGE_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_TIMEOUT","error":"m"}
+v1 v2 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400, v1 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400	400	application/json	{}	{"code":"SEARCH_RECORDS_WINDOW_OVER_24_HOURS","error":"m"}
+v1 v2 SEARCH_RECORD_NOT_FOUND 404, v1 SEARCH_RECORD_NOT_FOUND 404	404	application/json	{}	{"code":"SEARCH_RECORD_NOT_FOUND","error":"m"}
+v1 v2 SEARCH_RECORD_NOT_YOURS 403, v1 SEARCH_RECORD_NOT_YOURS 403	403	application/json	{}	{"code":"SEARCH_RECORD_NOT_YOURS","error":"m"}
+v1 v2 SEARCH_TIMEOUT 503, v1 SEARCH_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_TIMEOUT","error":"m"}
+v1 v2 SESSION_GROUP_ID_INPUT 400, v1 SESSION_GROUP_ID_INPUT 400	400	application/json	{}	{"code":"SESSION_GROUP_ID_INPUT","error":"m"}
+v1 v2 SESSION_GROUP_INPUT 400, v1 SESSION_GROUP_INPUT 400	400	application/json	{}	{"code":"SESSION_GROUP_INPUT","error":"m"}
+v1 v2 SESSION_GROUP_NAME_IS_SESSION_TITLE 409, v1 SESSION_GROUP_NAME_IS_SESSION_TITLE 409	409	application/json	{}	{"code":"SESSION_GROUP_NAME_IS_SESSION_TITLE","error":"m"}
+v1 v2 SESSION_GROUP_NAME_TAKEN 409, v1 SESSION_GROUP_NAME_TAKEN 409	409	application/json	{}	{"code":"SESSION_GROUP_NAME_TAKEN","error":"m"}
+v1 v2 SESSION_GROUP_NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"NOT_FOUND","error":"m"}
+v1 v2 SESSION_ID_INPUT 400, v1 SESSION_ID_INPUT 400	400	application/json	{}	{"code":"SESSION_ID_INPUT","error":"m"}
+v1 v2 SESSION_IN_GROUP 409, v1 SESSION_IN_GROUP 409	409	application/json	{}	{"code":"SESSION_IN_GROUP","error":"m"}
+v1 v2 SESSION_REQUIRED 400, v1 SESSION_REQUIRED 400	400	application/json	{}	{"code":"SESSION_REQUIRED","error":"m"}
+v1 v2 SESSION_SCOPE 403, v1 SESSION_SCOPE 403	403	application/json	{}	{"code":"SESSION_SCOPE","error":"m"}
+v1 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}
+v1 v2 SIGNIN_UNAVAILABLE 503, v1 SIGNIN_UNAVAILABLE 503	503	application/json	{}	{"code":"SIGNIN_UNAVAILABLE","error":"m"}
+v1 v2 SIGN_IN_REQUIRED 403, v1 SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"SIGN_IN_REQUIRED","error":"m"}
+v1 v2 SLOW_WRITE_CUT_OFF 503, v1 SLOW_WRITE_CUT_OFF 503	503	application/json	{}	{"code":"SLOW_WRITE_CUT_OFF","error":"m"}
+v1 v2 SNOOZE_INPUT 400, v1 SNOOZE_INPUT 400	400	application/json	{}	{"code":"SNOOZE_INPUT","error":"m"}
+v1 v2 SOURCE_ACCESS 409, v1 SOURCE_ACCESS 409	409	application/json	{}	{"code":"SOURCE_ACCESS","error":"m"}
+v1 v2 SOURCE_INPUT 400, v1 SOURCE_INPUT 400	400	application/json	{}	{"code":"SOURCE_INPUT","error":"m"}
+v1 v2 SOURCE_NOT_FOUND 404, v1 SOURCE_NOT_FOUND 404	404	application/json	{}	{"code":"SOURCE_NOT_FOUND","error":"m"}
+v1 v2 SPEC_FORM 409, v1 SPEC_FORM 409	409	application/json	{}	{"code":"SPEC_FORM","error":"m"}
+v1 v2 STATE_INVALID 400, v1 STATE_INVALID 400	400	application/json	{}	{"code":"STATE_INVALID","error":"m"}
+v1 v2 STATE_STALE 409, v1 STATE_STALE 409	409	application/json	{}	{"code":"STATE_STALE","error":"m"}
+v1 v2 STATUS_CHANGE_INPUT 400, v1 STATUS_CHANGE_INPUT 400	400	application/json	{}	{"code":"STATUS_CHANGE_INPUT","error":"m"}
+v1 v2 STEP_INPUT 400, v1 STEP_INPUT 400	400	application/json	{}	{"code":"STEP_INPUT","error":"m"}
+v1 v2 STEP_NOT_FOUND 404, v1 STEP_NOT_FOUND 404	404	application/json	{}	{"code":"STEP_NOT_FOUND","error":"m"}
+v1 v2 STEP_OTHER_ISSUE 409, v1 STEP_OTHER_ISSUE 409	409	application/json	{}	{"code":"STEP_OTHER_ISSUE","error":"m"}
+v1 v2 STEP_WRITER 403, v1 STEP_WRITER 403	403	application/json	{}	{"code":"STEP_WRITER","error":"m"}
+v1 v2 STREAM_UNAVAILABLE 503, v1 STREAM_UNAVAILABLE 503	503	application/json	{}	{"code":"STREAM_UNAVAILABLE","error":"m"}
+v1 v2 SUBSCRIBER_NOT_FOUND 404, v1 SUBSCRIBER_NOT_FOUND 404	404	application/json	{}	{"code":"SUBSCRIBER_NOT_FOUND","error":"m"}
+v1 v2 SUMMARY_INPUT 400, v1 SUMMARY_INPUT 400	400	application/json	{}	{"code":"SUMMARY_INPUT","error":"m"}
+v1 v2 TABLE_WIDTH 400, v1 TABLE_WIDTH 400	400	application/json	{}	{"code":"TABLE_WIDTH","error":"m"}
+v1 v2 TARGET_AMBIGUOUS 409, v1 TARGET_AMBIGUOUS 409	409	application/json	{}	{"code":"TARGET_AMBIGUOUS","error":"m"}
+v1 v2 TARGET_NOT_FOUND 404, v1 TARGET_NOT_FOUND 404	404	application/json	{}	{"code":"TARGET_NOT_FOUND","error":"m"}
+v1 v2 TARGET_SPANS_BLOCKS 400, v1 TARGET_SPANS_BLOCKS 400	400	application/json	{}	{"code":"TARGET_SPANS_BLOCKS","error":"m"}
+v1 v2 TEST_HOOKS_OFF 404, v1 TEST_HOOKS_OFF 404	404	application/json	{}	{"code":"TEST_HOOKS_OFF","error":"m"}
+v1 v2 TEST_HOOK_FAILED 500, v1 TEST_HOOK_FAILED 500	500	application/json	{}	{"code":"TEST_HOOK_FAILED","error":"m"}
+v1 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}
+v1 v2 THREAD_ID_INPUT 400, v1 THREAD_ID_INPUT 400	400	application/json	{}	{"code":"THREAD_ID_INPUT","error":"m"}
+v1 v2 TOKEN_ID_INPUT 400, v1 TOKEN_ID_INPUT 400	400	application/json	{}	{"code":"TOKEN_ID_INPUT","error":"m"}
+v1 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}
+v1 v2 TOKEN_SCOPES_INPUT 400, v1 TOKEN_SCOPES_INPUT 400	400	application/json	{}	{"code":"TOKEN_SCOPES_INPUT","error":"m"}
+v1 v2 TURN_REQUIRES_ASK 400, v1 TURN_REQUIRES_ASK 400	400	application/json	{}	{"code":"TURN_REQUIRES_ASK","error":"m"}
+v1 v2 UNAUTHORIZED 401, v1 UNAUTHORIZED 401	401	application/json	{}	{"code":"UNAUTHORIZED","error":"m"}
+v1 v2 UNKNOWN_CHECK 400, v1 UNKNOWN_CHECK 400	400	application/json	{}	{"code":"UNKNOWN_CHECK","error":"m"}
+v1 v2 VERSION_NOT_FOUND 404, v1 VERSION_NOT_FOUND 404	404	application/json	{}	{"code":"VERSION_NOT_FOUND","error":"m"}
+v1 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}
+v1 v2 none, v1 API_V1_ENDED 410	410	application/json	{}	{"code":"API_V1_ENDED","error":"m"}
+v1 v2 none, v1 ARTIFACT_EXPIRED 409	409	application/json	{}	{"code":"ARTIFACT_EXPIRED","error":"m"}
+v1 v2 none, v1 ARTIFACT_MISSING 409	409	application/json	{}	{"code":"ARTIFACT_MISSING","error":"m"}
+v1 v2 none, v1 ARTIFACT_NOT_ITS_DIGEST 409	409	application/json	{}	{"code":"ARTIFACT_NOT_ITS_DIGEST","error":"m"}
+v1 v2 none, v1 ARTIFACT_NOT_THE_RUNS 409	409	application/json	{}	{"code":"ARTIFACT_NOT_THE_RUNS","error":"m"}
+v1 v2 none, v1 ARTIFACT_SHAPE_REFUSED 409	409	application/json	{}	{"code":"ARTIFACT_SHAPE_REFUSED","error":"m"}
+v1 v2 none, v1 ASK_THREAD 409	409	application/json	{}	{"code":"ASK_THREAD","error":"m"}
+v1 v2 none, v1 AS_OF_SEARCH_NOT_FILLED 409	409	application/json	{}	{"code":"AS_OF_SEARCH_NOT_FILLED","error":"m"}
+v1 v2 none, v1 CALLER_SHAPE_REFUSED 403	403	application/json	{}	{"code":"CALLER_SHAPE_REFUSED","error":"m"}
+v1 v2 none, v1 CALL_NOT_MAINS 403	403	application/json	{}	{"code":"CALL_NOT_MAINS","error":"m"}
+v1 v2 none, v1 CHECK_NOT_IN_FILES 409	409	application/json	{}	{"code":"CHECK_NOT_IN_FILES","error":"m"}
+v1 v2 none, v1 CHECK_NOT_THIS_JOBS 409	409	application/json	{}	{"code":"CHECK_NOT_THIS_JOBS","error":"m"}
+v1 v2 none, v1 CHECK_RUN_NOT_SHOWN 403	403	application/json	{}	{"code":"CHECK_RUN_NOT_SHOWN","error":"m"}
+v1 v2 none, v1 CHECK_RUN_NOT_THE_RUNS 403	403	application/json	{}	{"code":"CHECK_RUN_NOT_THE_RUNS","error":"m"}
+v1 v2 none, v1 CHECK_RUN_UNREADABLE 503	503	application/json	{}	{"code":"CHECK_RUN_UNREADABLE","error":"m"}
+v1 v2 none, v1 COMMIT_NOT_THE_RUNS 403	403	application/json	{}	{"code":"COMMIT_NOT_THE_RUNS","error":"m"}
+v1 v2 none, v1 FILES_UNREADABLE 503	503	application/json	{}	{"code":"FILES_UNREADABLE","error":"m"}
+v1 v2 none, v1 INVALID_AS_OF 400	400	application/json	{}	{"code":"INVALID_AS_OF","error":"m"}
+v1 v2 none, v1 INVALID_COMMENT 409	409	application/json	{}	{"code":"INVALID_COMMENT","error":"m"}
+v1 v2 none, v1 REPOSITORY_NOT_THE_PROJECTS 403	403	application/json	{}	{"code":"REPOSITORY_NOT_THE_PROJECTS","error":"m"}
+v1 v2 none, v1 RESULTS_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"RESULTS_SCOPE_REQUIRED","error":"m"}
+v1 v2 none, v1 RUN_NOT_THE_PAIRS 403	403	application/json	{}	{"code":"RUN_NOT_THE_PAIRS","error":"m"}
+v1 v2 none, v1 SPEC_FILES_REFUSED 409	409	application/json	{}	{"code":"SPEC_FILES_REFUSED","error":"m"}
+v1 v2 none, v1 WORKFLOW_NOT_SHOWN 409	409	application/json	{}	{"code":"WORKFLOW_NOT_SHOWN","error":"m"}
+v1 v2 none, v1 WORKFLOW_UNREADABLE 503	503	application/json	{}	{"code":"WORKFLOW_UNREADABLE","error":"m"}
+v2 v2 ACCEPT_ALREADY_ACCEPTED 409, v1 ACCEPT_ALREADY_ACCEPTED 409	409	application/json	{}	{"code":"ACCEPT_ALREADY_ACCEPTED","error":"m"}
+v2 v2 ACCEPT_FAILED 409, v1 ACCEPT_FAILED 409	409	application/json	{}	{"code":"ACCEPT_FAILED","error":"m"}
+v2 v2 ACCEPT_FORBIDDEN 403, v1 ACCEPT_FORBIDDEN 403	403	application/json	{}	{"code":"ACCEPT_FORBIDDEN","error":"m"}
+v2 v2 ACCEPT_NOT_ASIDE_OR_STEER 409, v1 ACCEPT_NOT_ASIDE_OR_STEER 409	409	application/json	{}	{"code":"ACCEPT_NOT_ASIDE_OR_STEER","error":"m"}
+v2 v2 ACCEPT_NOT_DIRECT 409, v1 ACCEPT_NOT_DIRECT 409	409	application/json	{}	{"code":"ACCEPT_NOT_DIRECT","error":"m"}
+v2 v2 ACCEPT_NOT_REQUESTED_BY_AUTHOR 409, v1 ACCEPT_NOT_REQUESTED_BY_AUTHOR 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_AUTHOR","error":"m"}
+v2 v2 ACCEPT_NOT_REQUESTED_BY_PERSON 409, v1 ACCEPT_NOT_REQUESTED_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_PERSON","error":"m"}
+v2 v2 ACCEPT_NOT_WRITTEN_BY_PERSON 409, v1 ACCEPT_NOT_WRITTEN_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_WRITTEN_BY_PERSON","error":"m"}
+v2 v2 ACCEPT_STALE 409, v1 ACCEPT_STALE 409	409	application/json	{}	{"code":"ACCEPT_STALE","error":"m"}
+v2 v2 ACCEPT_SUPERSEDED 409, v1 ACCEPT_SUPERSEDED 409	409	application/json	{}	{"code":"ACCEPT_SUPERSEDED","error":"m"}
+v2 v2 ACCEPT_WRITTEN_BY_AGENT 409, v1 ACCEPT_WRITTEN_BY_AGENT 409	409	application/json	{}	{"code":"ACCEPT_WRITTEN_BY_AGENT","error":"m"}
+v2 v2 ACCOUNT_LACKS_POWER 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_LACKS_POWER","error":"m"}
+v2 v2 ACCOUNT_NOT_LISTED 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_NOT_LISTED","error":"m"}
+v2 v2 ACCOUNT_TOKENS_OFF 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_TOKENS_OFF","error":"m"}
+v2 v2 ACCOUNT_TOKEN_EXPIRED 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_TOKEN_EXPIRED","error":"m"}
+v2 v2 ACCOUNT_TOKEN_INVALID 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_TOKEN_INVALID","error":"m"}
+v2 v2 ACCOUNT_TOKEN_TOO_LONG_LIVED 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_TOKEN_TOO_LONG_LIVED","error":"m"}
+v2 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}
+v2 v2 ACTOR_SESSION_MISMATCH 403, v1 ACTOR_SESSION_MISMATCH 403	403	application/json	{}	{"code":"ACTOR_SESSION_MISMATCH","error":"m"}
+v2 v2 ADVANCES_INPUT 400, v1 ADVANCES_INPUT 400	400	application/json	{}	{"code":"ADVANCES_INPUT","error":"m"}
+v2 v2 ADVANCES_REVISION 409, v1 ADVANCES_REVISION 409	409	application/json	{}	{"code":"ADVANCES_REVISION","error":"m"}
+v2 v2 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE 500, v1 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE 500	500	application/json	{}	{"code":"AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE","error":"m"}
+v2 v2 AGENT_SECRETS_REFUSAL_UNDECLARED 502, v1 none	502	application/json	{}	{"code":"AGENT_SECRETS_REFUSAL_UNDECLARED","error":"m"}
+v2 v2 AGENT_SECRETS_UNAVAILABLE 503, v1 AGENT_SECRETS_UNAVAILABLE 503	503	application/json	{}	{"code":"AGENT_SECRETS_UNAVAILABLE","error":"m"}
+v2 v2 AGENT_TOKEN_INPUT 400, v1 AGENT_TOKEN_INPUT 400	400	application/json	{}	{"code":"AGENT_TOKEN_INPUT","error":"m"}
+v2 v2 AGENT_TOKEN_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"AGENT_TOKEN_NOT_FOUND","error":"m"}
+v2 v2 ALREADY_ACTIONED 409, v1 ALREADY_ACTIONED 409	409	application/json	{}	{"code":"ALREADY_ACTIONED","error":"m"}
+v2 v2 AMBIGUOUS_ISSUE_REF 400, v1 AMBIGUOUS_ISSUE_REF 400	400	application/json	{}	{"code":"AMBIGUOUS_ISSUE_REF","error":"m"}
+v2 v2 ANCHOR_MISSING 409, v1 ANCHOR_MISSING 409	409	application/json	{}	{"code":"ANCHOR_MISSING","error":"m"}
+v2 v2 ANCHOR_ORPHANED 409, v1 ANCHOR_ORPHANED 409	409	application/json	{}	{"code":"ANCHOR_ORPHANED","error":"m"}
+v2 v2 ANSWER_NOT_KEPT *, v1 ANSWER_NOT_KEPT *	200	application/json	{}	{"code":"ANSWER_NOT_KEPT","error":"m"}
+v2 v2 APPROVAL_WAITS_ON_HUMAN 409, v1 APPROVAL_WAITS_ON_HUMAN 409	409	application/json	{}	{"code":"APPROVAL_WAITS_ON_HUMAN","error":"m"}
+v2 v2 APPROVER_ACCOUNT_INPUT 400, v1 none	400	application/json	{}	{"code":"APPROVER_ACCOUNT_INPUT","error":"m"}
+v2 v2 APPROVER_IS_GROUP 400, v1 none	400	application/json	{}	{"code":"APPROVER_IS_GROUP","error":"m"}
+v2 v2 APPROVER_ME_ONLY 400, v1 APPROVER_ME_ONLY 400	400	application/json	{}	{"code":"APPROVER_ME_ONLY","error":"m"}
+v2 v2 APPROVER_REPLACED 403, v1 none	403	application/json	{}	{"code":"APPROVER_REPLACED","error":"m"}
+v2 v2 APPROVER_REQUIRED 400, v1 none	400	application/json	{}	{"code":"APPROVER_REQUIRED","error":"m"}
+v2 v2 APPROVE_ONLY_TOKEN 403, v1 APPROVE_ONLY_TOKEN 403	403	application/json	{}	{"code":"APPROVE_ONLY_TOKEN","error":"m"}
+v2 v2 ARTIFACT_AGENT_OWNED 400, v1 ARTIFACT_AGENT_OWNED 400	400	application/json	{}	{"code":"ARTIFACT_AGENT_OWNED","error":"m"}
+v2 v2 ARTIFACT_INPUT 400, v1 ARTIFACT_INPUT 400	400	application/json	{}	{"code":"ARTIFACT_INPUT","error":"m"}
+v2 v2 ARTIFACT_KIND_MISMATCH 400, v1 ARTIFACT_KIND_MISMATCH 400	400	application/json	{}	{"code":"ARTIFACT_KIND_MISMATCH","error":"m"}
+v2 v2 ARTIFACT_LINKED 400, v1 ARTIFACT_LINKED 400	400	application/json	{}	{"code":"ARTIFACT_LINKED","error":"m"}
+v2 v2 ARTIFACT_NAME_TAKEN 409, v1 ARTIFACT_NAME_TAKEN 409	409	application/json	{}	{"code":"ARTIFACT_NAME_TAKEN","error":"m"}
+v2 v2 ARTIFACT_NOT_FOUND 404, v1 ARTIFACT_NOT_FOUND 404	404	application/json	{}	{"code":"ARTIFACT_NOT_FOUND","error":"m"}
+v2 v2 ARTIFACT_NOT_UNTOUCHED 409, v1 ARTIFACT_NOT_UNTOUCHED 409	409	application/json	{}	{"code":"ARTIFACT_NOT_UNTOUCHED","error":"m"}
+v2 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}
+v2 v2 ARTIFACT_PROJECT_DOCUMENT 400, v1 ARTIFACT_PROJECT_DOCUMENT 400	400	application/json	{}	{"code":"ARTIFACT_PROJECT_DOCUMENT","error":"m"}
+v2 v2 ARTIFACT_REFERENCE_AMBIGUOUS 400, v1 ARTIFACT_REFERENCE_AMBIGUOUS 400	400	application/json	{}	{"code":"ARTIFACT_REFERENCE_AMBIGUOUS","error":"m"}
+v2 v2 ARTIFACT_ROLE_NAME 400, v1 ARTIFACT_ROLE_NAME 400	400	application/json	{}	{"code":"ARTIFACT_ROLE_NAME","error":"m"}
+v2 v2 ASK_ANSWERED 409, v1 ASK_ANSWERED 409	409	application/json	{}	{"code":"ASK_ANSWERED","error":"m"}
+v2 v2 ASK_ANSWERED 409, v1 ASK_CLOSED 409	409	application/json	{}	{"code":"ASK_ANSWERED","error":"m"}
+v2 v2 ASK_ANSWER_CHANGED 409, v1 ASK_ANSWER_CHANGED 409	409	application/json	{}	{"code":"ASK_ANSWER_CHANGED","error":"m"}
+v2 v2 ASK_APPROVAL_REVIEW 409, v1 ASK_APPROVAL_REVIEW 409	409	application/json	{}	{"code":"ASK_APPROVAL_REVIEW","error":"m"}
+v2 v2 ASK_BLOCK_TEXT 400, v1 ASK_BLOCK_TEXT 400	400	application/json	{}	{"code":"ASK_BLOCK_TEXT","error":"m"}
+v2 v2 ASK_EDITED 409, v1 ASK_EDITED 409	409	application/json	{}	{"code":"ASK_EDITED","error":"m"}
+v2 v2 ASK_ID_INPUT 400, v1 ASK_ID_INPUT 400	400	application/json	{}	{"code":"ASK_ID_INPUT","error":"m"}
+v2 v2 ASK_KIND_FIXED 409, v1 ASK_KIND_FIXED 409	409	application/json	{}	{"code":"ASK_KIND_FIXED","error":"m"}
+v2 v2 ASK_KIND_INPUT 400, v1 ASK_KIND_INPUT 400	400	application/json	{}	{"code":"ASK_KIND_INPUT","error":"m"}
+v2 v2 ASK_NOT_DECLINABLE 409, v1 ASK_NOT_DECLINABLE 409	409	application/json	{}	{"code":"ASK_NOT_DECLINABLE","error":"m"}
+v2 v2 ASK_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"ASK_NOT_FOUND","error":"m"}
+v2 v2 ASK_NOT_OPEN 409, v1 ASK_NOT_OPEN 409	409	application/json	{}	{"code":"ASK_NOT_OPEN","error":"m"}
+v2 v2 ASK_RESOLVED 409, v1 ASK_RESOLVED 409	409	application/json	{}	{"code":"ASK_RESOLVED","error":"m"}
+v2 v2 ASK_REVISION_REQUIRED 400, v1 ASK_REVISION_REQUIRED 400	400	application/json	{}	{"code":"ASK_REVISION_REQUIRED","error":"m"}
+v2 v2 ASK_STATE_INVALID 500, v1 ASK_STATE_INVALID 500	500	application/json	{}	{"code":"ASK_STATE_INVALID","error":"m"}
+v2 v2 ASSIGNEE_NOT_ALLOWED 400, v1 ASSIGNEE_NOT_ALLOWED 400	400	application/json	{}	{"code":"ASSIGNEE_NOT_ALLOWED","error":"m"}
+v2 v2 AS_OF_NOT_SERVED 400, v1 AS_OF_NOT_SERVED 400	400	application/json	{}	{"code":"AS_OF_NOT_SERVED","error":"m"}
+v2 v2 AS_OF_TOKEN_NOT_SERVED 403, v1 AS_OF_TOKEN_NOT_SERVED 403	403	application/json	{}	{"code":"AS_OF_TOKEN_NOT_SERVED","error":"m"}
+v2 v2 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400, v1 AUTHOR_SESSION_OR_PROJECT_CONFLICT 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_CONFLICT","error":"m"}
+v2 v2 AUTHOR_SESSION_OR_PROJECT_REQUIRED 400, v1 AUTHOR_SESSION_OR_PROJECT_REQUIRED 400	400	application/json	{}	{"code":"AUTHOR_SESSION_OR_PROJECT_REQUIRED","error":"m"}
+v2 v2 BLOCKED_BY_INPUT 400, v1 BLOCKED_BY_INPUT 400	400	application/json	{}	{"code":"BLOCKED_BY_INPUT","error":"m"}
+v2 v2 BLOCK_NOT_FOUND 404, v1 TARGET_NOT_FOUND 404	404	application/json	{}	{"code":"BLOCK_NOT_FOUND","error":"m"}
+v2 v2 BROADCAST_EMPTY 400, v1 BROADCAST_EMPTY 400	400	application/json	{}	{"code":"BROADCAST_EMPTY","error":"m"}
+v2 v2 BROADCAST_INPUT 400, v1 BROADCAST_INPUT 400	400	application/json	{}	{"code":"BROADCAST_INPUT","error":"m"}
+v2 v2 BROADCAST_NOT_FOUND 404, v1 BROADCAST_NOT_FOUND 404	404	application/json	{}	{"code":"BROADCAST_NOT_FOUND","error":"m"}
+v2 v2 BROKER_TOKEN_KEY_MISMATCH 401, v1 BROKER_TOKEN_KEY_MISMATCH 401	401	application/json	{}	{"code":"BROKER_TOKEN_KEY_MISMATCH","error":"m"}
+v2 v2 BROKER_TOKEN_NOT_ACTIVE 401, v1 BROKER_TOKEN_NOT_ACTIVE 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"m"}
+v2 v2 BROKER_TOKEN_NOT_A_SESSION 401, v1 BROKER_TOKEN_NOT_A_SESSION 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_A_SESSION","error":"m"}
+v2 v2 BROKER_TOKEN_PROOF_INVALID 401, v1 BROKER_TOKEN_PROOF_INVALID 401	401	application/json	{}	{"code":"BROKER_TOKEN_PROOF_INVALID","error":"m"}
+v2 v2 BROKER_TOKEN_RATE_LIMITED 429, v1 BROKER_TOKEN_RATE_LIMITED 429	429	application/json	{}	{"code":"BROKER_TOKEN_RATE_LIMITED","error":"m"}
+v2 v2 BROKER_UNAVAILABLE 503, v1 BROKER_UNAVAILABLE 503	503	application/json	{}	{"code":"BROKER_UNAVAILABLE","error":"m"}
+v2 v2 BROWSER_SIGN_IN_REQUIRED 403, v1 BROWSER_SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"BROWSER_SIGN_IN_REQUIRED","error":"m"}
+v2 v2 CAP_EXCEEDED 400, v1 CAP_EXCEEDED 400	400	application/json	{}	{"code":"CAP_EXCEEDED","error":"m"}
+v2 v2 CHECK_AMBIGUOUS 409, v1 CHECK_AMBIGUOUS 409	409	application/json	{}	{"code":"CHECK_AMBIGUOUS","error":"m"}
+v2 v2 CHECK_CONTENDED 409, v1 CHECK_CONTENDED 409	409	application/json	{}	{"code":"CHECK_CONTENDED","error":"m"}
+v2 v2 CHECK_PROVED_BY_CI 409, v1 CHECK_PROVED_BY_CI 409	409	application/json	{}	{"code":"CHECK_PROVED_BY_CI","error":"m"}
+v2 v2 CLAIM_CONTENDED 409, v1 CLAIM_CONTENDED 409	409	application/json	{}	{"code":"CLAIM_CONTENDED","error":"m"}
+v2 v2 CODE_MISMATCH 403, v1 none	403	application/json	{}	{"code":"CODE_MISMATCH","error":"m"}
+v2 v2 CODE_REQUIRED 400, v1 none	400	application/json	{}	{"code":"CODE_REQUIRED","error":"m"}
+v2 v2 COMMENT_ID_INPUT 400, v1 COMMENT_ID_INPUT 400	400	application/json	{}	{"code":"COMMENT_ID_INPUT","error":"m"}
+v2 v2 COMMENT_NOT_FOUND 404, v1 COMMENT_NOT_FOUND 404	404	application/json	{}	{"code":"COMMENT_NOT_FOUND","error":"m"}
+v2 v2 COMPONENTS_INPUT 400, v1 COMPONENTS_INPUT 400	400	application/json	{}	{"code":"COMPONENTS_INPUT","error":"m"}
+v2 v2 CREDENTIAL_GRANT_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"CREDENTIAL_GRANT_NOT_FOUND","error":"m"}
+v2 v2 CREDENTIAL_ID_INPUT 400, v1 none	400	application/json	{}	{"code":"CREDENTIAL_ID_INPUT","error":"m"}
+v2 v2 CREDENTIAL_REQUEST_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"CREDENTIAL_REQUEST_NOT_FOUND","error":"m"}
+v2 v2 DATABASE_UNAVAILABLE 503, v1 DATABASE_UNAVAILABLE 503	503	application/json	{}	{"code":"DATABASE_UNAVAILABLE","error":"m"}
+v2 v2 DECIDE_ON_BROKER_PAGE 403, v1 none	403	application/json	{}	{"code":"DECIDE_ON_BROKER_PAGE","error":"m"}
+v2 v2 DECISION_BLOCK_IN_BODY 400, v1 DECISION_BLOCK_IN_BODY 400	400	application/json	{}	{"code":"DECISION_BLOCK_IN_BODY","error":"m"}
+v2 v2 DECISION_CHANGED 409, v1 DECISION_CHANGED 409	409	application/json	{}	{"code":"DECISION_CHANGED","error":"m"}
+v2 v2 DELETE_CONTENDED 409, v1 DELETE_CONTENDED 409	409	application/json	{}	{"code":"DELETE_CONTENDED","error":"m"}
+v2 v2 DELIVERY_NOT_CONFIGURED 404, v1 DELIVERY_NOT_CONFIGURED 404	404	application/json	{}	{"code":"DELIVERY_NOT_CONFIGURED","error":"m"}
+v2 v2 DELIVERY_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"DELIVERY_NOT_FOUND","error":"m"}
+v2 v2 DELIVERY_SETTINGS_ACCESS 409, v1 DELIVERY_SETTINGS_ACCESS 409	409	application/json	{}	{"code":"DELIVERY_SETTINGS_ACCESS","error":"m"}
+v2 v2 DELIVERY_SETTINGS_INPUT 400, v1 DELIVERY_SETTINGS_INPUT 400	400	application/json	{}	{"code":"DELIVERY_SETTINGS_INPUT","error":"m"}
+v2 v2 DEPLOY_COMMIT_UNKNOWN 400, v1 DEPLOY_COMMIT_UNKNOWN 400	400	application/json	{}	{"code":"DEPLOY_COMMIT_UNKNOWN","error":"m"}
+v2 v2 DEPLOY_INPUT 400, v1 DEPLOY_INPUT 400	400	application/json	{}	{"code":"DEPLOY_INPUT","error":"m"}
+v2 v2 DEPLOY_NOT_NEWEST 409, v1 DEPLOY_NOT_NEWEST 409	409	application/json	{}	{"code":"DEPLOY_NOT_NEWEST","error":"m"}
+v2 v2 DEPLOY_RUN_NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"DEPLOY_RUN_NOT_FOUND","error":"m"}
+v2 v2 DISPATCH_SIGNIN_OFF 400, v1 none	400	application/json	{}	{"code":"DISPATCH_SIGNIN_OFF","error":"m"}
+v2 v2 DOCUMENT_LIVE 409, v1 DOCUMENT_LIVE 409	409	application/json	{}	{"code":"DOCUMENT_LIVE","error":"m"}
+v2 v2 DOCUMENT_LOADS 409, v1 DOCUMENT_LOADS 409	409	application/json	{}	{"code":"DOCUMENT_LOADS","error":"m"}
+v2 v2 DOCUMENT_UNLOADABLE 409, v1 DOCUMENT_UNLOADABLE 409	409	application/json	{}	{"code":"DOCUMENT_UNLOADABLE","error":"m"}
+v2 v2 DOCUMENT_WRITER_NOT_ARCHITECT 403, v1 DOCUMENT_WRITER_NOT_ARCHITECT 403	403	application/json	{}	{"code":"DOCUMENT_WRITER_NOT_ARCHITECT","error":"m"}
+v2 v2 DOC_NEWER_CONTENT 409, v1 DOC_NEWER_CONTENT 409	409	application/json	{}	{"code":"DOC_NEWER_CONTENT","error":"m"}
+v2 v2 DOC_SCHEMA 409, v1 DOC_SCHEMA 409	409	application/json	{}	{"code":"DOC_SCHEMA","error":"m"}
+v2 v2 DOC_SERVICE_UNAVAILABLE 503, v1 DOC_SERVICE_UNAVAILABLE 503	503	application/json	{}	{"code":"DOC_SERVICE_UNAVAILABLE","error":"m"}
+v2 v2 DUE_DATE_INPUT 400, v1 DUE_DATE_INPUT 400	400	application/json	{}	{"code":"DUE_DATE_INPUT","error":"m"}
+v2 v2 DURATION_INPUT 400, v1 DURATION_INPUT 400	400	application/json	{}	{"code":"DURATION_INPUT","error":"m"}
+v2 v2 EDIT_LOST_TO_CONCURRENT_CHANGE 409, v1 EDIT_LOST_TO_CONCURRENT_CHANGE 409	409	application/json	{}	{"code":"EDIT_LOST_TO_CONCURRENT_CHANGE","error":"m"}
+v2 v2 EDIT_QUEUE_FULL 429, v1 EDIT_QUEUE_FULL 429	429	application/json	{}	{"code":"EDIT_QUEUE_FULL","error":"m"}
+v2 v2 ENVOY_REFILLING 503, v1 ENVOY_REFILLING 503	503	application/json	{}	{"code":"ENVOY_REFILLING","error":"m"}
+v2 v2 ENVOY_UNAVAILABLE 503, v1 ENVOY_UNAVAILABLE 503	503	application/json	{}	{"code":"ENVOY_UNAVAILABLE","error":"m"}
+v2 v2 ENVOY_UNSUBSCRIBE_FAILED 502, v1 ENVOY_UNSUBSCRIBE_FAILED 502	502	application/json	{}	{"code":"ENVOY_UNSUBSCRIBE_FAILED","error":"m"}
+v2 v2 EXCLUDE_ISSUE_INPUT 400, v1 EXCLUDE_ISSUE_INPUT 400	400	application/json	{}	{"code":"EXCLUDE_ISSUE_INPUT","error":"m"}
+v2 v2 EXTERNAL_LINK_TAKEN 409, v1 EXTERNAL_LINK_TAKEN 409	409	application/json	{}	{"code":"EXTERNAL_LINK_TAKEN","error":"m"}
+v2 v2 EXTERNAL_PROJECT_MISMATCH 400, v1 EXTERNAL_PROJECT_MISMATCH 400	400	application/json	{}	{"code":"EXTERNAL_PROJECT_MISMATCH","error":"m"}
+v2 v2 FEATURE_OFF 404, v1 FEATURE_OFF 404	404	application/json	{}	{"code":"FEATURE_OFF","error":"m"}
+v2 v2 FILE_MISSING 500, v1 FILE_MISSING 500	500	application/json	{}	{"code":"FILE_MISSING","error":"m"}
+v2 v2 FILE_STORE_UNAVAILABLE 502, v1 FILE_STORE_UNAVAILABLE 502	502	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v2 v2 FILE_STORE_UNCONFIGURED 503, v1 FILE_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"FILE_STORE_UNCONFIGURED","error":"m"}
+v2 v2 FOLLOWER_FORBIDDEN 403, v1 FOLLOWER_FORBIDDEN 403	403	application/json	{}	{"code":"FOLLOWER_FORBIDDEN","error":"m"}
+v2 v2 FOLLOWER_INPUT 400, v1 FOLLOWER_INPUT 400	400	application/json	{}	{"code":"FOLLOWER_INPUT","error":"m"}
+v2 v2 FOLLOWER_NOT_FOUND 404, v1 FOLLOWER_NOT_FOUND 404	404	application/json	{}	{"code":"FOLLOWER_NOT_FOUND","error":"m"}
+v2 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}
+v2 v2 FORWARDED_FOR_INVALID 400, v1 FORWARDED_FOR_INVALID 400	400	application/json	{}	{"code":"FORWARDED_FOR_INVALID","error":"m"}
+v2 v2 FRAME_INPUT 400, v1 FRAME_INPUT 400	400	application/json	{}	{"code":"FRAME_INPUT","error":"m"}
+v2 v2 GITHUB_APP_UNCONFIGURED 503, v1 GITHUB_APP_UNCONFIGURED 503	503	application/json	{}	{"code":"GITHUB_APP_UNCONFIGURED","error":"m"}
+v2 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}
+v2 v2 GOING_ASKER_NAMES_NOBODY 403, v1 GOING_ASKER_NAMES_NOBODY 403	403	application/json	{}	{"code":"GOING_ASKER_NAMES_NOBODY","error":"m"}
+v2 v2 GOING_INPUT 400, v1 GOING_INPUT 400	400	application/json	{}	{"code":"GOING_INPUT","error":"m"}
+v2 v2 GOING_REQUEST_NOT_FOUND 404, v1 GOING_REQUEST_NOT_FOUND 404	404	application/json	{}	{"code":"GOING_REQUEST_NOT_FOUND","error":"m"}
+v2 v2 GRANT_ID_INPUT 400, v1 none	400	application/json	{}	{"code":"GRANT_ID_INPUT","error":"m"}
+v2 v2 GRANT_MOVING 409, v1 none	409	application/json	{}	{"code":"GRANT_MOVING","error":"m"}
+v2 v2 HANDOFF_FORBIDDEN 403, v1 HANDOFF_FORBIDDEN 403	403	application/json	{}	{"code":"HANDOFF_FORBIDDEN","error":"m"}
+v2 v2 HANDOFF_ID_INPUT 400, v1 HANDOFF_ID_INPUT 400	400	application/json	{}	{"code":"HANDOFF_ID_INPUT","error":"m"}
+v2 v2 HANDOFF_INPUT 400, v1 HANDOFF_INPUT 400	400	application/json	{}	{"code":"HANDOFF_INPUT","error":"m"}
+v2 v2 HANDOFF_NOT_FOUND 404, v1 HANDOFF_NOT_FOUND 404	404	application/json	{}	{"code":"HANDOFF_NOT_FOUND","error":"m"}
+v2 v2 HOST_MISMATCH 421, v1 HOST_MISMATCH 421	421	application/json	{}	{"code":"HOST_MISMATCH","error":"m"}
+v2 v2 IDENTITY_ERROR 500, v1 IDENTITY_ERROR 500	500	application/json	{}	{"code":"IDENTITY_ERROR","error":"m"}
+v2 v2 ID_AMBIGUOUS 409, v1 ID_AMBIGUOUS 409	409	application/json	{}	{"code":"ID_AMBIGUOUS","error":"m"}
+v2 v2 INTERNAL 500, v1 DOC_SCHEMA 500	500	application/json	{}	{"code":"INTERNAL","error":"m"}
+v2 v2 INTERNAL 500, v1 INTERNAL 500	500	application/json	{}	{"code":"INTERNAL","error":"m"}
+v2 v2 INVALID_ADVANCES 400, v1 INVALID_ADVANCES 400	400	application/json	{}	{"code":"INVALID_ADVANCES","error":"m"}
+v2 v2 INVALID_ANCHOR 400, v1 INVALID_ANCHOR 400	400	application/json	{}	{"code":"INVALID_ANCHOR","error":"m"}
+v2 v2 INVALID_ANSWER 400, v1 INVALID_ANSWER 400	400	application/json	{}	{"code":"INVALID_ANSWER","error":"m"}
+v2 v2 INVALID_ARTIFACT 400, v1 INVALID_ARTIFACT 400	400	application/json	{}	{"code":"INVALID_ARTIFACT","error":"m"}
+v2 v2 INVALID_ASK 400, v1 INVALID_ASK 400	400	application/json	{}	{"code":"INVALID_ASK","error":"m"}
+v2 v2 INVALID_ASK_BLOCK 400, v1 INVALID_ASK_BLOCK 400	400	application/json	{}	{"code":"INVALID_ASK_BLOCK","error":"m"}
+v2 v2 INVALID_ASK_STATE 400, v1 INVALID_ASK_STATE 400	400	application/json	{}	{"code":"INVALID_ASK_STATE","error":"m"}
+v2 v2 INVALID_ASK_THREAD 400, v1 INVALID_ASK_THREAD 400	400	application/json	{}	{"code":"INVALID_ASK_THREAD","error":"m"}
+v2 v2 INVALID_AUTHOR 400, v1 INVALID_AUTHOR 400	400	application/json	{}	{"code":"INVALID_AUTHOR","error":"m"}
+v2 v2 INVALID_BODY 400, v1 INVALID_BODY 400	400	application/json	{}	{"code":"INVALID_BODY","error":"m"}
+v2 v2 INVALID_CI_CHECK 400, v1 INVALID_CI_CHECK 400	400	application/json	{}	{"code":"INVALID_CI_CHECK","error":"m"}
+v2 v2 INVALID_CLOSED_BEFORE 400, v1 INVALID_CLOSED_BEFORE 400	400	application/json	{}	{"code":"INVALID_CLOSED_BEFORE","error":"m"}
+v2 v2 INVALID_CLOSED_SINCE 400, v1 INVALID_CLOSED_SINCE 400	400	application/json	{}	{"code":"INVALID_CLOSED_SINCE","error":"m"}
+v2 v2 INVALID_CLOSED_WINDOW 400, v1 INVALID_CLOSED_WINDOW 400	400	application/json	{}	{"code":"INVALID_CLOSED_WINDOW","error":"m"}
+v2 v2 INVALID_COMMENT 400, v1 INVALID_COMMENT 400	400	application/json	{}	{"code":"INVALID_COMMENT","error":"m"}
+v2 v2 INVALID_DECISION 400, v1 INVALID_DECISION 400	400	application/json	{}	{"code":"INVALID_DECISION","error":"m"}
+v2 v2 INVALID_DISMISSAL 400, v1 none	400	application/json	{}	{"code":"INVALID_DISMISSAL","error":"m"}
+v2 v2 INVALID_ISSUE 400, v1 INVALID_ISSUE 400	400	application/json	{}	{"code":"INVALID_ISSUE","error":"m"}
+v2 v2 INVALID_ISSUE_REF 400, v1 INVALID_ISSUE_REF 400	400	application/json	{}	{"code":"INVALID_ISSUE_REF","error":"m"}
+v2 v2 INVALID_JSON 400, v1 INVALID_JSON 400	400	application/json	{}	{"code":"INVALID_JSON","error":"m"}
+v2 v2 INVALID_KEEP 400, v1 INVALID_KEEP 400	400	application/json	{}	{"code":"INVALID_KEEP","error":"m"}
+v2 v2 INVALID_KEYWORDS_ONLY 400, v1 INVALID_KEYWORDS_ONLY 400	400	application/json	{}	{"code":"INVALID_KEYWORDS_ONLY","error":"m"}
+v2 v2 INVALID_KIND 400, v1 INVALID_KIND 400	400	application/json	{}	{"code":"INVALID_KIND","error":"m"}
+v2 v2 INVALID_LIMIT 400, v1 INVALID_LIMIT 400	400	application/json	{}	{"code":"INVALID_LIMIT","error":"m"}
+v2 v2 INVALID_LOOKUP 400, v1 none	400	application/json	{}	{"code":"INVALID_LOOKUP","error":"m"}
+v2 v2 INVALID_MARKDOWN 400, v1 INVALID_MARKDOWN 400	400	application/json	{}	{"code":"INVALID_MARKDOWN","error":"m"}
+v2 v2 INVALID_MESSAGE 400, v1 INVALID_MESSAGE 400	400	application/json	{}	{"code":"INVALID_MESSAGE","error":"m"}
+v2 v2 INVALID_NUMBER_PROJECT 400, v1 INVALID_NUMBER_PROJECT 400	400	application/json	{}	{"code":"INVALID_NUMBER_PROJECT","error":"m"}
+v2 v2 INVALID_OFFSET 400, v1 INVALID_OFFSET 400	400	application/json	{}	{"code":"INVALID_OFFSET","error":"m"}
+v2 v2 INVALID_OP 400, v1 INVALID_OP 400	400	application/json	{}	{"code":"INVALID_OP","error":"m"}
+v2 v2 INVALID_PRECONDITION 400, v1 INVALID_PRECONDITION 400	400	application/json	{}	{"code":"INVALID_PRECONDITION","error":"m"}
+v2 v2 INVALID_PRIORITY 400, v1 INVALID_PRIORITY 400	400	application/json	{}	{"code":"INVALID_PRIORITY","error":"m"}
+v2 v2 INVALID_PROJECT 400, v1 INVALID_PROJECT 400	400	application/json	{}	{"code":"INVALID_PROJECT","error":"m"}
+v2 v2 INVALID_QUERY 400, v1 INVALID_QUERY 400	400	application/json	{}	{"code":"INVALID_QUERY","error":"m"}
+v2 v2 INVALID_REFERENCE 400, v1 INVALID_REFERENCE 400	400	application/json	{}	{"code":"INVALID_REFERENCE","error":"m"}
+v2 v2 INVALID_REPOSITORY 400, v1 INVALID_REPOSITORY 400	400	application/json	{}	{"code":"INVALID_REPOSITORY","error":"m"}
+v2 v2 INVALID_RESOLUTION 400, v1 INVALID_RESOLUTION 400	400	application/json	{}	{"code":"INVALID_RESOLUTION","error":"m"}
+v2 v2 INVALID_REVIEW 400, v1 INVALID_REVIEW 400	400	application/json	{}	{"code":"INVALID_REVIEW","error":"m"}
+v2 v2 INVALID_REVOKE 400, v1 none	400	application/json	{}	{"code":"INVALID_REVOKE","error":"m"}
+v2 v2 INVALID_ROLE_HOLDER 400, v1 INVALID_ROLE_HOLDER 400	400	application/json	{}	{"code":"INVALID_ROLE_HOLDER","error":"m"}
+v2 v2 INVALID_ROUTE_STATUS 400, v1 INVALID_ROUTE_STATUS 400	400	application/json	{}	{"code":"INVALID_ROUTE_STATUS","error":"m"}
+v2 v2 INVALID_SESSION_ID 400, v1 INVALID_SESSION_ID 400	400	application/json	{}	{"code":"INVALID_SESSION_ID","error":"m"}
+v2 v2 INVALID_SINCE 400, v1 INVALID_SINCE 400	400	application/json	{}	{"code":"INVALID_SINCE","error":"m"}
+v2 v2 INVALID_STATE 400, v1 INVALID_STATE 400	400	application/json	{}	{"code":"INVALID_STATE","error":"m"}
+v2 v2 INVALID_STATUS 400, v1 INVALID_STATUS 400	400	application/json	{}	{"code":"INVALID_STATUS","error":"m"}
+v2 v2 INVALID_SUGGESTION 400, v1 INVALID_SUGGESTION 400	400	application/json	{}	{"code":"INVALID_SUGGESTION","error":"m"}
+v2 v2 INVALID_UPDATED_SINCE 400, v1 INVALID_UPDATED_SINCE 400	400	application/json	{}	{"code":"INVALID_UPDATED_SINCE","error":"m"}
+v2 v2 INVALID_URL 400, v1 INVALID_URL 400	400	application/json	{}	{"code":"INVALID_URL","error":"m"}
+v2 v2 INVALID_UTF8 400, v1 INVALID_UTF8 400	400	application/json	{}	{"code":"INVALID_UTF8","error":"m"}
+v2 v2 INVALID_VERSION 400, v1 INVALID_VERSION 400	400	application/json	{}	{"code":"INVALID_VERSION","error":"m"}
+v2 v2 ISSUE_CHANGED 409, v1 ISSUE_CHANGED 409	409	application/json	{}	{"code":"ISSUE_CHANGED","error":"m"}
+v2 v2 ISSUE_CLAIMED 409, v1 ISSUE_CLAIMED 409	409	application/json	{}	{"code":"ISSUE_CLAIMED","error":"m"}
+v2 v2 ISSUE_CLOSED 409, v1 ISSUE_CLOSED 409	409	application/json	{}	{"code":"ISSUE_CLOSED","error":"m"}
+v2 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"ISSUE_CYCLE","error":"m"}
+v2 v2 ISSUE_CYCLE 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"ISSUE_CYCLE","error":"m"}
+v2 v2 ISSUE_NOT_FOUND 404, v1 ISSUE_NOT_FOUND 404	404	application/json	{}	{"code":"ISSUE_NOT_FOUND","error":"m"}
+v2 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}
+v2 v2 JUDGE_DECIDES 403, v1 none	403	application/json	{}	{"code":"JUDGE_DECIDES","error":"m"}
+v2 v2 KEY_BINDS_READ_TOKEN 409, v1 none	409	application/json	{}	{"code":"KEY_BINDS_READ_TOKEN","error":"m"}
+v2 v2 KEY_COMMITTED 409, v1 KEY_COMMITTED 409	409	application/json	{}	{"code":"KEY_COMMITTED","error":"m"}
+v2 v2 KEY_HOLDS_LIVE_CREDENTIAL 409, v1 none	409	application/json	{}	{"code":"KEY_HOLDS_LIVE_CREDENTIAL","error":"m"}
+v2 v2 KEY_INVALID 400, v1 KEY_INVALID 400	400	application/json	{}	{"code":"KEY_INVALID","error":"m"}
+v2 v2 KEY_IN_FLIGHT 409, v1 KEY_IN_FLIGHT 409	409	application/json	{}	{"code":"KEY_IN_FLIGHT","error":"m"}
+v2 v2 KEY_REUSED 422, v1 KEY_REUSED 422	422	application/json	{}	{"code":"KEY_REUSED","error":"m"}
+v2 v2 LABELS_INPUT 400, v1 LABELS_INPUT 400	400	application/json	{}	{"code":"LABELS_INPUT","error":"m"}
+v2 v2 LEGION_NOT_CONFIGURED 404, v1 LEGION_NOT_CONFIGURED 404	404	application/json	{}	{"code":"LEGION_NOT_CONFIGURED","error":"m"}
+v2 v2 LEGION_SETTING_INPUT 400, v1 LEGION_SETTING_INPUT 400	400	application/json	{}	{"code":"LEGION_SETTING_INPUT","error":"m"}
+v2 v2 LEGION_STATUS_SCOPE_REQUIRED 403, v1 LEGION_STATUS_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"LEGION_STATUS_SCOPE_REQUIRED","error":"m"}
+v2 v2 LOGIN_CHANGED 409, v1 LOGIN_CHANGED 409	409	application/json	{}	{"code":"LOGIN_CHANGED","error":"m"}
+v2 v2 MACHINE_LOGIN_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"MACHINE_LOGIN_NOT_FOUND","error":"m"}
+v2 v2 MEMBER_KIND_UNCHECKABLE 503, v1 none	503	application/json	{}	{"code":"MEMBER_KIND_UNCHECKABLE","error":"m"}
+v2 v2 MENTION_INPUT 400, v1 MENTION_INPUT 400	400	application/json	{}	{"code":"MENTION_INPUT","error":"m"}
+v2 v2 MESSAGE_ID_INPUT 400, v1 MESSAGE_ID_INPUT 400	400	application/json	{}	{"code":"MESSAGE_ID_INPUT","error":"m"}
+v2 v2 MESSAGE_INPUT 400, v1 MESSAGE_INPUT 400	400	application/json	{}	{"code":"MESSAGE_INPUT","error":"m"}
+v2 v2 MESSAGE_NOT_FOUND 404, v1 MESSAGE_NOT_FOUND 404	404	application/json	{}	{"code":"MESSAGE_NOT_FOUND","error":"m"}
+v2 v2 MESSAGE_TARGET_CHANGED 409, v1 MESSAGE_TARGET_CHANGED 409	409	application/json	{}	{"code":"MESSAGE_TARGET_CHANGED","error":"m"}
+v2 v2 NEAR_COPY_CHECK_ID_INPUT 400, v1 NEAR_COPY_CHECK_ID_INPUT 400	400	application/json	{}	{"code":"NEAR_COPY_CHECK_ID_INPUT","error":"m"}
+v2 v2 NEAR_COPY_CHECK_NOT_FOUND 404, v1 NEAR_COPY_CHECK_NOT_FOUND 404	404	application/json	{}	{"code":"NEAR_COPY_CHECK_NOT_FOUND","error":"m"}
+v2 v2 NOT_ANSWERER 403, v1 NOT_ANSWERER 403	403	application/json	{}	{"code":"NOT_ANSWERER","error":"m"}
+v2 v2 NOT_AN_ISSUE_MESSAGE 409, v1 NOT_AN_ISSUE_MESSAGE 409	409	application/json	{}	{"code":"NOT_AN_ISSUE_MESSAGE","error":"m"}
+v2 v2 NOT_APPROVER 403, v1 none	403	application/json	{}	{"code":"NOT_APPROVER","error":"m"}
+v2 v2 NOT_AUTHOR 403, v1 NOT_AUTHOR 403	403	application/json	{}	{"code":"NOT_AUTHOR","error":"m"}
+v2 v2 NOT_DOCUMENT 400, v1 NOT_DOCUMENT 400	400	application/json	{}	{"code":"NOT_DOCUMENT","error":"m"}
+v2 v2 NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"NOT_FOUND","error":"m"}
+v2 v2 NOT_PLAN_DOCUMENT 409, v1 NOT_PLAN_DOCUMENT 409	409	application/json	{}	{"code":"NOT_PLAN_DOCUMENT","error":"m"}
+v2 v2 NOT_REMOVABLE 409, v1 NOT_REMOVABLE 409	409	application/json	{}	{"code":"NOT_REMOVABLE","error":"m"}
+v2 v2 NOT_SPEC_DOCUMENT 409, v1 NOT_SPEC_DOCUMENT 409	409	application/json	{}	{"code":"NOT_SPEC_DOCUMENT","error":"m"}
+v2 v2 NO_IDENTITY 401, v1 NO_IDENTITY 401	401	application/json	{}	{"code":"NO_IDENTITY","error":"m"}
+v2 v2 NO_ROUTE 404, v1 none	404	application/json	{}	{"code":"NO_ROUTE","error":"m"}
+v2 v2 NO_SUCH_CODE 404, v1 none	404	application/json	{}	{"code":"NO_SUCH_CODE","error":"m"}
+v2 v2 NO_VERIFICATION_DOCUMENT 409, v1 NO_VERIFICATION_DOCUMENT 409	409	application/json	{}	{"code":"NO_VERIFICATION_DOCUMENT","error":"m"}
+v2 v2 NO_VERSION 409, v1 NO_VERSION 409	409	application/json	{}	{"code":"NO_VERSION","error":"m"}
+v2 v2 NUL_CHARACTER 400, v1 NUL_CHARACTER 400	400	application/json	{}	{"code":"NUL_CHARACTER","error":"m"}
+v2 v2 OAUTH_SCOPE_REQUIRED 403, v1 OAUTH_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"OAUTH_SCOPE_REQUIRED","error":"m"}
+v2 v2 OIDC_ISSUER_UNAVAILABLE 503, v1 OIDC_ISSUER_UNAVAILABLE 503	503	application/json	{}	{"code":"OIDC_ISSUER_UNAVAILABLE","error":"m"}
+v2 v2 OIDC_TOKEN_INVALID 401, v1 OIDC_TOKEN_INVALID 401	401	application/json	{}	{"code":"OIDC_TOKEN_INVALID","error":"m"}
+v2 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}
+v2 v2 ORIGIN_REFUSED 403, v1 ORIGIN_REFUSED 403	403	application/json	{}	{"code":"ORIGIN_REFUSED","error":"m"}
+v2 v2 OWNER_INVALID 400, v1 OWNER_INVALID 400	400	application/json	{}	{"code":"OWNER_INVALID","error":"m"}
+v2 v2 PARENT_CONTENDED 409, v1 PARENT_CONTENDED 409	409	application/json	{}	{"code":"PARENT_CONTENDED","error":"m"}
+v2 v2 PARENT_INPUT 400, v1 PARENT_INPUT 400	400	application/json	{}	{"code":"PARENT_INPUT","error":"m"}
+v2 v2 PARENT_STATUS_CONFLICT 409, v1 PARENT_STATUS_CONFLICT 409	409	application/json	{}	{"code":"PARENT_STATUS_CONFLICT","error":"m"}
+v2 v2 PARENT_TOO_DEEP 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"PARENT_TOO_DEEP","error":"m"}
+v2 v2 PAUSE_ARMED 409, v1 PAUSE_ARMED 409	409	application/json	{}	{"code":"PAUSE_ARMED","error":"m"}
+v2 v2 PAUSE_NOT_ARMED 404, v1 PAUSE_NOT_ARMED 404	404	application/json	{}	{"code":"PAUSE_NOT_ARMED","error":"m"}
+v2 v2 PAUSE_POINT_INPUT 400, v1 PAUSE_POINT_INPUT 400	400	application/json	{}	{"code":"PAUSE_POINT_INPUT","error":"m"}
+v2 v2 PERSON_REQUIRED 400, v1 none	400	application/json	{}	{"code":"PERSON_REQUIRED","error":"m"}
+v2 v2 PLAN_APPROVED_BY_REVIEW 409, v1 PLAN_APPROVED_BY_REVIEW 409	409	application/json	{}	{"code":"PLAN_APPROVED_BY_REVIEW","error":"m"}
+v2 v2 PLAN_INPUT 400, v1 PLAN_INPUT 400	400	application/json	{}	{"code":"PLAN_INPUT","error":"m"}
+v2 v2 PLAN_OTHER_ISSUE 409, v1 PLAN_OTHER_ISSUE 409	409	application/json	{}	{"code":"PLAN_OTHER_ISSUE","error":"m"}
+v2 v2 POSITION_INVALID 400, v1 none	400	application/json	{}	{"code":"POSITION_INVALID","error":"m"}
+v2 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}
+v2 v2 POST_DELETED 409, v1 POST_DELETED 409	409	application/json	{}	{"code":"POST_DELETED","error":"m"}
+v2 v2 PRECONDITION_FAILED 409, v1 PRECONDITION_FAILED 409	409	application/json	{}	{"code":"PRECONDITION_FAILED","error":"m"}
+v2 v2 PRIORITY_CHANGED 409, v1 PRIORITY_CHANGED 409	409	application/json	{}	{"code":"PRIORITY_CHANGED","error":"m"}
+v2 v2 PRIORITY_EXISTS 409, v1 PRIORITY_EXISTS 409	409	application/json	{}	{"code":"PRIORITY_EXISTS","error":"m"}
+v2 v2 PRIORITY_INPUT 400, v1 PRIORITY_INPUT 400	400	application/json	{}	{"code":"PRIORITY_INPUT","error":"m"}
+v2 v2 PRIORITY_NOT_FOUND 404, v1 PRIORITY_NOT_FOUND 404	404	application/json	{}	{"code":"PRIORITY_NOT_FOUND","error":"m"}
+v2 v2 PROJECT_ACCESS_UNAVAILABLE 503, v1 none	503	application/json	{}	{"code":"PROJECT_ACCESS_UNAVAILABLE","error":"m"}
+v2 v2 PROJECT_EXISTS 409, v1 PROJECT_EXISTS 409	409	application/json	{}	{"code":"PROJECT_EXISTS","error":"m"}
+v2 v2 PROJECT_NOT_FOUND 404, v1 PROJECT_NOT_FOUND 404	404	application/json	{}	{"code":"PROJECT_NOT_FOUND","error":"m"}
+v2 v2 PROJECT_SCOPE 403, v1 PROJECT_SCOPE 403	403	application/json	{}	{"code":"PROJECT_SCOPE","error":"m"}
+v2 v2 PROJECT_SCOPE_DEPLOYMENT 403, v1 PROJECT_SCOPE_DEPLOYMENT 403	403	application/json	{}	{"code":"PROJECT_SCOPE_DEPLOYMENT","error":"m"}
+v2 v2 QUERY_KEY_UNKNOWN 400, v1 QUERY_KEY_UNKNOWN 400	400	application/json	{}	{"code":"QUERY_KEY_UNKNOWN","error":"m"}
+v2 v2 QUEUED_ON_BUS 404, v1 QUEUED_ON_BUS 404	404	application/json	{}	{"code":"QUEUED_ON_BUS","error":"m"}
+v2 v2 RANK_INPUT 400, v1 RANK_INPUT 400	400	application/json	{}	{"code":"RANK_INPUT","error":"m"}
+v2 v2 RATE_LIMITED 503, v1 none	503	application/json	{}	{"code":"RATE_LIMITED","error":"m"}
+v2 v2 READ_ONLY_TOKEN 403, v1 READ_ONLY_TOKEN 403	403	application/json	{}	{"code":"READ_ONLY_TOKEN","error":"m"}
+v2 v2 REASON_REQUIRED 400, v1 REASON_REQUIRED 400	400	application/json	{}	{"code":"REASON_REQUIRED","error":"m"}
+v2 v2 RECORD_ID_INPUT 400, v1 none	400	application/json	{}	{"code":"RECORD_ID_INPUT","error":"m"}
+v2 v2 RECORD_PENDING 409, v1 none	409	application/json	{}	{"code":"RECORD_PENDING","error":"m"}
+v2 v2 RECORD_TERMINAL 409, v1 none	409	application/json	{}	{"code":"RECORD_TERMINAL","error":"m"}
+v2 v2 REFERENCES_TIMEOUT 503, v1 REFERENCES_TIMEOUT 503	503	application/json	{}	{"code":"REFERENCES_TIMEOUT","error":"m"}
+v2 v2 REPLACE_FIELDS 400, v1 REPLACE_FIELDS 400	400	application/json	{}	{"code":"REPLACE_FIELDS","error":"m"}
+v2 v2 REPLY_FORBIDDEN 403, v1 REPLY_FORBIDDEN 403	403	application/json	{}	{"code":"REPLY_FORBIDDEN","error":"m"}
+v2 v2 REQUEST_BODY_UNREADABLE 400, v1 REQUEST_BODY_UNREADABLE 400	400	application/json	{}	{"code":"REQUEST_BODY_UNREADABLE","error":"m"}
+v2 v2 REQUEST_ENDED 503, v1 none	503	application/json	{}	{"code":"REQUEST_ENDED","error":"m"}
+v2 v2 REQUEST_TOO_LARGE 413, v1 CAP_EXCEEDED 413	413	application/json	{}	{"code":"REQUEST_TOO_LARGE","error":"m"}
+v2 v2 REQUEST_TOO_LARGE 413, v1 REQUEST_TOO_LARGE 413	413	application/json	{}	{"code":"REQUEST_TOO_LARGE","error":"m"}
+v2 v2 RESULTS_ONLY_TOKEN 403, v1 RESULTS_ONLY_TOKEN 403	403	application/json	{}	{"code":"RESULTS_ONLY_TOKEN","error":"m"}
+v2 v2 RESULT_COMMIT_UNKNOWN 400, v1 RESULT_COMMIT_UNKNOWN 400	400	application/json	{}	{"code":"RESULT_COMMIT_UNKNOWN","error":"m"}
+v2 v2 RESULT_CONTRADICTS 400, v1 RESULT_CONTRADICTS 400	400	application/json	{}	{"code":"RESULT_CONTRADICTS","error":"m"}
+v2 v2 RESULT_ID_INPUT 400, v1 RESULT_ID_INPUT 400	400	application/json	{}	{"code":"RESULT_ID_INPUT","error":"m"}
+v2 v2 RESULT_INPUT 400, v1 RESULT_INPUT 400	400	application/json	{}	{"code":"RESULT_INPUT","error":"m"}
+v2 v2 RESULT_NOT_FOUND 404, v1 RESULT_NOT_FOUND 404	404	application/json	{}	{"code":"RESULT_NOT_FOUND","error":"m"}
+v2 v2 RESULT_RETRACTED 409, v1 RESULT_RETRACTED 409	409	application/json	{}	{"code":"RESULT_RETRACTED","error":"m"}
+v2 v2 RETRACTION_FORBIDDEN 403, v1 RETRACTION_FORBIDDEN 403	403	application/json	{}	{"code":"RETRACTION_FORBIDDEN","error":"m"}
+v2 v2 RETRACTION_INPUT 400, v1 RETRACTION_INPUT 400	400	application/json	{}	{"code":"RETRACTION_INPUT","error":"m"}
+v2 v2 REVIEW_VERSION_MOVED 409, v1 REVIEW_VERSION_MOVED 409	409	application/json	{}	{"code":"REVIEW_VERSION_MOVED","error":"m"}
+v2 v2 ROLE_HOLDER_FORBIDDEN 403, v1 ROLE_HOLDER_FORBIDDEN 403	403	application/json	{}	{"code":"ROLE_HOLDER_FORBIDDEN","error":"m"}
+v2 v2 ROLE_HOLDER_NOT_PROVEN 403, v1 ROLE_HOLDER_NOT_PROVEN 403	403	application/json	{}	{"code":"ROLE_HOLDER_NOT_PROVEN","error":"m"}
+v2 v2 ROUTE_CHANGED 409, v1 ROUTE_CHANGED 409	409	application/json	{}	{"code":"ROUTE_CHANGED","error":"m"}
+v2 v2 ROUTE_INVALID 400, v1 ROUTE_INVALID 400	400	application/json	{}	{"code":"ROUTE_INVALID","error":"m"}
+v2 v2 RUN_ID_INPUT 400, v1 RUN_ID_INPUT 400	400	application/json	{}	{"code":"RUN_ID_INPUT","error":"m"}
+v2 v2 SCOPES_ON_DENIAL 400, v1 none	400	application/json	{}	{"code":"SCOPES_ON_DENIAL","error":"m"}
+v2 v2 SCOPES_REQUIRED 400, v1 none	400	application/json	{}	{"code":"SCOPES_REQUIRED","error":"m"}
+v2 v2 SCOPE_NOT_ASKED 400, v1 none	400	application/json	{}	{"code":"SCOPE_NOT_ASKED","error":"m"}
+v2 v2 SCOPE_NOT_CONSENTABLE 400, v1 none	400	application/json	{}	{"code":"SCOPE_NOT_CONSENTABLE","error":"m"}
+v2 v2 SEARCH_BUSY 503, v1 SEARCH_BUSY 503	503	application/json	{}	{"code":"SEARCH_BUSY","error":"m"}
+v2 v2 SEARCH_COVERAGE_FOLD_BEHIND 503, v1 SEARCH_COVERAGE_FOLD_BEHIND 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_FOLD_BEHIND","error":"m"}
+v2 v2 SEARCH_COVERAGE_NOT_FILLED 503, v1 SEARCH_COVERAGE_NOT_FILLED 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_NOT_FILLED","error":"m"}
+v2 v2 SEARCH_COVERAGE_TIMEOUT 503, v1 SEARCH_COVERAGE_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_TIMEOUT","error":"m"}
+v2 v2 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400, v1 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400	400	application/json	{}	{"code":"SEARCH_RECORDS_WINDOW_OVER_24_HOURS","error":"m"}
+v2 v2 SEARCH_RECORD_NOT_FOUND 404, v1 SEARCH_RECORD_NOT_FOUND 404	404	application/json	{}	{"code":"SEARCH_RECORD_NOT_FOUND","error":"m"}
+v2 v2 SEARCH_RECORD_NOT_YOURS 403, v1 SEARCH_RECORD_NOT_YOURS 403	403	application/json	{}	{"code":"SEARCH_RECORD_NOT_YOURS","error":"m"}
+v2 v2 SEARCH_TIMEOUT 503, v1 SEARCH_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_TIMEOUT","error":"m"}
+v2 v2 SERVICE_LOGS_IN_WITH_TOKEN 400, v1 none	400	application/json	{}	{"code":"SERVICE_LOGS_IN_WITH_TOKEN","error":"m"}
+v2 v2 SESSION_GROUP_ID_INPUT 400, v1 SESSION_GROUP_ID_INPUT 400	400	application/json	{}	{"code":"SESSION_GROUP_ID_INPUT","error":"m"}
+v2 v2 SESSION_GROUP_INPUT 400, v1 SESSION_GROUP_INPUT 400	400	application/json	{}	{"code":"SESSION_GROUP_INPUT","error":"m"}
+v2 v2 SESSION_GROUP_NAME_IS_SESSION_TITLE 409, v1 SESSION_GROUP_NAME_IS_SESSION_TITLE 409	409	application/json	{}	{"code":"SESSION_GROUP_NAME_IS_SESSION_TITLE","error":"m"}
+v2 v2 SESSION_GROUP_NAME_TAKEN 409, v1 SESSION_GROUP_NAME_TAKEN 409	409	application/json	{}	{"code":"SESSION_GROUP_NAME_TAKEN","error":"m"}
+v2 v2 SESSION_GROUP_NOT_FOUND 404, v1 NOT_FOUND 404	404	application/json	{}	{"code":"SESSION_GROUP_NOT_FOUND","error":"m"}
+v2 v2 SESSION_ID_INPUT 400, v1 SESSION_ID_INPUT 400	400	application/json	{}	{"code":"SESSION_ID_INPUT","error":"m"}
+v2 v2 SESSION_IN_GROUP 409, v1 SESSION_IN_GROUP 409	409	application/json	{}	{"code":"SESSION_IN_GROUP","error":"m"}
+v2 v2 SESSION_REQUIRED 400, v1 SESSION_REQUIRED 400	400	application/json	{}	{"code":"SESSION_REQUIRED","error":"m"}
+v2 v2 SESSION_SCOPE 403, v1 SESSION_SCOPE 403	403	application/json	{}	{"code":"SESSION_SCOPE","error":"m"}
+v2 v2 SHUTTING_DOWN 503, v1 SHUTTING_DOWN 503	503	application/json	{}	{"code":"SHUTTING_DOWN","error":"m"}
+v2 v2 SIGNIN_ID_INPUT 400, v1 none	400	application/json	{}	{"code":"SIGNIN_ID_INPUT","error":"m"}
+v2 v2 SIGNIN_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"SIGNIN_NOT_FOUND","error":"m"}
+v2 v2 SIGNIN_UNAVAILABLE 503, v1 SIGNIN_UNAVAILABLE 503	503	application/json	{}	{"code":"SIGNIN_UNAVAILABLE","error":"m"}
+v2 v2 SIGN_IN_REQUIRED 403, v1 SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"SIGN_IN_REQUIRED","error":"m"}
+v2 v2 SLOW_WRITE_CUT_OFF 503, v1 SLOW_WRITE_CUT_OFF 503	503	application/json	{}	{"code":"SLOW_WRITE_CUT_OFF","error":"m"}
+v2 v2 SNOOZE_INPUT 400, v1 SNOOZE_INPUT 400	400	application/json	{}	{"code":"SNOOZE_INPUT","error":"m"}
+v2 v2 SOURCE_ACCESS 409, v1 SOURCE_ACCESS 409	409	application/json	{}	{"code":"SOURCE_ACCESS","error":"m"}
+v2 v2 SOURCE_INPUT 400, v1 SOURCE_INPUT 400	400	application/json	{}	{"code":"SOURCE_INPUT","error":"m"}
+v2 v2 SOURCE_NOT_FOUND 404, v1 SOURCE_NOT_FOUND 404	404	application/json	{}	{"code":"SOURCE_NOT_FOUND","error":"m"}
+v2 v2 SPEC_FORM 409, v1 SPEC_FORM 409	409	application/json	{}	{"code":"SPEC_FORM","error":"m"}
+v2 v2 STATE_INPUT 400, v1 none	400	application/json	{}	{"code":"STATE_INPUT","error":"m"}
+v2 v2 STATE_INVALID 400, v1 STATE_INVALID 400	400	application/json	{}	{"code":"STATE_INVALID","error":"m"}
+v2 v2 STATE_STALE 409, v1 STATE_STALE 409	409	application/json	{}	{"code":"STATE_STALE","error":"m"}
+v2 v2 STATUS_CHANGE_INPUT 400, v1 STATUS_CHANGE_INPUT 400	400	application/json	{}	{"code":"STATUS_CHANGE_INPUT","error":"m"}
+v2 v2 STEP_INPUT 400, v1 STEP_INPUT 400	400	application/json	{}	{"code":"STEP_INPUT","error":"m"}
+v2 v2 STEP_NOT_FOUND 404, v1 STEP_NOT_FOUND 404	404	application/json	{}	{"code":"STEP_NOT_FOUND","error":"m"}
+v2 v2 STEP_OTHER_ISSUE 409, v1 STEP_OTHER_ISSUE 409	409	application/json	{}	{"code":"STEP_OTHER_ISSUE","error":"m"}
+v2 v2 STEP_WRITER 403, v1 STEP_WRITER 403	403	application/json	{}	{"code":"STEP_WRITER","error":"m"}
+v2 v2 STREAM_UNAVAILABLE 503, v1 STREAM_UNAVAILABLE 503	503	application/json	{}	{"code":"STREAM_UNAVAILABLE","error":"m"}
+v2 v2 SUBSCRIBER_NOT_FOUND 404, v1 SUBSCRIBER_NOT_FOUND 404	404	application/json	{}	{"code":"SUBSCRIBER_NOT_FOUND","error":"m"}
+v2 v2 SUMMARY_INPUT 400, v1 SUMMARY_INPUT 400	400	application/json	{}	{"code":"SUMMARY_INPUT","error":"m"}
+v2 v2 TABLE_WIDTH 400, v1 TABLE_WIDTH 400	400	application/json	{}	{"code":"TABLE_WIDTH","error":"m"}
+v2 v2 TARGET_AMBIGUOUS 409, v1 TARGET_AMBIGUOUS 409	409	application/json	{}	{"code":"TARGET_AMBIGUOUS","error":"m"}
+v2 v2 TARGET_NOT_FOUND 404, v1 TARGET_NOT_FOUND 404	404	application/json	{}	{"code":"TARGET_NOT_FOUND","error":"m"}
+v2 v2 TARGET_SPANS_BLOCKS 400, v1 TARGET_SPANS_BLOCKS 400	400	application/json	{}	{"code":"TARGET_SPANS_BLOCKS","error":"m"}
+v2 v2 TEST_HOOKS_OFF 404, v1 TEST_HOOKS_OFF 404	404	application/json	{}	{"code":"TEST_HOOKS_OFF","error":"m"}
+v2 v2 TEST_HOOK_FAILED 500, v1 TEST_HOOK_FAILED 500	500	application/json	{}	{"code":"TEST_HOOK_FAILED","error":"m"}
+v2 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}
+v2 v2 THREAD_ID_INPUT 400, v1 THREAD_ID_INPUT 400	400	application/json	{}	{"code":"THREAD_ID_INPUT","error":"m"}
+v2 v2 THREAD_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"THREAD_NOT_FOUND","error":"m"}
+v2 v2 TOKEN_ID_INPUT 400, v1 TOKEN_ID_INPUT 400	400	application/json	{}	{"code":"TOKEN_ID_INPUT","error":"m"}
+v2 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}
+v2 v2 TOKEN_SCOPES_INPUT 400, v1 TOKEN_SCOPES_INPUT 400	400	application/json	{}	{"code":"TOKEN_SCOPES_INPUT","error":"m"}
+v2 v2 TURN_REQUIRES_ASK 400, v1 TURN_REQUIRES_ASK 400	400	application/json	{}	{"code":"TURN_REQUIRES_ASK","error":"m"}
+v2 v2 UNAUTHORIZED 401, v1 UNAUTHORIZED 401	401	application/json	{}	{"code":"UNAUTHORIZED","error":"m"}
+v2 v2 UNKNOWN_CHECK 400, v1 UNKNOWN_CHECK 400	400	application/json	{}	{"code":"UNKNOWN_CHECK","error":"m"}
+v2 v2 VERSION_NOT_FOUND 404, v1 VERSION_NOT_FOUND 404	404	application/json	{}	{"code":"VERSION_NOT_FOUND","error":"m"}
+v2 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}
