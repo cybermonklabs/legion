@@ -3384,8 +3384,9 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
    registered sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
    5-minute warm-up and a 30-minute window, and `LOADTEST_MAX_BUSY_BEFORE=1`, since the node's
    other pods would hold the quiet-box gate (the step still records `box_busy_before`);
-5. checks that `GET /api/v1/agents` answered the padded roster (a median over 5 MB), and runs
-   `loadgen accesslog -judge` over the window with the step's `summary.json`.
+5. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's
+   padded sessions, and runs `loadgen accesslog -judge` over the window with the step's `summary.json`.
+   The access log's `bytes` are compressed for loadgen's gzip client, so they count no sessions.
 
 It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABLES.md`,
 `summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and the report `report.md` to

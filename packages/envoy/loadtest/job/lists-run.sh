@@ -243,17 +243,25 @@ for f in TABLES.md summary.json meta.json run.log arrivals.json pg-statements.js
 done
 upload "$out/step.log" "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz"
 
-# Dispatch read the front's roster: the /api/v1 agents list's answers carry 22,890 sessions, about
-# 9.9 MB each, where the listener's own thousand would be about half a megabyte.
+# Dispatch read the front's roster: the roster it stored during the window (route_roster, the
+# listener's answer Dispatch keeps for every process) holds the front's $pad sessions, where the
+# listener's own would hold about a thousand. The list seed's own stored roster is older than the
+# window, so it cannot stand in. The access log's bytes are what went on the wire, which Dispatch
+# compresses for a client that takes gzip, as loadgen's does, so they count no sessions.
 from=$(jq -er .window_start "$step/meta.json")
 to=$(jq -er .window_end "$step/meta.json")
+pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
+step_db=$(jq -r '.dispatch_db // "dispatch"' "$LOADTEST_ROOT/stack.json")
+stored=$("$LOADTEST_PG_BINDIR/psql" -X -At -h 127.0.0.1 -p "$pg_port" -U postgres -d "$step_db" -c \
+  "select jsonb_array_length(sessions) || ' ' || sent_at from public.route_roster where answered and sent_at >= '$from'::timestamptz order by sent_at desc limit 1") ||
+  fail "the step's stored roster could not be read from database $step_db"
+[ -n "$stored" ] || fail "Dispatch stored no listener answer during the window: it did not read the front"
+[ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored during the window holds ${stored%% *} sessions, not the front's $pad"
+note "Dispatch stored the front's roster during the window: $pad sessions, sent at ${stored#* }"
 agents=$(awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
-    for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }
-    print v["bytes"], v["elapsed_ms"], v["db_ms"], v["roster_wait_ms"] }' "$step/dispatch.log" | sort -n)
+    for (i = 1; i <= NF; i++) if ($i ~ /^bytes=/) { split($i, kv, "="); print kv[2] } }' "$step/dispatch.log" | sort -n)
 [ -n "$agents" ] || fail "the step's dispatch.log holds no GET /api/v1/agents answered 200"
-median_bytes=$(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents")
-((median_bytes > 5000000)) || fail "GET /api/v1/agents answered a median $median_bytes bytes: Dispatch did not read the front's $pad sessions"
-note "GET /api/v1/agents answered 200 $(wc -l <<<"$agents") times, a median $median_bytes bytes"
+note "GET /api/v1/agents answered 200 $(wc -l <<<"$agents") times, a median $(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents") bytes on the wire"
 
 # The report: each route's offered and completed counts, p50, p95 and p99 of elapsed_ms, the
 # count of 1 s or more and the 5xx count, judged on the read limits.
