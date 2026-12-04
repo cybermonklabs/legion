@@ -1,0 +1,226 @@
+/**
+ * INFRA-7727 (R2 and R4): the ESLint half of the package's `lint` script.
+ *
+ * `bun packages/dispatch/web/scripts/lint-eslint.ts [--root <dir>] [--suppress-all | --prune-suppressions]`
+ * lints the tree at `<dir>`, this checkout's root by default. It starts the tree's ESLint at the
+ * tree's root, with `packages/dispatch/eslint.config.js`, the suppressions file
+ * `packages/dispatch/eslint-suppressions.json` (the one ESLint baseline: path, then rule id, then
+ * `{ "count": n }`) and `--max-warnings 0`, over `packages/dispatch/web/src`,
+ * `packages/dispatch/e2e`, `packages/proof-editor/src` and `packages/proof-editor/tests`, and reads
+ * ESLint's JSON report. ESLint refuses a root that holds no file it lints.
+ *
+ * It prints each problem ESLint reports, as `<path>:<line>:<column> <level> <rule> <message>`,
+ * the path from the tree's root, then `ESLint checked <n> files.`. It exits non-zero:
+ *
+ * - with ESLint's status where ESLint fails: 1 for an error or a warning, 2 for a suppression
+ *   that counts more breaches than its file has. ESLint's standard error passes through.
+ * - where ESLint's report names no file, on a line that starts `UNKNOWN`: such a run shows
+ *   nothing about the tree.
+ * - for each key of the suppressions file that names no file ESLint linted, which it names:
+ *   ESLint checks the entries of the files it lints alone.
+ *
+ * `--suppress-all` and `--prune-suppressions` pass on to ESLint, which writes the suppressions
+ * file; this script then writes it again in Biome's format.
+ */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+
+/** This checkout's root: this file is `packages/dispatch/web/scripts/lint-eslint.ts`. */
+const CHECKOUT = resolve(import.meta.dir, "..", "..", "..", "..");
+
+/** The configuration and the suppressions file, from the root of the tree linted. */
+const CONFIG_FILE = "packages/dispatch/eslint.config.js";
+const SUPPRESSIONS_FILE = "packages/dispatch/eslint-suppressions.json";
+
+/** The directories ESLint lints, from the root of the tree linted. */
+const ROOTS = [
+  "packages/dispatch/web/src",
+  "packages/dispatch/e2e",
+  "packages/proof-editor/src",
+  "packages/proof-editor/tests",
+];
+
+/** ESLint's options that write the suppressions file, which this script passes on. */
+const SUPPRESSION_WRITES = ["--suppress-all", "--prune-suppressions"];
+
+const USAGE =
+  "usage: bun packages/dispatch/web/scripts/lint-eslint.ts [--root <dir>] [--suppress-all | --prune-suppressions]";
+
+/** The fields of a message of ESLint's JSON report this script reads. */
+interface LintMessage {
+  readonly ruleId: string | null;
+  readonly severity: number;
+  readonly message: string;
+  readonly line?: number;
+  readonly column?: number;
+}
+
+/** The fields of a file's result in ESLint's JSON report this script reads. */
+interface LintResult {
+  readonly filePath: string;
+  readonly messages: readonly LintMessage[];
+}
+
+interface Options {
+  readonly root: string;
+  readonly passOn: readonly string[];
+}
+
+/** The options of a run, or null where `args` are not this script's. */
+function parseOptions(args: readonly string[]): Options | null {
+  const rest = [...args];
+  let root = CHECKOUT;
+  const passOn: string[] = [];
+  for (let arg = rest.shift(); arg !== undefined; arg = rest.shift()) {
+    if (SUPPRESSION_WRITES.includes(arg)) {
+      passOn.push(arg);
+      continue;
+    }
+    const directory = arg === "--root" ? rest.shift() : undefined;
+    if (directory === undefined) return null;
+    root = resolve(directory);
+  }
+  return { root, passOn };
+}
+
+/** The first ESLint that exists: the tree's package's, the tree's root's, then this checkout's
+ *  package's (Bun's isolated install links a workspace's own binaries under that workspace's
+ *  `node_modules/.bin`). Null where there is none. */
+function eslintOf(root: string): string | null {
+  const candidates = [
+    join(root, "packages/dispatch/node_modules/.bin/eslint"),
+    join(root, "node_modules/.bin/eslint"),
+    join(CHECKOUT, "packages/dispatch/node_modules/.bin/eslint"),
+  ];
+  return candidates.find((path) => existsSync(path)) ?? null;
+}
+
+function isLintMessage(value: unknown): value is LintMessage {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "ruleId" in value &&
+    (value.ruleId === null || typeof value.ruleId === "string") &&
+    "severity" in value &&
+    typeof value.severity === "number" &&
+    "message" in value &&
+    typeof value.message === "string"
+  );
+}
+
+function isLintResult(value: unknown): value is LintResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "filePath" in value &&
+    typeof value.filePath === "string" &&
+    "messages" in value &&
+    Array.isArray(value.messages) &&
+    value.messages.every(isLintMessage)
+  );
+}
+
+/** ESLint's results, or none where its standard output holds no JSON report, which it prints. */
+function readResults(stdout: string): readonly LintResult[] {
+  if (stdout.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    parsed = null;
+  }
+  if (Array.isArray(parsed) && parsed.every(isLintResult)) return parsed;
+  console.error(`ESLint printed no JSON report:\n${stdout}`);
+  return [];
+}
+
+function problemLine(root: string, result: LintResult, message: LintMessage): string {
+  const level = message.severity === 2 ? "error" : "warning";
+  const rule = message.ruleId ?? "(no rule)";
+  // A React hook rule's message goes on to draw the code; its first line says what is wrong.
+  const [summary] = message.message.split("\n", 1);
+  const at = `${relative(root, result.filePath)}:${message.line ?? 0}:${message.column ?? 0}`;
+  return `${at} ${level} ${rule} ${summary}`;
+}
+
+/** Writes the suppressions file again as Biome formats it: ESLint ends it with no newline and
+ *  writes an empty one as `{` and `}` on two lines. */
+function rewriteSuppressions(path: string): void {
+  if (!existsSync(path)) return;
+  const suppressions: unknown = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, `${JSON.stringify(suppressions, null, 2)}\n`);
+}
+
+/** The paths the suppressions file holds entries for; none where it does not exist, which ESLint
+ *  has already refused. */
+function suppressedPaths(path: string): string[] {
+  if (!existsSync(path)) return [];
+  const suppressions: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof suppressions !== "object" || suppressions === null || Array.isArray(suppressions)) {
+    throw new Error(`${SUPPRESSIONS_FILE} is not an object of paths`);
+  }
+  return Object.keys(suppressions);
+}
+
+async function main({ root, passOn }: Options): Promise<number> {
+  const eslint = eslintOf(root);
+  if (eslint === null) {
+    console.error(`UNKNOWN: there is no ESLint under ${root} or this checkout: run bun install`);
+    return 1;
+  }
+  const child = Bun.spawn(
+    [
+      eslint,
+      "--config",
+      CONFIG_FILE,
+      "--suppressions-location",
+      SUPPRESSIONS_FILE,
+      "--max-warnings",
+      "0",
+      "--format",
+      "json",
+      ...ROOTS,
+      ...passOn,
+    ],
+    { cwd: root, stdout: "pipe", stderr: "inherit" }
+  );
+  const [stdout, eslintStatus] = await Promise.all([
+    new Response(child.stdout).text(),
+    child.exited,
+  ]);
+  const suppressions = join(root, SUPPRESSIONS_FILE);
+  if (passOn.length > 0) rewriteSuppressions(suppressions);
+
+  const results = readResults(stdout);
+  for (const result of results) {
+    for (const message of result.messages) console.log(problemLine(root, result, message));
+  }
+  console.log(`ESLint checked ${results.length} files.`);
+  if (results.length === 0) {
+    // With no file linted, every entry of the suppressions file would read as stale: none is named.
+    console.error("UNKNOWN: ESLint reported no file, so this run shows nothing about the tree");
+    return eslintStatus === 0 ? 1 : eslintStatus;
+  }
+
+  const linted = new Set(results.map(({ filePath }) => relative(root, filePath)));
+  const stale = suppressedPaths(suppressions).filter((path) => !linted.has(path));
+  for (const path of stale) {
+    console.error(`${SUPPRESSIONS_FILE} holds ${path}, which names no file ESLint linted`);
+  }
+  if (eslintStatus !== 0) return eslintStatus;
+  return stale.length === 0 ? 0 : 1;
+}
+
+if (import.meta.main) {
+  const options = parseOptions(process.argv.slice(2));
+  if (options === null) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  try {
+    process.exit(await main(options));
+  } catch (error) {
+    console.error(`lint-eslint: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}

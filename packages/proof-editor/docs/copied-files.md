@@ -6,7 +6,7 @@ The copies and the generated `upstream/` keep their MIT license (`LICENSE`); leg
 
 A file copied from the fork differs from its counterpart only by the kinds of edit below, and by no others.
 Diff it against `jj --ignore-working-copy -R <proof-sdk> file show -r 24a5fc94 root:src/<file>`: every line that differs is one of these kinds.
-Biome's formatter, linter and `assist` are off over the copies, in the first override of the root `biome.json`, so that this diff stays readable; an editor that organizes imports on save still reorders them.
+Biome's formatter, linter and `assist` are off over the copies, in the root `biome.json`'s override for `packages/proof-editor/src/**`, so that this diff stays readable; an editor that organizes imports on save still reorders them.
 
 1. The import specifiers of upstream modules.
 

@@ -1,0 +1,47 @@
+{
+  "overrides": [
+    {
+      "includes": ["packages/dispatch/**", "packages/proof-editor/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 400
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/dispatch/**/*.test.*",
+        "packages/dispatch/**/*.spec.*",
+        "packages/dispatch/**/*.e2e.*",
+        "packages/dispatch/**/*fixture*.*",
+        "packages/dispatch/**/*.coverage.*",
+        "packages/dispatch/**/__tests__/**",
+        "packages/proof-editor/**/*.test.*",
+        "packages/proof-editor/**/*.spec.*",
+        "packages/proof-editor/**/*.e2e.*",
+        "packages/proof-editor/**/*fixture*.*",
+        "packages/proof-editor/**/*.coverage.*",
+        "packages/proof-editor/**/__tests__/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1000
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
