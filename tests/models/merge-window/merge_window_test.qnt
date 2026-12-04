@@ -1158,4 +1158,62 @@ module merge_window_test {
       state.queue == List(1), not(state.recorded.prs.get(4).queued), state.recorded.prs.get(1).queued,
       PRS.forall(n => state.recorded.prs.get(n).queued == state.facts.prs.get(n).queued),
     }))
+
+  // ## F1: a freed alias above a queued member must not escape queuedConflictNeverFree
+  //
+  // The window's spec, R25 and R3: a request whose head conflicts with a queued entry is never free while that
+  // entry stays queued. When an unqueued alias is the only top at a head that also carries a queued member, and
+  // that head conflicts with another queued entry, the sound evaluator holds the alias and the head still passes
+  // for the queued member's stay. An evaluator fault that frees the alias there breaks spec R3, and
+  // queuedConflictNeverFree must catch it. The queued-stay exemption is per member, only where the member's judged
+  // top is itself queued (judgedFor .. inQueue), the one case production frees; a head-wide exemption that skips
+  // every member wherever any request at the head is queued reads no member's kind and misses this fault.
+  run queuedTopAliasAboveQueuedConflictCaughtTest = {
+    // 1 (P0, top) and 3 (P1) share head 1; 3 is queued and 1 is its unqueued top alias; 2 is queued at head 2, and
+    // head 1 conflicts with it.
+    val f = { ...initialFacts, conflicts: Set((1, 2)), prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(2, p => { ...p, queued: true })
+      .setBy(3, p => { ...p, head: 1, factsHead: 1, checksHead: 1, queued: true }) }
+    val cx = ctxOf(f)
+    val v = evaluateHead(f, 1)
+    // The fault frees the unqueued top alias 1, whose judged top (itself) is not queued.
+    val vFreesTheAlias = { ...v, members: v.members.set(1, { ...v.members.get(1), kind: "free", holders: Set() }) }
+    all {
+      assert(topsAt(f, 1) == Set(1)),
+      // The sound verdict already holds the top alias by the queued entry 2, and the head passes for 3's stay.
+      assert(v.members.get(1) == verdict(1, "held", Set(2), Set())),
+      assert(v.members.get(3).kind == "queued" and v.passes),
+      // The sound verdict is accepted; the fault that frees the alias is caught.
+      assert(queuedConflictFreeIn(f, cx, 1, v)),
+      assert(not(queuedConflictFreeIn(f, cx, 1, vFreesTheAlias))),
+    }
+  }
+
+  // ## F2: a queued entry whose trunk is unread is asked at any rank, as the R25 code does
+  //
+  // The window's spec, R25 and R8: an entry already in the merge queue holds a conflicting request at any rank for
+  // its stay, even when its own trunk read failed; the request is then Not judged on the entry's state, never Free
+  // (a failed read gives no new success, R8). byRank is countsAgainst, computed once: a queued-only question (asked
+  // for the queue place, not by rank) reports only the entry's unread state, while a by-rank question also reports
+  // the unread ranks, as the R25 code does.
+  run queuedUnreadTrunkAskedAtAnyRankTest = {
+    // 2 is a queued entry whose stack read failed and whose base is another branch, so its trunk is unread; it is
+    // ready by its queue place and conflicts with 3 (the initial edge (3, 2)). 3 (P1, project B) is incomparable to
+    // 2 (P1, project A), so 2 is asked only for its queue place, not by rank.
+    val queuedOnly = { ...initialFacts, prs: initialFacts.prs
+      .setBy(2, p => { ...p, queued: true, stackKnown: false, baseRef: "p1" }) }
+    // The same entry with its rank read as failed too: now the question is by rank, and the unread rank joins the
+    // unread state.
+    val byRank = { ...queuedOnly, prs: queuedOnly.prs
+      .setBy(2, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }
+    all {
+      assert(inQueue(queuedOnly, 2) and not(holds(queuedOnly.prs.get(2))) and unreadHolder(queuedOnly.prs.get(2))),
+      assert(queuedOnly.conflicts.contains((3, 2))),
+      // Queued-only question: Not judged on the entry's state alone, with no unread rank.
+      assert(judge(queuedOnly, 3) == verdict(3, "not-judged", Set(), Set("state"))),
+      // By-rank question: the unread rank joins the unread state.
+      assert(judge(byRank, 3) == verdict(3, "not-judged", Set(), Set("rank", "state"))),
+    }
+  }
 }
