@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1033,36 +1032,20 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 // One issue write can change more links than one refresh reads (windowHeadReads). Its one wake
 // still has every read it owes made before the window's next complete pass: a refresh that leaves
 // reads it was owed when it began and did not attempt asks for another, a windowWakeGap later, and
-// each pull request is read once. Run's woken loop runs on the reconcile's fake clock
-// (startWindowRun), which the row moves to each gap the loop waits before a refresh a wake asks
-// for, and never as far as the next period's pass.
+// each pull request is read once. Run's woken loop, woken by a hub on MergeWindowRefreshChannel,
+// runs on the reconcile's fake clock (startWokenWindowRun), which takes the hub's own wake after
+// its LISTEN before Run starts and returns once the loop waits for the next period with no wake
+// owed: so the links' notification is the only cause of the loop's first gap, and the first
+// refresh's own request the only possible cause of its second. The row moves the fake to each gap
+// the loop waits before a refresh a wake asks for, and never as far as the next period's pass.
 //
 // Negative control: a refresh that asks for no other leaves the read past the bound to the
 // periodic pass, five minutes later, and the wait for the loop's second gap fails naming it.
 func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	ctx, cancel := context.WithCancel(t.Context())
-	hub := &pglisten.Hub{Owner: "window-link-test", Dial: r.pool.Listener}
-	wake := hub.Wake(MergeWindowRefreshChannel)
-	listenerDone := make(chan struct{})
-	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the hub to return once its context ended", listenerDone)
-	})
-	run := startWindowRun(t, r, wake)
-	readAt := func() (time.Time, bool) {
-		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read.Repository == nil {
-			return time.Time{}, false
-		}
-		return read.Repository.ReadAt, true
-	}
-	boot := testwait.Until(t, "the window reconcile's complete pass at its start", readAt)
+	ctx := t.Context()
+	run, boot, readAt := startWokenWindowRun(t, r)
 
 	numbers := make([]int, windowHeadReads+1)
 	urls := make([]string, len(numbers))

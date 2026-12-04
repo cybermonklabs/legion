@@ -2159,7 +2159,8 @@ func (a *Attributor) servesWindow(repo string) bool {
 // settle the merge window's pending link read.
 // An owed read keeps the generation it already holds so its refusal can delay it.
 // Its reads wait between their tries on waits, the caller's clock: the reconcile's
-// (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock).
+// (Reconcile.clock), the merge window reconcile's (WindowReconcile.clock), or the real clock
+// (clock.Real) RefreshPullRequestHead passes for the results route.
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,

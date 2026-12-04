@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -210,29 +208,14 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 	t.Run("a move during a queue read needs another read", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-		ctx, cancel := context.WithCancel(t.Context())
-		hub := &pglisten.Hub{Owner: "window-test", Dial: r.pool.Listener}
-		wake := hub.Wake(MergeWindowRefreshChannel)
-		listenerDone := make(chan struct{})
-		go func() { defer close(listenerDone); hub.Run(ctx) }()
-		t.Cleanup(func() {
-			cancel()
-			testwait.Receive(t, "the hub to return once its context ended", listenerDone)
-		})
+		ctx := t.Context()
 		// Run's woken loop waits its gap before each refresh a wake asks for, on the reconcile's
-		// fake clock, and the row moves the fake to the gap's end.
-		run := startWindowRun(t, r, wake)
-		readAt := func() (time.Time, bool) {
-			read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if read.Repository == nil {
-				return time.Time{}, false
-			}
-			return read.Repository.ReadAt, true
-		}
-		boot := testwait.Until(t, "the initial full reconcile", readAt)
+		// fake clock, and the row moves the fake to the gap's end. The hub's own wake after its
+		// LISTEN is taken before Run starts, and the loop waits for the next period with no wake
+		// owed once the boot pass is done (startWokenWindowRun): so the first move's notification
+		// is the only cause of the loop's first gap, and the second move's the only possible cause
+		// of its second.
+		run, boot, readAt := startWokenWindowRun(t, r)
 		entered, release := make(chan struct{}), make(chan struct{})
 		fake.mu.Lock()
 		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
@@ -362,7 +345,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 // (windowPace).
 func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcileWith(t, &windowTestCI{present: true}, nil, true)
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	const took = 1234 * time.Millisecond
 	pace := newWindowPace(t, took)
 	r.clock = pace.clock

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -441,6 +442,51 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 		testwait.Receive(t, "Run to return once its context ended", done)
 	})
 	return run
+}
+
+// startWokenWindowRun is startWindowRun woken by a pglisten.Hub on MergeWindowRefreshChannel over
+// r's pool, both run until the row ends, for a row whose change notifies that channel. The hub
+// signals its wake once its LISTEN succeeds, and nothing notifies the channel before Run starts,
+// so the helper takes that signal itself before it starts Run: left to the loop, it would ask for
+// a refresh of its own, whose gap a row would take for its change's. It returns once the boot
+// pass's complete read is recorded (ReadWindow's Repository.ReadAt) and the loop, its boot
+// attempt returned, reports its wait for the next period (windowTestSecondDue); any other wait
+// there fails the row. That report alone does not show that no wake is owed, since the loop
+// reports a timed wait before it takes a wake already sent (duty.WokenLoop.Waiting). None is:
+// the hub's own was taken, and the boot pass of a row that uses this notifies the channel nowhere:
+// no queued pull request or queue request, no due link read and no review read an event fenced
+// off stands at its start (writePull, headRow, readLinkedHeads, notifyFencedReviewRead). So each
+// gap the loop waits after that is one a notification sent after that asks for. It returns the
+// run, the boot pass's ReadAt, and a reader of the repository's ReadAt, false while none is
+// recorded.
+func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time.Time, func() (time.Time, bool)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	hub := &pglisten.Hub{Owner: "window-refresh-test", Dial: r.pool.Listener}
+	wake := hub.Wake(MergeWindowRefreshChannel)
+	hubDone := make(chan struct{})
+	go func() { defer close(hubDone); hub.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the hub to return once its context ended", hubDone)
+	})
+	testwait.Receive(t, "the hub's wake once its LISTEN succeeded", wake)
+	run := startWindowRun(t, r, wake)
+	readAt := func() (time.Time, bool) {
+		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Repository == nil {
+			return time.Time{}, false
+		}
+		return read.Repository.ReadAt, true
+	}
+	boot := testwait.Until(t, "the window reconcile's complete pass at its start", readAt)
+	if at := run.next(t, "the loop's wait after its boot pass"); !at.Equal(windowTestSecondDue) {
+		t.Fatalf("startWokenWindowRun: after its boot pass the loop waits until %s, want the next period's due %s with no wake owed", at, windowTestSecondDue)
+	}
+	return run, boot, readAt
 }
 
 // next waits for the loop's next wait for a moment ahead of the fake's present, and returns that

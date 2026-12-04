@@ -148,16 +148,15 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // fake GitHub whose search answers #7, approved at its head, whose head row is seeded as the
 // pull request's events would have written it. It paces nothing: its clock is a fake that stands
 // at windowTestStart and that no query moves, so each query takes no time and is followed by a
-// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake.
+// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
+// GitHub client is built through newAppClient, on a spec that counts each request the fake answers
+// (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
+// give-up (githubapptest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
+// fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
+// beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
+// client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
+// reconcile takes for GitHub's own failure.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
-	t.Helper()
-	return newWindowTestReconcileWith(t, ci, repos, false)
-}
-
-// newWindowTestReconcileWith is newWindowTestReconcile whose GitHub client, when holding, ends each
-// call only at the test's give-up (newHoldingClient), for a row whose fake holds each call
-// (windowPace).
-func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, holding bool) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
 		repos = []string{"acme/widgets"}
@@ -326,14 +325,10 @@ func newWindowTestReconcileWith(t *testing.T, ci CIRecords, repos []string, hold
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	options := []githubapp.Option{githubapp.WithLimits(ratelimit.New(pool))}
-	if holding {
-		options = append(options, githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
-	}
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, options...)
+	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
