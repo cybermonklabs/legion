@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `/api/v2` document (`schemas/dispatch-openapi-v2.json`) gives `GET /api/v2/issues` and
+    `GET /api/v2/projects/{key}/issues` the query parameters `continuation` (a boolean) and
+    `page_token` (a string), describes the `Link: <...>; rel="next"` header for continued lists and
+    incomplete `changed_after` reads, and lists `400 PAGE_TOKEN_OFFSET`, `400 PAGE_TOKEN_INVALID`,
+    `400 PAGE_TOKEN_CALLER`, `400 PAGE_TOKEN_FILTERS` and `410 PAGE_TOKEN_EXPIRED` in their
+    `x-refusal-codes`.
+time: 2026-12-04T03:43:05Z
+custom:
+    Issue: INFRA-7641

@@ -202,7 +202,21 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every readable issue the filters match (null under changed_after).",
+	"offset; total counting every readable issue the filters match (null under changed_after). "+
+	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and "+
+	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds `+
+	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads `+
+	"the next part of that kept list, each issue as it stands now, and answers "+
+	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. `+
+	`Follow the rel="next" link as it is and read no part of page_token. `+
+	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token "+
+	"that does not decode, names no continuation, names another route or project path, or names a place outside "+
+	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set or moved option made is 400 PAGE_TOKEN_FILTERS; "+
+	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its "+
+	"first page or holds an issue the caller may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader "+
+	"starts again from the first page. While a changed_after read has changed_complete false, its answer carries "+
+	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside `+
+	"changed_after is 400 INVALID_QUERY.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
