@@ -169,6 +169,7 @@
     },
     "packages/dispatch/e2e": {
       "name": "@legion/dispatch-e2e",
+      "version": "0.1.0",
       "dependencies": {
         "@axe-core/playwright": "^4.14.0",
         "@legion/cipher-client": "workspace:*",
