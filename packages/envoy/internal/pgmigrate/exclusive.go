@@ -168,15 +168,17 @@ type exclusiveReading struct {
 // catalog by the names a statement gives and does not follow a rename, a set schema or an add back
 // to what the catalog holds under a name, so it also cannot read every lock of a drop constraint, a
 // drop column or an alter column … type (keyPartners) of a constraint or a column that the catalog
-// does not hold on its table under those names, that an earlier pending statement gave its name by
-// a rename or an add (given), of a table under a name an earlier pending statement gave by a
-// rename or a set schema (renamed), or of a table that a foreign key an earlier pending statement
-// added goes from, or, for a retype, to (addedKeys), the last alone of a table an earlier pending
-// statement created; nor of a statement that locks a relation under a name an earlier pending
-// statement gave by a rename or a set schema, whether or not the catalog holds a relation of that
-// name (pendingName). Such a change is for a later release, after the one that renames, moves or
-// adds the object or the key. The census also does not read the body of a function or a trigger,
-// so it refuses as unread:
+// does not hold on its table under those names, but for a drop … if exists, which then drops
+// nothing; of one that an earlier pending statement gave its name by a rename or an add (given),
+// of a table under a name an earlier pending statement gave by a rename or a set schema (renamed),
+// or of a table that a foreign key an earlier pending statement added goes from, or, for a retype
+// or a drop with cascade, to (addedKeys), the last alone of a table an earlier pending statement
+// created, with if exists or not; nor of a statement that locks a relation under a name an earlier
+// pending statement gave by a rename or a set schema, a relation a truncate … cascade reaches under
+// such a name among them, whether or not the catalog holds a relation of that name (pendingName).
+// Such a change is for a later release, after the one that renames, moves or adds the object or
+// the key. The census also does not read the body of a function or a trigger, so it refuses as
+// unread:
 //
 //   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
 //     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
@@ -235,9 +237,9 @@ type exclusiveReader struct {
 	given map[string]bool
 	// addedKeys holds the foreign keys each earlier statement adds (addedForeignKeys), which the
 	// catalog does not hold. A drop constraint, a drop column or an alter column … type of a table
-	// one of them goes from, or, for a retype, to, can drop or rebuild it, and the census cannot
-	// tell which constraint and which column the key is on, so it cannot read its locks
-	// (keyPartners).
+	// one of them goes from, or, for a retype or a drop with cascade, to, can drop or rebuild it,
+	// and the census cannot tell which constraint and which column the key is on, so it cannot read
+	// its locks (keyPartners).
 	addedKeys []foreignKey
 	// createdFunctions records each function a pending migration created or replaced.
 	createdFunctions []createdFunction
@@ -1403,11 +1405,11 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 			}
 		case pg_query.AlterTableType_AT_DropConstraint:
 			var u []string
-			targets, u, err = r.keyPartners(table, kind, cmd.GetName(), "", cascade)
+			targets, u, err = r.keyPartners(table, kind, cmd.GetName(), "", cascade, cmd.GetMissingOk())
 			unread = append(unread, u...)
 		case pg_query.AlterTableType_AT_DropColumn:
 			var u []string
-			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), cascade)
+			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), cascade, cmd.GetMissingOk())
 			unread = append(unread, u...)
 		case pg_query.AlterTableType_AT_AlterColumnType:
 			var u []string
@@ -1416,7 +1418,7 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), true)
+			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), true, false)
 			unread = append(unread, u...)
 		}
 		if err != nil {
@@ -1656,7 +1658,9 @@ func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclus
 
 // truncate answers the locks of a truncate (exclusiveReader says which). A truncate … cascade of
 // a table whose name needs quotes is one the census cannot read every lock of, since it does not
-// follow that table's foreign keys (plainName).
+// follow that table's foreign keys (plainName), and so is a truncate of a table, or a truncate …
+// cascade that reaches a table through a foreign key, under a name an earlier pending statement
+// gave by a rename or a set schema, whose own keys the census does not follow (pendingName).
 func (r *exclusiveReader) truncate(node *pg_query.Node, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	truncate := node.GetTruncateStmt()
 	if truncate == nil || !readable(node) {
@@ -1711,6 +1715,10 @@ func (r *exclusiveReader) truncate(node *pg_query.Node, keys []foreignKey) ([]ex
 			return nil, nil, err
 		}
 		unread = append(unread, u...)
+		if pending := r.pendingName(rel, "truncate … cascade"); pending != "" {
+			unread = append(unread, pending)
+			continue
+		}
 		targets, err := r.targets(targetQuery, rel.sanitized(), true)
 		if err != nil {
 			return nil, nil, err
@@ -1932,14 +1940,16 @@ func (r *exclusiveReader) give(table rangeVar, object, name string) {
 //   - where an earlier statement gave the table its name by a rename or a set schema (renamed), or
 //     gave the constraint or the column its name by a rename or an add (given), whether or not the
 //     catalog holds one of that name, which is not the one the subcommand reaches;
-//   - where a foreign key an earlier statement added goes from the table, or, where others, to it
-//     (addedKeys): the census cannot tell which constraint and which column the key is on;
+//   - where a foreign key an earlier statement added goes from the table, or, where others (a
+//     retype, or a drop with cascade), to it (addedKeys): the census cannot tell which constraint
+//     and which column the key is on;
 //   - where the catalog does not hold that constraint or column on table under those names
-//     (heldNameQuery).
+//     (heldNameQuery), unless missingOK, the subcommand's if exists: Postgres then drops nothing
+//     and takes no lock beyond the table's own. The first two refuse with if exists or not.
 //
 // Of a table an earlier statement created it reads no catalog: there only the second applies, and
 // it reads none otherwise.
-func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column string, others bool) ([]exclusiveTarget, []string, error) {
+func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column string, others, missingOK bool) ([]exclusiveTarget, []string, error) {
 	object, name := "constraint", constraint
 	if constraint == "" {
 		object, name = "column", column
@@ -1962,6 +1972,9 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 	targets, err := r.targets(keyPartnersQuery, table.sanitized(), constraint, column, others)
 	if err != nil {
 		return nil, nil, err
+	}
+	if missingOK {
+		return targets, nil, nil
 	}
 	held, err := r.holds(heldNameQuery, table.sanitized(), constraint, column)
 	if err != nil || held {
