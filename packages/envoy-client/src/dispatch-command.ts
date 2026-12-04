@@ -27,7 +27,7 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` is null;
+ *   sends an empty list; in an array of numbers that admits null, `none` or `null` is null;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
  *   writes for such a list so every list round-trips;
