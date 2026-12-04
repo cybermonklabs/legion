@@ -42,7 +42,7 @@ Which writes hold, by the exact keys they hold, and until when. A write holds on
 - A pending Inbox answer or reply keeps its own form and selected pane if a live read removes its row before the write responds.
   When the write succeeds, it starts the shared hold through the existing Inbox and Dismissed thread reads, and the control observes the hold (`useReadBound`).
   An Inbox Answer or Ask Reply form shows “Answering…” or “Replying…” while the POST for that ask and action is out, even if the form mounts after the press.
-  Both forms read the pending press from the mutation cache. Success marks that exact press before the shared read hold starts; the form keeps its normal label when the read settles or the hold reaches its deadline.
+  Both forms read the pending press from the mutation cache. Success marks that exact press and notifies the forms directly before the shared read hold starts; the normal label stays when the read settles or the hold reaches its deadline.
   A replacement form refuses a second send while the press is pending. Only the form that made the press owns its focus hand-off.
   A direct Agent reply cannot change open asks. Other sends wait for the open-ask read too.
   The 30-second bound starts when those reads start, even if the browser is offline or a read is queued.

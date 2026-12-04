@@ -306,9 +306,7 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
-  const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
-  // An Inbox host is known before the form's ref checks its DOM location.
-  const inboxForm = inInbox || inboxHost !== null;
+  const { host: inboxHost, inInbox, inboxForm, onAttach: onFormAttached } = useInboxAskForm();
   const inboxSend = useAskSendPress("answer", ask.id, inboxForm);
   const [unsettled] = useReadBound(askSendReadKey("answer", ask.id));
   const landedAnswer = useRef<AnswerPress | undefined>(undefined);

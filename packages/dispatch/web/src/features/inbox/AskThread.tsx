@@ -273,7 +273,7 @@ export function AskReplyComposer({
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
+  const { host: inboxHost, inInbox, inboxForm, onAttach } = useInboxAskForm();
   const [unsettled] = useReadBound(askSendReadKey("reply", ask.id));
   const landedReply = useRef<ReplyPress | undefined>(undefined);
   const [, trackForm] = useSendFormRef({
@@ -297,8 +297,6 @@ export function AskReplyComposer({
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
-  // An Inbox host is known before the form's ref checks its DOM location.
-  const inboxForm = inInbox || inboxHost !== null;
   const { mutationKey, pending, pendingNow, writing } = useAskSendPress("reply", ask.id, inboxForm);
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
@@ -345,7 +343,6 @@ export function AskReplyComposer({
     },
   });
   const ownReplyPending = submit.variables?.ask.id === ask.id && submit.isPending;
-  const held = pending || ownReplyPending;
   useHeldThroughAnswer(inInbox && ownReplyPending, submit.context ?? null);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
@@ -354,7 +351,7 @@ export function AskReplyComposer({
   // (`AskAnswerArea`), and Reply says the upload is what holds it, so neither way in sends a
   // reply the picture would miss.
   const sendReply = () => {
-    if (refusal !== null || held || uploading || (inInbox && pendingNow())) return;
+    if (refusal !== null || pending || uploading || (inInbox && pendingNow())) return;
     submit.mutate({
       ask,
       inboxSend: inInbox,
@@ -381,7 +378,7 @@ export function AskReplyComposer({
           <RefusableButton
             busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
-            held={held}
+            held={pending}
             look="secondary-compact"
             onRefusedPress={refusedPress.reply}
             refusal={refusal}
@@ -396,7 +393,7 @@ export function AskReplyComposer({
           <MentionField
             {...props}
             disabled={!inboxForm && pending}
-            held={inboxForm && held}
+            held={inboxForm && pending}
             issueKey={ask.issue_key ?? undefined}
             label="Reply"
             labelClassName={
@@ -407,7 +404,7 @@ export function AskReplyComposer({
         )}
         keySends="reply"
         onDraftChange={setDraft}
-        readOnly={inboxForm && held}
+        readOnly={inboxForm && pending}
         refusals={{ reply: refusal }}
         upload={upload}
         uploadDraft={{ askId: ask.id, settled }}

@@ -46,6 +46,8 @@ export function useInboxAskForm() {
   return {
     host,
     inInbox,
+    // An Inbox host is known before the form's ref checks its DOM location.
+    inboxForm: inInbox || host !== null,
     onAttach: (form: HTMLFormElement) =>
       setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
