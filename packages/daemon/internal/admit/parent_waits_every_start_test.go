@@ -989,9 +989,11 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children. The same move
-	// prompts each agent of the task's implementation, testing and review steps on the role topic
-	// its claim names, as the cap does at a parent that waits on nothing (workflow's recordRound).
+	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
+	// the architect adds that a child of another project is not theirs to release or end. The same
+	// move prompts each agent of the task's implementation, testing and review steps on the role
+	// topic its claim names, as the cap does at a parent that waits on nothing (workflow's
+	// recordRound).
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1007,16 +1009,18 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
 			" Legion prompted the implementer, the tester and the reviewer of task default to agree on one list of every finding still open,"+
 			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != want {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, want)
+		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
+			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
 		}
+		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != want {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, want)
+		if len(capped) != 1 || capped[0].Reason != toArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
