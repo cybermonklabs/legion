@@ -46,9 +46,13 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Process roles | `DISPATCH_ROLES` | `all` by default. Use a comma-separated list of distinct roles: `api` serves the dashboard, API and live dashboard socket; `rooms` serves the document socket; `worker` runs background jobs without application routes. Every role serves `/healthz`, `/livez` and `/metrics`. |
+| Process roles | `DISPATCH_ROLES` | Comma-separated list of distinct roles, with `all` as the default. |
 | Postgres pool sizes | `DISPATCH_POOL_SIZE_SHARED`, `DISPATCH_POOL_SIZE_ROOMS`, `DISPATCH_POOL_SIZE_ROOM_APPENDS`, `DISPATCH_POOL_SIZE_COMPACTION`, `DISPATCH_POOL_SIZE_EVENT_HORIZON`, `DISPATCH_POOL_SIZE_OUTBOX`, `DISPATCH_POOL_SIZE_TEXT_TREES`, `DISPATCH_POOL_SIZE_LEASES` | Optional. Set sizes only for pools the process's roles use. [Configuration](/legion/dispatch/reference/configuration/) lists the defaults and minimums. |
 | Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
+
+The `api` role serves the dashboard, API and live dashboard socket; `rooms` serves the document socket; and `worker` runs background jobs without application routes.
+Every role serves `/healthz`, `/livez` and `/metrics`.
+The `worker` role runs both the merge window reconcile and the evaluator when `DISPATCH_MERGE_WINDOW_REPOS` names repositories and the GitHub App's private key is configured.
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -740,26 +744,17 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Postgres counts connections per process. At the default pool sizes, a process running `all` opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
-connections for one server at its ceiling, and 248 for two, past a default Postgres's limit of 100.
-At default sizes, `api` or `api,rooms` budgets 89 connections, `rooms` alone 83, `worker` or
-`rooms,worker` 120, and `api,worker` 124. Check the database's connection limit against the sum
-for all processes, including any that overlap during a rollout and any other users of the database.
+Postgres counts connections per process.
+At the default pool sizes, a process running `all` opens up to 64 connections for requests, up to 34 for the work it runs once across the servers, the intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents, up to 4 for loading documents, up to 2 for compacting documents, up to 2 for the background fill of documents' display trees, one for the health check, two for publishing notifications, up to 2 for reading where the event log is safe to stream from (the event horizon), and one for its entry in the list of running servers, which it renews every five seconds.
+It also holds up to five more open for as long as it runs.
+Four of them wait on Postgres notifications: one for delivery, one for the live socket's event-feed relay, one for publishing notifications, and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+The fifth sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+That is 125 connections for one server at its ceiling, and 250 for two, past a default Postgres's limit of 100.
+At default sizes, `api` or `api,rooms` budgets 89 connections, `rooms` alone 83, `worker` or `rooms,worker` 121, and `api,worker` or `all` 125.
+Check the database's connection limit against the sum for all processes, including any that overlap during a rollout and any other users of the database.
 
 What a reader sees while two servers are serving:
 

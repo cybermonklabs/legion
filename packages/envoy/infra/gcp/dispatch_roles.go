@@ -191,7 +191,7 @@ func dispatchRoleMask(words []string) (roles.Set, error) {
 
 // dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
 // TestDispatchConnectionsPerPodIsTheServers holds it to store.ConnectionsPerProcess.
-const dispatchConnectionsPerPod = 124
+const dispatchConnectionsPerPod = 125
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -214,7 +214,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 33, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 34, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
@@ -234,7 +234,7 @@ func leaseCallersFor(mask roles.Set) int {
 		count += 2 // keyword fill and its renewal
 	}
 	if mask.Has(roles.Worker) {
-		count += 30 // local, delivery resume, delivery and Legion intake callers
+		count += 31 // local, delivery and Legion intake callers
 	}
 	return count
 }

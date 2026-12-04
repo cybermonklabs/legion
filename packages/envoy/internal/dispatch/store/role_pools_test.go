@@ -92,11 +92,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 89, 3},
 		{roles.Of(roles.Rooms), 83, 1},
-		{roles.Of(roles.Worker), 120, 31},
+		{roles.Of(roles.Worker), 121, 32},
 		{roles.Of(roles.API, roles.Rooms), 89, 3},
-		{roles.Of(roles.API, roles.Worker), 124, 33},
-		{roles.Of(roles.Rooms, roles.Worker), 120, 31},
-		{roles.All, 124, 33},
+		{roles.Of(roles.API, roles.Worker), 125, 34},
+		{roles.Of(roles.Rooms, roles.Worker), 121, 32},
+		{roles.All, 125, 34},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -186,8 +186,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		{horizonPool, roles.All, 1},
 		{outboxPool, roles.All, 2},
 		{textTreesPool, roles.All, 1},
-		{leasesPool, roles.All, 33},
-		{leasesPool, roles.Of(roles.Worker), 31},
+		{leasesPool, roles.All, 34},
+		{leasesPool, roles.Of(roles.Worker), 32},
 		{leasesPool, roles.Of(roles.API), 3},
 	} {
 		row := poolTable[tc.kind]

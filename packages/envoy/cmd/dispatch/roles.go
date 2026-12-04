@@ -52,6 +52,7 @@ const (
 	jobCIReconcile
 	jobCIVerify
 	jobMergeWindowReconcile
+	jobMergeWindow
 	jobArchitectureImport
 	jobDeliveryReconcile
 	jobDeliveryIntakes
@@ -112,6 +113,7 @@ var jobs = [...]struct {
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
+	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), []string{"delivery-consumer-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-consumer-" + bus.DispatchJobDurable, "delivery-intake-" + bus.DispatchJobDurable}},

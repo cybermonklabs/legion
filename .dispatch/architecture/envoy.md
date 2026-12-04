@@ -16,7 +16,7 @@ The component shares `internal/dispatch/roles` with the server but does not link
 
 `dispatchPoolTable` mirrors the server store's pools and dedicated Postgres listener and sender connections.
 The delivery hub and event stream relay open their listeners only while subscribed.
-`dispatchConnectionsPerPod` is 124 at the default sizes with all roles.
+`dispatchConnectionsPerPod` is 125 at the default sizes with all roles.
 `dispatchRoleConnectionTerms` counts each entry's pools and dedicated connections at its configured sizes, once per peak pod.
 Peak pods are the fixed replica count or the autoscaler's maximum under `Recreate`, including a held replacement.
 Under `RollingUpdate`, count that many new pods, that many terminating pods and one surge pod.

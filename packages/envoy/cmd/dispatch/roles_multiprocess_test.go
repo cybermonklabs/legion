@@ -237,7 +237,7 @@ func rolesBootJobs(set roles.Set) []string {
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamKeeper, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery, jobCIReconcile, jobCIVerify,
-			jobMergeWindowReconcile, jobDeliveryIntakes, jobLegionIntake:
+			jobMergeWindowReconcile, jobMergeWindow, jobDeliveryIntakes, jobLegionIntake:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1098,6 +1098,7 @@ var workerTakeovers = []workerTakeover{
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
 	{name: "merge-window-reconcile", unitTest: "TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused"},
+	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
@@ -1360,8 +1361,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
-	if slices.Contains(strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", "), jobs[jobMergeWindowReconcile].name) {
-		t.Fatal("merge window reconcile started without a merge window list")
+	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
+	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
+		if name := jobs[id].name; slices.Contains(started, name) {
+			t.Fatalf("%s started without a merge window list", name)
+		}
 	}
 }
 
@@ -1828,6 +1832,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
+	}},
+	{job: jobMergeWindow, unitTests: []string{
+		"TestEventsRecomputeTouchedVerdicts",
+		"TestReconcileFindsALostEvent",
 	}},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},

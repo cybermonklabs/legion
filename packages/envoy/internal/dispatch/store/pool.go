@@ -522,7 +522,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // An intake or fill's renewal needs a connection of its own so it never waits
 // behind a long leased pass. LeaseCallersFor gives the floor and default for a
 // particular set of roles.
-const LeasePoolSize = 33
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

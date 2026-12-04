@@ -252,6 +252,7 @@ on:
       - 'packages/envoy/internal/dispatch/legion/metrics/*'
       - 'packages/envoy/internal/dispatch/legionfacts/*'
       - 'packages/envoy/internal/dispatch/mergewindow/*'
+      - 'packages/envoy/internal/dispatch/mergewindow/conflicts/*'
       - 'packages/envoy/internal/dispatch/model/**'
       - 'packages/envoy/internal/dispatch/outbox/**'
       - 'packages/envoy/internal/dispatch/prclose/**'

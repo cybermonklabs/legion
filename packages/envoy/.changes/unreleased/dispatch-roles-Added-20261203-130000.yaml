@@ -14,14 +14,15 @@ body: |-
   declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
   demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
   runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
-  `suggestion-outcomes`, which takes one more connection of the lease pool
-  (`store.LeasePoolSize` 33), so a process running `all` opens up to 124 connections to Postgres
-  (`store.ConnectionsPerProcess`), envoy-infra's `dispatchConnectionsPerPod` is 124 to match, and
-  CI's and the worker image's test Postgres allow 1,015. Each pass of the maintenance sweep and of
-  the delivery resume starts no statement, round or send after one interval, and each delete of
-  the four sweeps removes at most 1,000 rows. `envoy-infra`'s `gcp:Dispatch` takes `roles`, a list
-  of entries, each rendered as a Deployment of its own with its replica count or a
-  HorizontalPodAutoscaler, and counts each entry's pods at one time by its own demand.
+  `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. With
+  both leases counted, `store.LeasePoolSize` is 34 and a process running `all` opens up to 125
+  connections to Postgres (`store.ConnectionsPerProcess`). In envoy-infra `dispatchConnectionsPerPod`
+  is 125 to match, and CI's and the worker image's test Postgres allow 1,023. Each pass of the
+  maintenance sweep and of the delivery resume starts no statement, round or send after one
+  interval, and each delete of the four sweeps removes at most 1,000 rows. `envoy-infra`'s
+  `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with
+  its replica count or a HorizontalPodAutoscaler. It counts each entry's pods at one time by its
+  own demand.
 time: 2026-12-03T13:00:00Z
 custom:
     Issue: INFRA-7369

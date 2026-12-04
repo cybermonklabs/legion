@@ -36,6 +36,11 @@ The README's “Roles” and “Background loops” sections list the jobs and s
 GitHub rate reading (`runRateReading`) runs without a lease on `api` or `worker` when the App's private key is configured.
 It logs each installation's permissions and counters every ten minutes and in the last minute before each known counter reset, counting calls by caller kind on the process's shared `githubrate.Counter`.
 
+`cmd/dispatch` starts the merge window only on `worker`, only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
+It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
+With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
+The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
+
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 The `api` role retains the fill and both of its lease callers until the separate change that moves them to `worker`.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
