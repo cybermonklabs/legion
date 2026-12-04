@@ -1108,7 +1108,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // task copies (20261202072600) add a column to 20261117034837's issue_plans and plan_tasks, and
 // the design news agents' 20261201070351 adds three to 20261119203047's design_news_told: applied
 // as ones outside the list, before that table exists, each fails on the missing table. So would
-// the held task's 20261203035000, which writes plan_tasks' state check again, adds
+// the held task's 20261204000100, which writes plan_tasks' state check again, adds
 // plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
 // of each held issue from issues; it stands above 20261203030347, so it is this release's with no
 // line of its own (inThisRelease, below). So do the launch totals' 20261125171320 and the owner's

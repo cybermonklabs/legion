@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -105,27 +104,4 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 			State string `json:"state"`
 		}{"closed"})
 	return err
-}
-
-// writeRepositoryJSON sends payload as JSON to path with method under the token's installation
-// scope, and answers the body of GitHub's want answer; a limit GitHub answered is its
-// *RateLimitError, recorded as every REST call's is (request), and any other status an error
-// naming it.
-func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
-	}
-	target := c.base + path
-	body, status, header, err := c.request(ctx, c.TokenScope(token), method, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
-	if err != nil {
-		return nil, err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return nil, limited
-	}
-	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
-	}
-	return body, nil
 }

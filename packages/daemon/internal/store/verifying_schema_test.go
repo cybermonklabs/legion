@@ -21,9 +21,10 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // 20261201223437_done_by_checks. It lacks that one and the eight above it,
 // 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
 // by task's 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals,
-// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds, the held
-// task's 20261203035000_task_held and 20261203085337_phase_step_key, with any later migration, and
-// the upgrade applies them after every other list, in version order, as a fresh database does.
+// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds,
+// 20261203085337_phase_step_key and the held task's 20261204000100_task_held, with any later
+// migration, and the upgrade applies them after every other list, in version order, as a fresh
+// database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.
 // It stands above the merged-new-work migration's 20261201223438, the done-by-checks

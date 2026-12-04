@@ -344,7 +344,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
 // check last, and 20261201223438_merged_new_work's, which changes this migration's table of
 // defects. The store holds no migration above 20261203030347, so not the seventh,
-// 20261203035000_task_held, or the eighth, 20261203085337_phase_step_key, whose own ways back
+// 20261203085337_phase_step_key, or the eighth, 20261204000100_task_held, whose own ways back
 // would run before theirs. Block B then leaves the store exactly as the store of every migration
 // below this one, which is the store the release before boots on: each column, constraint,
 // function, index and version recorded. That includes 20261201022639's outbox check, with
@@ -418,7 +418,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds 20261203035000_task_held and 20261203085337_phase_step_key, and seeded runs
+	// The store holds 20261203085337_phase_step_key and 20261204000100_task_held, and seeded runs
 	// neither way back: the held task's touches only plan_tasks, pending_task_deliveries and the
 	// queued supervise starts, the phase step key's touches only phases, and this test compares the
 	// store with no store that lacks either, only with itself before block B.
@@ -511,14 +511,14 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and the eight above it, merged_new_work,
 // task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
-// the held task's 20261203035000_task_held and 20261203085337_phase_step_key, with any later one,
+// 20261203085337_phase_step_key and the held task's 20261204000100_task_held, with any later one,
 // and the upgrade applies them in version order, as a fresh database does. A database of every
 // migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
-// through them in migration_20261203030347_test.go, and migration_20261203035000_test.go builds a
-// database through the version below 20261203035000_task_held and migrates it.
+// through them in migration_20261203030347_test.go, and migration_20261204000100_test.go builds a
+// database through the version below 20261204000100_task_held and migrates it.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
