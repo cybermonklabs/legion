@@ -52,6 +52,9 @@ const (
 	fileStoreBucketVariable   = "DISPATCH_E2E_FILE_STORE_BUCKET"
 	// The issue keys Dispatch takes as the roots of The Spec.
 	specRootsVariable = "DISPATCH_E2E_SPEC_ROOTS"
+	// The directory `dispatch-stack build` wrote the launcher's binaries into (build.go), which
+	// --bin-dir names when it is given.
+	binDirVariable = "DISPATCH_E2E_BIN_DIR"
 )
 
 // The port variables, each one listener's: set, the listener binds exactly that port; unset or
@@ -189,6 +192,9 @@ type Settings struct {
 	// runs, a relative path read from packages/envoy. Empty for none.
 	ServerBin string `json:"serverBin"`
 	BinaryB   string `json:"binaryB"`
+	// BinDir is the directory of the binaries `dispatch-stack build` writes, as given, a relative
+	// path read from the caller's directory; empty for none.
+	BinDir string `json:"binDir"`
 	// PostgresImage and PostgresBin name where each stack's Postgres comes from, at most one of
 	// them (postgres.go); empty for neither.
 	PostgresImage string `json:"pgImage"`
@@ -321,6 +327,7 @@ func ParseSettings(lookup func(name string) (string, bool)) (Settings, error) {
 
 	s.WebDist, s.WebDistB = get(webDistVariable), get(webDistBVariable)
 	s.ServerBin, s.BinaryB = get(serverBinVariable), get(binaryBVariable)
+	s.BinDir = strings.TrimSpace(get(binDirVariable))
 
 	s.PostgresImage = strings.TrimSpace(get(pgImageVariable))
 	s.PostgresBin = strings.TrimSpace(get(pgBinVariable))

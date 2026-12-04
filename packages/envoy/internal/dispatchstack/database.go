@@ -3,6 +3,7 @@ package dispatchstack
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/jackc/pgx/v5"
 
@@ -50,4 +51,32 @@ func createDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
 		return fmt.Errorf("turn JIT off in the database %s: %w", quoted, err)
 	}
 	return nil
+}
+
+// dropDatabase drops the database name from the server the URL admin names, ending every session
+// on it first, and drops nothing where it does not exist: the database --own-database made, and the
+// real broker's, which the launcher made on a server it did not start.
+func dropDatabase(ctx context.Context, admin, name string) error {
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return fmt.Errorf("drop the database %s: %w", pgx.Identifier{name}.Sanitize(), err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+		return fmt.Errorf("drop the database %s: %w", pgx.Identifier{name}.Sanitize(), err)
+	}
+	return nil
+}
+
+// withDatabase is the URL raw with its database replaced by name: the same server, user, password
+// and parameters, a socket directory's host parameter among them. raw is a URL, as every
+// DATABASE_URL the launcher takes is (databaseURLRefusal). A failure names no part of raw, which
+// can carry a password.
+func withDatabase(raw, name string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("the database URL does not parse as a URL, so the database %s cannot be named in it", name)
+	}
+	parsed.Path, parsed.RawPath = "/"+name, ""
+	return parsed.String(), nil
 }

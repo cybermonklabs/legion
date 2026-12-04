@@ -1,0 +1,19 @@
+{"time":"2026-12-04T09:59:04.825241775Z","severity":"INFO","message":"broker: the approve capability","state":"off","detail":"BROKER_PROFILES_FILE holds no dpop block named DISPATCH_APPROVE_TOKEN, so a person's sign-in is traded for no approve placeholder"}
+{"time":"2026-12-04T09:59:04.825300155Z","severity":"INFO","message":"broker stop budget","drain":"0s","shutdown":"60s","total":"60s"}
+{"time":"2026-12-04T09:59:04.825313465Z","severity":"INFO","message":"database sign-in","method":"password"}
+{"time":"2026-12-04T09:59:04.825325335Z","severity":"INFO","message":"approval sign-in on","issuer":"http://127.0.0.1:50434","client_id":"c","domain":"example.com"}
+{"time":"2026-12-04T09:59:05.161188926Z","severity":"INFO","message":"secret store","store":"memory","credentials":"memory secrets file"}
+{"time":"2026-12-04T09:59:05.162464356Z","severity":"INFO","message":"token exchange","state":"unconfigured","detail":"no subject token issuer is set, so no pod, workflow run or machine exchanges"}
+{"time":"2026-12-04T09:59:05.162735496Z","severity":"INFO","message":"broker: profiles applied","served":0,"refused":0,"file_digest":""}
+{"time":"2026-12-04T09:59:05.173074916Z","severity":"INFO","message":"broker: listening for the other pods' secret rereads","channel":"broker_secret_reread"}
+{"time":"2026-12-04T09:59:05.173565236Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:21967"}
+{"time":"2026-12-04T09:59:05.173587026Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:22847"}
+{"time":"2026-12-04T09:59:05.173615866Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-12-04T09:59:05.175237896Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
+{"time":"2026-12-04T09:59:05.175283686Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
+{"time":"2026-12-04T09:59:05.175296896Z","severity":"INFO","message":"pod-session registrars","entries":0,"registration_audience":false}
+{"time":"2026-12-04T09:59:05.175320856Z","severity":"INFO","message":"session account pairs","state":"off","detail":"BROKER_SESSION_ACCOUNT_PAIRS is unset, so an account is refused a session name another account holds"}
+{"time":"2026-12-04T09:59:05.175484916Z","severity":"INFO","message":"machine login device grant","state":"on","verification_uri":"http://127.0.0.1:8777/credentials/machine"}
+{"time":"2026-12-04T09:59:05.175501146Z","severity":"INFO","message":"Dispatch sign-in","state":"off","detail":"BROKER_DISPATCH_SIGNIN is off: every step of a Dispatch sign-in, its device request, approval, refresh and trade, is refused DISPATCH_SIGNIN_OFF"}
+{"time":"2026-12-04T09:59:05.176073226Z","severity":"INFO","message":"NATS auth service","state":"off","edge_listeners":0,"detail":"BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES"}
+{"time":"2026-12-04T09:59:05.193160066Z","severity":"INFO","message":"broker reread rate","replicas":2,"every":"1s","burst":10}

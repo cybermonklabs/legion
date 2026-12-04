@@ -1,0 +1,2 @@
+dev-oidc-issuer: code flow serves client c; an authorization with none queued at /_dev/sign-in-as signs in alice@example.com
+dev-oidc-issuer: issuer listening url=http://127.0.0.1:50434

@@ -23,11 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testpgimage"
 )
 
-// Each stack's Postgres comes from one of three providers, which the run's settings choose
-// (newPostgresProvider):
+// Each stack's Postgres comes from one of four providers, which the run's settings and flags
+// choose (newPostgresProvider, ownDatabaseProvider):
 //
 //   - DATABASE_URL given: the caller's database, for a run of one stack. The launcher starts no
 //     server and creates nothing; the caller's database holds the vector extension already.
+//   - DATABASE_URL given with --own-database <name>: a database of that name the launcher creates
+//     on DATABASE_URL's server at the start (createStackDatabase) and drops at the stop, for a run
+//     of one stack that must not share the caller's database.
 //   - DISPATCH_E2E_PG_BIN: that installation's initdb and pg_ctl. The run's one initdb makes a
 //     template holding the stack database (createStackDatabase), and each stack's server starts
 //     on a copy of it, because initdb is the cost that grows with the stacks: measured in an issue
@@ -181,6 +184,27 @@ func (givenPostgres) describe() string { return "the database " + databaseURLVar
 
 func (g givenPostgres) start(context.Context, int) (*stackPostgres, error) {
 	return &stackPostgres{url: g.url, stop: func(context.Context, bool) error { return nil }}, nil
+}
+
+// ownDatabaseProvider is --own-database's: the database name, made on the server the URL server
+// names when the stack starts and dropped when it stops.
+type ownDatabaseProvider struct{ server, name string }
+
+func (p ownDatabaseProvider) describe() string {
+	return "the database " + p.name + " the launcher creates on the server " + databaseURLVariable + " names"
+}
+
+func (p ownDatabaseProvider) start(ctx context.Context, index int) (*stackPostgres, error) {
+	what := fmt.Sprintf("stack %d's database %s", index, pgx.Identifier{p.name}.Sanitize())
+	url, err := withDatabase(p.server, p.name)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	if err := createOn(ctx, p.server, p.name); err != nil {
+		return nil, fmt.Errorf("%s on the server %s names: %w", what, databaseURLVariable, err)
+	}
+	stop := stopOnce(func(ctx context.Context, _ bool) error { return dropDatabase(ctx, p.server, p.name) })
+	return &stackPostgres{url: url, stop: stop}, nil
 }
 
 // binariesProvider runs each stack's server from the initdb and pg_ctl of one installation.
