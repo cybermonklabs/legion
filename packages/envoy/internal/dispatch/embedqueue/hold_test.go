@@ -21,7 +21,8 @@ import (
 
 func queueTestWindow(t *testing.T, db *store.Store, id, text string) {
 	t.Helper()
-	mustExec(t, db.Pool, `select embedding_window_enqueue('document_block',$1,$2,array['b1'])`, id, text)
+	mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block', split_part($1, '#', 1),
+		jsonb_build_array(jsonb_build_object('suffix', split_part($1, '#', 2), 'text', $2::text, 'covers', array['b1'])))`, id, text)
 }
 
 func TestTheQueueEmbedsOnlyUnderItsHold(t *testing.T) {

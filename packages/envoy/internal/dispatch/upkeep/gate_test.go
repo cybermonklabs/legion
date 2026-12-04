@@ -216,7 +216,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		f.api(t)
 		issue := f.create(t, "An edit before activation", "")
 		want := queuedWrite(t, f, issue.Key)
-		exec(t, f.Pool, `select embedding_window_enqueue('document_block', $1, 'Waits for a vector', null)`, issue.PrimaryArtifactID+"#b1")
+		exec(t, f.Pool, `select embedding_windows_enqueue('document_block', $1, '[{"suffix":"b1","text":"Waits for a vector","covers":null}]')`, issue.PrimaryArtifactID)
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
 		gate(t, f, true, false)

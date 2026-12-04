@@ -225,7 +225,7 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	exec(kepttriggers.DropSQL)
 	applySearchUpkeep(t, db)
 	written := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	exec(`select embedding_window_enqueue('document_block','recount#1','A stored window',array['b1'])`)
+	exec(`select embedding_windows_enqueue('document_block','recount','[{"suffix":"1","text":"A stored window","covers":["b1"]}]')`)
 	exec(`update embedding_queue set pending_since=$1 where id='recount#1'`, written)
 	exec(`alter table embeddings disable trigger user; alter table embedding_queue disable trigger user`)
 	deps, release := heldSearchQueue(t, db, &fakeEmbedder{})

@@ -5381,7 +5381,7 @@ Each vector records its embedder's identity in `embeddings.model`, `us.cohere.em
 An issue write records changed text inputs in its own transaction while marking is enabled.
 After the commit, search upkeep enqueues changed issue text, the title and latest primary spec, in `embedding_queue`.
 During the expand release the old issue enqueue triggers still write to `embeddings` so the previous release can read its queue during the roll or after a rollback.
-Every other embedded kind uses windows of its blocks, written through `embedding_window_enqueue`.
+Every other embedded kind uses windows of its blocks, written through `embedding_windows_enqueue`: one call for an owner's kept windows, which takes the owner's slot once, reads once whether the old issue enqueue trigger stands, and writes only the windows whose text changed, in one statement to `embedding_queue` and, while that trigger stands, in one statement to the old shape of `embeddings`.
 The block index also deletes windows that the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows, and so their meaning-search hits, appear one reconciliation tick after the write rather than within it (INFRA-988).

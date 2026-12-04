@@ -226,7 +226,7 @@ func TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue(t *testing.T) {
 				writeCount++
 			}
 			if tc.queueWindow {
-				exec(`select embedding_window_enqueue('document_block', 'test-document#window', 'Window text', array['block'])`)
+				exec(`select embedding_windows_enqueue('document_block', 'test-document', '[{"suffix":"window","text":"Window text","covers":["block"]}]')`)
 			}
 
 			pooled, err := db.Pool.Acquire(ctx)

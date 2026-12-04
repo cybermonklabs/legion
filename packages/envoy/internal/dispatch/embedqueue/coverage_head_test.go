@@ -307,8 +307,8 @@ func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 				// Rows created before these triggers existed have no age entries.
 				withTableTriggersOff(t, db, "embeddings", seed)
 			}
-			mustExec(t, db.Pool, `select embedding_window_enqueue('document_block','corpus#0001','new text',array['b1']);
-				select embedding_window_enqueue('comment_block','dead#1','dead text',array['b1']);
+			mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block','corpus','[{"suffix":"0001","text":"new text","covers":["b1"]}]');
+				select embedding_windows_enqueue('comment_block','dead','[{"suffix":"1","text":"dead text","covers":["b1"]}]');
 				update embedding_queue set dead=true where (kind,id)=('comment_block','dead#1')`)
 			if !dropped {
 				mustExec(t, db.Pool, `update embeddings set dead=true where (kind,id)=('comment_block','dead#1')`)

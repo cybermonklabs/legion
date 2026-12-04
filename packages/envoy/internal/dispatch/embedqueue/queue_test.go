@@ -1843,7 +1843,8 @@ func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 	`, issueKey, body).Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	mustExec(t, q, `select embedding_window_enqueue('comment_block',$1,$2,array['b1'])`, "comment/"+comment+"#b1", body)
+	mustExec(t, q, `select embedding_windows_enqueue('comment_block', $1,
+		jsonb_build_array(jsonb_build_object('suffix', 'b1', 'text', $2::text, 'covers', array['b1'])))`, "comment/"+comment, body)
 }
 
 // Once Run has embedded what was pending at boot and its coverage pass has run, nothing

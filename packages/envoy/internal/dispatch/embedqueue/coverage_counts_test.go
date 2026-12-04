@@ -528,7 +528,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		})
 	}
 	checkWrite("a window whose text becomes blank", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `select embedding_window_enqueue('comment_block','comment_block/oracle#current',' ',array['b1'])`)
+		mustExec(t, tx, `select embedding_windows_enqueue('comment_block','comment_block/oracle','[{"suffix":"current","text":" ","covers":["b1"]}]')`)
 		return 0
 	})
 	checkWrite("the delete of a whole-text row (docs/block_index.go)", func(tx pgx.Tx) int64 {
@@ -669,7 +669,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	// earlier than any still-queued window but later than the truncated corpus.
 	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	checkWrite("a new queued window after the truncate", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `select embedding_window_enqueue('document_block','after-truncate#1','new text',array['b1'])`)
+		mustExec(t, tx, `select embedding_windows_enqueue('document_block','after-truncate','[{"suffix":"1","text":"new text","covers":["b1"]}]')`)
 		mustExec(t, tx, `update embedding_queue set pending_since=$1 where id='after-truncate#1'`, written)
 		return 0
 	})

@@ -841,9 +841,13 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 	})
 }
 
-// queueWindows takes the slot before the vector and queue statements. Delete vectors for
-// dropped windows first, then delete their queued rows in a separate statement so each
-// mark trigger sees the other table as it stood at that step. The enqueue names only kept
+// queueWindows locks the input tables before the vector and queue statements; the windows
+// statement's one call of embedding_windows_enqueue takes the owner's slot, which serializes
+// changes to both tables, before it writes a row. Postgres runs a statement's data-modifying
+// CTEs that the main query does not read after the main query (ExecPostprocessPlan), so the
+// call's slot comes before the statement's `dropped` deletes the owner's stored windows. Delete
+// vectors for dropped windows first, then delete their queued rows in a separate statement so
+// each mark trigger sees the other table as it stood at that step. The enqueue names only kept
 // windows, and fixes their old shape before writing their queue rows while the triggers stand.
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
@@ -851,7 +855,6 @@ func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itembloc
 		return err
 	}
 	b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
-	b.Queue("lock the window slot", `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
 		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
@@ -859,8 +862,9 @@ func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itembloc
 	return nil
 }
 
-// windowsStatement settles the block state, deletes dropped vectors and enqueues the new
-// windows in the same statement. The deletes and enqueues name disjoint ids.
+// windowsStatement settles the block state, deletes dropped vectors and enqueues the kept
+// windows in the same statement, which hands embedding_windows_enqueue every kept window of the
+// owner in one call. The deletes and enqueues name disjoint ids.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -892,8 +896,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
 		)
-		select embedding_window_enqueue($1, $2 || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
+		select embedding_windows_enqueue($1, $2, $3::jsonb)
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
 }
 

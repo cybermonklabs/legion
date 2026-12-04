@@ -194,8 +194,8 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	x := createUpkeepIssue(t, head, "Issue X at B")
 	z := createUpkeepIssue(t, head, rejectedUpkeepText)
 	witness := createUpkeepIssue(t, head, "A separate issue that stays searchable")
-	const y = "older-shape#Y"
-	upkeepExec(t, db, `select embedding_window_enqueue('document_block', $1, 'Revision Y', array['Y'])`, y)
+	const yOwner, y = "older-shape", "older-shape#Y"
+	upkeepExec(t, db, `select embedding_windows_enqueue('document_block', $1, '[{"suffix":"Y","text":"Revision Y","covers":["Y"]}]')`, yOwner)
 	var post model.Comment
 	upkeepRequire(t, json.Unmarshal(head.call(t, http.MethodPost, "/api/v1/issues/"+x.Key+"/comments", `{"body":"Window W will be removed."}`, http.StatusCreated), &post))
 	owner := "comment/" + post.ID
