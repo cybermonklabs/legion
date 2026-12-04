@@ -122,14 +122,14 @@ var _ = declareRoute(routeDecl{
 		"caller uses them only for that request.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
-		"A writer's reads share a " + countWord(int(delivery.CommitPullReadStaleAfter/time.Minute)) + "-minute lookup interval for each repository and commit, regardless of " +
+		"A writer's reads share a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute lookup interval for each repository and commit, regardless of " +
 		"how often clients ask. A read-only request takes no lookup claim.\n\n" +
 		"Lookup eligibility is per repository and commit, not per result. Dispatch skips the lookup if it " +
 		"already holds an open or merged pull request at that head, regardless of issue. If GitHub identifies " +
-		"pull requests but none has that head, Dispatch waits " + countInWords(int(delivery.CommitPullSettledFor/time.Hour), "hour") + " before trying that pair again. A later " +
+		"pull requests but none has that head, Dispatch waits " + countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before trying that pair again. A later " +
 		"pull request can still open at the commit.\n\n" +
 		"Dispatch reads paged check runs for each distinct repository and head within one shared " +
-		countWord(int(ciReadDeadline/time.Second)) + "-second " +
+		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
 		"ci includes run, state, case, detail and line. Each required head has its own CI answer in the " +

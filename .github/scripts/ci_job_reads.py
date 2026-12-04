@@ -2782,9 +2782,8 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
 ])
 DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route or a setting leaves the server README alone"
 DISPATCH_README_GUARD_SCRIPT = "\n".join([
-    f'base=$(../../{EDITED_MIGRATIONS_BASE})',
     'go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard',
-    '"$RUNNER_TEMP/dispatch-readme-guard" --base "$base"',
+    '"$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"',
 ])
 OPERATING_LIMITS_LINK_STEP = "Check that envoy-dispatch links every package that declares an operating limit"
 OPERATING_LIMITS_LINK_SCRIPT = ".github/scripts/check-operating-limits-linked.sh"

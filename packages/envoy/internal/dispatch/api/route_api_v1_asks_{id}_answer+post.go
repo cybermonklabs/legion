@@ -40,7 +40,7 @@ var _ = declareRoute(routeDecl{
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
 		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
-			keptRoleWindowText(bus.KeptRoleWindow), countInWords(bus.MaxRoleKeeps, "time")) +
+			countInWords(wholeDurationUnits(bus.KeptRoleWindow, time.Hour), "hour"), countInWords(bus.MaxRoleKeeps, "time")) +
 		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
@@ -61,10 +61,3 @@ var _ = declareRoute(routeDecl{
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 })
-
-func keptRoleWindowText(window time.Duration) string {
-	if window%time.Hour == 0 {
-		return countInWords(int(window/time.Hour), "hour")
-	}
-	return window.String()
-}

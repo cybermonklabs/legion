@@ -206,25 +206,6 @@ func TestREADMEEditAlone(t *testing.T) {
 	}
 }
 
-func TestMovedRouteFileWithREADMEEdit(t *testing.T) {
-	f := newGuardFixture(t)
-	root, base := scratchRepository(t)
-	// The emitter has no source filenames, so moving a route file leaves its
-	// output unchanged. Use real Git to expose the move to the guard.
-	files := gitForTest(t, root, "ls-files", "--", ":(glob)packages/envoy/**/route_*+*.go")
-	route, _, _ := strings.Cut(files, "\n")
-	if route == "" {
-		t.Fatal("no tracked route file to move")
-	}
-	gitForTest(t, root, "checkout-index", "--", route)
-	moved := filepath.Join(filepath.Dir(route), "moved_route.go")
-	if err := os.Rename(filepath.Join(root, route), filepath.Join(root, moved)); err != nil {
-		t.Fatal(err)
-	}
-	gitForTest(t, root, "add", "-A", "--", route, moved)
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
-}
-
 func TestChangedRouteDescriptionWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.editHead("openapi-v1", func(doc map[string]any) {

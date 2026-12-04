@@ -1778,7 +1778,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	limit := searchDefaultLimit
 	if parsed, present, valid := parseQueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
-			writeError(w, r, apicode.InvalidLimit, "limit must be an integer from 1 to 50")
+			writeError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
 			return
 		}
 		limit = parsed

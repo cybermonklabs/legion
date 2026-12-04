@@ -252,11 +252,10 @@ jobs:
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
       - name: Check that a pull request that adds a route or a setting leaves the server README alone
         env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
+          BASE: ${{ steps.edited-migrations.outputs.base }}
         run: |
-          base=$(../../.github/scripts/edited-migrations-base.sh)
           go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
-          "$RUNNER_TEMP/dispatch-readme-guard" --base "$base"
+          "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the

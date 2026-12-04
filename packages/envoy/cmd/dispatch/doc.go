@@ -3,8 +3,6 @@
 //
 // # Removed settings
 //
-// Dispatch no longer reads DISPATCH_ALLOWED_LOGINS, DISPATCH_APP_CLIENT_SECRET or DISPATCH_ASSET_STORE_BUCKET.
-//
 // If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the
 // variable and its replacement.
 //
@@ -289,7 +287,7 @@
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
 // without a version guard. Dispatch accepts them until every deployed dispatch client sends a
-// version token (INFRA-4980). Each logs the artifact and document at INFO, not the caller.
+// version token. Each logs the artifact and document at INFO, not the caller.
 // Use the upload path and time to match the access log, which carries the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
