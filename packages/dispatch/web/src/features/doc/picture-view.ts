@@ -1,3 +1,4 @@
+import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
@@ -77,6 +78,7 @@ export type WatchPicture = (
  * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
  * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
  * `toDOM`, as today.
+ * A pending source draws its caption in a placeholder instead of loading an image.
  */
 export function pictureView(
   node: ProseMirrorNode,
@@ -84,6 +86,20 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  if (isPendingPictureAddress(String(node.attrs.src ?? ""))) {
+    const alt = String(node.attrs.alt ?? "");
+    const caption = alt.trim() === "" ? "picture" : alt;
+    const dom = document.createElement("span");
+    dom.dataset.dispatchPendingPicture = "";
+    dom.setAttribute("role", "img");
+    dom.setAttribute("aria-label", `Uploading ${caption}`);
+    dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
+    dom.style.borderRadius = "0.25rem";
+    dom.style.padding = "0 0.25rem";
+    dom.textContent = caption;
+    return { dom };
+  }
+
   const picture = pictureReference(node.attrs);
   if (picture === undefined) {
     const toDOM = node.type.spec.toDOM;

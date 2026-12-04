@@ -115,6 +115,33 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  test("a pending picture shows its caption without an img beside web and Dispatch pictures", async () => {
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          markdown={
+            "![sending.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![chart](https://example.com/a.png) ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+          }
+        />
+      )
+    );
+
+    try {
+      const body = within(view.container);
+      const stored = await body.findByRole("img", { name: "shot.png" });
+      expect(stored).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      const web = body.getByRole("img", { name: "chart" });
+      expect(web).toHaveAttribute("src", "https://example.com/a.png");
+      const pending = body.getByRole("img", { name: "Uploading sending.png" });
+      expect(pending.tagName).toBe("SPAN");
+      expect(pending).toHaveAttribute("data-dispatch-pending-picture", "");
+      expect(pending.textContent).toBe("sending.png");
+      expect(view.container.querySelectorAll("img")).toHaveLength(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   // The composer escapes a file name's brackets and backslashes so the caption stays one; a reader
   // and a screen reader still get the file's own name.
   test("an escaped caption names the picture by its file name", async () => {

@@ -1,3 +1,4 @@
+import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { DOMSerializer, Schema } from "prosemirror-model";
@@ -32,6 +33,7 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * (`useRenderedMarkdown`). One that names something other than an artifact is a reference like
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * an address that is no reference, is serialized as Proof serializes it.
+ * A pending picture instead draws its caption in a placeholder with no image source to load.
  */
 function pictureSerializer(schema: Schema): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -43,6 +45,19 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     {
       ...base.nodes,
       image: (node) => {
+        if (isPendingPictureAddress(String(node.attrs.src ?? ""))) {
+          const alt = String(node.attrs.alt ?? "");
+          const caption = alt.trim() === "" ? "picture" : alt;
+          return [
+            "span",
+            {
+              "data-dispatch-pending-picture": "",
+              role: "img",
+              "aria-label": `Uploading ${caption}`,
+            },
+            caption,
+          ];
+        }
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           return image(node);

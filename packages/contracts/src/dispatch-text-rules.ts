@@ -91,6 +91,21 @@ export function pictureCaption(name: string): string {
   return name.replace(/[\\[\]`]/g, "\\$&").replace(/\s+/g, " ");
 }
 
+/** An image source that identifies an upload, not a stored file. */
+export const PENDING_PICTURE_PREFIX = "pending-upload:";
+
+const pendingPicturePattern = new RegExp(
+  `^${PENDING_PICTURE_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+);
+
+export function pendingPictureAddress(id: string): string {
+  return `${PENDING_PICTURE_PREFIX}${id}`;
+}
+
+export function isPendingPictureAddress(src: string): boolean {
+  return pendingPicturePattern.test(src);
+}
+
 /**
  * The pieces a picture line is written from, each repetition bounded so that a reader scans a
  * text once however it is written. Unbounded, the caption and the title had a body of many `![`
