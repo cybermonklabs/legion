@@ -718,7 +718,7 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 
 					today := send(nil)
 					requireNoRefusal(t, "the edge's unsubscribe stating no epoch", today)
-					for _, name := range []string{role, epochRouteEdgeProject + "." + role} {
+					for _, name := range []string{role, epochRouteEdgeProject + "." + role, contracts.RoleProject(role) + "." + role} {
 						if answer := send(map[string]uint64{name: 1}); answer.status != today.status || answer.raw != today.raw {
 							t.Fatalf("the edge's unsubscribe stating epoch 1 for %s answered %d %s, want %d %s, the answer of the same request stating no epoch: a role of no project of the token gets today's answer",
 								name, answer.status, answer.raw, today.status, today.raw)
