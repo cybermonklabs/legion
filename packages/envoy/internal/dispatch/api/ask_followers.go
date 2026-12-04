@@ -34,9 +34,21 @@ func parseAskID(r *http.Request) (string, error) {
 	return id, nil
 }
 
-// loadAskOwner returns the owner of an ask (its issue or unlinked document) and the ask's scope
-// (askScopeColumn), which a follower event names, or pgx.ErrNoRows when the ask does not exist.
-func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, string, error) {
+// loadAskOwner returns the owner of an ask (its issue or unlinked document) or
+// pgx.ErrNoRows when the ask does not exist.
+func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
+	var issueKey, artifactID *string
+	if err := q.QueryRow(ctx, `
+		select issue_key, artifact_id::text from asks where id = $1
+	`, askID).Scan(&issueKey, &artifactID); err != nil {
+		return owner{}, err
+	}
+	return ownerOf(issueKey, artifactID), nil
+}
+
+// loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
+// event names, read in the same statement.
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
 	var issueKey, artifactID, scope *string
 	if err := q.QueryRow(ctx, `
 		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
@@ -61,7 +73,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, _, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID); err != nil {
+	if _, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -162,7 +174,7 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, scope, err := s.loadAskOwner(r.Context(), tx, askID)
+	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
