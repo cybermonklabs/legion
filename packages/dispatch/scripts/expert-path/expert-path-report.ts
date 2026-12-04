@@ -23,6 +23,7 @@ import {
   MINIMUM,
   PRIMARY,
   type ReportRow,
+  REQUEST_TIMING,
   rowKey,
   type Sample,
   STEP_IDS,
@@ -78,14 +79,13 @@ function summaryRow(
       }
     }
   }
-  const sorted = samples
-    .filter((sample) => sample.at < end)
-    .sort(
-      (a, b) =>
-        a.ms - b.ms ||
-        a.at - b.at ||
-        (a.evidence[0]?.id ?? "").localeCompare(b.evidence[0]?.id ?? "")
-    );
+  const sorted = (end === to ? samples : samples.filter((sample) => sample.at < end)).sort((a, b) => {
+    const order = a.ms - b.ms || a.at - b.at;
+    if (order) return order;
+    const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
+    const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
+    return (aRef?.id ?? "").localeCompare(bRef?.id ?? "");
+  });
   const count = sorted.length;
   const row: ReportRow = {
     step: series.step,
@@ -96,12 +96,12 @@ function summaryRow(
     count,
     source: series.source,
   };
-  if (sorted[0]?.request !== undefined) {
+  if (sorted[0]?.requestTiming !== undefined) {
     let database = 0;
     let pool = 0;
-    for (const { request } of sorted) {
-      if (request?.db !== undefined) ++database;
-      if (request?.dbWait !== undefined) ++pool;
+    for (const { requestTiming = 0 } of sorted) {
+      if (requestTiming & REQUEST_TIMING.database) ++database;
+      if (requestTiming & REQUEST_TIMING.pool) ++pool;
     }
     row.requestCoverage = { database, pool };
   }
@@ -130,7 +130,11 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
         const { row, p90Sample } = summaryRow(group, cohort, input);
         rows.push(row);
         if (p90Sample === undefined) continue;
-        const ranked = p90Sample.evidence.map(({ id, url }) => ({ id, url: url?.() }));
+        const { evidence } = p90Sample;
+        const ranked = (Array.isArray(evidence) ? evidence : [evidence]).map(({ id, url }) => ({
+          id,
+          url: url?.(),
+        }));
         row.rankedSample = ranked;
         if (row.p90 === undefined || row.p90 <= STEPS[step].target) continue;
         const cause = reviewed.get(rowKey(row));

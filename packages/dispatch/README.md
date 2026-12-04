@@ -1046,8 +1046,11 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --from 2026-01-02T00:00:00Z --to 2026-01-03T00:00:00Z --log-file ./dispatch-requests.log
 ```
 
-The reader streams one Go `slog` record or JSON object per line, in file order.
-It reads a Cloud Logging JSON array in full for compatibility.
+For a historical `--log-file` read, use a regular file and leave it unchanged until the report
+finishes. The reader scans it twice in file order: first for delivery joins and to check whether
+ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
+if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
+each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.

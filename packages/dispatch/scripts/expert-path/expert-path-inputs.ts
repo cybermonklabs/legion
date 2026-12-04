@@ -474,40 +474,49 @@ export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   if (commit && at !== undefined) return { commit, at };
 }
 
-export interface LogRows {
+interface LogRows {
   requests: RequestRow[];
   listeners: ListenerRow[];
 }
 
-function projectLogEntry(rows: LogRows, entry: unknown): void {
+export type LogRow = RequestRow | ListenerRow;
+
+function projectLogEntry(entry: unknown): LogRow | undefined {
   const log = unwrapLog(entry);
-  if (log.fields?.msg === REQUEST) {
-    const row = requestLog(log);
-    if (row !== undefined) rows.requests.push(row);
-  } else if (log.fields?.msg === LISTENER_SEND) {
-    const row = listenerLog(log);
-    if (row !== undefined) rows.listeners.push(row);
+  if (log.fields?.msg === REQUEST) return requestLog(log);
+  if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
+}
+
+export function projectLogLine(source: string): LogRow | undefined {
+  return projectLogEntry(source.startsWith("{") ? parseJSON(source, "The log file") : source);
+}
+
+function* projectLogEntries(entries: unknown[]): Generator<LogRow> {
+  for (const entry of entries) {
+    const row = projectLogEntry(entry);
+    if (row !== undefined) yield row;
   }
 }
 
-export function projectLogLine(rows: LogRows, source: string): void {
-  projectLogEntry(rows, source.startsWith("{") ? parseJSON(source, "The log file") : source);
-}
-
-export function projectLogArray(rows: LogRows, source: string): void {
+export function projectLogArray(source: string): Generator<LogRow> {
   const entries = parseJSON(source, "The log file");
   if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
-  for (const entry of entries) projectLogEntry(rows, entry);
+  return projectLogEntries(entries);
 }
 
 // In-memory fixture input. The CLI projects file lines as it reads them.
 export function logsFromFile(input: string): LogRows {
   const rows: LogRows = { requests: [], listeners: [] };
+  const append = (row: LogRow | undefined) => {
+    if (row === undefined) return;
+    if ("kind" in row) rows.requests.push(row);
+    else rows.listeners.push(row);
+  };
   const value = input.trim();
   if (value.startsWith("[")) {
-    projectLogArray(rows, value);
+    for (const row of projectLogArray(value)) append(row);
   } else {
-    for (const line of value.split(/\r?\n/)) projectLogLine(rows, line.trimStart());
+    for (const line of value.split(/\r?\n/)) append(projectLogLine(line.trimStart()));
   }
   return rows;
 }

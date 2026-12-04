@@ -146,7 +146,8 @@ export interface Inputs {
   login: string;
   issues: readonly [string, string];
   build?: string | undefined;
-  requests: readonly RequestRow[];
+  // Collectors may scan requests more than once.
+  requests: Iterable<RequestRow>;
   askIssues?: ReadonlyMap<string, string> | undefined;
   listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
@@ -171,12 +172,15 @@ export interface RequestDelivery {
   at: number;
 }
 
+export const REQUEST_TIMING = { database: 1, pool: 2 } as const;
+
 export interface Sample {
   at: number;
   login: string;
   ms: number;
-  request?: RequestRow;
-  evidence: Evidence[];
+  // A zero mask still marks a request sample, just without either measurement.
+  requestTiming?: number;
+  evidence: Evidence | Evidence[];
 }
 
 export type Collect = (

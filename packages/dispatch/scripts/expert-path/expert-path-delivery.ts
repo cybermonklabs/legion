@@ -61,27 +61,23 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 // Keyed replies carry no Send telemetry. Two distinct original candidates are still ambiguous.
 // The accept's message_id, not the 200 or the ID in the URL, proves a new commit.
 export function matchDeliveryRequests(
-  requests: readonly RequestRow[],
+  requests: Iterable<RequestRow>,
   window: Window,
   build: string | undefined
 ): RequestDelivery[] {
-  const sends = new Map<string, RequestRow[]>();
-  const accepts = new Map<string, RequestRow[]>();
+  const sends = new Map<string, RequestRow | null>();
+  const accepts = new Map<string, RequestRow | null>();
   for (const row of requests) {
-    if (!row.message || !row.session) continue;
+    const side = row.kind === "send" ? sends : row.committed ? accepts : undefined;
+    if (side === undefined || !row.message || !row.session) continue;
     const key = `${row.message}/${row.session}`;
-    if (row.kind === "send") append(sends, key, row);
-    else if (row.committed) append(accepts, key, row);
+    side.set(key, side.has(key) ? null : row);
   }
   const pairs: RequestDelivery[] = [];
-  for (const [key, list] of sends) {
-    const send = list[0];
-    const answers = accepts.get(key);
-    const accept = answers?.[0];
+  for (const [key, send] of sends) {
+    const accept = accepts.get(key);
     if (
-      list.length !== 1 ||
       !send ||
-      answers?.length !== 1 ||
       !accept ||
       (build !== undefined && send.build !== build) ||
       (send.build !== undefined && accept.build !== undefined && send.build !== accept.build)

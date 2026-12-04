@@ -41,11 +41,17 @@ import {
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
 
-test("file-only CLI gives the same numbers for slog, JSON lines and log arrays", async () => {
+test("file-only CLI preserves historical ranks and timing coverage across log formats", async () => {
   const directory = dirs();
-  const lines = Array.from({ length: 20 }, (_, i) => requestText(i + 1));
+  const lines = Array.from({ length: 20 }, (_, i) => requestText(i === 18 ? 18 : i + 1));
+  lines[0] = required(lines[0]).replace("db_ms=3", "db_ms=0 db_wait_ms=0");
+  lines[1] = required(lines[1]).replace("db_ms=3 ", "");
+  lines.push(
+    requestText(0).replace(`caller=${login}`, `caller=${other}`).replace("db_ms=3", "db_ms=0"),
+    requestText(30).replace(`caller=${login}`, `caller=${other}`).replace("db_ms=3", "db_wait_ms=0")
+  );
   const entries = lines.map((textPayload, i) => ({
-    insertId: `fixture-${i}`,
+    insertId: i === 17 ? "Z" : i === 18 ? "a" : `fixture-${i}`,
     textPayload,
     timestamp: stamp(window.from + 100 + i),
   }));
@@ -67,11 +73,25 @@ test("file-only CLI gives the same numbers for slog, JSON lines and log arrays",
     cli([...readFlags, "--log-file", cloud], undefined, offline),
     cli([...readFlags, "--log-file", jsonLines], undefined, offline),
   ]);
-  const timing = "| 20 | 10.5 | 18 | 20 | Request log:";
   for (const run of [slogRun, arrayRun, lineRun]) {
     expect(run.status).toBe(0);
     expect(run.stderr).toBe("");
-    expect(run.stdout).toContain(timing);
+    const part = `Server GET ${ROUTES.inbox}`;
+    const configured = timingRow(run.stdout, "Inbox first screen", part, "Configured login");
+    const all = timingRow(run.stdout, "Inbox first screen", part, "All people");
+    expect(configured).toContain("| 20 | 10.5 | 18 | 20 | Request log:");
+    expect(configured).toContain("Database time present in 19 of 20. Pool wait present in 1 of 20.");
+    expect(all).toContain("| 22 | 10.5 | 18 | 30 | Request log:");
+    expect(all).toContain("Database time present in 20 of 22. Pool wait present in 2 of 22.");
+    if (run === slogRun) {
+      const fallback = `Ranked sample: request:GET:${ROUTES.inbox}@${stamp(window.from + 18)}`;
+      expect(configured).toContain(fallback);
+      expect(all).toContain(fallback);
+    } else {
+      // These rows tie on elapsed and handler time; localeCompare orders "a" before "Z".
+      expect(configured).toContain("Ranked sample: request:a |");
+      expect(all).toContain("Ranked sample: request:Z |");
+    }
     expect(run.stdout).not.toContain("203.0.113.5");
     expect(run.stdout).not.toContain("secret-example");
     expect(run.stdout).not.toContain("- Event log:");
@@ -95,7 +115,7 @@ test("file-only CLI gives the same numbers for slog, JSON lines and log arrays",
     report.rows.find(
       (row) => row.step === "inbox-first" && row.part === `Server GET ${ROUTES.inbox}`
     )?.requestCoverage
-  ).toEqual({ database: 20, pool: 0 });
+  ).toEqual({ database: 19, pool: 1 });
   expect(
     projectRequest(lines[0]?.replace(`route=${ROUTES.inbox}`, `route=${ROUTES.inbox}/read`))
   ).toBeUndefined();
@@ -120,6 +140,44 @@ test("file-only CLI gives the same numbers for slog, JSON lines and log arrays",
     dbWait: undefined,
   });
   expect(JSON.stringify(structured)).not.toContain("secret-example");
+});
+
+test("historical replay skips out-of-window asks and refuses a replaced local file", async () => {
+  const directory = dirs();
+  const path = join(directory, "private-requests.log");
+  const replacement = join(directory, "replacement.log");
+  const preload = join(directory, "journal.js");
+  const origin = "http://127.0.0.1:1234";
+  const answer = required(pressExamples(1).find(({ step }) => step === "issue-a-answer")).request;
+  const logs = `${requestText(1)}\n${slogLine({ ...answer, timestamp: stamp(window.from - 1) })}`;
+  await Promise.all([
+    Bun.write(path, logs),
+    Bun.write(replacement, logs),
+    Bun.write(
+      preload,
+      `import { renameSync } from "node:fs";
+Bun.spawn = () => { throw new Error("Unexpected external command"); };
+globalThis.fetch = (url) => {
+  if (url.href !== "${origin}/api/v2/events?sort=-id&limit=1000") {
+    throw new Error("Unexpected fetch: out-of-window answers must not read ask lists");
+  }
+  if (process.env.REPLACE_LOG) renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(path)});
+  return Response.json({ items: [] });
+};
+`
+    ),
+  ]);
+  const flags = [...readFlags, "--log-file", path, "--dispatch-url", origin];
+  const env = { DISPATCH_TOKEN: "fixture-journal" };
+  const stable = await cli(flags, env, preload);
+  expect(stable.status).toBe(0);
+  expect(stable.stderr).toBe("");
+  checkRecord(stable.stdout);
+  expect(await cli(flags, { ...env, REPLACE_LOG: "1" }, preload)).toEqual({
+    status: 2,
+    stdout: "",
+    stderr: "The request and listener log file changed during the report.\n",
+  });
 });
 
 test("file-only CLI refuses invalid JSON and unreadable logs without printing raw input", async () => {

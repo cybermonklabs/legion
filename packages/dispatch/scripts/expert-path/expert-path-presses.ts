@@ -33,7 +33,14 @@ import {
   type PressCoverage,
   type PressStep,
   REQUEST_PARTS,
+  REQUEST_TIMING,
 } from "./expert-path-schema";
+
+function requestTiming({ db, dbWait }: RequestRow): number {
+  return (
+    (db === undefined ? 0 : REQUEST_TIMING.database) | (dbWait === undefined ? 0 : REQUEST_TIMING.pool)
+  );
+}
 
 function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
   if (row.kind !== "read") return;
@@ -205,7 +212,7 @@ export function collectNamedPresses(
       collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
         ...sample,
         ms: row.elapsed,
-        request: row,
+        requestTiming: requestTiming(row),
       });
       collect(step, PRESS_REQUEST_PART, build, "RUM: request start through response body", {
         ...sample,
@@ -260,8 +267,8 @@ export function collectRequestParts(
       at: row.at,
       login: row.caller,
       ms: row.elapsed,
-      request: row,
-      evidence: [input.sources.request(row)],
+      requestTiming: requestTiming(row),
+      evidence: input.sources.request(row),
     };
     if (part) {
       collect(

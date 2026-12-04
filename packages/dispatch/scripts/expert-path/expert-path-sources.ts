@@ -1,3 +1,13 @@
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { shellQuote } from "../shell-quote";
@@ -13,7 +23,7 @@ import {
   journalPosition,
   LISTENER_SEND,
   type ListenerRow,
-  type LogRows,
+  type LogRow,
   type Mark,
   namedPressLogWindow,
   parseJSON,
@@ -68,47 +78,103 @@ export async function file(path: string, name: string): Promise<string> {
   }
 }
 
-async function readLogFile(path: string): Promise<LogRows> {
-  const rows: LogRows = { requests: [], listeners: [] };
+function* logChunks(fd: number): Generator<string> {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const decoder = new StringDecoder("utf8");
+  for (;;) {
+    const size = readSync(fd, buffer, 0, buffer.length, null);
+    if (size === 0) break;
+    yield decoder.write(size === buffer.length ? buffer : buffer.subarray(0, size));
+  }
+  yield decoder.end();
+}
+
+function* readLogRows(fd: number): Generator<LogRow> {
   let format: "array" | "lines" | undefined;
   let pending = "";
   // Keep one nonblank line back so only the end of the file loses trailing whitespace.
   let lastLine = "";
-  try {
-    for await (let chunk of Bun.file(path).stream().pipeThrough(new TextDecoderStream())) {
-      if (format === undefined) {
-        chunk = chunk.trimStart();
-        if (chunk === "") continue;
-        format = chunk.startsWith("[") ? "array" : "lines";
-      }
-      if (format === "array") {
-        pending += chunk;
-        continue;
-      }
-      let start = 0;
-      for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
-        const line = (pending + chunk.slice(start, end)).trimStart();
-        if (line !== "") {
-          if (lastLine !== "") projectLogLine(rows, lastLine);
-          lastLine = line;
-        }
-        pending = "";
-        start = end + 1;
-      }
-      pending += chunk.slice(start);
+  for (let chunk of logChunks(fd)) {
+    if (format === undefined) {
+      chunk = chunk.trimStart();
+      if (chunk === "") continue;
+      format = chunk.startsWith("[") ? "array" : "lines";
     }
-  } catch (error) {
-    if (error instanceof TimingError) throw error;
-    return fail("Cannot read the request and listener logs.");
+    if (format === "array") {
+      pending += chunk;
+      continue;
+    }
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      const line = (pending + chunk.slice(start, end)).trimStart();
+      if (line !== "") {
+        if (lastLine !== "") {
+          const row = projectLogLine(lastLine);
+          if (row !== undefined) yield row;
+        }
+        lastLine = line;
+      }
+      pending = "";
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
   }
   if (format === "array") {
-    projectLogArray(rows, pending.trimEnd());
-    return rows;
+    const rows = projectLogArray(pending.trimEnd());
+    // The array iterator already owns the parsed entries; do not retain the source text too.
+    pending = "";
+    yield* rows;
+    return;
   }
   const tail = pending.trim();
-  if (lastLine !== "") projectLogLine(rows, tail === "" ? lastLine.trimEnd() : lastLine);
-  if (tail !== "") projectLogLine(rows, tail);
-  return rows;
+  if (lastLine !== "") {
+    const row = projectLogLine(tail === "" ? lastLine.trimEnd() : lastLine);
+    if (row !== undefined) yield row;
+  }
+  if (tail !== "") {
+    const row = projectLogLine(tail);
+    if (row !== undefined) yield row;
+  }
+}
+
+function sameLogFile(a: BigIntStats, b: BigIntStats): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+function readLogFile(path: string): Iterable<LogRow> {
+  let original: BigIntStats | undefined;
+  return {
+    *[Symbol.iterator]() {
+      try {
+        // Non-blocking open lets the regular-file check reject a pipe without waiting for a writer.
+        const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+        try {
+          const current = fstatSync(fd, { bigint: true });
+          if (!current.isFile()) fail("Cannot read the request and listener logs.");
+          if (original !== undefined && !sameLogFile(original, current))
+            fail("The request and listener log file changed during the report.");
+          yield* readLogRows(fd);
+          if (
+            !sameLogFile(current, fstatSync(fd, { bigint: true })) ||
+            !sameLogFile(current, statSync(path, { bigint: true }))
+          )
+            fail("The request and listener log file changed during the report.");
+          original = current;
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        if (error instanceof TimingError) throw error;
+        fail("Cannot read the request and listener logs.");
+      }
+    },
+  };
 }
 
 export interface Logging {
@@ -743,16 +809,15 @@ function logExplorerURL(log: Logging, filter: string, at: number): string {
 
 function evidenceSources(opts: ReadOptions): EvidenceSources {
   return {
-    request(row: RequestRow): Evidence {
-      const id = `request:${row.insertId ?? row.requestId ?? `${row.method}:${row.route}@${row.handlerTime}`}`;
+    request({ at, handlerTime, insertId, loggedAt, method, requestId, route }): Evidence {
+      const id = `request:${insertId ?? requestId ?? `${method}:${route}@${handlerTime}`}`;
       const { logging } = opts;
-      const { insertId, loggedAt } = row;
       if (!logging || !insertId || !loggedAt) return { id };
       return {
         id,
         url: () => {
-          const filter = `${logNamespace(logging)} AND timestamp=${JSON.stringify(loggedAt)} AND insertId=${JSON.stringify(insertId)} AND ${logRoute(row.route)}`;
-          return logExplorerURL(logging, filter, row.at);
+          const filter = `${logNamespace(logging)} AND timestamp=${JSON.stringify(loggedAt)} AND insertId=${JSON.stringify(insertId)} AND ${logRoute(route)}`;
+          return logExplorerURL(logging, filter, at);
         },
       };
     },
@@ -842,24 +907,61 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
           from: namedPressLogWindow(opts.window).from,
           to: Math.min(Date.now(), opts.window.to + ACCEPT_WINDOW),
         };
-  let requests: RequestRow[];
-  let listeners: ListenerRow[];
+  let requests: Iterable<RequestRow>;
+  let deliveryRequests: Iterable<RequestRow>;
+  let listeners: ListenerRow[] = [];
+  const mayReadAskLists = opts.rum === undefined && opts.origin !== undefined;
+  let hasAskAnswer = false;
   if (opts.logFile !== undefined) {
-    ({ requests, listeners } = await readLogFile(opts.logFile));
+    const logs = readLogFile(opts.logFile);
+    const localListeners = listeners;
+    function* localRequests(firstPass: boolean): Generator<RequestRow> {
+      for (const row of logs) {
+        if (!("kind" in row)) {
+          if (firstPass) localListeners.push(row);
+          continue;
+        }
+        if (
+          firstPass &&
+          mayReadAskLists &&
+          !hasAskAnswer &&
+          row.askId !== undefined &&
+          inWindow(row.at, opts.requestWindow)
+        ) {
+          hasAskAnswer = true;
+        }
+        yield row;
+      }
+    }
+    if (opts.rum === undefined) {
+      // The first scan supplies delivery candidates and decides whether to read ask lists.
+      // Replay requests only after attribution is available.
+      deliveryRequests = localRequests(true);
+      requests = { [Symbol.iterator]: () => localRequests(false) };
+    } else {
+      // Post-roll collectors need the request rows for the exact browser joins.
+      const collected = [...localRequests(true)];
+      deliveryRequests = collected;
+      requests = collected;
+    }
     queries.push(
       "- Request and listener Send logs: local file passed with `--log-file`. No Cloud Logging read."
     );
   } else if (opts.logging !== undefined) {
-    requests = await cloudRequests(
+    const collected = await cloudRequests(
       opts.logging,
       requestReadWindow,
       opts.issues,
       opts.rum !== undefined,
       queries
     );
-    listeners = [];
+    deliveryRequests = collected;
+    requests = collected;
+    hasAskAnswer =
+      mayReadAskLists &&
+      collected.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow));
   } else return fail("Select a request log source.");
-  const pairs = matchDeliveryRequests(requests, opts.requestWindow, opts.rum?.build);
+  const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, opts.rum?.build);
   if (opts.logging !== undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
@@ -891,10 +993,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       )
     : undefined;
   const askIssues =
-    opts.rum === undefined &&
-    opts.origin !== undefined &&
-    dispatchRequest !== undefined &&
-    requests.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow))
+    opts.origin !== undefined && dispatchRequest !== undefined && hasAskAnswer
       ? await readAskIssues(opts.origin, opts.issues, dispatchRequest, queries)
       : undefined;
   return {
