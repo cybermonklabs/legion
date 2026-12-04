@@ -1,10 +1,10 @@
 ---
 title: Admission and workflow
 parent: daemon
-paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
+paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase, packages/daemon/internal/signals]
 ---
-This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
-`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
+This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, the Go Dispatch client and the definitions of the admission signals:
+`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
@@ -16,6 +16,23 @@ A task that names no steps and no sub-owner walks the project's default steps (`
 The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
+
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
+Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
+Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
+The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
+It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
+It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
+The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
+The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
+The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
+The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
+The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
+`internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
+It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
+An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
+The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
@@ -139,7 +156,7 @@ A step that `versions` does not name is a version that the record does not know,
 A confirmed delivery's copy of the news its prompt carried (`pending_task_deliveries.carried_news`) is a credit, not a write to the row: every reader reads the told rows through `design_news_told_in`, which adds each standing credit, and a credit counts only in the run it was rendered in (`design_news_current`).
 The write that records `carried_ran`, once the turn's result says the turn ran, folds the credit into the row (`store.settleDesignNews`).
 A take-back or a retirement writes nothing to the told rows: the delivery written without its copy, or deleted, ends its credit.
-`Engine.enter` writes a member's baseline at its first working entry (`record.Store.BaselineTold`), so a delivery retired before its turn ran leaves its news owed.
+`Engine.enter` writes the record of a member's step's agent at its working entry (`record.Store.BaselineAgentTold`), so a delivery retired before its turn ran leaves its news owed.
 A member is owed news of a step only when all of these are true:
 
 - The tree is gated on the step.

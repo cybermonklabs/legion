@@ -269,12 +269,13 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	t.Cleanup(server.Close)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
-	// roomHolds reports whether state, the content of the room's sync step 2, holds everything
-	// the browser's document does: applying the browser's document over it changes nothing.
-	roomHolds := func(state []byte) bool {
-		room := crdt.New()
-		if err := crdt.ApplyUpdateV1(room, state, nil); err != nil {
-			t.Fatalf("decode the room's sync step 2: %v", err)
+	// roomHolds reports whether the state one answer of the room carries, its frames applied in
+	// order as a browser applies them (docstest.AnswerDoc), holds everything the browser's document
+	// does: applying the browser's document over it changes nothing.
+	roomHolds := func(answer [][]byte) bool {
+		room, err := docstest.AnswerDoc(answer)
+		if err != nil {
+			t.Fatalf("decode the room's answer: %v", err)
 		}
 		before := crdt.EncodeStateAsUpdateV1(room, nil)
 		if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), nil); err != nil {
@@ -308,8 +309,8 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 		// The reader hands on every answer it read before it stops and Ended closes, so an answer
 		// that holds the edit is taken before the stop is read.
 		select {
-		case state := <-peer.Answers:
-			if roomHolds(state) {
+		case answer := <-peer.Answers:
+			if roomHolds(answer) {
 				return "the room's last answer holds the edit", true
 			}
 			asked = false

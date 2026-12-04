@@ -517,7 +517,7 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: "ada@example.com", Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "109ada@example.com"}, EndUnrecorded: true,
 	}, google.PersonSubject("ada@example.com", "fleet@example.iam.gserviceaccount.com", thumbprint)); !errors.Is(err, store.ErrSignInRevoked) {

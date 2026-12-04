@@ -136,6 +136,9 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// launchedMu guards slotFences and the state of each entry.
+	launchedMu sync.Mutex
+	slotFences map[slotKey]*slotFence
 	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
@@ -545,6 +548,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -758,12 +762,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; and a failed launch's suspension of its Sandbox (suspendFailedLaunch), whose one
-// request is the suspension patch, which waits an overloaded server out for no longer than this:
-// its record of the daemon's end reads the pod store alone, so no read of the pod shares the bound.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }
@@ -1034,6 +1036,12 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 	}
 }
 
+// launcherOf is the launcher that serves slot, named as a role in the pod template.
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
+
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {
@@ -1257,17 +1265,19 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set its working copy's author (the shared `jj metaedit
-// --update-author`, run in the pod's own workspace on the issue's volume) over the claim's
-// connection. The recorded process must still be the claim's running pod: the connection is its.
-// That is the one rule for a request a role's shim answers in the issue's workspace
-// (runningProcessConn), and each of its refusals opens with "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
+// copy on the issue's volume), over the claim's connection. The recorded process must still be the
+// claim's running pod: the connection is its. That is the one rule for a request a role's shim
+// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
+// "adopt <claim>'s working copy". This release's shim refuses a task's branch, and its daemon sends
+// none (shimwire.AdoptWorkingCopy).
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.slowCommandTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil

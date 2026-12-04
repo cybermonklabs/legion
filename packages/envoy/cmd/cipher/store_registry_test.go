@@ -13,6 +13,7 @@ import (
 // internal/cipher/api/testdata) decodes into Settings with every member that is no fixed field of
 // Settings kept in Fields, and encodes back to the record, member for member.
 func TestSettingsKeepEachStoresFields(t *testing.T) {
+	t.Parallel()
 	for _, store := range []string{"aws", "gcp"} {
 		t.Run(store, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "cipher", "api", "testdata", "settings-recorded-on-main-"+store+".json"))
@@ -61,6 +62,7 @@ func TestSettingsKeepEachStoresFields(t *testing.T) {
 // opens any store's client: no AWS client is loaded, no Secret Manager client dialled, and no
 // memory store opened.
 func TestAnUnknownStoreIsRefusedBeforeAnyCall(t *testing.T) {
+	// Not parallel: t.Setenv through startSecretBrokerWith and storeOpens (gcptest.UseLentAccessToken); swaps secretStdin (refuseValueReads)
 	stores, opened := storeOpens(t)
 	// The settings carry every field the AWS store reads, so a form that fell back to a store it
 	// registers would get as far as opening that store's client, which storeOpens counts.

@@ -79,7 +79,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, nil)
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, issue, w, nil)
 	if err != nil {
 		return owedStep{}, false, err
 	}
@@ -596,7 +596,7 @@ func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, issue, w, nil)
 	if err != nil {
 		return err
 	}
