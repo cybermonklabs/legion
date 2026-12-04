@@ -17,7 +17,7 @@ const World = z.strictObject({
 /** rig-world.json, beside this file. */
 export const RIG_WORLD_FILE = path.join(import.meta.dir, "rig-world.json");
 
-/** The world's repository (`owner/name`) and its default branch. */
+/** The world's repository (`owner/name`), its default branch and its bot login. */
 export const RIG_WORLD = World.parse(JSON.parse(readFileSync(RIG_WORLD_FILE, "utf8")));
 
 /** The owner of the world's repository. */

@@ -2578,6 +2578,9 @@ worker_routes() {
       {match:"^gh pr edit( |$)", stdout:$pr.url},
       {match:"^gh pr comment( |$)", stdout:($pr.url+"#issuecomment-6001")},
       {match:"^gh pr review( |$)"},
+      {match:"^gh pr ready( .*)? --undo( |$)", stderr:
+        (if $pr.isDraft then "! Pull request \($repo)#\($number) is already \"in draft\"\n"
+         else "✓ Pull request \($repo)#\($number) is converted to \"draft\"\n" end)},
       {match:"^gh pr ready( |$)", stderr:
         (if $pr.isDraft then "✓ Pull request \($repo)#\($number) is marked as \"ready for review\"\n"
          else "! Pull request \($repo)#\($number) is already \"ready for review\"\n" end)},
