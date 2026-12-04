@@ -5,10 +5,12 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A silent phase worker whose claim stands behind the phase entry its row names is sent the
@@ -83,6 +85,83 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 			if row.Entry != silenceEntry || row.EntryTask != silenceEntryTask {
 				t.Fatalf("after the silence the tester's row is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
 					row.Entry, row.EntryTask, silenceEntry, silenceEntryTask)
+			}
+		})
+	}
+}
+
+// seedSilentAgent records the claim of agent on silenceIssue, of the tester's role, as
+// aSilentTester's claim stands: up and between turns, holding no task, its agent's last step at
+// silenceStep, and level with the entry the tester's row names.
+func seedSilentAgent(t *testing.T, pool *pgxpool.Pool, agent claim.Agent) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, '', $4, false, $5, 0, 0, 0, 0)`,
+		string(agentClaim(t, silenceIssue, agent)), silenceIssue, string(supervise.StateReady), silenceStep(), int64(silenceEntry)); err != nil {
+		t.Fatalf("seed the claim of %s on %s: %v", agent, silenceIssue, err)
+	}
+}
+
+// The silence repair of the step of one of several tasks is read against the claim of the agent
+// the plan names for that step, and sent to it: LEGION-209 stands in testing, where tasks a and b
+// each run at their tester's step, a's under the agent test-a and b's under test-b, and c, which
+// needs both, waits. The tester's phases row names the tester's own claim, as aSilentTester leaves
+// it, and the claims of test-a, test-b and the tester's own are each up between turns holding no
+// task, level with the row's entry, their last step two hours past. A silence the sweep read off
+// test-a's claim, and one read off test-b's, each sends that agent the phase's resume task, once,
+// on its own task's step, and tells the architect once; a silence read off the tester's own claim,
+// which works no step of the plan, sends nothing and tells nobody.
+//
+// The fault it catches is a repair read against the claim the role's phases row names (its control:
+// phaseWorkerRecord reading record.WorkerClaim over the role's row, under which each agent's silence
+// is passed over as another claim's and the tester's own is repaired), and one read on the role's
+// first open step whatever claim the sweep read (its control: phaseWorkerRecord reading the step
+// readyStep gives, under which b's agent's silence is read against a's step and passed over).
+func TestASilentAgentOfATasksStepIsRepairedOnItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+		// task is the task whose step the repair's one start is of, "" for no start.
+		task string
+	}{
+		{name: "a silence of a's agent", agent: "test-a", task: "a"},
+		{name: "a silence of b's agent", agent: "test-b", task: "b"},
+		{name: "a silence of the tester's own claim", agent: "tester"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedSilence(t, pool, aSilentTester())
+			seedTasks(t, pool, silenceIssue, 1,
+				planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedSilentAgent(t, pool, "test-a")
+			seedSilentAgent(t, pool, "test-b")
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			fact := aSilenceOf(claim.RoleTester, 1)
+			fact.Claim = agentClaim(t, silenceIssue, tc.agent)
+
+			if err := applySilence(t, pool, engine, fact); err != nil {
+				t.Fatalf("apply the silence of %s: %v", tc.agent, err)
+			}
+
+			starts := superviseRowsOf(t, pool, silenceIssue, "start")
+			notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+			if tc.task == "" {
+				if len(starts) != 0 || len(notices) != 0 {
+					t.Fatalf("the silence of the tester's own claim queued the starts %+v and the notices %+v, want none: it works no step of the plan", starts, notices)
+				}
+				return
+			}
+			if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
+				startClaim(t, silenceIssue, starts[0]) != fact.Claim {
+				t.Fatalf("the silence of %s queued %+v, want one resume start of task %s's tester step under %s's claim", tc.agent, starts, tc.task, tc.agent)
+			}
+			if len(notices) != 1 {
+				t.Fatalf("the %s notices of %s = %+v, want the one its architect is owed", workerSilentNotice, silenceIssue, notices)
 			}
 		})
 	}
