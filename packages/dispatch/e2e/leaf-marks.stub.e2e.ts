@@ -1,16 +1,15 @@
 /** The marks a leaf block keeps, read in a past version of the spec: the tree the server read that
- *  version's markdown into, drawn by the engine from one fixed answer, so it runs against a
- *  recording
+ *  version's markdown into, drawn by the engine from one fixed answer, so it runs against typed
+ *  answers from the builders in `e2e/stub/answers/`
  *  (packages/dispatch/README.md, "The stubbed layer").
  */
 import { expect, type Locator } from "@playwright/test";
 
-import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import {
   type LeafRow,
   leafMarksInOneDocumentReading,
 } from "../web/src/__tests__/pmdoc-leaf-readings";
-import { createIssue, createProject } from "./api";
+import type { PastVersionScene } from "./stub/answers/states/past-version";
 import { stubbed } from "./stub/stub-test";
 
 // An inline leaf - raw HTML, a picture, a footnote reference - carries no text of its own, so no
@@ -32,24 +31,11 @@ import { stubbed } from "./stub/stub-test";
 // is read here - so this row keeps a reader of its own. The rows it reads against are the unit
 // test's, shared from `web/src/__tests__/pmdoc-leaf-readings.ts`.
 //
-// What the row reads is the version the server already stored, so it runs against a recording
-// rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
+// What the row reads is the version the server already stored, so it runs against typed answers
+// from the builders in `e2e/stub/answers/` rather than against a harness
+// (packages/dispatch/README.md, "The stubbed layer"); its state is `states/leaf-marks.ts`.
 
-const agentSession = {
-  actor: { kind: "session" as const, id: "e2e-leaf-marks" },
-  as: "agent" as const,
-};
-
-const entry = fixture("leaf-marks-in-one-document");
-
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue(
-    { project: "CORE", spec: entry.markdown, title: "Inline leaves" },
-    agentSession
-  );
-  return { issue: issue.key };
-});
+const test = stubbed<PastVersionScene>();
 
 /** Reads every paragraph `view` draws in one pass over the rendered DOM, so a failure reports the
  *  whole table rather than the first row that differs. Only the document's own leaves are read:

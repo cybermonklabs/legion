@@ -1,7 +1,12 @@
 [
   {
+    "name": "strikethrough-spec",
+    "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~~a b~~ c\n\n~~a&#126;&#126;b~~\n\n~~a&#126;&#126; &#126;&#126;b~~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| &#126;a&#126;&#126; |\n\n# &#126;a&#126;&#126;\n\n[&#126;a&#126;&#126;](u)\n\n![\\~a\\~\\~](u)\n\n[~~&#126;~~](u)\n\n&#126;&#126;a&#126;&#126;\n\na&#126;~~b~~\n\n\\~~~~\n\nx ~~&#126;~~ y ~~&#126;~~\n\n\\\\~~a~~\n\n\\\\&#126;~~a~~\n\n\\\\&#126;&#126;a&#126;&#126;\n\n\\\\\\\\~~a~~\n\n&#126;&#126;&#126;a&#126;&#126;\n\n&#126;~~a~~ b\n\n| h |\n| --- |\n| ~~&#126;~~ |\n",
+    "reading": "DisplayLatest"
+  },
+  {
     "name": "strikethrough-version",
-    "corpus": "corpus/strikethrough-run-lengths.md",
+    "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~~a b~~ c\n\n~~a&#126;&#126;b~~\n\n~~a&#126;&#126; &#126;&#126;b~~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| &#126;a&#126;&#126; |\n\n# &#126;a&#126;&#126;\n\n[&#126;a&#126;&#126;](u)\n\n![\\~a\\~\\~](u)\n\n[~~&#126;~~](u)\n\n&#126;&#126;a&#126;&#126;\n\na&#126;~~b~~\n\n\\~~~~\n\nx ~~&#126;~~ y ~~&#126;~~\n\n\\\\~~a~~\n\n\\\\&#126;~~a~~\n\n\\\\&#126;&#126;a&#126;&#126;\n\n\\\\\\\\~~a~~\n\n&#126;&#126;&#126;a&#126;&#126;\n\n&#126;~~a~~ b\n\n| h |\n| --- |\n| ~~&#126;~~ |\n",
     "reading": "DisplayVersion"
   },
   {
@@ -80,5 +85,35 @@
     "name": "layout-comment-body",
     "markdown": "Open this review item.",
     "reading": "DisplayBody"
+  },
+  {
+    "name": "emphasis-beside-a-tilde-spec",
+    "markdown": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "emphasis-beside-a-tilde-version",
+    "markdown": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "leaf-marks-spec",
+    "markdown": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each.\n\n**a**<b>**c**\n\n[^d]\n\n[^d]: note\n\n![x](i.png)\n\np <!a> q\n\nhttps://u.test\n\n[a ](u)<https://u.test>[ b](u)\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "leaf-marks-version",
+    "markdown": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each.\n\n**a**<b>**c**\n\n[^d]\n\n[^d]: note\n\n![x](i.png)\n\np <!a> q\n\nhttps://u.test\n\n[a ](u)<https://u.test>[ b](u)\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "indented-code-whitespace-lines-spec",
+    "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "indented-code-whitespace-lines-version",
+    "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",
+    "reading": "DisplayVersion"
   }
 ]

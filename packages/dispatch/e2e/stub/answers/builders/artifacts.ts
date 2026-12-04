@@ -62,6 +62,26 @@ export const artifactText = defineTextBuilder(
   }
 );
 
+/** `GET /api/v1/artifacts/{id}/versions/{number}`: a document's past version as JSON, by default
+ *  an empty first version, which carries no tree. */
+export const artifactVersion = defineTextBuilder(
+  {
+    name: "artifactVersion",
+    route: "/api/v1/artifacts/{id}/versions/{number}",
+    method: "GET",
+    status: 200,
+  },
+  {
+    ...emptyTextField("markdown"),
+    number: 1,
+    named: false,
+    summary: null,
+    authors: [{ kind: "user", id: "alice", proven: true }],
+    created_at: "2026-01-01T00:00:00Z",
+    size: 0,
+  }
+);
+
 /** The reader's last read version of a document: by default none read. */
 export const meDocumentRead = defineBuilder(
   {

@@ -36,6 +36,992 @@
       ]
     }
   },
+  "emphasis-beside-a-tilde-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain b"
+            },
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain ~**b\u003c* end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain *b**~~ end."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "emphasis-beside-a-tilde-version": {
+    "reading": "DisplayVersion",
+    "markdown": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain b"
+            },
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain ~**b\u003c* end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain *b**~~ end."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "indented-code-whitespace-lines-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph"
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "code\n\nnote"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "    x\n  "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "   x\n   "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": true
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "code"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph"
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "  x\n  "
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph"
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "code\nmore\n  \n\n\n    "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": true
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "code_block",
+                          "attrs": {
+                            "language": null
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "code"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "c"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "End."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "indented-code-whitespace-lines-version": {
+    "reading": "DisplayVersion",
+    "markdown": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item.\n\n> - ```\n>   code\n>   \n>   note\n>   ```\n\nAfter.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nNext.\n\n1. a\n\n   ```\n      x\n      \n   ```\n2. b\n\nNext.\n\n> - a\n>\n>   ```\n>   code\n>   ```\n> - b\n\nNext.\n\n> - ```\n>     x\n>     \n>   ```\n>   b\n\nNext.\n\n- ```\n  code\n  more\n    \n  \n  \n      \n  ```\n- b\n\nNext.\n\n- a\n  - b\n\n    ```\n    code\n    ```\n  - c\n\nEnd.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "A whitespace-only line indented code keeps is the code's, not a blank line, so it spaces no list or item."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph"
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "code\n\nnote"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "    x\n  "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "   x\n   "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": true
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "code"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph"
+                    },
+                    {
+                      "type": "code_block",
+                      "attrs": {
+                        "language": null
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "  x\n  "
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph"
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "code\nmore\n  \n\n\n    "
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Next."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": true
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "b"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "code_block",
+                          "attrs": {
+                            "language": null
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "code"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "c"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "End."
+            }
+          ]
+        }
+      ]
+    }
+  },
   "layout-comment-body": {
     "reading": "DisplayBody",
     "markdown": "Open this review item.",
@@ -48,6 +1034,348 @@
             {
               "type": "text",
               "text": "Open this review item."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "leaf-marks-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each.\n\n**a**<b>**c**\n\n[^d]\n\n[^d]: note\n\n![x](i.png)\n\np <!a> q\n\nhttps://u.test\n\n[a ](u)<https://u.test>[ b](u)\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cb\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "c",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "footnote_reference",
+              "attrs": {
+                "label": "d"
+              }
+            }
+          ]
+        },
+        {
+          "type": "footnote_definition",
+          "attrs": {
+            "label": "d"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "note"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "alt": "x",
+                "src": "i.png",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "p "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!a\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " q"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://u.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://u.test"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a ",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://u.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://u.test"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " b",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "leaf-marks-version": {
+    "reading": "DisplayVersion",
+    "markdown": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each.\n\n**a**<b>**c**\n\n[^d]\n\n[^d]: note\n\n![x](i.png)\n\np <!a> q\n\nhttps://u.test\n\n[a ](u)<https://u.test>[ b](u)\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An inline leaf carries no mark, a declaration is raw HTML, and an autolink in a link label leaves the label's own link on the text around it: one block for each."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003cb\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": "c",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "footnote_reference",
+              "attrs": {
+                "label": "d"
+              }
+            }
+          ]
+        },
+        {
+          "type": "footnote_definition",
+          "attrs": {
+            "label": "d"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "note"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "alt": "x",
+                "src": "i.png",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "p "
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "\u003c!a\u003e"
+              }
+            },
+            {
+              "type": "text",
+              "text": " q"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "https://u.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://u.test"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a ",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "https://u.test",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://u.test"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " b",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                }
+              ]
             }
           ]
         }
@@ -181,9 +1509,516 @@
       ]
     }
   },
+  "strikethrough-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~~a b~~ c\n\n~~a&#126;&#126;b~~\n\n~~a&#126;&#126; &#126;&#126;b~~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| &#126;a&#126;&#126; |\n\n# &#126;a&#126;&#126;\n\n[&#126;a&#126;&#126;](u)\n\n![\\~a\\~\\~](u)\n\n[~~&#126;~~](u)\n\n&#126;&#126;a&#126;&#126;\n\na&#126;~~b~~\n\n\\~~~~\n\nx ~~&#126;~~ y ~~&#126;~~\n\n\\\\~~a~~\n\n\\\\&#126;~~a~~\n\n\\\\&#126;&#126;a&#126;&#126;\n\n\\\\\\\\~~a~~\n\n&#126;&#126;&#126;a&#126;&#126;\n\n&#126;~~a~~ b\n\n| h |\n| --- |\n| ~~&#126;~~ |\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain ~a~~ text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain ~~a~ text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain "
+            },
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " end."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain "
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Plain "
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a ~b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " c~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " c"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a~~b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a~~ ~~b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~~a~~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "b ~~~a~~~"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "~a~~"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "~a~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~a~~",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "image",
+              "attrs": {
+                "alt": "~a~~",
+                "src": "u",
+                "title": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "u"
+                  }
+                },
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~~a~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a~"
+            },
+            {
+              "type": "text",
+              "text": "b",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~~~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " y "
+            },
+            {
+              "type": "text",
+              "text": "~",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "\\"
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "\\~"
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "\\~~a~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "\\\\"
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~~~a~~"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "~"
+            },
+            {
+              "type": "text",
+              "text": "a",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " b"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "table_header_row",
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "content": [
+                {
+                  "type": "table_cell",
+                  "attrs": {
+                    "alignment": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "~",
+                          "marks": [
+                            {
+                              "type": "strike_through"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
   "strikethrough-version": {
     "reading": "DisplayVersion",
-    "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~a~ text.\n\n~~a ~b~~ c~\n\n~a ~~b~~ c~\n\n~a~~b~\n\n~a~~ ~~b~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| ~a~~ |\n\n# ~a~~\n\n[~a~~](u)\n\n![~a~~](u)\n\n[~\\~~](u)\n\n\\~~a~~\n\na\\~~~b~~\n\n~\\~~~\n\nx ~\\~~ y ~\\~~\n\n\\\\~~a~~\n\n\\\\\\~~a~\n\n\\\\\\~~a~~\n\n\\\\\\\\~~a~~\n\n\\~\\~~a~~\n\n\\~~~a~~ b\n\n| h |\n| --- |\n| ~\\~~ |\n",
+    "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~~a b~~ c\n\n~~a&#126;&#126;b~~\n\n~~a&#126;&#126; &#126;&#126;b~~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| &#126;a&#126;&#126; |\n\n# &#126;a&#126;&#126;\n\n[&#126;a&#126;&#126;](u)\n\n![\\~a\\~\\~](u)\n\n[~~&#126;~~](u)\n\n&#126;&#126;a&#126;&#126;\n\na&#126;~~b~~\n\n\\~~~~\n\nx ~~&#126;~~ y ~~&#126;~~\n\n\\\\~~a~~\n\n\\\\&#126;~~a~~\n\n\\\\&#126;&#126;a&#126;&#126;\n\n\\\\\\\\~~a~~\n\n&#126;&#126;&#126;a&#126;&#126;\n\n&#126;~~a~~ b\n\n| h |\n| --- |\n| ~~&#126;~~ |\n",
     "tree": {
       "type": "doc",
       "content": [

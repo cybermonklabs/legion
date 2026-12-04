@@ -1,12 +1,16 @@
 /** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4).
  *
  *  Starts empty; later workers add each family's rows here as specs move onto builders. */
+import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";
+import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
 import { layoutRows } from "./rows/layout";
+import { leafMarksRows } from "./rows/leaf-marks";
 import { navRows } from "./rows/nav";
 import { polishRows } from "./rows/polish";
 import { readbackRows } from "./rows/readback";
 import { shellRows } from "./rows/shell";
 import { smokeRows } from "./rows/smoke";
+import { strikethroughRows } from "./rows/strikethrough";
 import { themeRows } from "./rows/theme";
 import type { RowEntryItem, RowSpec } from "./types";
 
@@ -18,6 +22,10 @@ export const rows: readonly RowSpec[] = [
   ...layoutRows,
   ...shellRows,
   ...readbackRows,
+  ...strikethroughRows,
+  ...emphasisBesideATildeRows,
+  ...leafMarksRows,
+  ...indentedCodeWhitespaceLinesRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

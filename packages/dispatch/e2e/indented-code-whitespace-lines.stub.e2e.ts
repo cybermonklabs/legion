@@ -1,12 +1,12 @@
 /** An indented code block's whitespace-only lines, read in a past version of the spec: the tree
  *  the server read that version's markdown into, drawn by the engine from one fixed answer, so it
- *  runs against a recording (packages/dispatch/README.md, "The stubbed layer").
+ *  runs against typed answers from the builders in `e2e/stub/answers/`
+ *  (packages/dispatch/README.md, "The stubbed layer").
  */
 import { expect, type Locator } from "@playwright/test";
 
-import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { listsSpacedByIndentedCodeReading } from "../web/src/__tests__/pmdoc-leaf-readings";
-import { createIssue, createProject } from "./api";
+import type { PastVersionScene } from "./stub/answers/states/past-version";
 import { stubbed } from "./stub/stub-test";
 
 // The whitespace-only lines that end an indented code block read as the browser's engine
@@ -28,24 +28,12 @@ import { stubbed } from "./stub/stub-test";
 // list and item - so this row keeps a reader of its own. The reading it reads against is the unit
 // test's, shared from `web/src/__tests__/pmdoc-leaf-readings.ts`.
 //
-// What the row reads is the version the server already stored, so it runs against a recording
-// rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
+// What the row reads is the version the server already stored, so it runs against typed answers
+// from the builders in `e2e/stub/answers/` rather than against a harness
+// (packages/dispatch/README.md, "The stubbed layer"); its state is
+// `states/indented-code-whitespace-lines.ts`.
 
-const agentSession = {
-  actor: { kind: "session" as const, id: "e2e-indented-code-whitespace-lines" },
-  as: "agent" as const,
-};
-
-const entry = fixture("lists-spaced-by-indented-code-whitespace-lines");
-
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue(
-    { project: "CORE", spec: entry.markdown, title: "Indented code whitespace lines" },
-    agentSession
-  );
-  return { issue: issue.key };
-});
+const test = stubbed<PastVersionScene>();
 
 /** Asserts `view` draws the document as `listsSpacedByIndentedCodeReading`, once its last
  *  paragraph shows. The whole reading is compared as one JSON line, so a failure prints every
