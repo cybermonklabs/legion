@@ -5,6 +5,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -450,8 +451,9 @@ export function IssueTree({
   // question the page opens on - takes the focus while the outline's other reads are still
   // arriving, and each pushes it down the page, out of sight: the row is focused *and on
   // screen*, and held there until the reader acts or the focus leaves it (`holdOnScreen`), one
-  // row at a time. It takes it in the frame after the commit that draws it (`landOnRow`), and
-  // until then the landing is what this holds.
+  // row at a time. It takes the DOM focus in the frame after the commit that draws it
+  // (`landOnRow`), and until then the landing is what this holds; the tree draws the row focused
+  // in that commit (`takeFocus`, from the opening below).
   const onScreenHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => onScreenHold.current?.abort(), []);
   // The open question the page opens on where its row is not drawn yet, whose row is held once
@@ -464,11 +466,13 @@ export function IssueTree({
   // opens with the focus, and the page's one rule puts a row taller than the screen at its
   // top under the band: the page opened scrolled past its header - 89 px at 1440 by 900 and
   // 161 px at 390 by 664 on a long answered question - where it is to stay at 0 px. The
-  // opening names the row in `openingRow` while it focuses it, which tells that focus from every
-  // other; the reader's first act, or the focus going to any other row or out of the tree, ends
-  // it. The row a zoom leaves the reader on is the other that does not place itself, until the
-  // reader's next act (`zoomTo`); `zoomLanding` tells the focus a zoom key gives a row, from the
-  // key until the zoom is placed, from every other. So is the row a landing at the page's top
+  // opening names the row in `openingRow` while it draws it focused, in the commit that draws it
+  // (`takeFocus`), and while it gives it the DOM focus, in the frame after, which tells those
+  // from every other focus; the reader's first act, or the focus going to any other row or out of
+  // the tree, ends it. The row a zoom leaves the reader on is the other that does not place
+  // itself, until the reader's next act (`zoomTo`); `zoomLanding` tells the focus a zoom key
+  // gives a row, from the key until the zoom is placed, from every other. So is the row a
+  // landing at the page's top
   // focuses (`revealAtTop`: Back to an entry of the reader's history where they had the page's
   // very top), until the reader's next act (`topLandingRow`): placed as it took the focus and
   // again as its body opened, it put the page back at 595 px at 390 by 844, 196 px at 768 and
@@ -879,9 +883,16 @@ export function IssueTree({
   // it a second later, with no act of the reader's: a second announcement to a screen reader,
   // and a key pressed in that second acted on the wrong row. So the opening waits until every
   // read the rows come from has answered (`readsSettled`), and places the focus once: on the
-  // question, or on the first row, which it never moves from after. Each focus waits for the
-  // frame after its row is drawn for the reason an address's node does (`landOnRow`): given in
-  // the commit that draws the row, it laid the whole new page out inside the reader's press.
+  // question, or on the first row, which it never moves from after. The row is drawn focused in
+  // the commit that draws it, before the browser paints, since this effect runs in the layout
+  // phase (`takeFocus`): the first row that took the focus a frame after its first drawing opened
+  // its body then, and every row below it moved down, and the question the page opens on was
+  // placed a frame after the rows were drawn. The DOM focus waits for the frame after its row is
+  // drawn for the reason an address's node does (`landOnRow`): given in the commit that draws the
+  // row, it laid the whole new page out inside the reader's press; the tree's own state draws no
+  // second layout. A row drawn focused that its frame does not give the focus - the reader acted
+  // first, a script put the focus elsewhere, the row left the page - is let go as the focus
+  // leaving the tree lets it go (`letGoDrawn`).
   // The question is where it stays until the reader acts, waiting on them or answered since, and
   // its row is held on screen while what is drawn above it settles: the page scrolls for the
   // question alone. A read that draws its row again under another key takes its old element
@@ -902,9 +913,11 @@ export function IssueTree({
   // `failed` whether it goes to a failed read's Retry, as the reads settled or as the Retry it
   // went to left the page before its frame (below), and `lost` whether the render just drawn
   // ended it by drawing `placed` nowhere, which the effect that hands on a dropped row's focus
-  // reads and lets go of in the same commit (`heldRow`).
+  // reads and lets go of in the same commit (`heldRow`), and `drawn` the row it drew focused in
+  // the commit that drew it, whose frame has not come yet (`letGoDrawn`).
   const opening = useRef<{
     done: boolean;
+    drawn?: symbol;
     failed?: boolean;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
@@ -913,7 +926,29 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
-  useEffect(() => {
+  // The row the opening drew focused in the commit that drew it (`opening`'s `drawn`) is drawn so
+  // only until the frame that was to give it the DOM focus has come. Where that frame leaves the
+  // focus out of the tree - the reader acted first, a script put the focus elsewhere, the row
+  // left the page - nothing would ever let the row go, since no blur comes from a focus that was
+  // never there: the tree lets go of it as the focus leaving it would (`useReleaseFocus`: at
+  // once, or once a press that took the focus away has ended, the panel's facts kept for
+  // Details). A focus in the tree - the row's own, or another row's that a key or a script gave
+  // it - is the tree's rule alone. A frame for a row the opening has since drawn focused again
+  // finds `drawn` another's and lets nothing go.
+  const letGoDrawn = useCallback(
+    (drawn: symbol) => {
+      const held = opening.current;
+      if (held.drawn !== drawn) return;
+      held.drawn = undefined;
+      const tree = body.current;
+      if (tree !== null)
+        releaseFocus({ currentTarget: tree, relatedTarget: document.activeElement });
+    },
+    [releaseFocus]
+  );
+  // In the layout phase, as the opening's effect below is, so the reader's first act is heard
+  // from the commit the opening starts in.
+  useLayoutEffect(() => {
     // The reader's first act ends the opening. What the opening's row stops holding draws every
     // row of the outline again, so it is drawn as a transition, which yields to the reader's
     // next key rather than hold the act's own event on a page of hundreds of rows.
@@ -924,7 +959,10 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, []);
-  useEffect(() => {
+  // The row the opening draws focused is to be drawn in the commit that draws the rows, before
+  // the browser paints, so this runs in the layout phase: the state it sets is drawn in that
+  // commit, and what it asks of the next frame is the DOM focus alone.
+  useLayoutEffect(() => {
     const held = opening.current;
     if (held.done) return;
     if (!rootRow || targetId !== undefined) {
@@ -1034,7 +1072,18 @@ export function IssueTree({
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
+      // The row is drawn focused in this commit, and its own placing on screen (`NodeRow`'s
+      // `useRowOnScreen`) runs before the browser paints; the landing gives the DOM focus in the
+      // next frame and holds the row there. The frame asked for after the landing's own lets the
+      // row go where the landing left the focus out of the tree (`letGoDrawn`).
+      const drawn = Symbol();
+      const at = rows.find((row) => rowKeyOf(row) === questionRow.dataset.rowKey);
+      if (at !== undefined) {
+        takeFocus(rowKeyOf(at), at.node);
+        held.drawn = drawn;
+      }
       held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
+      requestAnimationFrame(() => letGoDrawn(drawn));
       return;
     }
     // Once placed, the focus is the placed node's: a row drawn above it later takes none. A
@@ -1058,7 +1107,17 @@ export function IssueTree({
     held.next = undefined;
     // The row the opening focused is still the first, and holds the focus.
     if (row === held.row) return;
-    const frame = requestAnimationFrame(() => {
+    // The first row is drawn focused in this commit, as the frame draws it where it focuses it
+    // (`openingRow` tells the opening's focus: the row does not place itself, and the page stays
+    // at its top), so its body and its line of acts are in the rows' first drawing. The DOM focus
+    // comes in the frame after, and a frame that leaves the focus out of the tree lets the row go
+    // (`letGoDrawn`).
+    openingRow.current = key;
+    takeFocus(key, first.node);
+    openingRow.current = undefined;
+    const drawn = Symbol();
+    held.drawn = drawn;
+    const giveFocus = () => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
       // A focus something else took before the frame - a script's, which redraws no tree -
@@ -1072,9 +1131,24 @@ export function IssueTree({
       openingRow.current = key;
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
+    };
+    const frame = requestAnimationFrame(() => {
+      giveFocus();
+      letGoDrawn(drawn);
     });
     held.next = { frame, row };
-  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    goToNode,
+    letGoDrawn,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    takeFocus,
+    targetId,
+    unfoldTo,
+  ]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body. Whether
@@ -1190,6 +1264,16 @@ export function IssueTree({
     const focused = focusedRowNote(tree, keys);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
   }, [editingRow, following, keys, leave, root, setFocusedNode, stopEditing]);
+
+  // Notes the row the focus is in as it comes to the tree, as the render drawn now stands. The
+  // opening's row is drawn focused in the commit before it holds the DOM focus (`opening`'s
+  // `drawn`), so the focus coming to it draws nothing new, and the note the effect above takes at
+  // each render would stay what it was before the focus: no row, where a read that drops the row
+  // then found nothing to hand the focus on from.
+  const noteFocusedRow = () => {
+    const focused = focusedRowNote(body.current, keys);
+    heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
+  };
 
   // A write from the line at the foot takes the reader to what they wrote: their newest
   // node under what the write answered - the reply, the comment, the question - its branch
@@ -1350,6 +1434,7 @@ export function IssueTree({
         // `--row-step`, design part 5.1).
         className="@container flex min-w-0 flex-col"
         onBlur={releaseFocus}
+        onFocus={noteFocusedRow}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
         // Marks the outline while chunks of rows are still to come (`useRowChunks`), which a

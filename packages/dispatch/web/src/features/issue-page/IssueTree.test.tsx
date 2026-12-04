@@ -617,6 +617,19 @@ function addressedComment(id: string, text: string): TreeNode {
   });
 }
 
+/** An open question that waits on the reader, with its own address so its row, focused, draws its
+ *  acts (Copy reference): the question the page opens on. */
+function askedQuestion(): TreeNode {
+  return node({
+    id: "ask-1",
+    question: true,
+    reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+    text: "Which flag?",
+    type: "ask",
+    waiting: true,
+  });
+}
+
 /** A control of the page outside the outline - a view control, a control of Details, one under
  *  the outline - drawn after the tree, and how many times a press fired it. */
 function controlOutside(): { readonly control: HTMLElement; readonly presses: () => number } {
@@ -7695,6 +7708,165 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
     }
   } finally {
     focus.mockRestore();
+  }
+});
+
+// The row the page opens on - the open question that waits on the reader, or the outline's first
+// row where none does - is drawn focused in the commit that draws the rows: its body and its line
+// of acts are in the rows' first drawing (design part 3.4, row A29). Drawn focused a frame later,
+// the first row grew after the rows had been drawn and every row below it moved down. Only the
+// tree's own state comes in that commit: the DOM focus waits for the next frame (`landOnRow`),
+// since a focus given in the commit laid the whole new page out there.
+test("the row the page opens on is drawn focused in the commit that draws the rows, and holds the focus in the next frame", async () => {
+  setViewport(1440);
+  const first = addressedComment("comment-1", "The first words.");
+  const landings = [
+    [
+      "the first row, where no question waits on the reader",
+      node({
+        children: [first, addressedComment("comment-2", "The second words.")],
+        id: KEY,
+        type: "issue",
+      }),
+      "comment-1",
+      "comment-2",
+    ],
+    [
+      "the question that waits on the reader",
+      node({
+        children: [first, askedQuestion()],
+        id: KEY,
+        type: "issue",
+      }),
+      "ask-1",
+      "comment-1",
+    ],
+  ] as const;
+  const frames = framesByHand();
+  try {
+    for (const [what, root, opensOn, elsewhere] of landings) {
+      const view = renderTree(root);
+      const [row] = rowsFor(view.container, opensOn);
+      const [other] = rowsFor(view.container, elsewhere);
+      expect(
+        row?.querySelector("[data-node-body]"),
+        `${what} drew no body in the first drawing`
+      ).not.toBeNull();
+      expect(
+        row?.querySelector("[data-row-acts]"),
+        `${what} drew no acts in the first drawing`
+      ).not.toBeNull();
+      expect(
+        other?.querySelector("[data-row-acts]"),
+        `the row the page does not open on drew its acts with ${what}`
+      ).toBeNull();
+      expect(view.focusedNode()?.id, `Details drew no facts of ${what}`).toBe(opensOn);
+      expect(document.activeElement, `${what} held the DOM focus before any frame`).toBe(
+        document.body
+      );
+
+      await frames.run();
+      expect(focusedRow(view.container), `${what} held no focus after the frame`).toBe(opensOn);
+      expect(
+        row?.querySelector("[data-row-acts]"),
+        `${what} lost its acts at the frame`
+      ).not.toBeNull();
+      view.unmount();
+    }
+  } finally {
+    frames.restore();
+  }
+});
+
+// A row drawn focused before it holds the DOM focus is drawn so until its frame, and where that
+// frame leaves the focus out of the tree - a key of the reader's, a script's focus on a control -
+// no blur ever comes from a focus that was never there, so the tree lets the row go itself, as it
+// does a row the focus leaves: its body, its acts, its focused look and the facts Details draws
+// of it. A press on a control outside the outline before the frame keeps the row through its
+// click and lets it go once it ends, as for a row that held the focus.
+test("a row the page drew focused is let go where its frame finds the focus out of the tree, and a press keeps it until it ends", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const first = addressedComment("comment-1", "The first words.");
+  const landings = [
+    [
+      "the first row",
+      node({
+        children: [first, addressedComment("comment-2", "The second words.")],
+        id: KEY,
+        type: "issue",
+      }),
+      "comment-1",
+    ],
+    [
+      "the question that waits on the reader",
+      node({ children: [first, askedQuestion()], id: KEY, type: "issue" }),
+      "ask-1",
+    ],
+  ] as const;
+  const { control } = controlOutside();
+  // What a row draws of being focused, as booleans: a failed comparison of the elements
+  // themselves prints their whole documents.
+  const drawnFocused = (row: HTMLElement | undefined) => ({
+    acts: row?.querySelector("[data-row-acts]") != null,
+    body: row?.querySelector("[data-node-body]") != null,
+    look: row?.querySelector("[data-node-card]")?.className.includes(pageFocusedRow) === true,
+  });
+  const frames = framesByHand();
+  try {
+    for (const [what, root, opensOn] of landings) {
+      for (const [came, run] of [
+        [
+          "a key the reader pressed",
+          () =>
+            document.body.dispatchEvent(
+              new KeyboardEvent("keydown", { bubbles: true, key: "Shift" })
+            ),
+        ],
+        ["a script's focus on a control", () => control.focus()],
+      ] as const) {
+        const view = renderTree(root);
+        const [row] = rowsFor(view.container, opensOn);
+        expect(
+          row?.querySelector("[data-node-body]"),
+          `${what} was not drawn focused`
+        ).not.toBeNull();
+        await act(async () => run());
+        await frames.run();
+        expect(drawnFocused(row), `${what} stayed drawn focused after ${came}`).toEqual({
+          acts: false,
+          body: false,
+          look: false,
+        });
+        expect(
+          view.focusedNode(),
+          `Details kept the facts of ${what} after ${came}`
+        ).toBeUndefined();
+        view.unmount();
+        await act(async () => control.blur());
+      }
+
+      const view = renderTree(root);
+      const [row] = rowsFor(view.container, opensOn);
+      await user.pointer({ keys: "[MouseLeft>]", target: control });
+      await frames.run();
+      expect(document.activeElement, "the press did not focus the control").toBe(control);
+      expect(
+        row?.querySelector("[data-node-body]"),
+        `the frame closed the body of ${what} under a press that was held`
+      ).not.toBeNull();
+      await user.pointer({ keys: "[/MouseLeft]" });
+      await waitFor(() =>
+        expect(
+          row?.querySelector("[data-node-body]"),
+          `${what} stayed drawn after the press ended`
+        ).toBeNull()
+      );
+      view.unmount();
+      await act(async () => control.blur());
+    }
+  } finally {
+    frames.restore();
   }
 });
 
