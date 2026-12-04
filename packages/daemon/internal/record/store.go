@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -2611,15 +2612,15 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 	return nil
 }
 
-func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error) {
-	var session string
-	if err := tx.QueryRow(ctx, "select session from claims where token = $1", string(token)).Scan(&session); err != nil {
+func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error) {
+	var session, agent string
+	if err := tx.QueryRow(ctx, "select session, session_agent from claims where token = $1", string(token)).Scan(&session, &agent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return "", "", nil
 		}
-		return "", fmt.Errorf("read the session of claim %s: %w", token, err)
+		return "", "", fmt.Errorf("read the session of claim %s: %w", token, err)
 	}
-	return session, nil
+	return session, plan.AgentID(agent), nil
 }
 
 // IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored

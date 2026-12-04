@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1225,13 +1226,15 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // agent's rule (baselineTold, record.Store.BaselineAgentTold): each agent of the issue owns its own
 // record (record.DesignTold.Agent). An agent with a record of the session its claim runs keeps it,
 // so an agent that comes back to its task is owed what it never took (record.OwedNews). An agent
-// with none, or with one of another session, is fresh: its record is written from what the agent
-// of its task's step that ran last before it took, so a fresh agent inherits what the agent before
-// it took and is owed what was approved since; where the task ran no step of another agent, from
-// the issue's own record; and where there is none either — the first working phase of the issue's
-// generation, since the records go with the generation (record.Store.ClearGeneration) — at the
-// versions its tree's gate stands approved at now. Its work starts from those versions, so nothing
-// of them is news to it, and a member released after an approval is owed nothing of it.
+// with none, with one of another session, or whose claim records its session as another agent's
+// than the step's, which the step's start leaves behind (baselineTold), is fresh: its record is
+// written from what the agent of its task's step that ran last before it took, so a fresh agent
+// inherits what the agent before it took and is owed what was approved since; where the task ran
+// no step of another agent, from the issue's own record; and where there is none either — the
+// first working phase of the issue's generation, since the records go with the generation
+// (record.Store.ClearGeneration) — at the versions its tree's gate stands approved at now. Its
+// work starts from those versions, so nothing of them is news to it, and a member released after
+// an approval is owed nothing of it.
 //
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to
@@ -1308,10 +1311,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 		return row.Entry, row.EntryTask, nil
 	}
 	agent := claim.Agent(role)
+	var id plan.AgentID
 	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
-		agent = agentOf(*w, place)
+		agent, id = agentOf(*w, place), agentIDOf(*w, place)
 	}
-	if err := e.baselineTold(ctx, tx, issue, *w, agent, token); err != nil {
+	if err := e.baselineTold(ctx, tx, issue, *w, agent, id, token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start

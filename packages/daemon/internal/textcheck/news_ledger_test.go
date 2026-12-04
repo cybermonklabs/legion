@@ -63,7 +63,8 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/gate.go", fn: "Engine.newsDue"}: {calls: 1, tests: []string{
 		"TestHashGateFollowsDispatchApprovalVerdict"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.baselineTold"}: {calls: 1, tests: []string{
-		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"}},
+		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook",
+		"TestAnEntryOnAClaimWhoseSessionIsAnotherAgentsWritesItsRecordFresh"}},
 }
 
 // The reader and writer list of the news record is complete. The daemon's non-test packages are

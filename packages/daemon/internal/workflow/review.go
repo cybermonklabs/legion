@@ -995,7 +995,7 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || token == "" {
 		return "", "", err
 	}
-	session, err := e.store.ClaimSession(ctx, tx, token)
+	session, _, err := e.store.ClaimSession(ctx, tx, token)
 	return token, session, err
 }
 

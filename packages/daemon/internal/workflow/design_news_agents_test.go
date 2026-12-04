@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -207,5 +208,65 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 			t.Fatalf("the record %s after the tester's entry = %+v (held %t), want its own for the session %s at %v; the holder records are %+v",
 				c.role, got, held, c.session, took3, records)
 		}
+	}
+}
+
+// The entry of a step on a claim whose session is another agent's writes the step's agent's record
+// fresh (Engine.baselineTold): the step's start leaves that session behind for one of its agent's
+// own, so a record kept for it is what the other agent took. The claim of the implementer records
+// session ses-a as the session of key a (claims.session_agent, supervise.Claim.SessionAgent), and
+// key a's record implementer was written for ses-a while the tree's gate stood approved at 2. The
+// gate stands approved at 3 when the owner's plan names key b at the implementer's step 1, which
+// runs in the implementer's claim (record.StepToken), and the move into implementing enters key b:
+// its record implementer is written from the gate at 3, for no session. The control: the plan
+// names key a there, the agent of the claim's session, whose entry keeps its record for ses-a at 2.
+// The fault: the entry names the claim's session whatever agent it is, so key b keeps the record
+// written for ses-a and takes what key a took.
+func TestAnEntryOnAClaimWhoseSessionIsAnotherAgentsWritesItsRecordFresh(t *testing.T) {
+	t.Parallel()
+	const session = "ses-a"
+	implementer := claim.Agent(claim.RoleImplementer)
+	for _, tc := range []struct {
+		name    string
+		key     string
+		session string
+		took    int
+	}{
+		{name: "another agent's session", key: "b", session: "", took: 3},
+		{name: "the step's own agent's session", key: "a", session: session, took: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			apply := applyFacts(t, pool, engine)
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			token := seedPhaseWorker(t, pool, key, claim.RoleImplementer, "")
+			seedClaimSession(t, pool, token, session)
+			if _, err := pool.Exec(t.Context(), "update claims set session_agent = $2 where token = $1",
+				string(token), string(plan.Agent{Key: "a"}.ID())); err != nil {
+				t.Fatalf("record key a as the agent of %s's session: %v", token, err)
+			}
+			seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().BaselineAgentTold(t.Context(), tx, key, record.ToldAgent{Name: implementer, Session: session}, key, time.Now())
+			})
+			seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+			mustTake(t, "the owner's plan", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:"+tc.key, "reviewer"))))
+			if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{implementer, "reviewer"}) {
+				t.Fatalf("premise: the agents of the plan are named %q, want key %s named implementer at step 1", got, tc.key)
+			}
+
+			move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+			assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+
+			records := holderRecords(t, pool, key, key)
+			want := map[record.DesignStep]int{record.DesignStepSpec: tc.took}
+			if got, held := records[implementer]; !held || got.Session != tc.session || !reflect.DeepEqual(got.Versions, want) {
+				t.Fatalf("the record implementer after key %s's entry = %+v (held %t), want it for the session %q at %v; the holder records are %+v",
+					tc.key, got, held, tc.session, want, records)
+			}
+		})
 	}
 }

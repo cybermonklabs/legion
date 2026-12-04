@@ -192,7 +192,7 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, nil
 	}
-	session, err := e.store.ClaimSession(ctx, tx, owner)
+	session, _, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
 		return false, err
 	}

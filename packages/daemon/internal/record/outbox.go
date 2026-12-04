@@ -1408,16 +1408,15 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	// Claim is the claim the row names and acts on where it is not Role's own token: a start of an
-	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
-	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own; a
-	// row of a walk over every claim of an issue names each stored claim it reaches that is not its
-	// role's own (workflow's claimTargets); and a pause's stop names the claim it stops
-	// (pause.StopRow); all through SuperviseClaimNamed. A row that names none stands for Role's own
-	// token (ClaimOf), so a row of a role's own claim carries no claim key, and with no plan that
-	// names a key no row carries one. validateOutboxPayload checks a named claim against ClaimIssue.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields),
-	// so a rollback past this field needs no such row queued.
+	// Claim is the claim the row names and acts on, wherever that claim is not Role's own token:
+	// every writer names it through SuperviseClaimNamed, which leaves it empty for the role's own,
+	// so a start of an agent whose name no role has (`…-implementer-2`), a row of a walk over every
+	// claim of an issue (workflow's claimTargets), a pause's stop (pause.StopRow) and a start of a
+	// step's worker that is not its role's own claim each name theirs. A row that names none stands
+	// for Role's own token (ClaimOf), so a row of a role's own claim carries no claim key, and with
+	// no plan that names a key no row carries one. validateOutboxPayload checks a named claim
+	// against ClaimIssue. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
