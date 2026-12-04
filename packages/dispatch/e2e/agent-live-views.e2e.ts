@@ -5,7 +5,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { FRONT_LIVE_VIEW, frontLiveView, readLiveViews } from "./live-views";
+import { FRONT_LIVE_VIEW, frontLiveView, readLiveViews, scrollThreadTo } from "./live-views";
 import {
   closeRail,
   expectRailAgents,
@@ -150,21 +150,6 @@ function topTurn(page: Page): Promise<{ id: string; top: number }> {
     }
     throw new Error("no turn in view");
   }, FRONT_LIVE_VIEW);
-}
-
-/** Scrolls the front view's thread the way a reader does, and waits for the scroll event to be
- *  delivered: the thread follows its end only once that event has told it where the reader is. */
-async function scrollThreadTo(page: Page, top: number): Promise<void> {
-  await frontThread(page).evaluate((thread, to) => {
-    const scrolled = Promise.withResolvers<void>();
-    if (Math.abs(thread.scrollTop - to) < 1) {
-      scrolled.resolve();
-      return scrolled.promise;
-    }
-    thread.addEventListener("scroll", () => scrolled.resolve(), { once: true });
-    thread.scrollTo(0, to);
-    return scrolled.promise;
-  }, top);
 }
 
 // What a person loses by looking at another agent: nothing. The draft they were writing, the

@@ -28,7 +28,7 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
+import { FRONT_LIVE_VIEW, frontLiveView, scrollThreadTo } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
@@ -290,33 +290,9 @@ async function expectViewportBound(page: Page): Promise<void> {
     ratio: 1,
   });
   expect(layout.threadScrollHeight).toBeGreaterThan(layout.threadClientHeight);
-  await frontLiveView(page)
-    .getByTestId("agent-thread")
-    .evaluate((thread) => thread.scrollTo(0, 0));
+  await scrollThreadTo(page, 0);
   await expect(page.getByText("Turn 0:")).toBeInViewport();
   expect((await liveViewLayout(page)).composerBottom).toBe(layout.composerBottom);
-}
-
-/** Scrolls the thread the way a reader does, and waits for the scroll event to be delivered
- *  before going on. The thread follows its bottom only once that event has told it the reader is
- *  there, and WebKit delivers scroll events a frame later than Chromium: a keyboard raised before
- *  delivery raced the event and left the newest turn behind in about half of WebKit's runs. */
-async function scrollThreadTo(page: Page, top: number | "bottom"): Promise<void> {
-  await frontLiveView(page)
-    .getByTestId("agent-thread")
-    .evaluate(
-      (thread, target) =>
-        new Promise<void>((resolve) => {
-          const to = target === "bottom" ? thread.scrollHeight - thread.clientHeight : target;
-          if (Math.abs(thread.scrollTop - to) < 1) {
-            resolve();
-            return;
-          }
-          thread.addEventListener("scroll", () => resolve(), { once: true });
-          thread.scrollTo(0, to);
-        }),
-      top
-    );
 }
 
 /** Whether <main> carries a keyboard cap, and whether that cap is at or below <main>'s own
@@ -2082,7 +2058,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     // of view by its own height whoever scrolls - the browser's own anchoring - and that is the
     // text shifting under a reader the spec leaves alone.
     const tool = page.getByTestId("agent-tool-call");
-    await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await scrollThreadTo(page, tool);
     const before = await topmostTurn(page);
     await tool.getByRole("button").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
@@ -2342,9 +2318,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
 
     // The reader goes back to Turn 12 and reads from there. The control appearing is the hook
     // having taken the scroll: from here it is their place that is remembered, not the offset.
-    await page
-      .getByText("Turn 12:")
-      .evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await scrollThreadTo(page, page.getByText("Turn 12:"));
     await expect(jump).toHaveText("Jump to latest");
     const before = await topmostTurn(page);
     const reach = (await liveViewLayout(page)).threadScrollHeight;
@@ -2392,9 +2366,7 @@ test("a rebuilt transcript that dropped the reader's turn lands them at the newe
   try {
     await page.goto(`/agents/${dropped.session_id}/live`);
     await expect(page.getByText("Turn 39:")).toBeVisible();
-    await page
-      .getByText("Turn 12:")
-      .evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await scrollThreadTo(page, page.getByText("Turn 12:"));
     await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest");
 
     // This reconnect is answered with an entirely later window - Turn 20 on - which still
