@@ -286,12 +286,12 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // token at all.
 //
 // The row is locked and revoked in one statement, and the tokens are counted and ended in the
-// statements after it, and that is the point. Under READ COMMITTED, the broker's level, a
+// statement after it, and that is the point. Under READ COMMITTED, the broker's level, a
 // statement reads the snapshot it took when it began. A trade holds the row's lock from
 // RecordPersonSignIn until it commits, and its transaction writes the token it mints in that time,
 // so one statement that both waited on that lock and ended the tokens would read them as they
-// stood before the trade committed, and would leave that trade's token live. Each statement after
-// the lock takes its snapshot once the row's lock is held, which is after any trade that held it
+// stood before the trade committed, and would leave that trade's token live. That second
+// statement takes its snapshot once the row's lock is held, which is after any trade that held it
 // has committed, so it ends that token too. A trade that comes after the lock waits on it and is
 // then refused (ErrSignInRevoked), minting nothing.
 //
@@ -305,10 +305,11 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // credential is, so it ends when the caller revokes the credential, and nothing here writes it.
 // The count takes in each such token that is live now, read through oauthstore.NarrowedLive, the
 // rule introspection ends it by, so it is every token the revoke ends: the access tokens ended
-// here, and the read tokens that end with the credential. The read tokens are counted before the
-// access tokens end, since one traded from one of those access tokens
-// (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that token ends, and it
-// ends with the revoke all the same.
+// here, and the read tokens that end with the credential. One traded from one of those access
+// tokens (oauthstore.ExchangeSession.SubjectSignature) reads as live only until that token ends,
+// and it ends with the revoke all the same. NarrowedLive still reads that access token as live,
+// because every part of the WITH statement that ends the access tokens reads the same snapshot,
+// the one from before its update.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
 	var found int
 	var thumbprint *string
@@ -329,17 +330,14 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	if thumbprint == nil {
 		return "", 0, nil
 	}
-	// Each statement from here takes its snapshot with the row's lock held, so it sees the token
-	// of a trade that held that lock and has since committed, which the statement above does not.
-	var narrowed int
-	if err := tx.QueryRow(ctx, `select count(*) from oauth_narrowed_access_tokens n
-		join launcher_credentials credential on credential.id = n.credential_id
-		where credential.key_thumbprint = $1 and `+oauthstore.NarrowedLive, *thumbprint).Scan(&narrowed); err != nil {
+	// This statement takes its snapshot with the row's lock held, so it sees the token of a trade
+	// that held that lock and has since committed, which the statement above does not.
+	var ended int
+	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
+		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
+			join launcher_credentials credential on credential.id = n.credential_id
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
 		return "", 0, err
 	}
-	tokens, err := tx.Exec(ctx, endSignInTokensSQL, person, *thumbprint)
-	if err != nil {
-		return "", 0, err
-	}
-	return *thumbprint, int(tokens.RowsAffected()) + narrowed, nil
+	return *thumbprint, ended, nil
 }

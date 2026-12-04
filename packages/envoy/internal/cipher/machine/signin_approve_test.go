@@ -169,12 +169,7 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 			if err != nil || !state.Approve {
 				return err
 			}
-			signature := uuid.NewString()
-			_, err = tx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
-				values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
-				jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
-				now() + interval '15 minutes')`, signature, in.Thumbprint, in.Person)
-			return err
+			return insertApproveToken(ctx, tx, in)
 		})
 	}
 	start := make(chan struct{})
@@ -238,7 +233,7 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 		{
 			name: "enroll.Service.RevokePersonSignIn",
 			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
-				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, "human:"+in.Person)
+				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, record.HumanActor(in.Person))
 			},
 			checkEnded: true,
 		},
@@ -262,11 +257,7 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 			if err != nil || !state.Approve {
 				t.Fatalf("RecordPersonSignIn in trade = approve=%t, %v; want true, nil", state.Approve, err)
 			}
-			signature := uuid.NewString()
-			if _, err := tradeTx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
-				values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
-				jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
-				now() + interval '15 minutes')`, signature, in.Thumbprint, in.Person); err != nil {
+			if err := insertApproveToken(ctx, tradeTx, in); err != nil {
 				t.Fatalf("insert trade access token: %v", err)
 			}
 
@@ -341,4 +332,13 @@ func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id strin
 		_, _, err := store.RevokePersonSignInTx(ctx, tx, id, in.Person)
 		return err
 	})
+}
+
+// insertApproveToken writes, in tx, the person-and-approve access token a trade of in mints.
+func insertApproveToken(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {
+	_, err := tx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+		values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
+		jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
+		now() + interval '15 minutes')`, uuid.NewString(), in.Thumbprint, in.Person)
+	return err
 }
