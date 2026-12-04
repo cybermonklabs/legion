@@ -146,6 +146,7 @@ packages/daemon:
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs
@@ -340,6 +341,7 @@ packages/envoy:
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
+      - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
@@ -363,7 +365,7 @@ packages/envoy:
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
-      - internal/dispatch/docs/crafted
+      - internal/dispatch/docs/docspeer
       - internal/dispatch/docs/docstest
       - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
@@ -371,6 +373,7 @@ packages/envoy:
       - internal/dispatch/graphcensus/censustest
       - internal/dispatch/graphstore/graphstoretest
       - internal/dispatch/pmdoc/pmdoctest
+      - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
@@ -534,7 +537,6 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
-      - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
