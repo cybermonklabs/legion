@@ -1,8 +1,8 @@
-name: INFRA-7577 scratch, approach A4, the G1 PostgreSQL crash on arm64 at scale
+name: INFRA-7577 scratch, approach A5 (round B), the G1 PostgreSQL crash on arm64 at scale
 
 # A scratch workflow of INFRA-7577 (Dispatch), on a branch of its own that no pull request names:
-# approach A4 of dispatch://INFRA-7577/artifact/plan-md (version 13), by the decision at
-# dispatch://INFRA-7577/comment/b06cd811-e245-4909-8790-8b0623470c9a: about 370 complete runs of the
+# approach A5 (round B) of dispatch://INFRA-7577/artifact/plan-md (version 15), by the decision at
+# dispatch://INFRA-7577/comment/a70139f3-da77-43fc-9924-452cc11829b8: about 740 complete runs of the
 # whole package at the crash head 63ddabc1 on ubuntu-24.04-arm, under CI job 139182217230's server
 # settings, at most 10 jobs at once. Each job runs the package six times in a row on one server
 # (A2's late-state form); in the `forcing` arm each pass also carries INFRA-7443's horizon-cancel
@@ -39,7 +39,7 @@ jobs:
       max-parallel: 10
       matrix:
         arm: [package, forcing]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62]
     services:
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
