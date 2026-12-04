@@ -133,19 +133,13 @@ type sessionPeer struct {
 // start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
 	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
-	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
+	agent, err := resolveAgentExecutable(command, env)
+	if err != nil {
+		return nil, err
+	}
+	if agent == "" {
 		p.claude = true
 		return p, nil
-	}
-	switch {
-	case command.AgentExecutable == "":
-		return nil, errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
-	case !filepath.IsAbs(command.AgentExecutable):
-		return nil, fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
-	}
-	agent, err := filepath.EvalSymlinks(command.AgentExecutable)
-	if err != nil {
-		return nil, fmt.Errorf("resolve the agent's executable: %v", err)
 	}
 	shim, err := launcherExecutable()
 	if err != nil {
@@ -153,6 +147,29 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	}
 	p.shim, p.agent = shim, agent
 	return p, nil
+}
+
+// resolveAgentExecutable is the agent executable of command's generation, whose environment is env,
+// with its links resolved (filepath.EvalSymlinks), as a process's exe link reads it. A Claude Code
+// start, whose environment names claudelaunch.SessionVariable (as newClaudeKeeper reads it), has no
+// agent executable and returns "", nil. Any other start must name an absolute path
+// (shimwire.LauncherStart.AgentExecutable) that resolves; otherwise it returns the error that
+// refuses a start with a session writer token (newSessionPeer).
+func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
+		return "", nil
+	}
+	switch {
+	case command.AgentExecutable == "":
+		return "", errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
+	case !filepath.IsAbs(command.AgentExecutable):
+		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
+	}
+	agent, err := filepath.EvalSymlinks(command.AgentExecutable)
+	if err != nil {
+		return "", fmt.Errorf("resolve the agent's executable: %v", err)
+	}
+	return agent, nil
 }
 
 // admit is the check itself (sessionproxy.Config.Admit).
@@ -257,10 +274,8 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	if shim == nil {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no shim", p.generation, roleInit)
 	}
-	for _, child := range t.Children(shim.PID) {
-		if child.Exe == p.agent {
-			return child, nil
-		}
+	if agent := roleAgent(t, shim, p.agent); agent != nil {
+		return agent, nil
 	}
 	return nil, fmt.Errorf("the shim of generation %d, pid %d, has no direct child that runs %s", p.generation, shim.PID, p.agent)
 }

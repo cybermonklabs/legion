@@ -4,9 +4,9 @@ go 1.27.3
 
 require (
 	authelia.com/provider/oauth2 v0.3.3
-	cloud.google.com/go/auth v0.24.1
-	cloud.google.com/go/auth/oauth2adapt v0.3.0
-	cloud.google.com/go/iam v1.12.0
+	cloud.google.com/go/auth v0.24.4
+	cloud.google.com/go/auth/oauth2adapt v0.3.1
+	cloud.google.com/go/iam v1.15.1
 	cloud.google.com/go/secretmanager v1.22.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/aws/aws-sdk-go-v2 v1.47.4
@@ -24,14 +24,14 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/docker/go-connections v0.6.0
-	github.com/go-jose/go-jose/v4 v4.1.5
+	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/stdr v1.2.2
 	github.com/google/pprof v0.0.0-20261026192309-dbd0ed30aa88
 	github.com/google/uuid v1.6.0
-	github.com/googleapis/enterprise-certificate-proxy v0.3.24
-	github.com/googleapis/gax-go/v2 v2.26.2
-	github.com/gorilla/websocket v1.5.3
+	github.com/googleapis/enterprise-certificate-proxy v0.3.25
+	github.com/googleapis/gax-go/v2 v2.27.0
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
 	github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
@@ -59,15 +59,15 @@ require (
 	github.com/yuin/goldmark v1.8.6
 	go.opentelemetry.io/otel v1.47.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
-	golang.org/x/net v0.61.0
-	golang.org/x/oauth2 v0.37.0
-	golang.org/x/sync v0.24.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/net v0.62.0
+	golang.org/x/oauth2 v0.38.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.47.0
-	golang.org/x/text v0.43.0
+	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
-	google.golang.org/api v0.301.0
-	google.golang.org/grpc v1.84.0
+	google.golang.org/api v0.312.0
+	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -158,12 +158,33 @@ require (
 	go.opentelemetry.io/proto/otlp v1.9.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
-	google.golang.org/genproto v0.0.0-20260715232425-e75dac1f907d // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20260715232425-e75dac1f907d // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261012220534-4341edf3f941 // indirect
+	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
-// The fork keeps the upstream module path; consume its published tag through a remote
-// versioned replacement. RELEASE_NOTES.md in the tagged fork lists its upstream fixes.
-replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14
+// The fork of ygo keeps the upstream module path; consume its published tag through a remote
+// versioned replacement. Its releases are cut on cybermonklabs/ygo with knives, as the cuts
+// release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
+// personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
+// request.
+// v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
+// v1.55.1-legion.6, which brings ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
+// its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
+// PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
+// fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
+// waits on the room's persistence worker while that worker runs (a worker that is retiring can
+// hold it, persistStranded), an update it cannot hand over at once queuing for a feeder
+// (persistUpdate), and a wait on that queue covers only what was queued before it
+// (awaitPersistence, awaitOverflow); and the member rel/v1.55.1-gorilla-websocket-mask-key, which
+// requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
+// fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
+// reset (the fork's RELEASE_NOTES.md).
+// A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
+// (stateFrameBytes), which the document sockets' bounds weigh
+// (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
+// Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
+// waits out the WebSocket closing handshake, up to 5 s, before the connection closes
+// (closeHandshakeTimeout).
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
