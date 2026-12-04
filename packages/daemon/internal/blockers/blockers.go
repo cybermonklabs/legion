@@ -437,6 +437,7 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // candidate it left behind for a placed one). The pass builds a row at each of its fourteen
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
+// tellStalledTrees), which takes the words of this judgement rather than walking the project's
 // issues again. The caller's clock decides whether a root still lingers and whether a decision
 // with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
 // Waiting's order and records why in the facts. A decision orders it only while it was read for
@@ -490,7 +491,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		facts.RankReason = record.RankReasonExpired
 	case !decision.CoversHolders(slots):
 		facts.RankReason = record.RankReasonHoldersChanged
-	case !decision.CoversWaiting(SlotWaiters(rows, line, Blocked(rows, issues, line, facts), record.HeldList(issues, slots, line, held, facts))):
+	case !decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts))):
 		facts.RankReason = record.RankReasonWaitingChanged
 	default:
 		if ordered, ok := record.OrderLine(line, *decision); ok && decision.CoversReturned(line) {

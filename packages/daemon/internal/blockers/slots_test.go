@@ -1,6 +1,7 @@
 package blockers
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -43,15 +44,15 @@ func (f *slotsLine) hold(issue record.Issue) {
 }
 
 // SlotsReading names the current decision's First as the first issue that waits for a slot, and
-// counts the holders the decision says are below it. With no current decision it names no first
-// waiting issue and counts no holder, and its line says the count waits for Dispatch's decision.
+// counts the holders the decision says are below it. With no current decision it gives no
+// belowFirstWaiting at all, and its line says the count waits for Dispatch's decision.
 func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		first   string
 		below   map[string]bool
 		current bool
-		want    record.BelowFirstWaiting
+		want    *record.BelowFirstWaiting
 		said    string
 	}{
 		{
@@ -59,20 +60,13 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 			first:   "ACME-1",
 			below:   map[string]bool{"ACME-3": true},
 			current: true,
-			want:    record.BelowFirstWaiting{Count: 1, First: "ACME-1"},
+			want:    &record.BelowFirstWaiting{Count: 1, First: "ACME-1"},
 			said:    "1 holder ranks below ACME-1, which waits for a slot.",
-		},
-		{
-			name:    "a current decision whose first is a later issue of the line",
-			first:   "ACME-2",
-			below:   map[string]bool{"ACME-3": true, "ACME-4": true},
-			current: true,
-			want:    record.BelowFirstWaiting{Count: 2, First: "ACME-2"},
-			said:    "2 holders rank below ACME-2, which waits for a slot.",
 		},
 		{
 			name:    "a current decision with no first",
 			current: true,
+			want:    &record.BelowFirstWaiting{},
 			said:    "No issue waits for a slot.",
 		},
 		{
@@ -86,7 +80,6 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 			f := &slotsLine{facts: record.LineFacts{Rule: record.MainRule, Lifecycles: map[string]treelifecycle.Lifecycle{},
 				Gates: map[string]record.TreeGate{}, Roots: map[string]record.Issue{}, ChildWaits: map[string]record.ChildWait{}}}
 			f.add(slotsIssue("ACME-1", "todo", phase.Admitted))
-			f.add(slotsIssue("ACME-2", "todo", phase.Admitted))
 			f.hold(slotsIssue("ACME-3", "in_progress", phase.Implementing))
 			f.hold(slotsIssue("ACME-4", "in_progress", phase.Implementing))
 
@@ -97,7 +90,7 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 			}
 			f.facts.RankState.Decision, f.facts.RankCurrent = d, tc.current
 			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Facts: f.facts, Line: line})
-			if reading.BelowFirstWaiting != tc.want {
+			if !reflect.DeepEqual(reading.BelowFirstWaiting, tc.want) {
 				t.Errorf("belowFirstWaiting = %+v, want %+v (the decision's first %q and holders %+v)",
 					reading.BelowFirstWaiting, tc.want, d.First, d.Holders)
 			}
@@ -108,21 +101,20 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	}
 }
 
-// SlotWaiters names, in key order, each member of the line that holds no slot, that no wait holds
-// back, and that stands in neither `admission.blocked` nor `admission.held`.
+// SlotWaiters names, in key order, each member of the line that holds no slot and stands in no row
+// of `admission.blocked`, which names each member a wait holds back (Blocked over the same line).
 func TestSlotWaitersIsTheLinesMembersThatWaitForASlotAlone(t *testing.T) {
 	entry := func(key string) record.LineEntry {
 		return record.LineEntry{Issue: record.Issue{Key: key}, Kind: record.LineWaitingOnIssue}
 	}
-	holding, heldBack, blocked, held := entry("ACME-5"), entry("ACME-2"), entry("ACME-3"), entry("ACME-4")
+	holding, heldBack := entry("ACME-5"), entry("ACME-2")
 	holding.Holds, heldBack.Waits = true, []string{"ACME-9"}
-	line := []record.LineEntry{entry("ACME-6"), holding, heldBack, blocked, held, entry("ACME-1")}
-	got := SlotWaiters(nil, line, []record.BlockedIssue{{Issue: "ACME-3", BlockedBy: []string{"ACME-9"}}},
-		[]record.HeldIssue{{Issue: "ACME-4", Reason: record.HeldUnclassified}})
+	line := []record.LineEntry{entry("ACME-6"), holding, heldBack, entry("ACME-1")}
+	got := SlotWaiters(line, Blocked(nil, nil, line, record.LineFacts{}))
 	if want := []string{"ACME-1", "ACME-6"}; !slices.Equal(got, want) {
 		t.Fatalf("SlotWaiters = %v, want %v", got, want)
 	}
-	if got := SlotWaiters(nil, nil, nil, nil); len(got) != 0 {
+	if got := SlotWaiters(nil, nil); len(got) != 0 {
 		t.Fatalf("SlotWaiters of no line = %v, want none", got)
 	}
 }

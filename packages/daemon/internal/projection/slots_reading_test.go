@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -447,14 +448,13 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 // The count of holders below the first issue that waits for a slot, and that issue's key, both
 // from the stored decision: First names the issue, and a holder counts where the decision says it
 // is below First. An issue waits for a slot where it is a member of the line, in either part,
-// that holds no slot, that no wait holds back (blockers.LineWaitsOn gives it nothing) and that
-// stands in neither admission.blocked nor admission.held (blockers.SlotWaiters), and the decision
-// is current only while it was read for exactly those issues. Each case names them, so a case
-// whose decision is current shows which members wait. A case that stores no order of its own
+// that holds no slot and stands in no row of admission.blocked (blockers.SlotWaiters), and the
+// decision is current only while it was read for exactly those issues. Each case names them, so a
+// case whose decision is current shows which members wait. A case that stores no order of its own
 // reads under one that keeps the line's order (waitingOrder). Where the stored decision is not
 // current — the line changed, the holders changed, the issues that wait for a slot changed, or it
-// expired — the reading names no first waiting issue and counts no holder, and its line says the
-// count waits for Dispatch's decision.
+// expired — the reading gives no belowFirstWaiting, and its line says the count waits for
+// Dispatch's decision.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	// line81 is a project whose one waiting issue is ACME-81 and whose one holder is ACME-82.
 	line81 := func(f *slotsFixture) {
@@ -620,12 +620,12 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 					unread, tc.unread, state.Admission.Waiting, state.Admission.Blocked)
 			}
 
-			want := record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}
-			if tc.unread != "" {
-				want = record.BelowFirstWaiting{}
+			var want *record.BelowFirstWaiting
+			if tc.unread == "" {
+				want = &record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}
 			}
 			reading := slotsReadingOf(t, state)
-			if reading.BelowFirstWaiting != want {
+			if !reflect.DeepEqual(reading.BelowFirstWaiting, want) {
 				t.Errorf("belowFirstWaiting = %+v, want %+v (admission.waiting %v, admission.active %v)",
 					reading.BelowFirstWaiting, want, state.Admission.Waiting, state.Admission.Active)
 			}

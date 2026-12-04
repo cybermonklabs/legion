@@ -820,8 +820,8 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-11", "LEGION-20", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
 		t.Fatalf("admission.waiting with the gate opened last and no current decision = %#v, want the line's own order %#v", got.Admission.Waiting, want)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != (record.BelowFirstWaiting{}) {
-		t.Fatalf("admission.slots with no current decision = %+v, want no first waiter", slots)
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
+		t.Fatalf("admission.slots with no current decision = %+v, want no belowFirstWaiting", slots)
 	}
 
 	// The decision read for the new order orders the line again.

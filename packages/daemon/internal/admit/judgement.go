@@ -126,9 +126,7 @@ func (j *passJudgement) admission(cap int) blockers.AdmissionJudgement {
 }
 
 // slotWaiters is the issues of j's line that wait for a slot alone (blockers.SlotWaiters), over
-// the `admission.blocked` and `admission.held` of j.
+// the `admission.blocked` of j.
 func (j *passJudgement) slotWaiters() []string {
-	slots := record.OwnSlots(j.issues, j.slots)
-	return blockers.SlotWaiters(j.rows, j.line, blockers.Blocked(j.rows, j.issues, j.line, j.judgedFacts),
-		record.HeldList(j.issues, slots, j.line, j.dropped, j.judgedFacts))
+	return blockers.SlotWaiters(j.line, blockers.Blocked(j.rows, j.issues, j.line, j.judgedFacts))
 }

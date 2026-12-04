@@ -3,7 +3,9 @@ body: |-
   The waiting line follows Dispatch's delivery rank. The daemon starts nothing from the line
   without a current decision. `legion state` reports the last decision and why it cannot be used.
   The slots summary counts holders below the first slot waiter using that decision, and without
-  a current decision it says that the count waits for Dispatch's delivery rank decision.
+  a current decision it says that the count waits for Dispatch's delivery rank decision, and
+  `admission.slots` and the tick notice carry no `belowFirstWaiting`. The daemon contract entry
+  20261204042728 serves a caller below it `belowFirstWaiting: {"count": 0}` in its place.
   Each read names the issues that wait for a slot, and the daemon reads again when they change.
   If the line stays unread longer than the stall notice period, the controller can still receive
   stalled-tree notices. Decisions with hidden inputs expire 60 seconds after the daemon sends its request.

@@ -19,11 +19,10 @@ type StateCount struct {
 // and which issue that is (blockers.SlotWaiters says which issues wait for a slot). Both come from
 // the current delivery rank decision: First is the decision's First, and a holder counts where the
 // decision says it is below First (RankHolder.BelowFirst). With no current decision the reading
-// names no first issue and counts no holder (SlotsReading.Unranked).
+// has none (SlotsReading.BelowFirstWaiting is nil).
 type BelowFirstWaiting struct {
 	Count int `json:"count"`
-	// First is the key of the first issue that waits for a slot, "" where none waits or no
-	// current decision orders the line.
+	// First is the key of the first issue that waits for a slot, "" where none waits.
 	First string `json:"first,omitempty"`
 }
 
@@ -57,11 +56,10 @@ type SlotsReading struct {
 	// its waits on other issues included: each member of the line's returned part that holds no
 	// slot, and each started parent that waits in awaiting_children holding none, which stands in
 	// no line.
-	StartedWithoutSlot StateCount        `json:"startedWithoutSlot"`
-	BelowFirstWaiting  BelowFirstWaiting `json:"belowFirstWaiting"`
-	// Unranked says that no current delivery rank decision orders the line, so BelowFirstWaiting
-	// is empty. Only Line carries it on the wire.
-	Unranked bool `json:"-"`
+	StartedWithoutSlot StateCount `json:"startedWithoutSlot"`
+	// BelowFirstWaiting is nil, and absent on the wire, exactly where no current delivery rank
+	// decision orders the line: the count waits for Dispatch's decision.
+	BelowFirstWaiting *BelowFirstWaiting `json:"belowFirstWaiting,omitempty"`
 	// Line is the reading as the one sentence SlotsLine writes, and nothing else writes.
 	Line string `json:"line"`
 }
@@ -128,9 +126,10 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		}
 		reading.StartedWithoutSlot.add(since)
 	}
-	reading.Unranked = decision == nil
+	if decision != nil {
+		reading.BelowFirstWaiting = &BelowFirstWaiting{First: decision.First}
+	}
 	if decision != nil && decision.First != "" {
-		reading.BelowFirstWaiting.First = decision.First
 		below := make(map[string]bool, len(decision.Holders))
 		for _, holder := range decision.Holders {
 			below[holder.Issue] = holder.BelowFirst
@@ -178,7 +177,7 @@ func SlotsLine(r SlotsReading) string {
 	fmt.Fprintf(&line, "Started work without a slot: %s, %s. ", r.WaitOnlyForSlot.said("wait only for a slot"),
 		r.StartedWithoutSlot.said("in all"))
 	switch below := r.BelowFirstWaiting; {
-	case r.Unranked:
+	case below == nil:
 		line.WriteString("The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.")
 	case below.First == "":
 		line.WriteString("No issue waits for a slot.")

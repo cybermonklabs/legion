@@ -51,6 +51,7 @@ Under the fact lock, the pass takes the answer only when it covers the current l
 The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
 Without a current decision it starts nothing from the line.
 The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
+Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
 `legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon.
 `scripts/e2e/delivery-rank.sh` is the live proof.

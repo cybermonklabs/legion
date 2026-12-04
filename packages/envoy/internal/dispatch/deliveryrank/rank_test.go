@@ -280,7 +280,7 @@ func TestBuildAnswerBelowFirst(t *testing.T) {
 }
 
 // TestAnswerHolders proves that the holders' part grows with the holders alone: each entry is
-// its key and below_first, never a list of line keys, so more line keys leave it as it was.
+// its key and below_first, so more line keys leave it as it was.
 func TestAnswerHolders(t *testing.T) {
 	data := buildTestLoaded(BoardRankAlone)
 	add := func(key, board string) {

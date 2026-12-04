@@ -345,7 +345,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		Idle:               record.StateCount{Count: 2, Oldest: new(before(20 * time.Minute))},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: new(before(100 * time.Minute))},
 		StartedWithoutSlot: record.StateCount{Count: 2, Oldest: new(before(150 * time.Minute))},
-		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
+		BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
 	}
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
@@ -386,6 +386,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		return n
 	}
 	r := jsonReading
+	if r.BelowFirstWaiting == nil {
+		t.Fatalf("legion state --json's admission.slots gives no belowFirstWaiting and the slots line %q counts the holders below the first waiting issue", line)
+	}
 	for _, check := range []struct {
 		what        string
 		count, n    int

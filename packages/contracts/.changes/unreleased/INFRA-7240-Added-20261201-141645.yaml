@@ -8,7 +8,8 @@ body: |-
   admission blocks, including the optional rank a daemon reports.
   The delivery rank request takes `waiting`, and its answer names `first` and each holder's `below_first`.
 
-  The Legion state schema reads `admission.rank`, including an unread decision.
+  The Legion state schema reads `admission.rank`, including an unread decision, and reads
+  `admission.slots.belowFirstWaiting` as absent while the count waits for Dispatch's decision.
   Waiting line entries still accept `rootRank` from older daemons.
 time: 2026-12-01T14:16:45Z
 custom:

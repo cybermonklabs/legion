@@ -490,7 +490,7 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	}
 	slots := state.Admission.Slots
 	want := record.BelowFirstWaiting{Count: below, First: first}
-	if slots == nil || slots.BelowFirstWaiting != want || slots.P0 != 0 ||
+	if slots == nil || slots.BelowFirstWaiting == nil || *slots.BelowFirstWaiting != want || slots.P0 != 0 ||
 		slots.Cap != len(holding) || slots.InUse != len(holding) {
 		p.t.Fatalf("legion state --json slots = %+v, want %+v and %d of %d in use (0 P0)", slots, want, len(holding), len(holding))
 	}
@@ -535,7 +535,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 		p.t.Fatalf("legion state --json: %v", err)
 	}
 	slots := state.Admission.Slots
-	if slots == nil || slots.BelowFirstWaiting != (record.BelowFirstWaiting{}) {
+	if slots == nil || slots.BelowFirstWaiting != nil {
 		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
 	}
 	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."

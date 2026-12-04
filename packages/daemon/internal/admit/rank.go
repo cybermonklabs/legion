@@ -293,12 +293,17 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		if err != nil {
 			return false, err
 		}
+		// The decision keeps the issues it was read for, which this check and every later
+		// judgement hold it to (blockers.JudgeLine).
+		decision := *answer
+		decision.Waiting, decision.Returned = ask.Waiting, ask.Returned
+		answer = &decision
 		slots := record.OwnSlots(judged.issues, judged.slots)
-		if _, exact := record.OrderLine(judged.line, *answer); !exact || !askedForLine(ask, judged.line) {
+		if _, exact := record.OrderLine(judged.line, *answer); !exact || !askedForLine(ask, judged.line) || !answer.CoversReturned(judged.line) {
 			reason = "Dispatch's delivery rank decision does not match the current line and its bands."
 		} else if !answer.CoversHolders(slots) || !slices.Equal(ask.Holding, holderKeys(slots)) {
 			reason = record.RankReasonHoldersChanged
-		} else if !slices.Equal(ask.Waiting, judged.slotWaiters()) {
+		} else if !answer.CoversWaiting(judged.slotWaiters()) {
 			reason = record.RankReasonWaitingChanged
 		} else {
 			for _, input := range journal {
@@ -313,14 +318,8 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			return false, err
 		}
 		answer = nil
-	} else {
-		// The decision keeps the issues it was read for, which a later judgement holds it to.
-		decision := *answer
-		decision.Waiting, decision.Returned = ask.Waiting, ask.Returned
-		answer = &decision
-		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
-			return false, err
-		}
+	} else if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
+		return false, err
 	}
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
 	// generates for a changed line has a higher serial and survives this hook.
@@ -346,8 +345,9 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	return true, nil
 }
 
-// askedForLine reports whether ask named line's keys in their parts, the returned keys in line's
-// own order, which Dispatch keeps in each band.
+// askedForLine reports whether ask named as many keys as line holds and each of line's starting
+// keys as starting. The returned keys in line's own order are the decision's to cover
+// (record.RankDecision.CoversReturned).
 func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
 	if len(ask.Returned)+len(ask.Starting) != len(line) {
 		return false
@@ -356,17 +356,13 @@ func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
 	for _, key := range ask.Starting {
 		starting[key] = struct{}{}
 	}
-	returned := 0
 	for _, entry := range line {
-		if entry.Part != record.PartReturned {
-			if _, asked := starting[entry.Issue.Key]; !asked {
-				return false
-			}
-		} else if returned == len(ask.Returned) || ask.Returned[returned] != entry.Issue.Key {
+		if entry.Part == record.PartReturned {
+			continue
+		}
+		if _, asked := starting[entry.Issue.Key]; !asked {
 			return false
-		} else {
-			returned++
 		}
 	}
-	return returned == len(ask.Returned)
+	return true
 }

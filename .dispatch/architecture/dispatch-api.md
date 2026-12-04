@@ -14,7 +14,7 @@ The related-item check of a write that asks a person a question offers more than
 A holder can also be in the returned or starting part of the line.
 The request's `waiting` names the keys of the line that wait for a slot, each once, so the bound on the request's keys does not count it.
 The answer names `first`, the first `waiting` key in the decision's line, or null with no `waiting` key.
-For each holder it answers `below_first`, whether `first` ranks above that holder, so the answer grows with the request and never with the holders times the line.
+For each holder it answers `below_first`, whether `first` ranks above that holder, so the answer grows with the request.
 The handler reads all these issues' rank inputs in a repeatable-read, read-only snapshot and does not store an idempotency key.
 A project-scoped credential can request only its own project's decision.
 Hidden inputs can change the order, but their identifiers and sequences do not appear in the answer.

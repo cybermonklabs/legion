@@ -6824,11 +6824,13 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v2/projects/{key}/delivery-rank` and `/api/v1/projects/{key}/delivery-rank` (POST; cookie, trusted header, or bearer)
 
-  Read the delivery rank for the exact `returned` and `starting` issue keys from one snapshot.
-  Both arrays are required, and a key can appear only once across them.
-  More than 2,000 keys answers `400 CAP_EXCEEDED`.
-  The answer gives the setting, ordered bands, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  Read the delivery rank for the exact `returned` and `starting` issue keys, and the `holding` keys of the issues that hold the project's slots, from one snapshot.
+  `returned` and `starting` are required, and a key can appear only once across them; `holding` defaults to an empty array, and a holding key can also stand in the line, once.
+  `waiting` defaults to an empty array and names the keys of `returned` and `starting` that wait for a slot, each once; a key outside the line is refused.
+  More than 2,000 keys across `returned`, `starting` and `holding` answers `400 CAP_EXCEEDED`; `waiting` is not counted, because it names only keys of the line.
+  The answer gives the setting, ordered bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
   Returned issues keep the caller's order and precede starting issues in their band.
+  `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
   An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
   A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
   The route does not store a decision, append an event, or use `Idempotency-Key`.

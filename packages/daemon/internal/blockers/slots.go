@@ -126,25 +126,23 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 }
 
 // SlotWaiters is the keys of the members of line that wait for a slot alone, in key order: a
-// member that holds no slot, that no wait holds back (LineWaitsOn gives it nothing), and that
-// stands in neither blocked (`admission.blocked`, Blocked) nor held (`admission.held`,
-// record.HeldList), all read over one judgement of the line (JudgeLine). It is the one statement
-// of that rule: the delivery rank ask sends these keys as `waiting` (admit's rankAskOf), and a
-// decision is current only while they are the keys it was read for
-// (record.RankDecision.CoversWaiting), where its answer is applied (admit's applyRankRead) and
-// where the line is judged (JudgeLine). Dispatch names the first of them in the decision's line,
-// which the slots reading counts the holders below (record.BelowFirstWaiting).
-func SlotWaiters(rows map[string]Row, line []record.LineEntry, blocked []record.BlockedIssue, held []record.HeldIssue) []string {
-	stands := make(map[string]struct{}, len(blocked)+len(held))
+// member that holds no slot and stands in no row of blocked (`admission.blocked`, Blocked), read
+// over the same judgement of the line (JudgeLine). Blocked names each member a wait holds back
+// (LineWaitsOn), and `admission.held` names no member of the line (record.HeldList), so no other
+// row can take a member out. It is the one statement of that rule: the delivery rank ask sends
+// these keys as `waiting` (admit's rankAskOf), and a decision is current only while they are the
+// keys it was read for (record.RankDecision.CoversWaiting), where its answer is applied (admit's
+// applyRankRead) and where the line is judged (JudgeLine). Dispatch names the first of them in
+// the decision's line, which the slots reading counts the holders below
+// (record.BelowFirstWaiting).
+func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {
+	stands := make(map[string]struct{}, len(blocked))
 	for _, row := range blocked {
-		stands[row.Issue] = struct{}{}
-	}
-	for _, row := range held {
 		stands[row.Issue] = struct{}{}
 	}
 	var waiting []string
 	for _, entry := range line {
-		if _, named := stands[entry.Issue.Key]; named || entry.Holds || len(LineWaitsOn(rows, entry)) > 0 {
+		if _, named := stands[entry.Issue.Key]; named || entry.Holds {
 			continue
 		}
 		waiting = append(waiting, entry.Issue.Key)

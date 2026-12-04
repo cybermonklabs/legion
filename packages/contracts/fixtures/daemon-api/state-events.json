@@ -82,9 +82,6 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "belowFirstWaiting": {
-              "count": 0
-            },
             "line": "slots: 0 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
@@ -464,9 +461,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -875,9 +869,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -1291,9 +1282,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -1710,9 +1698,6 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "belowFirstWaiting": {
-              "count": 0
-            },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
@@ -2126,9 +2111,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 1 person (oldest 2026-11-18T16:05Z), 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -2550,9 +2532,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -2991,9 +2970,6 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "belowFirstWaiting": {
-              "count": 0
-            },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
@@ -3430,9 +3406,6 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "belowFirstWaiting": {
-              "count": 0
-            },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
@@ -3857,9 +3830,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
@@ -4300,9 +4270,6 @@
               "count": 0
             },
             "startedWithoutSlot": {
-              "count": 0
-            },
-            "belowFirstWaiting": {
               "count": 0
             },
             "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."

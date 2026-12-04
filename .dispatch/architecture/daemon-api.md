@@ -20,7 +20,7 @@ Under either credential, the start also sets `PERSON_SIGNIN_TRADE=off` in the co
 
 `GET /legion/v1/state` and its observed view report `admission.rank`, using the same rank object as the admission pass publishes (`api.AdmissionOf`). The delivery-rank contract entry strips the field for older callers. The waiting line follows Dispatch's decision. It shows no priority band under board rank alone and gives no ranked place without a current decision.
 
-The `admission.slots` count of holders below the first slot waiter reads Dispatch's decision, as does the same count in the controller's tick notice.
+The `admission.slots` count of holders below the first slot waiter reads Dispatch's decision, as does the same count in the controller's tick notice. Without a current decision both leave out `belowFirstWaiting`, and the state route serves a caller below the delivery-rank contract entry `{"count": 0}` in its place (`withBelowFirstWaitingCount`).
 
 `legion rank-readers --since` reads `GET /api/v2/legion/admission-blocks` once. It compares the storage time and rank object of each configured project's latest admission block with the deploy time. It makes no writes.
 

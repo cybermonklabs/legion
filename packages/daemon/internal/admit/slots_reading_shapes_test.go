@@ -34,8 +34,9 @@ import (
 // line, and it is started work without a slot in all (reading (b): a started issue before its
 // review that holds no slot, its wait on its children included) from the tick, the moment it
 // entered the wait (record.ChildrenWait.Since), and no wait only for a slot. The release changes
-// the holders the stored decision was read for, so no current decision orders the line, and the
-// slots line says the count of holders below the first waiting issue waits for that decision.
+// the holders the stored decision was read for, so no current decision orders the line: the
+// reading carries no belowFirstWaiting, and the slots line says the count of holders below the
+// first waiting issue waits for that decision.
 func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T) {
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
 	turnStarts := map[string]time.Time{"ACME-2": fixedNow.Add(-40 * time.Minute), "ACME-3": fixedNow.Add(-25 * time.Minute)}
@@ -87,8 +88,7 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		oldestTurn := turnStarts["ACME-2"]
 		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
-		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent,
-			Unranked: true}
+		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
 		want.Line = record.SlotsLine(want)
 		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
 			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)

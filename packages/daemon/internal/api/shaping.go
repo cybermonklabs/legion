@@ -2395,6 +2395,19 @@ func withLegacyRootRank(issue Issue) Issue {
 	return issue
 }
 
+// withBelowFirstWaitingCount serves a reader below the delivery rank entry the
+// `admission.slots.belowFirstWaiting` it requires, `{"count": 0}`, where no current decision
+// orders the line and the key is absent: the shape the slots-reading entry defined for a line
+// with no first waiting issue. The reading is the source's, so it is copied before it is written.
+func withBelowFirstWaitingCount(state State) State {
+	if slots := state.Admission.Slots; slots != nil && slots.BelowFirstWaiting == nil {
+		reading := *slots
+		reading.BelowFirstWaiting = &record.BelowFirstWaiting{}
+		state.Admission.Slots = &reading
+	}
+	return state
+}
+
 // withoutResolvedPriority is the issue with no `resolvedPriority` or `priorityFrom`, the two keys
 // p0BoundContract added to each issue; `priority` stays, the issue's own as it always was. The
 // first is a pointer with `omitempty` and the second an `omitempty` string, so the zero value takes

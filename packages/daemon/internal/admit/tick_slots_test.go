@@ -99,7 +99,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		Stopped:           record.StateCount{Count: 1},
 		Person:            record.StateCount{Count: 1, Oldest: &personSince},
 		Idle:              record.StateCount{Count: 2, Oldest: &fixedNow},
-		BelowFirstWaiting: record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
+		BelowFirstWaiting: &record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
 	}
 	want.Line = record.SlotsLine(want)
 	if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {

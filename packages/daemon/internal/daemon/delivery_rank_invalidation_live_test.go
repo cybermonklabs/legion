@@ -124,7 +124,7 @@ func (p *deliveryRankProof) holderDuringRead() {
 	})
 	readAt := *after.Admission.Rank.ReadAt
 	slots := after.Admission.Slots
-	if want := (record.BelowFirstWaiting{First: n1.Key}); slots == nil || slots.BelowFirstWaiting != want {
+	if want := (record.BelowFirstWaiting{First: n1.Key}); slots == nil || slots.BelowFirstWaiting == nil || *slots.BelowFirstWaiting != want {
 		p.t.Fatalf("slots at %s after releasing the held answer at %s: %+v, want %+v", readAt, stale.ReadAt, slots, want)
 	}
 	if !readAt.After(stale.ReadAt) {

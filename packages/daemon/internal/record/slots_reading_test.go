@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -20,18 +21,18 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	for _, tc := range []struct {
 		name string
 		d    *RankDecision
-		want BelowFirstWaiting
+		want *BelowFirstWaiting
 		said string
 	}{
-		{"stored decision", &RankDecision{First: "ACME-2", Holders: below}, BelowFirstWaiting{Count: 1, First: "ACME-2"},
+		{"stored decision", &RankDecision{First: "ACME-2", Holders: below}, &BelowFirstWaiting{Count: 1, First: "ACME-2"},
 			"1 holder ranks below ACME-2, which waits for a slot."},
-		{"a decision with no first", &RankDecision{Holders: below}, BelowFirstWaiting{}, "No issue waits for a slot."},
-		{"no current decision", nil, BelowFirstWaiting{},
+		{"a decision with no first", &RankDecision{Holders: below}, &BelowFirstWaiting{}, "No issue waits for a slot."},
+		{"no current decision", nil, nil,
 			"The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reading := SlotsReadingOf(4, holders, nil, nil, tc.d)
-			if reading.BelowFirstWaiting != tc.want {
+			if !reflect.DeepEqual(reading.BelowFirstWaiting, tc.want) {
 				t.Errorf("belowFirstWaiting = %+v, want %+v", reading.BelowFirstWaiting, tc.want)
 			}
 			if !strings.HasSuffix(reading.Line, ". "+tc.said) {

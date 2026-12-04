@@ -3911,6 +3911,26 @@ test("the state reader preserves current and unread delivery rank decisions", ()
   });
 });
 
+// `admission.slots.belowFirstWaiting` is the current decision's: the state whose line a current
+// decision orders carries it, and the state with no current decision carries no such key, its
+// line saying the count waits for Dispatch's decision (the delivery-rank entry, 20261204042728).
+test("the state reader reads belowFirstWaiting under a current decision and its absence without one", () => {
+  expect(LegionStateResponse.parse(fixture("state.json")).admission?.slots?.belowFirstWaiting).toEqual({
+    count: 6,
+    first: "LEGION-211",
+  });
+  const served = fixtureBody("state-operator-claim.json").admission;
+  if (!isJsonObject(served) || !isJsonObject(served.slots)) {
+    throw new Error("state-operator-claim.json lacks its slots reading");
+  }
+  expect("belowFirstWaiting" in served.slots).toBeFalse();
+  const slots = LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.slots;
+  expect(slots?.belowFirstWaiting).toBeUndefined();
+  expect(slots?.line).toEndWith(
+    "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+  );
+});
+
 /** `state` as the state route serves it to a caller below the roles of a deployment (the
  * deployment roles' contract entry, `withoutDeploymentRoles` and `withoutDeploymentRoleClaims` in
  * `internal/api/shaping.go`):
