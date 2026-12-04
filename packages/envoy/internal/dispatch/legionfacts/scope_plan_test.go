@@ -77,10 +77,10 @@ func rowKeys(rows []legionProjectRow) []string {
 
 // TestLegionProjectsQueryMatchesMain holds legionProjectsQuery to returning the exact same rows
 // and all eight column values as main's statement at 6fe28d84be across empty tables and every
-// combination of membership (legion_settings, legion_observations, issue_facts, none, all three),
-// issue_facts_computed marks (absent, emptied with computed_rows > 0 and no stored rows, stored
-// rows present, computed_rows = 0), computed_build values (matching $1, other, NULL), and
-// computed_at timestamps on both sides of $2, $3 and $4.
+// combination of membership in legion_settings, legion_observations and issue_facts (none, each
+// one, each pair, all three), and across issue_facts_computed marks (absent, emptied with
+// computed_rows > 0 and no stored rows, stored rows present, computed_rows = 0), computed_build
+// values (matching $1, other, NULL) and computed_at timestamps on both sides of $2, $3 and $4.
 func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -94,14 +94,12 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	started := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)    // $2
 	rollAt := time.Date(2026, 11, 13, 14, 0, 0, 0, time.UTC)     // $4
 
-	// Empty tables: both statements must answer no rows.
 	emptyGot := readLegionProjectsRows(t, ctx, pool, legionProjectsQuery, build, started, agedCutoff, rollAt)
 	emptyWant := readLegionProjectsRows(t, ctx, pool, legionProjectsMainQuery, build, started, agedCutoff, rollAt)
 	if len(emptyGot) != 0 || len(emptyWant) != 0 {
 		t.Fatalf("on empty tables, got %v and main answered %v; want both empty", emptyGot, emptyWant)
 	}
 
-	// Seed projects spanning every membership and mark combination.
 	allProjects := []string{
 		"NONE",
 		"NONEMARK",
@@ -114,6 +112,8 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		"FACTSNULL",
 		"ALLTHREE",
 		"SETOBS",
+		"SETFACTS",
+		"OBSFACTS",
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee)
@@ -122,11 +122,10 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		t.Fatalf("seed projects: %v", err)
 	}
 
-	// legion_settings rows.
 	if _, err := pool.Exec(ctx, `
 		insert into legion_settings (project, state_url, created_by)
 		select project, 'https://example.test/' || project, '{"kind":"user","id":"alice"}'::jsonb
-		from unnest(array['SETNOMARK', 'SETEMPTIED', 'SETZERO', 'ALLTHREE', 'SETOBS']) as project
+		from unnest(array['SETNOMARK', 'SETEMPTIED', 'SETZERO', 'ALLTHREE', 'SETOBS', 'SETFACTS']) as project
 	`); err != nil {
 		t.Fatalf("seed legion_settings: %v", err)
 	}
@@ -136,7 +135,7 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		select project, project || '-' || n, 'status', '"working"'::jsonb,
 		       $1::timestamptz - make_interval(mins => n)
-		from unnest(array['OBSNOMARK', 'OBSEMPTIED', 'ALLTHREE', 'SETOBS']) as project,
+		from unnest(array['OBSNOMARK', 'OBSEMPTIED', 'ALLTHREE', 'SETOBS', 'OBSFACTS']) as project,
 		     generate_series(1, 3) as n
 	`, started); err != nil {
 		t.Fatalf("seed legion_observations: %v", err)
@@ -146,7 +145,7 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(hours => n)
-		from unnest(array['FACTSONLY', 'FACTSNULL', 'ALLTHREE']) as project,
+		from unnest(array['FACTSONLY', 'FACTSNULL', 'ALLTHREE', 'SETFACTS', 'OBSFACTS']) as project,
 		     generate_series(1, 3) as n
 	`, started); err != nil {
 		t.Fatalf("seed issue_facts: %v", err)
@@ -178,6 +177,10 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		{project: "ALLTHREE", at: rollAt, rows: 4, build: new(otherBuild)},
 		// Settings + observations without facts (emptied), between $2 and $4, our build.
 		{project: "SETOBS", at: started.Add(time.Hour), rows: 2, build: new(build)},
+		// Settings + facts, stored rows present (not emptied), before $3/$2/$4, our build.
+		{project: "SETFACTS", at: agedCutoff.Add(-2 * time.Hour), rows: 6, build: new(build)},
+		// Observations + facts, stored rows present (not emptied), between $2 and $4, other build.
+		{project: "OBSFACTS", at: rollAt.Add(-30 * time.Minute), rows: 8, build: new(otherBuild)},
 	}
 	for _, m := range marks {
 		if _, err := pool.Exec(ctx, `
@@ -196,8 +199,10 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 		"FACTSNULL",
 		"FACTSONLY",
 		"OBSEMPTIED",
+		"OBSFACTS",
 		"OBSNOMARK",
 		"SETEMPTIED",
+		"SETFACTS",
 		"SETNOMARK",
 		"SETOBS",
 		"SETZERO",
@@ -219,7 +224,7 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 			t.Errorf("%s has emptied=false, want true", key)
 		}
 	}
-	for _, key := range []string{"FACTSONLY", "ALLTHREE", "SETZERO", "SETNOMARK"} {
+	for _, key := range []string{"FACTSONLY", "ALLTHREE", "SETZERO", "SETNOMARK", "SETFACTS", "OBSFACTS"} {
 		if byKey[key].emptied {
 			t.Errorf("%s has emptied=true, want false", key)
 		}
@@ -272,7 +277,6 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	`, now); err != nil {
 		t.Fatalf("seed legion_observations: %v", err)
 	}
-	// 20,000 stored facts over 2 of the 60 projects.
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(mins => n)
@@ -298,7 +302,6 @@ func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 		t.Fatalf("analyze: %v", err)
 	}
 
-	// Verify both statements return the same 5 active projects on the plan fixture.
 	got := readLegionProjectsRows(t, ctx, pool, legionProjectsQuery, build, started, agedCutoff, rollAt)
 	want := readLegionProjectsRows(t, ctx, pool, legionProjectsMainQuery, build, started, agedCutoff, rollAt)
 	if gotKeys, wantKeys := rowKeys(got), []string{"P01", "P02", "P03", "P04", "P05"}; !slices.Equal(gotKeys, wantKeys) {

@@ -26,13 +26,10 @@
 // it (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's
 // own settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
 // RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
-// reading once the list the statement is given. cipher/requests, dispatch/access, dispatch/api,
-// dispatch/benchtime, dispatch/delivery, dispatch/docs, dispatch/embedqueue, dispatch/graphcensus,
-// dispatch/graphstore, dispatch/legion/legionbench, dispatch/legion/metrics, dispatch/legionfacts,
-// dispatch/refs, dispatch/sessionanswers, dispatch/store and dispatch/textversions each pin a plan
-// with these checks, so they live here once rather than as a second (or third) hand copy of the
-// same recursive walk; it is an ordinary package rather than a _test.go file because Go cannot
-// share test-only code across packages (see internal/stacktest's identical reasoning).
+// reading once the list the statement is given. The plan tests of many packages hold their plans
+// to these checks, so they live here once rather than as a second (or third) hand copy of the same
+// recursive walk; it is an ordinary package rather than a _test.go file because Go cannot share
+// test-only code across packages (see internal/stacktest's identical reasoning).
 package explaintest
 
 import (

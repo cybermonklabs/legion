@@ -342,18 +342,13 @@ var settleDeadNothingToEmbed = `
 
 // foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
 // dropForeignVectors or readmitForeignDead would change for the configured identity ($1): a vector
-// another identity made, or a row dead under another identity. It answers what the statement
-// before it answered (main at 6fe28d84be, frozen as the test's foreignRowsMainStatement), an
-// exists of `embedding is not null and model is distinct from $2` or one of `dead and dead_model
-// is distinct from $2` over the rows of `kind = any($1)`, and reads a few blocks of two indexes to
-// answer it, however many rows the covered kinds hold.
+// another identity made (`embedding is not null and model is distinct from $1`), or a row dead
+// under another identity (`dead and dead_model is distinct from $1`). It reads a few blocks of two
+// indexes to answer it, however many rows the covered kinds hold.
 //
-// No index reads `is distinct from`, so that statement read every row of the covered kinds when
-// no row of another identity existed, which is what the pass finds on every run but those after an
-// embedder change. On a local PostgreSQL 18.7 with 600,000 embeddings rows it read them by a Seq
-// Scan under its values and under the generic plan pgx's cached statement settles on (66,610
-// blocks); production's Query Insights recorded 1,617,828 blocks and 40.5 s a call
-// (dispatch://INFRA-7788/spec). The identity is never null, being a Go string, and for text under a
+// No index reads `is distinct from`, so a statement that tests it reads every row of the covered
+// kinds when no row of another identity exists, which is what the pass finds on every run but those
+// after an embedder change. The identity is never null, being a Go string, and for text under a
 // deterministic collation, as the database's default is, a <> b holds exactly where a < b or a >
 // b does. So a column is distinct from the identity exactly where it sorts below it, sorts above
 // it or is null, and each arm asks those three: the first entry below the identity, the first
@@ -361,7 +356,7 @@ var settleDeadNothingToEmbed = `
 // over the covered kinds' rows with a vector) for the vector arm and of
 // 20261204071105_embeddings_dead_model's (dead_model, over their dead rows) for the dead arm.
 // coalesce answers its first argument that is not null and evaluates none after it, so the
-// statement stops at the first probe that finds a row, as the earlier or of two exists did.
+// statement stops at the first probe that finds a row.
 //
 // Each probe orders by its index's key and stops at its first row, and is a scalar subquery.
 // Postgres prices an exists, and an unordered limit 1, for the first row it expects to meet, and
@@ -378,8 +373,8 @@ var settleDeadNothingToEmbed = `
 // `kind = any($1)` has no value to prove one from. The list is the two indexes' kind test word for
 // word, so a change to coverageKinds is a change to both indexes too, and owes a migration that
 // builds them again with it; without one the answer stays right and each probe reads embeddings
-// by a scan again. TestForeignRowsAnswersWhatMainsStatementAnswers holds the answers to main's,
-// and TestForeignRowsReadsEmbeddingsThroughTheModelIndexes holds the plans.
+// by a scan again. TestForeignRowsAnswersWhatMainsStatementAnswers holds its answers, and
+// TestForeignRowsReadsEmbeddingsThroughTheModelIndexes holds its plans.
 var foreignRows = func() string {
 	probe := func(rows, test, order string) string {
 		return `(select true from embeddings where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`

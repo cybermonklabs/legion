@@ -3,15 +3,13 @@
 -- by the identity each was confirmed dead under, so the coverage pass finds a row dead under
 -- another identity from the first entry on either side of its own, built concurrently.
 --
--- Why it exists. The coverage pass's check for rows of another identity (embedqueue's foreignRows;
--- 20261204071104_embeddings_vector_model says what it cost before) has two arms: a vector another
--- identity made, and a row confirmed dead under another identity, which readmitForeignDead gives
--- this identity's attempts once. The statement it ran before this tested
--- `dead_model is distinct from $2`, which no index reads, so where no such row existed it read
--- every row of the covered kinds for this arm too. foreignRows asks the dead arm now as three
--- probes of this index: its first entry below the identity, its first above it, and its first with
--- no dead_model (a row the release before 0118 confirmed dead during that roll). Each is one
--- descent of the index.
+-- Why it exists. The coverage pass's check for rows of another identity (embedqueue's foreignRows)
+-- has two arms: a vector another identity made, and a row confirmed dead under another identity,
+-- which readmitForeignDead gives this identity's attempts once. No index reads
+-- `dead_model is distinct from` the identity, so foreignRows asks the dead arm as three probes of
+-- this index: its first entry below the identity, its first above it, and its first with no
+-- dead_model (a row the release before 0118 confirmed dead during that roll). Each is one descent
+-- of the index.
 --
 -- Why this key and predicate. The key is dead_model alone: each probe is an ordered read of the
 -- first entry past the identity on one side of it, so one descent answers that side for all five
@@ -48,10 +46,8 @@
 -- passes, and reads no vector out of the table's TOAST: neither its key nor its predicate names
 -- embedding. It writes one entry for each covered dead row.
 -- On the database `cmd/dispatch-seed --scale 1` seeds (1,000,718 rows of embeddings in 193,409
--- heap pages; PostgreSQL 18.7 on 8 CPUs and 16 GiB, 2026-12-04, the readings of
--- cybermonklabs/legion#7062), the build took 2.2 s and wrote an index of 1 page. Production's
--- table is larger: the statement before foreignRows read 1,617,828 blocks a call there by its two
--- sequential scans of it, so the build's two passes read about that many.
+-- heap pages; PostgreSQL 18.7 on 8 CPUs and 16 GiB), the build took 2.2 s and wrote an index
+-- of 1 page. Its time grows with the heap it reads twice.
 --
 -- Why it is exempt from the census's size limit. A migration whose first line is
 -- `-- pgmigrate:non-transactional` holding exactly one non-unique
@@ -68,8 +64,7 @@
 -- that finished, so the next boot runs this migration again, and the runner drops an invalid index
 -- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
--- the dead arm's probes read the covered rows another way, as the statement before this one did,
--- and answer the same, slower.
+-- the dead arm's probes read the covered rows another way, and answer the same, slower.
 create index concurrently if not exists embeddings_dead_model
     on embeddings (dead_model)
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead;

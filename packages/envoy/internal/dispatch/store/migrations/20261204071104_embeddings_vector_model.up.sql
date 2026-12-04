@@ -5,14 +5,11 @@
 --
 -- Why it exists. At boot and every ten minutes after it, the coverage pass asks whether any row of
 -- the five covered kinds holds a vector another identity made or is dead under another identity
--- (embedqueue's foreignRows), and does more only where one does. The statement it ran before this
--- tested `model is distinct from $2`, which no index reads, so where no such row existed it read
--- every row of the covered kinds: 66,610 blocks by a Seq Scan, under its values and under its
--- generic plan, on a local PostgreSQL 18.7 with 600,000 embeddings rows, and 1,617,828 blocks and
--- 40.5 s a call in production's Query Insights (dispatch://INFRA-7788/spec). foreignRows asks the
--- vector arm now as three probes of this index: its first entry below the identity, its first
--- above it, and its first with no model. Each is one descent of the index.
--- 20261204071105_embeddings_dead_model is the dead arm's index, probed the same way.
+-- (embedqueue's foreignRows), and does more only where one does. No index reads
+-- `model is distinct from` the identity, so foreignRows asks the vector arm as three probes of
+-- this index: its first entry below the identity, its first above it, and its first with no
+-- model. Each is one descent of the index. 20261204071105_embeddings_dead_model is the dead
+-- arm's index, probed the same way.
 --
 -- Why this key and predicate. The key is model alone: each probe is an ordered read of the first
 -- entry past the identity on one side of it, so one descent answers that side for all five kinds
@@ -48,10 +45,8 @@
 -- of the table's TOAST. It writes one entry for each covered row that holds a vector, deduplicated
 -- by model.
 -- On the database `cmd/dispatch-seed --scale 1` seeds (1,000,718 rows of embeddings in 193,409
--- heap pages, 285,000 of them with a vector; PostgreSQL 18.7 on 8 CPUs and 16 GiB, 2026-12-04,
--- the readings of cybermonklabs/legion#7062), the build took 2.2 s and wrote an index of 248
--- pages. Production's table is larger: the statement before foreignRows read 1,617,828 blocks a
--- call there by its two sequential scans of it, so the build's two passes read about that many.
+-- heap pages, 285,000 of them with a vector; PostgreSQL 18.7 on 8 CPUs and 16 GiB), the build
+-- took 2.2 s and wrote an index of 248 pages. Its time grows with the heap it reads twice.
 --
 -- Why it is exempt from the census's size limit. A migration whose first line is
 -- `-- pgmigrate:non-transactional` holding exactly one non-unique
@@ -68,8 +63,7 @@
 -- that finished, so the next boot runs this migration again, and the runner drops an invalid index
 -- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
--- the vector arm's probes read the covered rows another way, as the statement before this one
--- did, and answer the same, slower.
+-- the vector arm's probes read the covered rows another way, and answer the same, slower.
 create index concurrently if not exists embeddings_vector_model
     on embeddings (model)
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and embedding is not null;

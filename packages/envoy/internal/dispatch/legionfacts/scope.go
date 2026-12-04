@@ -258,14 +258,9 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 // `legion_observations` through `legion_observations_project_observed_at`, and `issue_facts`
 // through its primary key.
 //
-// On production, 25 projects and 1,129,481 `legion_observations` rows in 13,769 pages, read on
-// 2026-12-04 (dispatch://INFRA-7788/artifact/infra-7788-legion-projects-out-txt), main's
-// `or`-joined `exists` read 348,738 blocks in 4.8 s: a sequential scan of `legion_observations`
-// and one of `issue_facts` for each of the 23 projects that hold no observation. This statement
-// read 159 blocks in 0.9 ms, and its generic plan makes the same index probes. On a local
-// PostgreSQL 18.7 an unordered `lateral (... limit 1)` probe read as much as main's statement,
-// for the same fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex
-// holds the plan.
+// An unordered `lateral (... limit 1)` probe gets the same sequential scan, for the same
+// fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex holds the
+// plan.
 const legionProjectsQuery = `
 select project.key,
        mark.project_key is null,
