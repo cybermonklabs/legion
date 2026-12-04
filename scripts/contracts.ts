@@ -38,11 +38,7 @@ import {
   SCRIPT_GENERATORS,
   type Step,
 } from "../packages/contracts/scripts/contracts-register";
-import {
-  GENERATED,
-  type Listing,
-  writeStamp,
-} from "../packages/contracts/scripts/contracts-stamp";
+import { GENERATED, type Listing, writeStamp } from "../packages/contracts/scripts/contracts-stamp";
 
 export type ProblemKind =
   | "register"
@@ -654,13 +650,22 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
     for (const step of entry.steps) {
       for (const { path, tracked: mark } of step.outputs) {
         if (mark !== undefined) {
-          if (!tracked.has(path)) fail("tracking", path, `${entry.id} marks it tracked, and git does not track it`);
+          if (!tracked.has(path))
+            fail("tracking", path, `${entry.id} marks it tracked, and git does not track it`);
           if (mark.reason.trim() === "" || mark.child.trim() === "") {
-            fail("tracking", path, `${entry.id} marks it tracked with no reason or no child that ends it`);
+            fail(
+              "tracking",
+              path,
+              `${entry.id} marks it tracked with no reason or no child that ends it`
+            );
           }
         } else if (path.endsWith(".go")) {
           if (tracked.has(path) && !hasGoHeader(readFileSync(join(root, path), "utf8"))) {
-            fail("header", path, "the committed Go file has no line `// Code generated ... DO NOT EDIT.` before its package clause");
+            fail(
+              "header",
+              path,
+              "the committed Go file has no line `// Code generated ... DO NOT EDIT.` before its package clause"
+            );
           }
         } else if (tracked.has(path)) {
           fail(

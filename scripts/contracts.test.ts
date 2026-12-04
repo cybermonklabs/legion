@@ -217,7 +217,12 @@ describe("bun run contracts", () => {
       'import { dirname, join } from "node:path";',
       'import { dirname, join } from "node:path";\nimport { pick } from "./derive-sign";'
     );
-    edit(root, "packages/contracts/scripts/gen-api.ts", "sign: document.sign", "sign: pick(document)");
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      "sign: document.sign",
+      "sign: pick(document)"
+    );
     edit(
       root,
       "contracts/register/fixture-doc.yaml",
@@ -551,12 +556,7 @@ describe("bun run contracts:check", () => {
   describe("output inventory", () => {
     test("fails on an output the generator writes that no entry names, found through --list-outputs", () => {
       const root = fixture();
-      edit(
-        root,
-        "contracts/register/fixture-consts.yaml",
-        PAGES_OUTPUT,
-        ""
-      );
+      edit(root, "contracts/register/fixture-consts.yaml", PAGES_OUTPUT, "");
       edit(
         root,
         "contracts/register/fixture-consts.yaml",
@@ -729,7 +729,12 @@ describe("bun run contracts:check", () => {
       const root = fixture();
       edit(root, "packages/contracts/scripts/gen-api.ts", DERIVED, "doc/derived.json");
       edit(root, "packages/contracts/scripts/gen-api.ts", DERIVED, "doc/derived.json");
-      edit(root, "contracts/register/fixture-doc.yaml", `{path: ${DERIVED}}`, "{path: doc/derived.json}");
+      edit(
+        root,
+        "contracts/register/fixture-doc.yaml",
+        `{path: ${DERIVED}}`,
+        "{path: doc/derived.json}"
+      );
       const done = run(root, ["--check"]);
       expect(done.exitCode).not.toBe(0);
       expect(done.stderr).toContain("doc/derived.json: a build output outside");

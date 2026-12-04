@@ -1,4 +1,3 @@
-import type { AgentStreamResponder } from "./agent-stream";
 import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
@@ -6,6 +5,7 @@ import type {
   LegionBoardResponse,
   LegionIssueResponse,
 } from "../generated/dispatch-api-v1/index";
+import type { AgentStreamResponder } from "./agent-stream";
 import type { DispatchEvent } from "./dispatch-api-events";
 
 /**

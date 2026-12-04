@@ -289,7 +289,9 @@ test("gen-api: a module it does not render is refused, naming the modules it doe
     stderr: "pipe",
   });
   expect(done.exitCode).not.toBe(0);
-  expect(done.stderr.toString()).toContain("dispatch-api-v1, dispatch-api-v2, envelope, dispatch-frame");
+  expect(done.stderr.toString()).toContain(
+    "dispatch-api-v1, dispatch-api-v2, envelope, dispatch-frame"
+  );
 });
 
 // Run from a scratch directory, so a flag read as another flag's value (`--out-root --module`)

@@ -244,7 +244,8 @@ export function git(root: string, ...args: string[]) {
  * and committed. */
 export function generatedTree(extra: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), "contracts-base-"));
-  for (const [path, text] of Object.entries({ ...FIXTURE_FILES, ...extra })) write(root, path, text);
+  for (const [path, text] of Object.entries({ ...FIXTURE_FILES, ...extra }))
+    write(root, path, text);
   const generated = run(root, []);
   if (generated.exitCode !== 0) {
     throw new Error(`the fixture's first write failed: ${generated.stderr}`);

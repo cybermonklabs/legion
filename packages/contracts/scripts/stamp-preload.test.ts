@@ -25,13 +25,15 @@ const vite = resolve(scripts, "../../dispatch/node_modules/vite/bin/vite.js");
 
 // A package that embeds a directory, so a file added under it is a file the compile reads.
 const EMBEDDED_DIRECTORY = {
-  "gomod/pages/static.go": 'package pages\n\nimport "embed"\n\n//go:embed static\nvar Static embed.FS\n',
+  "gomod/pages/static.go":
+    'package pages\n\nimport "embed"\n\n//go:embed static\nvar Static embed.FS\n',
   "gomod/pages/static/a.txt": "a\n",
 };
 
 const CHECKED = {
   "bunfig.toml": '[test]\npreload = ["./packages/contracts/scripts/stamp-preload.ts"]\n',
-  "ok.test.ts": 'import { expect, test } from "bun:test";\n\ntest("runs", () => expect(1).toBe(1));\n',
+  "ok.test.ts":
+    'import { expect, test } from "bun:test";\n\ntest("runs", () => expect(1).toBe(1));\n',
   "vite.config.ts": `import { fileURLToPath } from "node:url";
 import { contractsFreshPlugin } from "./packages/contracts/scripts/contracts-stamp";
 
@@ -110,7 +112,11 @@ describe("the stamp preload, under bun test", () => {
     const root = copy();
     rmSync(join(root, "packages/contracts/generated/stamp.json"));
     rmSync(join(root, DERIVED));
-    failsNaming(bunTest(root), "missing packages/contracts/generated/stamp.json", `missing ${DERIVED}`);
+    failsNaming(
+      bunTest(root),
+      "missing packages/contracts/generated/stamp.json",
+      `missing ${DERIVED}`
+    );
   }, 120_000);
 
   test("a registered output deleted while the stamp is kept fails, naming it", () => {
@@ -177,7 +183,12 @@ describe("the stamp preload, under bun test", () => {
       'import { dirname, join } from "node:path";',
       'import { dirname, join } from "node:path";\nimport { pick } from "./derive-sign";'
     );
-    edit(root, "packages/contracts/scripts/gen-api.ts", "sign: document.sign", "sign: pick(document)");
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      "sign: document.sign",
+      "sign: pick(document)"
+    );
     edit(
       root,
       "contracts/register/fixture-doc.yaml",
@@ -188,7 +199,12 @@ describe("the stamp preload, under bun test", () => {
     expect(written.stderr).toBe("");
     expect(written.exitCode).toBe(0);
     expect(bunTest(root).exitCode).toBe(0);
-    edit(root, "packages/contracts/scripts/derive-sign.ts", "document.sign", "document.sign.trim()");
+    edit(
+      root,
+      "packages/contracts/scripts/derive-sign.ts",
+      "document.sign",
+      "document.sign.trim()"
+    );
     failsNaming(bunTest(root), "changed packages/contracts/scripts/derive-sign.ts");
   }, 120_000);
 });

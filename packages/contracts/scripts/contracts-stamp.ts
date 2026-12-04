@@ -140,7 +140,11 @@ function unchanged(root: string, path: string, record: FileRecord, writtenAt: bi
     stat.ctimeNs.toString() === record.ctimeNs &&
     stat.ino.toString() === record.ino;
   if (sameKey && stat.mtimeNs < writtenAt) return true;
-  return createHash("sha256").update(readFileSync(join(root, path))).digest("hex") === record.sha256;
+  return (
+    createHash("sha256")
+      .update(readFileSync(join(root, path)))
+      .digest("hex") === record.sha256
+  );
 }
 
 /** Throws, naming `bun run contracts` and each path that differs, unless every registered output
@@ -179,7 +183,8 @@ export function assertContractsFresh(root: string): void {
     }
     for (const [dir, { recursive, sha256 }] of Object.entries(stamp.listings)) {
       const now = existsSync(join(root, dir)) ? listingDigest(root, dir, recursive) : undefined;
-      if (now !== sha256) differ.push(`${now === undefined ? "missing" : "changed listing of"} ${dir}`);
+      if (now !== sha256)
+        differ.push(`${now === undefined ? "missing" : "changed listing of"} ${dir}`);
     }
   }
   const lines = [...new Set(differ)];

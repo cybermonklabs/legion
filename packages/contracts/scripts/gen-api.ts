@@ -73,7 +73,12 @@ const MODULES = [
     document: "schemas/dispatch-openapi-v2.json",
     split: false,
   },
-  { id: "envelope", from: "json-schema", document: "schemas/envelope.schema.json", name: "Envelope" },
+  {
+    id: "envelope",
+    from: "json-schema",
+    document: "schemas/envelope.schema.json",
+    name: "Envelope",
+  },
   {
     id: "dispatch-frame",
     from: "json-schema",
