@@ -571,6 +571,27 @@ function SlashCommands({
   );
 }
 
+function HistoryPageButton({
+  disabled,
+  label,
+  load,
+}: {
+  disabled: boolean;
+  label: string;
+  load: () => Promise<void>;
+}): ReactNode {
+  return (
+    <button
+      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+      disabled={disabled}
+      onClick={() => void load()}
+      type="button"
+    >
+      {label}
+    </button>
+  );
+}
+
 function EarlierTurnsControl({
   control,
   keepPlace,
@@ -578,30 +599,37 @@ function EarlierTurnsControl({
   control: Extract<EarlierTurns, { kind: "page" }>;
   keepPlace: () => void;
 }): ReactNode {
-  const gap = "beforeMessageId" in control;
-  let label = "Load earlier turns";
-  if (gap) label = control.error ? "Retry missing turns" : "Load missing turns";
   return (
-    <div className="pb-2" data-testid={gap ? "agent-history-gap" : undefined}>
-      {gap ? (
-        <p className={`text-sm ${control.error ? dangerText : textMutedOnCanvas}`} role="status">
-          {control.error ? "Could not load missing turns." : "Some turns may be missing."}
-        </p>
-      ) : (
-        <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
-      )}
-      <button
-        className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+    <div className="pb-2">
+      <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
+      <HistoryPageButton
         disabled={control.disabled}
-        onClick={() => void control.load(keepPlace)}
-        type="button"
-      >
-        {label}
-      </button>
-      {!gap && control.error ? (
+        label="Load earlier turns"
+        load={() => control.load(keepPlace)}
+      />
+      {control.error ? (
         <p className={`mt-1 text-sm ${dangerText}`} role="status">
           Could not load earlier turns. Try again.
         </p>
+      ) : null}
+    </div>
+  );
+}
+
+function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
+  const error = control.kind === "gap" && control.error;
+  return (
+    <div className="pb-2" data-testid="agent-history-gap">
+      <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
+        <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
+        {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
+      </div>
+      {control.kind === "gap" ? (
+        <HistoryPageButton
+          disabled={control.disabled}
+          label={control.error ? "Retry missing turns" : "Load missing turns"}
+          load={control.load}
+        />
       ) : null}
     </div>
   );
@@ -708,14 +736,12 @@ export function AgentThread({
       const Turn = message.role === "user" ? UserMessage : AssistantMessage;
       return (
         <>
-          {gap === undefined ? null : (
-            <EarlierTurnsControl control={gap} keepPlace={follow.keepPlaceForPrepend} />
-          )}
+          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
           <Turn />
         </>
       );
     },
-    [follow.keepPlaceForPrepend, gapControls]
+    [gapControls]
   );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.

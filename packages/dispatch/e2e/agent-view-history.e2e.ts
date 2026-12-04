@@ -388,7 +388,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
       const frame = turn(index, `Equal-time turn ${index}.`);
       return {
         ...frame,
-        message: { ...frame.message, at: 5_000, historyTie: tie.repeat(43) },
+        message: { ...frame.message, at: 5_000, historyTie: `${tie.repeat(42)}A` },
         seq: notice.seq + index,
       };
     };
@@ -455,6 +455,59 @@ test("a session without earlier turns support still accepts Send @phone", async 
     await expect
       .poll(async () => (await getSentMessages()).map((sent) => sent.message))
       .toContain("Read the current file.");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a cursorless reconnect marks an unavailable gap between retained and replayed turns @phone", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    sessionId,
+    { frames: earlierPage(0, 16), session_id: sessionId, v: AGENT_STREAM_PROTOCOL },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    await page.goto(`/agents/${sessionId}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    const anchor = thread.locator('[data-message-id="turn-3"]');
+    await expect(turns).toHaveCount(16);
+    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await anchor.evaluate((element) => {
+      const box = element.closest('[data-testid="agent-thread"]');
+      if (box === null) throw new Error("turn is outside its transcript");
+      box.scrollBy(0, element.getBoundingClientRect().top - box.getBoundingClientRect().top + 8);
+    });
+    await expect(view.getByTestId("jump-to-latest")).toBeVisible();
+    const top = await offsetInThread(anchor);
+
+    await rebuildThroughResubscribe(sessionId, {
+      frames: [turn(24, "First turn after reconnect.")],
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    const gap = thread.getByTestId("agent-history-gap");
+    await expect(
+      gap.getByText("This session cannot send earlier turns.", { exact: true })
+    ).toBeVisible();
+    await expect(gap.getByRole("button")).toHaveCount(0);
+    await expect(turns).toHaveCount(17);
+    await expect(
+      thread.locator(
+        '[data-message-id="turn-15"] + [data-testid="agent-history-gap"] + [data-message-id="turn-24"]'
+      )
+    ).toHaveText("First turn after reconnect.");
+    await expect
+      .poll(async () => Math.abs((await offsetInThread(anchor)) - top))
+      .toBeLessThanOrEqual(1);
+    await expect(view.getByTestId("jump-to-latest")).toHaveText("Jump to latest · 1 new");
   } finally {
     await context.close();
   }

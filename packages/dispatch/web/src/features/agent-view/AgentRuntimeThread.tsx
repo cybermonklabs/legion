@@ -308,7 +308,7 @@ export function AgentRuntimeThread({
     return ids;
   }, [contentIds, historyMessages, messages]);
   const gapControls = useMemo(() => {
-    if (history.gaps === undefined) return undefined;
+    if (history.gaps.length === 0) return undefined;
     const byStreamId = new Map(history.gaps.map((gap) => [gap.beforeMessageId, gap]));
     const byTurn = new Map<string, GapControl>();
     for (const [index, message] of messages.entries()) {
@@ -319,7 +319,6 @@ export function AgentRuntimeThread({
     }
     return byTurn;
   }, [contentIds, history.gaps, messages]);
-  const top = history.control;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -327,7 +326,7 @@ export function AgentRuntimeThread({
         commands={commands}
         contentIds={contentIds}
         earlierIds={earlierIds}
-        earlierTurns={top !== undefined && "beforeMessageId" in top ? undefined : top}
+        earlierTurns={history.control}
         empty={empty}
         front={front}
         gapControls={gapControls}

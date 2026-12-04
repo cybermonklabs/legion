@@ -371,9 +371,13 @@ test("a replay that starts after every turn the view kept leaves the turns betwe
     act(() => second.open());
     replay(second, PLANNER, { earlier: "before t4", frames: [turn("t4", 4, 5)] });
     expect(result.current.conversation.messages.map((message) => message.id)).toEqual(["t1", "t4"]);
-    expect(result.current.history.control).toMatchObject({ kind: "page" });
+    expect(result.current.history.gaps[0]).toMatchObject({ kind: "gap" });
 
-    await act(() => pressEarlier(result.current));
+    await act(() => {
+      const gap = result.current.history.gaps[0];
+      if (gap?.kind !== "gap") throw new Error("no gap to load");
+      return gap.load();
+    });
     expect(read).toHaveBeenCalledWith(PLANNER, "before t4", expect.any(AbortSignal));
     expect(result.current.conversation.messages.map((message) => message.id)).toEqual([
       "t1",
@@ -381,6 +385,44 @@ test("a replay that starts after every turn the view kept leaves the turns betwe
       "t3",
       "t4",
     ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a cursorless replay after an outage keeps both sets of turns with a notice between them", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+    new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+  );
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    await act(async () => replay(first, PLANNER, { frames: [turn("kept", 1, 1)] }));
+    expect(result.current.history).toEqual({
+      control: { kind: "unavailable" },
+      gaps: [],
+      pages: 0,
+    });
+
+    act(() => first.restart());
+    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    liveFrame(second, PLANNER, turn("live before replay", 5, 6));
+    await act(async () => replay(second, PLANNER, { frames: [turn("new start", 4, 5)] }));
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "kept",
+      "new start",
+      "live before replay",
+    ]);
+    expect(result.current.history).toEqual({
+      control: { kind: "unavailable" },
+      gaps: [{ beforeMessageId: "new start", kind: "unavailable" }],
+      pages: 0,
+    });
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["probe", "probe"]);
   } finally {
     read.mockRestore();
   }
@@ -466,7 +508,7 @@ test("a same-session notice clears turns and results, cancels a pending page, an
     expect(read.mock.calls[0]?.[2].aborted).toBe(true);
     expect(result.current.conversation.messages).toEqual([]);
     expect(result.current.conversation.results).toEqual({});
-    expect(result.current.history).toEqual({ control: undefined, pages: 0 });
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
 
     replay(socket, PLANNER, {
       conversation: notice,
@@ -487,7 +529,7 @@ test("a same-session notice clears turns and results, cancels a pending page, an
       "new history",
       "new tail",
     ]);
-    expect(result.current.history).toEqual({ control: undefined, pages: 1 });
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
   } finally {
     read.mockRestore();
   }

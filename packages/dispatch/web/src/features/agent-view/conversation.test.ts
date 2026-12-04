@@ -87,8 +87,8 @@ describe("the live conversation", () => {
     const newest = message(10, "a", 50, "replayed", false);
     const older = message(1, "z", 50, "paged", false);
     const legacy = [message(5, "r", 50, "legacy r", false), message(4, "b", 50, "legacy b", false)];
-    const tail = { ...newest, message: { ...newest.message, historyTie: "a".repeat(43) } };
-    const head = { ...older, message: { ...older.message, historyTie: "Z".repeat(43) } };
+    const tail = { ...newest, message: { ...newest.message, historyTie: `${"a".repeat(42)}A` } };
+    const head = { ...older, message: { ...older.message, historyTie: `${"Z".repeat(42)}A` } };
     for (const order of [
       [tail, ...legacy],
       [...legacy, tail],
@@ -96,6 +96,22 @@ describe("the live conversation", () => {
       const state = mergeHistory(mergeReplay(EMPTY_CONVERSATION, order), [head]);
       expect(toThreadMessages(state).map(({ id }) => id)).toEqual(["z", "a", "b", "r"]);
     }
+  });
+
+  test("an unreadable history tie does not hide a turn or change its sequence and ID fallback", () => {
+    const wrongType = message(10, "b", 50, "Latest text", false);
+    const wrongPadding = message(4, "z", 50, "Different turn", false);
+    const state = mergeReplay(EMPTY_CONVERSATION, [
+      { ...wrongType, message: { ...wrongType.message, historyTie: 42 } },
+      message(9, "b", 50, "Old text", false),
+      { ...wrongPadding, message: { ...wrongPadding.message, historyTie: `${"a".repeat(42)}B` } },
+      message(5, "c", 50, "No tie", false),
+    ]);
+    expect(toThreadMessages(state).map(({ id, content }) => ({ content, id }))).toEqual([
+      { content: [{ text: "Latest text", type: "text" }], id: "b" },
+      { content: [{ text: "No tie", type: "text" }], id: "c" },
+      { content: [{ text: "Different turn", type: "text" }], id: "z" },
+    ]);
   });
 
   test("messages are ordered by the session's own clock, not by arrival", () => {

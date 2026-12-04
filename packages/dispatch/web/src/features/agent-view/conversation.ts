@@ -1,11 +1,13 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import type {
-  AgentStreamCommand,
-  AgentStreamFrame,
-  AgentStreamMessage,
-  AgentStreamSettings,
-  AgentStreamSettingsReported,
-  AgentStreamToolResult,
+import {
+  type AgentStreamCommand,
+  type AgentStreamFrame,
+  type AgentStreamMessage,
+  type AgentStreamSettings,
+  type AgentStreamSettingsReported,
+  type AgentStreamToolResult,
+  compareAgentStreamHistoryPosition,
+  isAgentStreamHistoryTie,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
@@ -208,12 +210,6 @@ export function isRenderableFrame(
   const { message } = frame;
   if (message === undefined || message === null) return false;
   if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
-  if (
-    message.historyTie !== undefined &&
-    (typeof message.historyTie !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(message.historyTie))
-  ) {
-    return false;
-  }
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
   if (!Array.isArray(message.parts)) return false;
@@ -237,15 +233,15 @@ export function isRenderableFrame(
   });
 }
 
+function readableHistoryTie({ historyTie }: AgentStreamMessage): string | undefined {
+  // A publisher can send a tie this build does not understand. It is not part of the turn's
+  // identity or a reason to discard the frame.
+  return isAgentStreamHistoryTie(historyTie) ? historyTie : undefined;
+}
+
 export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
-  if (left.at !== right.at) return left.at - right.at;
-  // Use the cursor's bytewise order for keyed turns. Keep legacy turns in their own group;
-  // comparing IDs only in mixed pairs would make the order non-transitive.
-  if (left.historyTie !== right.historyTie) {
-    if (left.historyTie === undefined) return 1;
-    if (right.historyTie === undefined) return -1;
-    return left.historyTie < right.historyTie ? -1 : 1;
-  }
+  const position = compareAgentStreamHistoryPosition(left, right, readableHistoryTie);
+  if (position !== 0) return position;
   return (
     left.id.localeCompare(right.id) || (left.id < right.id ? -1 : left.id === right.id ? 0 : 1)
   );
