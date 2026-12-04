@@ -1,0 +1,12 @@
+{
+ "id": 47269265955,
+ "node_id": "WFR_kwLORFy7ds8AAAALAXfCIw",
+ "path": ".github/workflows/ci.yaml",
+ "event": "pull_request",
+ "status": "completed",
+ "conclusion": "success",
+ "created_at": "2026-12-04T04:48:34Z",
+ "run_attempt": 2,
+ "head_sha": "cc0bdda12255e27caa98c829c5e2e5f4e6c685cd",
+ "head_branch": "legion/INFRA-7675"
+}

@@ -195,6 +195,7 @@ class BoundSpec:
     bound_seconds: int
     case: str  # "alone" or "other work"
     note: str
+    attempt_bound: int | None = None  # install-frozen-bun.sh's B, the bound `limits` makes smaller when it must (D11)
 
     @property
     def min_minutes(self) -> int:
@@ -257,6 +258,7 @@ def match_bound(uses: str, run: str) -> BoundSpec | None:
                     bound_seconds=entry["formula"](b),
                     case=entry["case"],
                     note=entry["note"],
+                    attempt_bound=b,
                 )
         for line in lines:
             m = _INSTALL_FROZEN_BUN_ANY_RE.search(line)
@@ -268,6 +270,7 @@ def match_bound(uses: str, run: str) -> BoundSpec | None:
                     bound_seconds=entry["formula"](b),
                     case="other work",
                     note=entry["note"] + " (with other commands in step)",
+                    attempt_bound=b,
                 )
     return None
 
@@ -551,8 +554,10 @@ def _parse_int(val: Any) -> int | None:
     return None
 
 
-def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path) -> list[dict[str, Any]] | None:
-    """Return list of matrix leg dicts for `job`, or None if dynamic and unresolvable."""
+def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path | None,
+                        e2e_text: str | None = None) -> list[dict[str, Any]] | None:
+    """Return list of matrix leg dicts for `job`, or None if dynamic and unresolvable. e2e.yaml's legs come from
+    `e2e_text` where it is given (the file at a run's head), else from root's .github/e2e-scripts.json."""
     strategy = job.get("strategy")
     if not isinstance(strategy, dict):
         return [{}]
@@ -564,15 +569,19 @@ def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path) -> list[d
     include = matrix.get("include")
     if isinstance(include, str) and "fromJSON" in include:
         if wf_path.endswith("/e2e.yaml") or wf_path == "e2e.yaml":
-            e2e_file = root / ".github/e2e-scripts.json"
-            if e2e_file.is_file():
+            if e2e_text is None and root is not None and (root / ".github/e2e-scripts.json").is_file():
                 try:
-                    data = json.loads(e2e_file.read_text())
-                    hosted = data.get("hosted")
-                    if isinstance(hosted, list) and hosted:
-                        return [row for row in hosted if isinstance(row, dict)]
-                except (OSError, json.JSONDecodeError):
+                    e2e_text = (root / ".github/e2e-scripts.json").read_text()
+                except OSError:
                     return None
+            if e2e_text is not None:
+                try:
+                    data = json.loads(e2e_text)
+                except json.JSONDecodeError:
+                    return None
+                hosted = data.get("hosted") if isinstance(data, dict) else None
+                if isinstance(hosted, list) and hosted:
+                    return [row for row in hosted if isinstance(row, dict)]
         return None
 
     # Base cartesian product of list-valued axes (excluding include/exclude).
@@ -747,6 +756,8 @@ class StepRecord:
     job_limit_status: str  # "default", "resolved", "unresolved"
     bound: BoundSpec | None = None
     reached_scripts: list[str] = field(default_factory=list)
+    uses: str = ""  # the step's `uses`, for the reading's step kind and same-command rules
+    run: str = ""  # the step's `run` text, for the same
 
 
 def _scan_text_for_acquisition(rel_path: str, text: str, is_shell: bool = True) -> str | None:
@@ -1007,6 +1018,8 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                         job_limit_status=job_status,
                         bound=bound,
                         reached_scripts=sorted(reached),
+                        uses=uses,
+                        run=run,
                     )
                 )
     return records
@@ -1672,12 +1685,13 @@ class Unread(Exception):
 class _Log:
     """One timestamped line at a time, flushed, so that a background run's log shows where it stands."""
 
-    def __init__(self) -> None:
+    def __init__(self, stream: Any = None) -> None:
         self.lock = threading.Lock()
+        self.stream = stream  # None: stdout; audit logs its read to stderr, beside its report
 
     def __call__(self, message: str) -> None:
         with self.lock:
-            print(f"{_iso(time.time())} {message}", flush=True)
+            print(f"{_iso(time.time())} {message}", file=self.stream or sys.stdout, flush=True)
 
 
 class ActionsReader:
@@ -1939,6 +1953,41 @@ class ActionsReader:
                 raise Unread(f"{reason} on a {kind} query, {tries} {'try' if tries == 1 else 'tries'}: {said}",
                              transient=True)
             self._retry_wait(tries, f"{reason} on a {kind} query ({said})")
+
+    def job_log(self, job_id: int) -> tuple[str | None, str]:
+        """A job's log, from the cache or one `gh api -i --allow-escape-sequences` call (a log holds the escapes of
+        the tools it ran, which gh refuses without the flag), kept verbatim as answers/<sha256 of "rest\\n<path>">.log
+        and named in the journal (kind log). None, with the reason, where GitHub gives none: a 404 or 410 once the
+        log has expired, any other refusal, or no answer after ATTEMPTS tries. Nothing is kept for such a log."""
+        path = f"{ACTIONS_API}/jobs/{job_id}/logs"
+        name = self.answer_name("rest\n" + path).removesuffix(".json") + ".log"
+        try:
+            body = (self.cache / name).read_bytes()
+        except FileNotFoundError:
+            pass
+        else:
+            with self.lock:
+                self.rest_cached += 1
+            return body.decode(errors="replace"), "from the cache"
+        tries = 0
+        while True:
+            self._before_call("core", 1)
+            status, headers, body, err = self._gh(["gh", "api", "-i", "--allow-escape-sequences", path])
+            with self.lock:
+                self.rest_calls += 1
+            self._note_budget("core", headers)
+            if status == 200:
+                self._keep(name, body, {"kind": "log", "request": path, "job": job_id})
+                return body.decode(errors="replace"), "read"
+            if self._rate_limited(status, headers, body, path):
+                continue
+            if status is not None and status < 500:
+                return None, f"HTTP {status} on {path}: {_said(body, err)}"
+            tries += 1
+            reason = f"HTTP {status}" if status else err
+            if tries >= ATTEMPTS:
+                return None, f"{reason} on {path}, {ATTEMPTS} tries"
+            self._retry_wait(tries, f"{reason} on {path}")
 
 
 def _check_runs_selection(first: int, after: str | None = None) -> str:
@@ -2613,23 +2662,28 @@ def cmd_read(args: argparse.Namespace) -> int:
         print(f"read: --days {args.days} is not above 0", file=sys.stderr)
         return 2
     try:
-        files = reading_files(root, args.files)
+        reading = run_reading(root, end, args.days, Path(args.cache), args.files, _Log())
     except ValueError as exc:
         print(f"read: {exc}", file=sys.stderr)
         return 2
-    cache = Path(args.cache)
-    log = _Log()
+    return reading.summary(Path(args.cache))
+
+
+def run_reading(root: Path, end: datetime, days: float, cache: Path, names: list[str] | None,
+                log: Callable[[str], None]) -> Reading:
+    """One `read` of [end - days, end) into `cache`, kept in its state.json under the reading's key. ValueError for a
+    file name that is no workflow file."""
+    files = reading_files(root, names)
     gh = ActionsReader(cache, log)
-    reading = Reading(gh, files, end - timedelta(days=args.days), end, log)
-    names = sorted(Path(n).name for n in args.files) if args.files else None
-    key = f"end={_iso(end)} days={args.days:g} files={','.join(names) if names else 'in-step'}"
-    tops = reading.tops()
-    log(f"read {key}: {len(files)} files, {len(tops)} with runs of their own; cache {cache}")
+    reading = Reading(gh, files, end - timedelta(days=days), end, log)
+    names = sorted(Path(n).name for n in names) if names else None
+    key = f"end={_iso(end)} days={days:g} files={','.join(names) if names else 'in-step'}"
+    log(f"read {key}: {len(files)} files, {len(reading.tops())} with runs of their own; cache {cache}")
     reading.list_runs()
     reading.read_steps()
     reading.read_definitions()
-    reading.save(cache / "state.json", key, args.days, names)
-    return reading.summary(cache)
+    reading.save(cache / "state.json", key, days, names)
+    return reading
 
 
 # ---------------------------------------------------------------------------

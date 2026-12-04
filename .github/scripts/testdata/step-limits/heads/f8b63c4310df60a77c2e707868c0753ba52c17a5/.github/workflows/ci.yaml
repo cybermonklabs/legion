@@ -1,0 +1,127 @@
+name: CI
+
+# why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
+
+# why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
+      migration-base:
+        description: >-
+          The commit main pointed at before the push this run tests. A run on main must name it;
+          a run on another branch that names none compares with the branch's merge base with main.
+        type: string
+        required: false
+      every-job:
+        description: Run every job on a branch too, as a run on main does.
+        type: boolean
+        default: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      two-builds-previous:
+        description: >-
+          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
+          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        type: string
+        required: false
+  workflow_call:
+  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+  schedule:
+    - cron: "37 16 * * *"
+
+# why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
+# why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+
+# why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+env:
+  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
+  CI_OK_EXEMPT: |
+    [
+      "cancel-started",
+      "changelog-fragments",
+      "ci-ok",
+      "dispatch-references",
+      "pr-title",
+      "private-names"
+    ]
+
+jobs:
+
+  claude-envoy:
+    needs: changes
+    if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-claude-envoy.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+
+  # why: .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof
+  tool-fallback-arm:
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    # why: .github/ci-notes/ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+
+  # why: .github/ci-notes/ci.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts
+  dispatch-two-builds:
+    needs: changes
+    if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      previous: ${{ inputs.two-builds-previous }}
+
+
+  # why: .github/ci-notes/ci.md#what-the-proof-editors-offline-proof-shows
+  proof-sdk-offline:
+    needs: changes
+    if: needs.changes.outputs.proof_sdk_offline == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-proof-sdk-offline.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+
+  # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
+  tool-fallback:
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-tool-fallback.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}

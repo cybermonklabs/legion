@@ -1,0 +1,12 @@
+{
+ "id": 47270552711,
+ "node_id": "WFR_kwLORFy7ds8AAAALAYtkhw",
+ "path": ".github/workflows/codeql.yaml",
+ "event": "pull_request",
+ "status": "completed",
+ "conclusion": "success",
+ "created_at": "2026-12-04T04:59:45Z",
+ "run_attempt": 1,
+ "head_sha": "3b929cbf22e22a9b24349300366eba2216c9398e",
+ "head_branch": "legion/LINUX-2507"
+}
