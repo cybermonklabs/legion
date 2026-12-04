@@ -868,11 +868,24 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
         text,
       })
     );
-    expect(await decision.fetchQuery(issueQuery("CORE-1"))).toEqual(issue);
-    expect(await decision.fetchQuery(artifactQueryOptions(specArtifact.id))).toEqual(specArtifact);
-    expect(await decision.fetchQuery(liveTextQueryOptions(specArtifact.id))).toEqual(text);
-    expect(await decision.fetchQuery(artifactBlocksQuery(specArtifact.id))).toEqual(planBlocks);
-    expect(await decision.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }))).toEqual(openAsks);
+    const decidedIssue = await decision.fetchQuery(issueQuery("CORE-1"));
+    const decidedArtifact = await decision.fetchQuery(artifactQueryOptions(specArtifact.id));
+    const decidedText = await decision.fetchQuery(liveTextQueryOptions(specArtifact.id));
+    const decidedBlocks = await decision.fetchQuery(artifactBlocksQuery(specArtifact.id));
+    const decidedAsks = await decision.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }));
+    // A key the landing left unseeded is filled by a read: the row fails naming each one sent, by
+    // the route the api client sends it to (`api.getIssue`, `api.listIssueAsks`).
+    expect([
+      ...reads.getIssue.mock.calls.map(([key]) => `GET /api/v1/issues/${key}`),
+      ...reads.listIssueAsks.mock.calls.map(
+        ([key, state]) => `GET /api/v1/issues/${key}/asks?state=${state ?? "all"}`
+      ),
+    ]).toEqual([]);
+    expect(decidedIssue).toEqual(issue);
+    expect(decidedArtifact).toEqual(specArtifact);
+    expect(decidedText).toEqual(text);
+    expect(decidedBlocks).toEqual(planBlocks);
+    expect(decidedAsks).toEqual(openAsks);
 
     // A comment thread on the issue: the issue and its whole comment list
     // (`features/inbox/ThreadBody.tsx`).
