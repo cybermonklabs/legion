@@ -516,6 +516,8 @@ export interface OutlineLook {
   readonly target?: ReactNode;
 }
 
+export { keepFocusOnPress } from "./held-composer";
+
 /** A refusal on the line of the issue page's box, of a send or of a file uploading into the
  *  draft, in the page's colour, as `QueryError` draws one on every other surface, and its Retry,
  *  which `retryLabel` names (`OutlineLook.retry`), a 24 px target (R2), while a retry can get past

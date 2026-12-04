@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pageComposer, pageComposerControl } from "../../theme/classes";
+import { Chip } from "../../components/Chip";
 import type { ComposerKind } from "./composer-model";
 
 export function OutlineKindChips({
@@ -16,17 +16,14 @@ export function OutlineKindChips({
   readonly onKindChange?: (kind: ComposerKind) => void;
 }): ReactNode {
   return kinds.map((choice) => (
-    <button
-      aria-pressed={kind === choice.kind}
-      className={`${pageComposer.chip} ${pageComposerControl} ${
-        kind === choice.kind ? pageComposer.chipOn[choice.kind] : pageComposer.chipOff[choice.kind]
-      }`}
-      data-composer-kind={choice.kind}
+    <Chip
+      hooks={{ "data-composer-kind": choice.kind }}
       key={choice.kind}
       onClick={() => onKindChange?.(choice.kind)}
-      type="button"
+      pageShape={{ composerKind: choice.kind }}
+      selected={kind === choice.kind}
     >
       {choice.label}
-    </button>
+    </Chip>
   ));
 }
