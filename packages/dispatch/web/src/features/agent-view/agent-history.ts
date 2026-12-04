@@ -438,12 +438,12 @@ export function acceptHistoryPage(
       : topAt("error", next ?? before, replay);
   } else if (
     addedTurns &&
-    top.kind === "unknown" &&
+    (top.kind === "unknown" || typeof earlier !== "string") &&
     firstHeld !== undefined &&
     coverage !== undefined &&
     reachesOlder(coverage, firstHeld)
   ) {
-    // A gap page can establish the top if no replay ever gave us one.
+    // A gap page can establish an unknown top or prove that an existing walk has reached start.
     top = topAt("page", earlier ?? null, replay);
   }
   return {

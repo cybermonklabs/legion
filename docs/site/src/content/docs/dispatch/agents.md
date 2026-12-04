@@ -390,6 +390,7 @@ links to its conversation as it happens, at `/agents/<session>/live`.
 - The live view starts with the newest turns the session can replay.
   If the session's transcript starts earlier, choose **Load earlier turns** above the first turn.
   Each press adds one page above the turns shown and keeps your place.
+  If a request fails, choose **Load earlier turns** again.
   You can read turns from before a compaction if the host still has them.
   The control goes away at the first turn.
   While the view is open, reconnecting to the same conversation keeps the turns it showed.
