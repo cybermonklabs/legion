@@ -3306,8 +3306,7 @@ func (m *Machine) carryTakeBack(cleared bool) {
 //   - untellInFlight, the take-back of what a confirmation in doubt told (confirmationInDoubt): one
 //     a turn took while the send of its prompt was in flight or a prompt of the task still waited
 //     on its result, or one the machine was built over from the store or the question a restart
-//     leaves made, with no result recorded. Of its four callers, the let-go's two and the
-//     retirements of a taken task, interrupted writes the claim with the delivery
+//     leaves made, with no result recorded. interrupted writes the claim with the delivery
 //     (putClaimAndDelivery) when this reports true; recordEnd writes nothing, since the let-go's
 //     own write carries the claim; and queue and RetireStoppedTask write nothing of their own,
 //     since the retirement that follows writes the claim with the delete in one transaction

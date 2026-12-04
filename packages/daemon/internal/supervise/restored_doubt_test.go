@@ -20,9 +20,7 @@ import (
 // claim's machine again from the stored row (the read after a refused claim write, reread, or a
 // daemon restart, NewMachine), a pending task whose confirmation rests on no successful result of
 // its prompt waits for that result, and goes out again when none comes within the bound; the
-// restart's question confirms on the agent's word alone and waits the same way. Each test reads
-// only what is seen from outside the machine: the prompts the connection received, the stored row,
-// the log records and the claim's state.
+// restart's question confirms on the agent's word alone and waits the same way.
 
 // The event the doubt's two lines name (AwaitsResultLine, ResentInDoubtLine): what left the
 // confirmation in doubt. Each is a literal, not the machine's own constant, so it pins the exact
