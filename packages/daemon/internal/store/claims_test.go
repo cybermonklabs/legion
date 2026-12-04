@@ -199,8 +199,8 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 // A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
 // (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
 // mark would have a start that names no agent resume it where it must wait for its step's own agent
-// (the daemon's outbox), and a delivery rebuilt without the agent would record none at its send
-// (supervise's sendPending). The claim and the delivery are compared whole (sameClaim), so a column
+// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
+// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
 // written under another's name is read back as the wrong field and fails by its field.
 func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
 	t.Parallel()

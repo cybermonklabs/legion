@@ -5,9 +5,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // prepareClaimForStep readies machine's claim for the start of a phase worker or of the retro
@@ -23,15 +28,16 @@ import (
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are
-// left as they stand here; a running claim that records no agent takes the start's agent when its
-// task reaches it, not here.
+// left as they stand here; a running claim that records no agent takes the start's agent at the
+// acknowledgement of its task (the rule Delivery.Agent owns).
 //
 // The suspension is judged on issue and work as the outbox's fences read them, which a move that
 // commits between that read and this decision can leave stale: a claim suspended for a step the
-// issue has since left. It is undone without a cut: the start of the issue's new step brings the
-// claim back for its own agent (revive), as any start of the agent whose work the claim next does,
-// so the stale suspension costs the turn before it nothing and the claim is not left suspended for a
-// step no start follows.
+// issue has since left. The start of the issue's new step, which names its own agent, brings the
+// claim back for it (revive), as any start of the agent whose work the claim next does, so that
+// stale suspension costs the turn before it nothing. A start that names no agent — the merge, a walk
+// with no plan rows and a step of the key owner name none — does not bring such a claim back; the
+// outbox decides it (startOnStepSuspension).
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
 	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
@@ -74,6 +80,58 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0 || payload.RetroWake
 }
 
+// resumeOrWake is whether payload is a resume or a wake, each carrying a mark of its own: the boot's
+// rule resume (RuleResume, workflow's started), a cancelled idle release's resume (ReleaseResume, the
+// daemon's releaseResume) and a wake (WakeKind, which workflow's wakeRow, PauseWakeRow and the retro
+// wake set).
+func resumeOrWake(payload record.SuperviseRequest) bool {
+	return payload.RuleResume || payload.ReleaseResume || payload.WakeKind != ""
+}
+
+// startOnStepSuspension decides a start that names no agent on a claim the step preparation suspended
+// as the daemon for another step's or the retro's agent (supervise.Claim.StepSuspends): the claim
+// holds that agent's session. A resume or a wake naming none (resumeOrWake) — the boot's rule resume,
+// a cancelled idle release's resume, a wake — would run it into that session, so it finishes here,
+// above StartedBy. A start that must act — a production check's look, an owner's step — decides on the
+// step the issue stands at now (workflow.StandingStepAgent): while that step is this role's and names
+// an agent other than the claim's session (Claim.SessionOfAnotherAgent), the start of that agent is
+// still to come and resolves the suspension (prepareClaimForStep, revive), so this start waits, and
+// acts otherwise. It reads the claim once, and the outbox calls it below
+// the fences that finish a start. finished is whether the row is done; a wait is an error.
+func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow, issue record.Issue,
+	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
+	if !found || payload.Agent != "" {
+		return false, nil
+	}
+	held := machine.Claim()
+	if !held.StepSuspends() {
+		return false, nil
+	}
+	if resumeOrWake(payload) {
+		r.log.Info("outbox resume or wake names no agent and would run a claim the daemon suspended for a step of another agent; finished without acting",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
+		return true, nil
+	}
+	var stepRole claim.Role
+	var stepAgent stepplan.AgentID
+	var standsInStep bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stepRole, stepAgent, standsInStep, err = workflow.StandingStepAgent(ctx, r.records, tx, issue)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
+		r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
+		return false, routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key)}
+	}
+	r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
+		"row", row.ID, "issue", issue.Key, "role", payload.Role)
+	return false, nil
+}
+
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
 // production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).
 // A phase worker's start, an architect's, a non-retro wake's and a news start's are all of this
@@ -85,10 +143,9 @@ func workflowStart(payload record.SuperviseRequest) bool {
 }
 
 // entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's
-// phases row stands at now (record.PhaseRow.Entry): a task of no entry holds, and one of an entry
-// below the row's is work a later entry of the same phase and run has superseded, so the outbox's
-// start fence finishes a start of it and the delivery drops a task of it
-// (internal/daemon's phaseHolds).
+// phases row stands at now (record.PhaseRow.Entry): a task of an entry below the row's is work a
+// later entry of the same phase and run has superseded. Its callers read it under a task of an
+// entry (taskEntry > 0), where roleEntry is the row's.
 func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry == 0 || taskEntry >= roleEntry
+	return taskEntry >= roleEntry
 }

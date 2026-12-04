@@ -107,6 +107,23 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	return stepAt(w, issue, record.StandsAt(issue))
 }
 
+// StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of its
+// run as store holds it in tx (readWalk, standingStep): the role that works the step the issue
+// stands at (record.StandsAt) and the identity of the agent that does it (stepAgent as started
+// names it), "" where the step names no agent of the issue — a walk with no plan rows, a step of
+// the key owner, the merge. ok is false where the issue stands in no step at all.
+func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
+	w, err := readWalk(ctx, store, tx, issue)
+	if err != nil {
+		return "", "", false, err
+	}
+	s, ok := standingStep(w, issue)
+	if !ok {
+		return "", "", false, nil
+	}
+	return claim.Role(s.role), s.agent, true, nil
+}
+
 // stepAt is the one place that decides the step issue runs at phase at on w, the walk of its run,
 // and whether its runs are recorded (placeOnWalk), and false for a phase that runs no step —
 // admitted, awaiting a person, held, done, a phase the walk's line does not hold — or a record key

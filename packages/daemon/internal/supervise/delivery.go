@@ -295,10 +295,11 @@ type Delivery struct {
 	RoundNamed bool
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
-	// step's worker by (plan.Agent.ID). The send records it on a running claim that records no agent
-	// of its session (Claim.SessionAgent), taking this agent as that session's when the task reaches
-	// it, judged by the send's own drops so the agent is never recorded for a task the issue has left
-	// (sendPending). A task of no step's agent — an operator's own, a resume — carries "".
+	// step's worker by (plan.Agent.ID). A running claim that records no agent of its session takes
+	// this agent as that session's once the agent has acknowledged the prompt of its task, or its
+	// result has reached the machine before that acknowledgement (Claim.SessionAgent, acked,
+	// promptResulted), so a send refused before then records nothing, and a task the issue
+	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
 }
 
@@ -760,10 +761,6 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
 		RoundNamed: request.RoundNamed, Agent: request.Agent}
-	// The agent the start names is carried on the delivery (Delivery.Agent) and recorded at the send
-	// (sendPending), not here: a task queued while the claim is still coming up is sent once it
-	// registers, in a later decision, and the record belongs with that send, judged by its own drops
-	// so a task the issue has left since records no agent.
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -1241,20 +1238,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
 		if err != nil || !sends {
-			return err
-		}
-	}
-	// A running claim that records no agent of its session (SessionAgent "") takes the agent the
-	// start that queued this task named (Delivery.Agent) as that session's, recorded here at the
-	// send: the session is that agent's from here, so a later start of another agent finds it so and
-	// starts its own agent in a new session. Every drop above has passed, so a task the issue has
-	// left since its start was queued never reaches this record (pendingDrop), and a retro's task a
-	// close has ended is dropped before it (dropRetroClosed); a task of no agent — an operator's
-	// own, a resume — leaves it alone. The claim is Ready or Idle here (the head of sendPending), so
-	// its agent has a registered process (HoldsCapability).
-	if m.claim.SessionAgent == "" && p.Agent != "" {
-		m.claim.SessionAgent = p.Agent
-		if err := m.persist(ctx); err != nil {
 			return err
 		}
 	}

@@ -3473,20 +3473,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// what says it is wanted back.
 		if found {
 			held := machine.Claim()
-			// A start that names no agent does not resume a claim the step preparation suspended as
-			// the daemon for the agent of another step or of the retro after a close
-			// (prepareClaimForStep): that claim is marked (Claim.StepSuspended), runs the session of
-			// the agent that holds it, and waits for the start of its own agent, which leaves that
-			// session and begins a new one. A resume naming none — a cancelled idle release's, a
-			// retro wake's — would run the other agent's session, so the row finishes here, above
-			// StartedBy, and the suspension stands until that start comes. A step-suspended claim
-			// always records a session agent (SessionOfAnotherAgent), so payload.Agent == "" is
-			// work.Agent == "" for it (startAgent).
-			if payload.Agent == "" && held.StepSuspended {
-				r.log.Info("outbox start names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
-				return nil
-			}
 			if payload.WakeKind != "" && !afterCloseStart(payload) &&
 				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
@@ -3575,6 +3561,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
+		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
+			return err
+		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {
 			return err
@@ -3639,8 +3628,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// The agent this start is a run of (startAgent): the one the decision that brings the claim
-		// back records at its admission (revive), and the one a running claim that records no agent
-		// of its session takes when the start's task is queued (supervise's queue).
+		// back records at its admission (revive), and the one a running claim that records no agent of
+		// its session takes at the acknowledgement of the start's task (the rule Delivery.Agent owns).
 		var held supervise.Claim
 		if found {
 			held = machine.Claim()
@@ -5137,7 +5126,7 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 			return store.IdleReleaseRow{}, fmt.Errorf("name the claim of %s's resume of %s: %w", issue, token, err)
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, Task: task,
-			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}

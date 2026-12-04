@@ -645,9 +645,8 @@ type RequestSuspend struct {
 	Pause     int64
 	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
 	// left behind for the agent of the step, or of the retro after a close, that the start the
-	// suspension serves is for (the daemon's prepareClaimForStep): the claim records it
-	// (Claim.StepSuspended), so a start that names no agent leaves it suspended for its step's own
-	// agent rather than resuming it (the daemon's outbox). Every other suspension leaves it false.
+	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
+	// Claim.StepSuspended owns.
 	StepSuspend bool
 }
 
@@ -940,12 +939,8 @@ type RequestDeliver struct {
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery
-	// (Delivery.Agent): a running claim whose agent has registered in its session but that records
-	// no agent of it (Claim.SessionAgent) takes this agent as that session's at the send of the task
-	// (sendPending), judged by the send's own drops so a task the issue has left records none. A
-	// claim still coming up records it at its admission (revive), and one that records an agent, or a
-	// start that names none, keeps it.
+	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
+	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
 	Agent plan.AgentID
 }
 
@@ -1931,8 +1926,9 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // acknowledges a prompt at its admission, before its pre-turn work, and its turn is the session's
 // next whenever it starts, so a late start confirms the task (turnStarted) and the prompt's own
 // result settles it (fence, promptResulted).
-// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the
-// delivery alone, as for every other prompt.
+// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the delivery
+// alone, as for every other prompt — the claim and the delivery together where it takes the
+// session's agent (recordSessionAgent).
 //
 // It does record what the prompt carried of news of the approved design, the pending delivery's
 // own news (PromptAcked says why that is the prompt's), with the prompt (awaitResult), and as the
@@ -1964,14 +1960,36 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 func acked(m *Machine, ctx context.Context, ev Event) error {
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
-		return nil
+		// The task's turn started and ended before this acknowledgement reached the machine, which
+		// kept the task pending with its confirmation (settle). The agent ran that turn, so a running
+		// claim that records no agent takes it here too; nothing else moves.
+		_, err := m.recordSessionAgent(ctx, p)
+		return err
 	}
 	m.markRead(p)
 	m.copyTurnNews(p)
 	if !m.processGone {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
+	if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
+		return err
+	}
 	return m.putPending(ctx)
+}
+
+// recordSessionAgent takes the agent the pending task names (Delivery.Agent) as the session's on a
+// running claim that records none (Claim.SessionAgent, the rule Delivery.Agent owns), once the agent
+// has acknowledged or run the task's prompt, and writes the claim with the delivery where it took it;
+// it reports whether it took the agent. acked and ackedInTurn call it at the acknowledgement, whether
+// it reaches the machine before the task's turn or after; promptResulted calls it where the prompt's
+// result reaches the machine before the acknowledgement, before its provider-error return. A task of
+// no agent, and a claim that records one already, leave it alone and write nothing.
+func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
+	if m.claim.SessionAgent != "" || p.Agent == "" {
+		return false, nil
+	}
+	m.claim.SessionAgent = p.Agent
+	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
@@ -1990,7 +2008,10 @@ func (m *Machine) takeAck(_ Event) *Delivery {
 // and it has started — but the prompt itself is still outstanding, and which of the turns that
 // follow is its own is still a question only its result answers, so it is recorded here too, with
 // the news it carried (takeAck). The copy the confirmation credits stays as that confirmation
-// fixed it (turnAnswers). Nothing else moves, and nothing is written.
+// fixed it (turnAnswers). The one thing that moves is the session's agent: a running claim that
+// records none takes the task's agent here too, as acked records it, since this acknowledgement is
+// the agent's whether it reached the machine before the task's turn or after (recordSessionAgent); a
+// task of no agent writes nothing.
 //
 // A claim working because its session is being compacted, and holding a task no turn has
 // confirmed, is working for no turn of that task: the compaction took the claim with the send in
@@ -2002,8 +2023,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 	if m.compacting != nil && m.claim.Pending.ConfirmedAt.IsZero() {
 		return acked(m, ctx, ev)
 	}
-	m.takeAck(ev)
-	return nil
+	p := m.takeAck(ev)
+	_, err := m.recordSessionAgent(ctx, p)
+	return err
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
@@ -2946,6 +2968,13 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	ran, acknowledged := m.promptNews(r.DeliveryID)
 	m.forgetOutstanding()
 	m.resulted = r.DeliveryID
+	// The prompt's result proves the agent read the task, so a running claim that records no agent
+	// takes it here too, before the provider-error return below, where the result reached the machine
+	// before the acknowledgement that would otherwise record it (recordSessionAgent, acked, which
+	// fenceOutcome then drops).
+	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
+		return err
+	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
 			return err

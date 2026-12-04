@@ -685,7 +685,7 @@ func releaseMarked(t *testing.T, st *Store) bool {
 // that role at the generation the cancel read, with no task.
 func resumeRow(_ claim.Token, role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
 	return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
-		`{"op":"start","tree":%q,"role":%q,"generation":%d}`, rootIssue, role, generation))}, nil
+		`{"op":"start","tree":%q,"role":%q,"generation":%d,"releaseResume":true}`, rootIssue, role, generation))}, nil
 }
 
 // releasedClaim is one claim of the root issue the daemon's release left suspended as
