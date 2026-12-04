@@ -559,7 +559,7 @@ func TestRoleWaitLoggedOnceAcrossARestart(t *testing.T) {
 
 // R4: a row another transaction deletes while it waits ends its wait there, with no run of its own,
 // so that transaction writes the wait's end line once it commits: a newer catch-up's drop of the
-// issue's catch-ups (DropCatchUps), the clear of a changes request's generation (DropQueuedChanges),
+// issue's catch-ups (DropCatchUps), the clear of a changes request's generation (DropOutboxRows),
 // and the cancel of a release that deletes a wake's start (store.CancelIssueRelease). The two
 // notices wait through twenty runs refused by the listener before the delete. The wake's start is
 // given its wait in the store, 24 attempts over 45 minutes, so the cancel meets a start that has
@@ -579,14 +579,14 @@ func TestRoleWaitLoggedEndOfARowAnotherTransactionDeletes(t *testing.T) {
 				_, err := records.DropCatchUps(ctx, tx, "LEGION-1", now)
 				return err
 			}},
-		{name: "a queued changes-request notice DropQueuedChanges deletes",
+		{name: "a queued changes-request notice DropOutboxRows deletes",
 			queue: func(t *testing.T, pool *store.Pool, records record.Store, at time.Time) int64 {
 				return queueRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-changes-requested", Version: 3,
 					Reason: "name the rollback path", Actor: "user:alice", Ref: "dispatch://LEGION-1/spec",
 					Review: record.EventMark{Seq: 8, At: at}, Artifact: "artifact-1"}, at))
 			},
 			drop: func(ctx context.Context, tx pgx.Tx, records projectRecords, id int64, now time.Time) error {
-				_, err := records.DropQueuedChanges(ctx, tx, []int64{id}, now)
+				_, err := records.DropOutboxRows(ctx, tx, []int64{id}, now)
 				return err
 			}},
 	} {

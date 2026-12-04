@@ -69,7 +69,7 @@ func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, o
 }
 
 // dropSupersededChanges deletes in tx each changes request of queued, on issues of tree, that the
-// person's approval followed (Store.DropQueuedChanges), asked as its delivery would ask it
+// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
 // (NoticeSuperseded) of the gates of the issue it was made on, read in one read, and writes one
 // line for each once tx commits, naming the approved version. A request no approval followed
 // stays, and is delivered as it would have been, asked again then of the gates as they stand. A
@@ -107,7 +107,7 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree stri
 	if len(spent) == 0 {
 		return nil
 	}
-	_, err = e.store.DropQueuedChanges(ctx, tx, spent, e.now())
+	_, err = e.store.DropOutboxRows(ctx, tx, spent, e.now())
 	return err
 }
 
