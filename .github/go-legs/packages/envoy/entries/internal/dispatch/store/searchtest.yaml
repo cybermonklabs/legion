@@ -1,0 +1,5 @@
+package: internal/dispatch/store/searchtest
+placements:
+- job: envoy-go-race
+  leg: 4
+  order: 1000

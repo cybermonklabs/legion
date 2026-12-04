@@ -1,0 +1,5 @@
+package: going/goingtest
+placements:
+- job: envoy-go
+  leg: 5
+  order: 7200

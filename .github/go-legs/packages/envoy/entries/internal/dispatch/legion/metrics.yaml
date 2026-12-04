@@ -1,0 +1,5 @@
+package: internal/dispatch/legion/metrics
+placements:
+- job: envoy-go
+  leg: 3
+  order: 1600

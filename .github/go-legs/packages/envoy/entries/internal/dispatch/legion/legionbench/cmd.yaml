@@ -1,0 +1,5 @@
+package: internal/dispatch/legion/legionbench/cmd
+placements:
+- job: envoy-go
+  leg: 5
+  order: 11900

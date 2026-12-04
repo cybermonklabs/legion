@@ -1,0 +1,5 @@
+package: internal/ghrename
+placements:
+- job: envoy-go
+  leg: 5
+  order: 5500

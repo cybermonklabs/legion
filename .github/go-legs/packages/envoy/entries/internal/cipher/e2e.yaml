@@ -1,0 +1,5 @@
+package: internal/cipher/e2e
+placements:
+- job: envoy-go
+  leg: 2
+  order: 2200

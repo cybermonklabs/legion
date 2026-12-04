@@ -1,0 +1,5 @@
+package: internal/cipherclient
+placements:
+- job: envoy-go
+  leg: 2
+  order: 800

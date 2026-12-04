@@ -1,0 +1,5 @@
+package: cmd/legion
+placements:
+- job: daemon-go
+  leg: 1
+  order: 100

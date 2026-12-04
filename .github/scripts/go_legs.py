@@ -61,9 +61,10 @@ LEGS = ".github/go-legs.yaml"
 ELSEWHERE = "elsewhere"
 TWICE = "twice"
 UNLISTED = "unlisted"
+ENTRIES = "entries"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
-NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
-# Where a split package's groups, and a listed leg's package list, live under the repository root.
+NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED, ENTRIES)
+# Where split-package groups and per-package entries live under the repository root.
 GROUPS = ".github/go-legs"
 # A name `go test -run` matches at the top level: what `go test -list .` prints for each test,
 # fuzz test and example, less the benchmarks, which no -run without -bench runs. After the prefix
@@ -108,6 +109,58 @@ def read_leg_fragment(module: str, job: str, leg, listed: str) -> list:
     return packages
 
 
+def entry_directory(module: str) -> Path:
+    return Path(GROUPS, module, ENTRIES)
+
+
+def entry_module(module: str, entry: dict) -> dict:
+    """Read one stable file per known package and rebuild the ordered legs it declares."""
+    home = entry_directory(module)
+    if entry.get(ENTRIES) != home.as_posix() or set(entry) != {ENTRIES, UNLISTED}:
+        raise LookupError(f"{LEGS}'s entry for {module} must name {home} and {UNLISTED} alone")
+    directory = ROOT / home
+    if not directory.is_dir():
+        raise LookupError(f"{home}, which {LEGS} names for {module}, is not a directory of package entries")
+    result = {UNLISTED: entry.get(UNLISTED)}
+    ordered, seen = {}, set()
+    for path in sorted(directory.rglob("*.yaml")):
+        try:
+            record = yaml.safe_load(path.read_text())
+        except (OSError, yaml.YAMLError) as failed:
+            raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, cannot be read: {failed}") from None
+        if not isinstance(record, dict):
+            raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must be a YAML mapping")
+        package, placements = record.get("package"), record.get("placements")
+        if not isinstance(package, str) or not package or package in seen or not isinstance(placements, list):
+            raise LookupError(f"{path.relative_to(ROOT)}, a package entry for {module}, must name one new package and its placements list")
+        seen.add(package)
+        elsewhere, twice = record.get(ELSEWHERE), record.get(TWICE)
+        if elsewhere is not None:
+            if not isinstance(elsewhere, str) or placements:
+                raise LookupError(f"{path.relative_to(ROOT)} gives {package} an invalid {ELSEWHERE} placement")
+            result.setdefault(ELSEWHERE, {})[package] = elsewhere
+        if twice is not None:
+            if not isinstance(twice, str):
+                raise LookupError(f"{path.relative_to(ROOT)} gives {package} a non-string {TWICE} reason")
+            result.setdefault(TWICE, {})[package] = twice
+        if not placements and elsewhere is None:
+            raise LookupError(f"{path.relative_to(ROOT)} gives {package} neither a leg placement nor {ELSEWHERE}")
+        for placement in placements:
+            if not isinstance(placement, dict) or set(placement) - {"job", "leg", "order", "group"}:
+                raise LookupError(f"{path.relative_to(ROOT)} has an invalid placement for {package}")
+            job, leg, order, group = (placement.get("job"), placement.get("leg"),
+                                      placement.get("order"), placement.get("group"))
+            if (not isinstance(job, str) or not isinstance(leg, int) or isinstance(leg, bool) or leg < 1
+                    or not isinstance(order, int) or isinstance(order, bool) or order < 1
+                    or group is not None and (not isinstance(group, int) or isinstance(group, bool) or group < 1)):
+                raise LookupError(f"{path.relative_to(ROOT)} has an invalid placement for {package}")
+            ordered.setdefault((job, leg), []).append((order, package, group))
+    for (job, leg), packages in ordered.items():
+        result.setdefault(job, {})[leg] = [package if group is None else {package: group}
+                                           for _, package, group in sorted(packages)]
+    return result
+
+
 def module_entry(module: str, path: Path) -> dict:
     """The file's entry for `module`: each job to its legs ({leg number: [entry, ...]}, an entry
     being a package or a `{package: group}` mapping), `elsewhere` to {package: the job that runs
@@ -116,6 +169,8 @@ def module_entry(module: str, path: Path) -> dict:
     entry = document.get(module)
     if not isinstance(entry, dict):
         raise LookupError(f"{path} has no entry for {module}")
+    if ENTRIES in entry:
+        return entry_module(module, entry)
     for job, legs in entry.items():
         if job in NOT_JOBS or not isinstance(legs, dict):
             continue

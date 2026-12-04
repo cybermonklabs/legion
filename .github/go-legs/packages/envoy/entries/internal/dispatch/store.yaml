@@ -1,0 +1,10 @@
+package: internal/dispatch/store
+placements:
+- job: envoy-go-race
+  leg: 5
+  order: 100
+  group: 1
+- job: envoy-go-race
+  leg: 6
+  order: 100
+  group: 2

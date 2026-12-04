@@ -1,0 +1,5 @@
+package: internal/dispatch/embed/embedtest
+placements:
+- job: envoy-go
+  leg: 4
+  order: 4100

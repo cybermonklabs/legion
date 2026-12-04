@@ -1,0 +1,5 @@
+package: internal/dpopproof
+placements:
+- job: envoy-go
+  leg: 5
+  order: 7600

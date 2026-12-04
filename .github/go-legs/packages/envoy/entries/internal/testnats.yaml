@@ -1,0 +1,10 @@
+package: internal/testnats
+placements:
+- job: envoy-go
+  leg: 5
+  order: 100
+- job: envoy-go-race
+  leg: 3
+  order: 600
+twice: the natslive step's -run leans on the plain leg's untagged run, the race leg
+  runs its reload tests under the detector

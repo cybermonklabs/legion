@@ -1,0 +1,5 @@
+package: internal/dispatch/cmd/seed-issue-shape
+placements:
+- job: envoy-go
+  leg: 3
+  order: 1400

@@ -1,0 +1,5 @@
+package: cmd/natsprobe
+placements:
+- job: envoy-go
+  leg: 5
+  order: 2000

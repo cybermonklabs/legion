@@ -1,0 +1,5 @@
+package: cmd/cipher-devrelay
+placements:
+- job: envoy-go
+  leg: 2
+  order: 4200

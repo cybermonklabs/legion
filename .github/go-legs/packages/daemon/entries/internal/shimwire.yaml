@@ -1,0 +1,5 @@
+package: internal/shimwire
+placements:
+- job: daemon-go-race
+  leg: 4
+  order: 400

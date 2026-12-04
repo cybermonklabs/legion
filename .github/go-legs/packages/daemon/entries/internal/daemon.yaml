@@ -1,0 +1,14 @@
+package: internal/daemon
+placements:
+- job: daemon-go-race
+  leg: 1
+  order: 100
+  group: 1
+- job: daemon-go-race
+  leg: 2
+  order: 100
+  group: 2
+- job: daemon-go-race
+  leg: 3
+  order: 100
+  group: 3

@@ -1,0 +1,3 @@
+package: cmd/spec-check
+placements: []
+elsewhere: envoy-go-build

@@ -1,0 +1,5 @@
+package: internal/cipher/wire
+placements:
+- job: envoy-go
+  leg: 2
+  order: 7200

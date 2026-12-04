@@ -1,0 +1,5 @@
+package: internal/store
+placements:
+- job: envoy-go-race
+  leg: 3
+  order: 200

@@ -1,0 +1,5 @@
+package: internal/testwait
+placements:
+- job: envoy-go
+  leg: 5
+  order: 2300

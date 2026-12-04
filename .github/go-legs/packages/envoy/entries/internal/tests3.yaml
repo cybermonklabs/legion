@@ -1,0 +1,5 @@
+package: internal/tests3
+placements:
+- job: envoy-go
+  leg: 5
+  order: 9200

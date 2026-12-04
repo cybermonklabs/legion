@@ -1,0 +1,5 @@
+package: cmd/natstail
+placements:
+- job: envoy-go
+  leg: 5
+  order: 3400

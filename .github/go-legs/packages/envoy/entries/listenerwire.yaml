@@ -1,0 +1,3 @@
+package: listenerwire
+placements: []
+elsewhere: envoy-go-build

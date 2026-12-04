@@ -1270,11 +1270,25 @@ def leg_run_packages(entry: dict, job: str, packages: list) -> list:
     return found + (go_legs.unlisted(entry, packages) if entry.get(go_legs.UNLISTED) == job else [])
 
 
+def workflow_leg_count(workflow_job: str, legs_job: str) -> int:
+    """The number of leg rows the workflow, rather than this read table, declares."""
+    workflow = job_file(workflow_job)
+    job = (load_repository_yaml(REPO / workflow).get("jobs") or {}).get(legs_job)
+    legs = (((job or {}).get("strategy") or {}).get("matrix") or {}).get("leg")
+    if not isinstance(legs, list) or not legs or any(not isinstance(leg, int) or isinstance(leg, bool) for leg in legs):
+        raise ValueError(f"{workflow}'s {legs_job} job has no non-empty integer leg matrix")
+    return len(legs)
+
+
 def validate_legs(module: str, entry: dict, packages: list, launched: dict) -> None:
     """Refuse a package-list entry the legs runner would reject after filters already derived."""
     problems = go_legs.problems(module, entry, packages)
     for job, count in launched.items():
-        problems += go_legs.leg_problems(job, entry.get(job), count)
+        legs = entry.get(job)
+        if not isinstance(legs, dict):
+            problems.append(f"{GO_LEGS}'s entry for {module} has no legs mapping for job {job}, which its workflow runs")
+            continue
+        problems += go_legs.leg_problems(job, legs, count)
     if problems:
         raise ValueError(f"{GO_LEGS}'s entry for {module}: " + "; ".join(problems))
 
@@ -1314,7 +1328,10 @@ def hold_daemon_legs(entry: dict) -> None:
 
 
 DAEMON_GO_PACKAGES = go_legs.go_packages(DAEMON)
-DAEMON_LEGS_TO_LAUNCH = {DAEMON_PLAIN_JOB: 3, DAEMON_RACE_JOB: 4}
+DAEMON_LEGS_TO_LAUNCH = {
+    DAEMON_PLAIN_JOB: workflow_leg_count(DAEMON_PLAIN_JOB, DAEMON_PLAIN_LEGS_JOB),
+    DAEMON_RACE_JOB: workflow_leg_count(DAEMON_PLAIN_JOB, DAEMON_RACE_LEGS_JOB),
+}
 validate_legs(DAEMON, DAEMON_LEGS, DAEMON_GO_PACKAGES, DAEMON_LEGS_TO_LAUNCH)
 hold_daemon_legs(DAEMON_LEGS)
 # The packages the daemon's plain legs run, a package no place names among them (leg_run_packages),
@@ -1979,10 +1996,10 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
 
 ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
 ENVOY_LEGS_TO_LAUNCH = {
-    ENVOY_PLAIN_JOB: 5,
-    ENVOY_RACE_JOB: 6,
-    "envoy-go-race-api": 3,
-    "envoy-go-race-docs": 3,
+    ENVOY_PLAIN_JOB: workflow_leg_count(ENVOY_PLAIN_JOB, ENVOY_LEGS_JOB),
+    ENVOY_RACE_JOB: workflow_leg_count(ENVOY_RACE_JOB, ENVOY_RACE_LEGS_JOB),
+    "envoy-go-race-api": workflow_leg_count("envoy-go-race-api", "envoy-go-race-api-legs"),
+    "envoy-go-race-docs": workflow_leg_count("envoy-go-race-docs", "envoy-go-race-docs-legs"),
 }
 validate_legs(ENVOY, ENVOY_LEGS, ENVOY_GO_PACKAGES, ENVOY_LEGS_TO_LAUNCH)
 hold_envoy_legs(ENVOY_LEGS)

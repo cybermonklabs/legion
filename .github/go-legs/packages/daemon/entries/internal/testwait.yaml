@@ -1,0 +1,5 @@
+package: internal/testwait
+placements:
+- job: daemon-go
+  leg: 2
+  order: 3200

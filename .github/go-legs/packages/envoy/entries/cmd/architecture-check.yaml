@@ -1,0 +1,3 @@
+package: cmd/architecture-check
+placements: []
+elsewhere: envoy-go-build

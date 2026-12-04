@@ -1,0 +1,10 @@
+package: cmd/listener
+placements:
+- job: envoy-go-race
+  leg: 1
+  order: 100
+  group: 1
+- job: envoy-go-race
+  leg: 2
+  order: 100
+  group: 2

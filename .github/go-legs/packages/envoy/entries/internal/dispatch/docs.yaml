@@ -1,0 +1,14 @@
+package: internal/dispatch/docs
+placements:
+- job: envoy-go-race-docs
+  leg: 1
+  order: 100
+  group: 1
+- job: envoy-go-race-docs
+  leg: 2
+  order: 100
+  group: 2
+- job: envoy-go-race-docs
+  leg: 3
+  order: 100
+  group: 3

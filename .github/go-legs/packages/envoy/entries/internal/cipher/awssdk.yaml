@@ -1,0 +1,5 @@
+package: internal/cipher/awssdk
+placements:
+- job: envoy-go
+  leg: 2
+  order: 3800

@@ -1,0 +1,5 @@
+package: natsgrant
+placements:
+- job: envoy-go
+  leg: 5
+  order: 4000

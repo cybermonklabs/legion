@@ -1,0 +1,5 @@
+package: internal/oidc/oidctest
+placements:
+- job: envoy-go
+  leg: 5
+  order: 2600

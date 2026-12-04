@@ -1,0 +1,5 @@
+package: testpool
+placements:
+- job: envoy-go
+  leg: 5
+  order: 10500

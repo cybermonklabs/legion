@@ -1,0 +1,5 @@
+package: internal/holdrecord
+placements:
+- job: envoy-go
+  leg: 1
+  order: 300

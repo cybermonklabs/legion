@@ -1,0 +1,5 @@
+package: internal/treelifecycle
+placements:
+- job: daemon-go
+  leg: 2
+  order: 8300

@@ -1,0 +1,5 @@
+package: cmd/dev-proxy-stands
+placements:
+- job: envoy-go
+  leg: 5
+  order: 2100

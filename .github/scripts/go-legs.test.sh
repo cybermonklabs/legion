@@ -94,6 +94,55 @@ check "a first leg prints the packages its fragment orders" "$(is "$(legs "$root
 exit=0")"
 check "and the other leg reads only its own fragment" "$(is "$(legs "$root" job 2)" "./b/c/
 exit=0")"
+
+echo "case: a package-list path stays inside its job directory"
+root=$(tree fragment-traversal 'mod:
+  job:
+    1: .github/go-legs/mod/job/../outside.yaml
+    2:
+      - b/c
+  elsewhere:
+    testonly: another-job
+  unlisted: job')
+check "a traversal is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the required directory" "$(contains "$(err)" 'is not under .github/go-legs/mod/job/')"
+
+echo "case: a missing, malformed or non-list package file is refused"
+root=$(tree fragment-missing "$fragmented")
+check "a missing file is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the missing file" "$(contains "$(err)" '1.yaml.*cannot be read')"
+root=$(tree fragment-invalid "$fragmented")
+mkdir -p "$root/.github/go-legs/mod/job"
+printf '[\n' > "$root/.github/go-legs/mod/job/1.yaml"
+printf '%s\n' '- b/c' > "$root/.github/go-legs/mod/job/2.yaml"
+check "invalid YAML is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the invalid file" "$(contains "$(err)" '1.yaml.*cannot be read')"
+root=$(tree fragment-non-list "$fragmented")
+mkdir -p "$root/.github/go-legs/mod/job"
+printf 'entry: b\n' > "$root/.github/go-legs/mod/job/1.yaml"
+printf '%s\n' '- b/c' > "$root/.github/go-legs/mod/job/2.yaml"
+check "a non-list file is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the required list" "$(contains "$(err)" '1.yaml.*must be a YAML list')"
+
+echo "case: each known package declares its own stable placement"
+entry_based='mod:
+  entries: .github/go-legs/mod/entries
+  unlisted: job'
+root=$(tree package-entries "$entry_based")
+mkdir -p "$root/.github/go-legs/mod/entries"
+mkdir -p "$root/.github/go-legs/mod/entries/b"
+printf '%s\n' 'package: a' 'placements:' '- job: job' '  leg: 1' '  order: 200' > "$root/.github/go-legs/mod/entries/a.yaml"
+printf '%s\n' 'package: b' 'placements:' '- job: job' '  leg: 1' '  order: 100' > "$root/.github/go-legs/mod/entries/b.yaml"
+printf '%s\n' 'package: b/c' 'placements:' '- job: job' '  leg: 2' '  order: 100' > "$root/.github/go-legs/mod/entries/b/c.yaml"
+printf '%s\n' 'package: testonly' 'placements: []' 'elsewhere: another-job' > "$root/.github/go-legs/mod/entries/testonly.yaml"
+check "the entry files preserve leg order" "$(is "$(legs "$root" job 1)" "./b/
+./a/
+exit=0")"
+check "and select the other leg" "$(is "$(legs "$root" job 2)" "./b/c/
+exit=0")"
+printf '[]\n' > "$root/.github/go-legs/mod/entries/a.yaml"
+check "a malformed package entry is a usage error" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the package entry" "$(contains "$(err)" 'entries/a.yaml.*must be a YAML mapping')"
 echo "case: a package no place names (a new package, or one taken out of a leg) runs in one leg"
 # The last leg of the job `unlisted` names runs it, after the leg's own packages, and every leg
 # says so as a warning: the run stays whole while the file is stale, as a test no group names

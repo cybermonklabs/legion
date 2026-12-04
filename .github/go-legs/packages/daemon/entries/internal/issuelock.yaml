@@ -1,0 +1,5 @@
+package: internal/issuelock
+placements:
+- job: daemon-go
+  leg: 2
+  order: 2100

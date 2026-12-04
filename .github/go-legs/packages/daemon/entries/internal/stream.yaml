@@ -1,0 +1,5 @@
+package: internal/stream
+placements:
+- job: daemon-go
+  leg: 3
+  order: 1300

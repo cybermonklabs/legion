@@ -1,0 +1,5 @@
+package: internal/dispatch/searchorigin
+placements:
+- job: envoy-go
+  leg: 4
+  order: 3000

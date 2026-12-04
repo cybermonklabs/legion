@@ -1,0 +1,5 @@
+package: internal/dispatch/redeliver
+placements:
+- job: envoy-go
+  leg: 4
+  order: 1200

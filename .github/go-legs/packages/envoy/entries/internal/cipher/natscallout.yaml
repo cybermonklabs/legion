@@ -1,0 +1,9 @@
+package: internal/cipher/natscallout
+placements:
+- job: envoy-go
+  leg: 1
+  order: 200
+- job: envoy-go-race
+  leg: 4
+  order: 200
+twice: the plain leg counts its hold rows' skips, the race leg runs it under the detector

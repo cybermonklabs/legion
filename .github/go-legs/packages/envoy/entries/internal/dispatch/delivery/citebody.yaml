@@ -1,0 +1,5 @@
+package: internal/dispatch/delivery/citebody
+placements:
+- job: envoy-go-race
+  leg: 4
+  order: 600

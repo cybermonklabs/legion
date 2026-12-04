@@ -1,0 +1,5 @@
+package: lockwaittest
+placements:
+- job: envoy-go
+  leg: 5
+  order: 10800

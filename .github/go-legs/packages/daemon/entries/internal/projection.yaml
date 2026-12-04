@@ -1,0 +1,5 @@
+package: internal/projection
+placements:
+- job: daemon-go
+  leg: 2
+  order: 1600

@@ -1,0 +1,5 @@
+package: cmd/cipherd
+placements:
+- job: envoy-go
+  leg: 1
+  order: 100

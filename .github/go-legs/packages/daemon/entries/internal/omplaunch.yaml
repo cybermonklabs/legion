@@ -1,0 +1,5 @@
+package: internal/omplaunch
+placements:
+- job: daemon-go
+  leg: 2
+  order: 4600

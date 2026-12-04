@@ -1,0 +1,5 @@
+package: internal/record
+placements:
+- job: daemon-go
+  leg: 1
+  order: 300

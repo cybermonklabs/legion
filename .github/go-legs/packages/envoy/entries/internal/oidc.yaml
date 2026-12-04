@@ -1,0 +1,5 @@
+package: internal/oidc
+placements:
+- job: envoy-go-race
+  leg: 4
+  order: 400

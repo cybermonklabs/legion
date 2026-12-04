@@ -1,0 +1,5 @@
+package: cmd/mcp
+placements:
+- job: envoy-go
+  leg: 5
+  order: 7100

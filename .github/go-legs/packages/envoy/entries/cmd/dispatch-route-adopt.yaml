@@ -1,0 +1,3 @@
+package: cmd/dispatch-route-adopt
+placements: []
+elsewhere: envoy-go-skips
