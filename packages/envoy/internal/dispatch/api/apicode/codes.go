@@ -779,6 +779,43 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
+	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
+	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
+	// of the run showed), beside the codes above whose condition the read holds a run to as the
+	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
+	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
+	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
+	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
+	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
+	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	//
+	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
+	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
+	// run of .github/workflows/ci-results.yaml on main.
+	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
+	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
+	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
+	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
+	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
+	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
+	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
+	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
+	// ArtifactMissing refuses a run whose reporting job has no artifact
+	// spec-report--<job id>--<attempt>.
+	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
+	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
+	// artifact of another run.
+	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
+	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
+	// answers as gone.
+	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
+	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
+	// sha256 digest, or a digest that is no sha256.
+	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
+	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
+	// file report.jsonl within the bound, a go test -json report.
+	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
+
 	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
 	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
 	// after /api/v2's freeze, which await their /api/v2 routes
