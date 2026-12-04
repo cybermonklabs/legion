@@ -1722,6 +1722,68 @@ test("takes no edits: keys typed into a copied cell after a refused Delete land 
   expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
 });
 
+// SLOW(>=2s): a sorted spec table, a refused Delete of a selection that spans it, a press on the
+// empty end of the frame's bar, keys typed, and the stored text read back.
+test("takes no edits: keys typed after a press on the bar's empty end, after a refused Delete, land nowhere", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const artifactId = issue.primary_artifact_id;
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const frame = frameOf(table);
+  const bar = frame.locator("[data-markdown-table-bar]");
+  const stored = (await getArtifactText(artifactId)).markdown;
+  await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  // The table selected, from the words before it into the next table's header, and Delete, which
+  // the frozen table refuses.
+  await documentEditor(page).focus();
+  await page.evaluate((before) => {
+    const words = (root: Element | null | undefined): Text | undefined => {
+      if (root === null || root === undefined) return undefined;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node instanceof Text && node.data.trim() !== "") return node;
+      }
+      return undefined;
+    };
+    const editor = document.querySelector('[aria-label="Document editor"]');
+    const start = [...(editor?.querySelectorAll("p") ?? [])].find(
+      (paragraph) => paragraph.textContent === before
+    );
+    const tables = editor?.querySelectorAll("table") ?? [];
+    const from = words(start);
+    const to = words(tables[1]?.querySelector("th [data-markdown-table-header-text]"));
+    const selection = document.getSelection();
+    if (from === undefined || to === undefined || selection === null) {
+      throw new Error("no words before the table, or no header of the next table");
+    }
+    selection.setBaseAndExtent(from, 0, to, 1);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, BEFORE_TABLE);
+  await page.keyboard.press("Delete");
+  // Then a press on the bar past its last control, where a reader clicks to put the focus back in
+  // the table, and keys typed there.
+  const size = await bar.evaluate((element) => ({
+    height: element.clientHeight,
+    width: element.clientWidth,
+  }));
+  await bar.click({ position: { x: size.width - 4, y: size.height / 2 } });
+  await page.keyboard.type("bar");
+  await nextFrames(page);
+  await expect(
+    documentEditor(page).locator(":scope > p").first(),
+    "the keys typed after a press on the bar changed the words before the table"
+  ).toHaveText(BEFORE_TABLE);
+  // A key the editor took reaches the stored text within a second, so three leave it the time.
+  await page.waitForTimeout(3_000);
+  expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
+});
+
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
  *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
  *  row 28's worded reference and row 18's empty Mixed cell. */
