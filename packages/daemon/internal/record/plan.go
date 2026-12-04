@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"slices"
-	"time"
-
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
+	"math"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -324,8 +324,11 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
-// TaskOfBranch is the task of p whose branch branch is, for the issue keyed issueKey, and whether
-// one is: the one rule by which a pull request on branch is a task's (PullRequest.Task). A task
+// TaskOfBranch is the task of p whose branch branch is in repo, for issue, and whether one is: the
+// one rule by which a pull request on branch is a task's (PullRequest.Task). A task's branch is a
+// branch of its issue's repository alone (inIssueRepository, compared with repo without case as every
+// read of a repository name in the record compares it), so a pull request of another repository on
+// a branch of the same name is no task's, whatever its branch (dispatch://INFRA-5910 D7). A task
 // whose row holds branch is its task. A task whose row holds none (BranchOf reads the issue's own
 // branch for it, claim.IssueBranch) holds that branch, while no task's row holds it, in two cases
 // alone. It started (unstarted), as a task a release before tasks had branches of their own did,
@@ -337,8 +340,8 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 // before one that has not. In the daemon a row of a started task holds no branch only for that
 // task of the release before, which ran plans of one task (plan.Supported); where several such
 // started tasks hold the branch, it is no one task's, and the answer is none.
-func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
-	if branch == "" {
+func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool) {
+	if branch == "" || !inIssueRepository(issue, repo) {
 		return "", false
 	}
 	for _, task := range p.Tasks {
@@ -346,7 +349,7 @@ func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 			return task.Task, true
 		}
 	}
-	if branch != claim.IssueBranch(issueKey) {
+	if branch != claim.IssueBranch(issue.Key) {
 		return "", false
 	}
 	merging, merges := p.MergingTask()
@@ -369,6 +372,33 @@ func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 		return "", false
 	}
 	return takes, takes != ""
+}
+
+// HoldsBranch says whether a pull request of repo on branch is one of issue, whose plan at its
+// generation p is (nil for an issue with no plan rows there): a task of the plan holds branch in
+// repo (TaskOfBranch), or, where there is no plan, branch is the issue's own branch in the issue's
+// repository. A pull request of another repository than the issue's (inIssueRepository, compared
+// without case) is none of the issue's by its branch, whatever the branch's name.
+func (p *StoredPlan) HoldsBranch(issue Issue, repo, branch string) bool {
+	if p == nil {
+		return branch == claim.IssueBranch(issue.Key) && inIssueRepository(issue, repo)
+	}
+	_, ok := p.TaskOfBranch(issue, repo, branch)
+	return ok
+}
+
+// inIssueRepository says whether a pull request of repo is in the repository of issue, whose
+// branches its tasks hold: GitHub's spelling of it (Issue.GitHubRepo), and the record's own
+// (Issue.Repo) for a record written before it carried GitHub's spelling, which names the same
+// repository, compared without case as every read of a repository name in the record compares it.
+// An issue whose record carries neither, one written before it carried its repository at all,
+// holds a branch in every repository: nothing yet says otherwise.
+func inIssueRepository(issue Issue, repo string) bool {
+	of := issue.GitHubRepo
+	if of == "" {
+		of = issue.Repo
+	}
+	return of == "" || strings.EqualFold(repo, of)
 }
 
 // takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false

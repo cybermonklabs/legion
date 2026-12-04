@@ -189,7 +189,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		held := false
 		if stored != nil {
-			_, held = stored.TaskOfBranch(issue.Key, fact.Branch)
+			_, held = stored.TaskOfBranch(*issue, fact.Repo, fact.Branch)
 		}
 		if !held {
 			e.logOnCommit(ctx, "workflow: a pull request opened on a branch no task of its issue holds is not recorded",

@@ -623,7 +623,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		{SHA: "c2d3e4", Before: "b1c2d3"},
 	}
 	pr := PullRequest{
-		Issue: issue.Key, Repo: "sjawhar/legion", Number: 1243, Branch: "legion/LEGION-208",
+		Issue: issue.Key, Repo: issue.GitHubRepo, Number: 1243, Branch: "legion/LEGION-208",
 		HeadSHA: "b1c2d3", HeadUpdatedAt: updatedAt,
 		Failing: []string{"unit"}, Cancelled: []string{"e2e"}, CheckedHead: "b1c2d3",
 		CheckRuns: []AttemptRun{{Name: "unit", ID: 91}, {Name: "lint", ID: 92}}, Generation: 4,
@@ -660,6 +660,8 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
+		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
+			ToldStuck: []StuckTold{{State: MergeStateBlocked}}},
 		// The moment of the last read that answered is read back as it was written, so the column
 		// the daemon tells a head read a minute ago from one nothing has read for a day by is
 		// carried by the write and the read rather than lost between them.
@@ -745,10 +747,11 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !samePullRequest(*gotPR, pr) {
 			t.Fatalf("pull request = %#v, want %#v", gotPR, pr)
 		}
-		byBranch, err := records.PullRequestByBranch(ctx, tx, pr.Repo, pr.Branch)
+		// The pull request has merged, so it is no open pull request of its branch.
+		byBranch, err := records.OpenPullRequestsOnBranch(ctx, tx, pr.Repo, pr.Branch)
 		must(t, err)
-		if !samePullRequest(*byBranch, pr) {
-			t.Fatalf("pull request by branch = %#v, want %#v", byBranch, pr)
+		if len(byBranch) != 0 {
+			t.Fatalf("open pull requests on %s = %#v, want none: %s#%d merged", pr.Branch, byBranch, pr.Repo, pr.Number)
 		}
 		byNumber, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 		must(t, err)
@@ -1242,6 +1245,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
+		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
@@ -3016,7 +3020,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
 			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
+		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after", "review_decision"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
@@ -3035,7 +3039,8 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"replay_claimed_at", "closed_at", "closed_how", "closed_by", "discarded_at", "discarded_by", "discard_reason"},
 		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
 		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
-		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
+		"pull_request_settled_heads": {"repo", "number", "kind", "position", "head", "fence"},
+		"pull_request_links":         {"issue", "repo", "number", "refused", "told_at"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for table, expected := range want {
@@ -3499,10 +3504,10 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 			if byNumber == nil || byNumber.Issue != pr.Issue {
 				t.Fatalf("PullRequestByNumber(%q, %d) = %#v, want the row of %s", name, pr.Number, byNumber, pr.Issue)
 			}
-			byBranch, err := records.PullRequestByBranch(ctx, tx, name, pr.Branch)
+			byBranch, err := records.OpenPullRequestsOnBranch(ctx, tx, name, pr.Branch)
 			must(t, err)
-			if byBranch == nil || byBranch.Issue != pr.Issue {
-				t.Fatalf("PullRequestByBranch(%q, %q) = %#v, want the row of %s", name, pr.Branch, byBranch, pr.Issue)
+			if len(byBranch) != 1 || byBranch[0].Issue != pr.Issue {
+				t.Fatalf("OpenPullRequestsOnBranch(%q, %q) = %#v, want the row of %s", name, pr.Branch, byBranch, pr.Issue)
 			}
 			recorded, err := PullRequestRecorded(ctx, tx, name, pr.Number)
 			must(t, err)
@@ -3515,11 +3520,11 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 		other := "cybermonklabs/legion"
 		byNumber, err := records.PullRequestByNumber(ctx, tx, other, pr.Number)
 		must(t, err)
-		byBranch, err := records.PullRequestByBranch(ctx, tx, other, pr.Branch)
+		byBranch, err := records.OpenPullRequestsOnBranch(ctx, tx, other, pr.Branch)
 		must(t, err)
 		recorded, err := PullRequestRecorded(ctx, tx, other, pr.Number)
 		must(t, err)
-		if byNumber != nil || byBranch != nil || recorded {
+		if byNumber != nil || len(byBranch) != 0 || recorded {
 			t.Fatalf("the reads of %s = %#v, %#v, %v; want nothing: it is another repository", other, byNumber, byBranch, recorded)
 		}
 	})

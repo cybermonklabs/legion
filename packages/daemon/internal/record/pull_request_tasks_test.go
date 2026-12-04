@@ -198,8 +198,8 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, again))
 	})
-	read("a pull request opened again on a's branch", "a", &again)
-	every("a pull request opened again on a's branch", []string{"a#LEGION-208", "b#LEGION-208.b"})
+	read("a second pull request opened on a's branch", "a", &first)
+	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
 // The idle view of an issue in merging reads the pull request of the task that merges

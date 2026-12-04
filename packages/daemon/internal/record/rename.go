@@ -57,13 +57,22 @@ const (
 	// RenameTableMergeSnapshot is the issue's merge snapshot, issues.merge_repo: a column of the
 	// issues table, counted apart from the record's repository since a snapshot is written of its
 	// own (PutMergeSnapshot).
-	RenameTableMergeSnapshot RenameTable = "merge_snapshot"
+	RenameTableMergeSnapshot    RenameTable = "merge_snapshot"
+	RenameTablePullRequestLinks RenameTable = "pull_request_links"
+	RenameTableOutbox           RenameTable = "outbox"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox}
+
+// renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
+// (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
+// name: a row of a kind of the release before names none, and means its issue's repository.
+var renamedPayloadKinds = "'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
+	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'"
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -104,6 +113,11 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		// directory, so it adds no spelling.
 		{RenameTableMergeSnapshot, `select key, ''::text, ''::text from issues
 			where project = $1 and lower(merge_repo) = lower($2) and ($3::text[] is null or key = any($3))`},
+		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
+			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
+		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
+			where i.project = $1 and o.kind in (` + renamedPayloadKinds + `) and lower(o.payload->>'repo') = lower($2)
+			and ($3::text[] is null or o.issue = any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -200,11 +214,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableIssues] = int(tag.RowsAffected())
 
-	rows, err := tx.Query(ctx, `select distinct on (mine.branch) other.issue, other.repo, mine.repo, mine.branch, mine.number
+	rows, err := tx.Query(ctx, `select distinct on (mine.number) other.issue, other.repo, mine.repo, mine.branch, mine.number
 		from pull_requests mine join pull_requests other
-		on other.branch = mine.branch and lower(other.repo) = lower($3) and other.issue <> mine.issue
+		on other.number = mine.number and lower(other.repo) = lower($3)
 		where mine.issue = $1 and lower(mine.repo) = lower($2)
-		order by mine.branch, other.issue`, issue, from, to)
+		order by mine.number, other.issue`, issue, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("read whether a pull request of %s would hold %s twice: %w", issue, to, err)
 	}
@@ -222,20 +236,24 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
 			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
 			// row of the issue, so it has no merge to choose and names no generation.
-			describe := fmt.Sprintf("delete the pull request of %s on %s, which %s holds on %s", issue, collision.Branch, collision.Holder, to)
-			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and branch = $3", describe, "", 0,
-				issue, from, collision.Branch); err != nil {
+			describe := fmt.Sprintf("delete pull request #%d of %s, which %s holds on %s", collision.Number, issue, collision.Holder, to)
+			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and number = $3", describe, "", 0,
+				issue, from, collision.Number); err != nil {
 				return RenameWrite{}, err
 			}
 		}
 		written.Deleted = collisions
+	}
+	if _, err := tx.Exec(ctx, `delete from pull_request_links mine using pull_request_links other
+		where mine.issue = $1 and lower(mine.repo) = lower($2) and lower(other.repo) = lower($3) and other.number = mine.number`,
+		issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("delete the links of %s that %s holds twice: %w", issue, to, err)
 	}
 	tag, err = tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)
@@ -258,6 +276,9 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)"},
 		{RenameTableMergeSnapshot, "update issues set merge_repo = $3 where key = $1 and lower(merge_repo) = lower($2)"},
+		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
+			where issue = $1 and kind in (` + renamedPayloadKinds + `) and lower(payload->>'repo') = lower($2)`},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
 		if err != nil {

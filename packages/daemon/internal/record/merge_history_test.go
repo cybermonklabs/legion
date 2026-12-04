@@ -172,3 +172,34 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 		t.Fatalf("the classes after the rename = %v, want %v: the one clock left names LEGION-1", got, want)
 	}
 }
+
+// An issue with several pull requests — two on legion/<KEY> in its own repository and a third in
+// another repository — appears once in MergeHistoryRows and picks its own pull request on its
+// default branch.
+func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := closedIssueFixture("ACME-10", 1)
+	issue.DefaultBranch = "main"
+	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3955, Branch: "legion/ACME-10",
+			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3654, Branch: "legion/ACME-10",
+			Base: "main", HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/gadgets", Number: 7, Branch: "legion/ACME-10",
+			Base: "main", HeadSHA: head, State: PullRequestOpen}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.MergeHistoryRows(ctx, tx, "ACME", nil)
+		must(t, err)
+		if len(rows) != 1 {
+			t.Fatalf("MergeHistoryRows returned %d rows, want 1: %+v", len(rows), rows)
+		}
+		if rows[0].Class != MergeHistoryAnswered || rows[0].Evidence.PullRequest == nil || rows[0].Evidence.PullRequest.Number != 3654 {
+			t.Fatalf("MergeHistoryRows[0] = %+v, want ANSWERED with #3654", rows[0])
+		}
+	})
+}

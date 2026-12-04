@@ -4024,7 +4024,11 @@ func (e *Engine) pullRequest(ctx context.Context, tx pgx.Tx, repo string, number
 // reason.
 func (e *Engine) pullRequestByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
-		return e.store.PullRequestByBranch(ctx, tx, name, branch)
+		prs, err := e.store.OpenPullRequestsOnBranch(ctx, tx, name, branch)
+		if err != nil || len(prs) == 0 {
+			return nil, err
+		}
+		return &prs[0], nil
 	})
 }
 
@@ -4041,7 +4045,11 @@ func (e *Engine) pullRequestRow(ctx context.Context, tx pgx.Tx, repo string, num
 
 func (e *Engine) pullRequestRowByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
-		return e.store.PullRequestRowByBranch(ctx, tx, name, branch)
+		prs, err := e.store.OpenPullRequestRowsOnBranch(ctx, tx, name, branch)
+		if err != nil || len(prs) == 0 {
+			return nil, err
+		}
+		return &prs[0], nil
 	})
 }
 
