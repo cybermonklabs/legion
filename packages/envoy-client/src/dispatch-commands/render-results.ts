@@ -253,12 +253,16 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  // A cut by code point, so no character is cut in two and printed as a lone surrogate.
-  const points = Array.from(observed);
-  if (cut && points.length > BRIEF_READING_CHARACTERS) {
-    return [
-      `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
-    ];
+  // A string holds no more code points than UTF-16 units, so a reading of at most
+  // BRIEF_READING_CHARACTERS units is never cut, and builds no array of its points.
+  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
+    // A cut by code point, so no character is cut in two and printed as a lone surrogate.
+    const points = Array.from(observed);
+    if (points.length > BRIEF_READING_CHARACTERS) {
+      return [
+        `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
+      ];
+    }
   }
   return [`${indent}Reading: ${observed}`];
 }
