@@ -684,7 +684,11 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 			return err
 		}
 	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: held,
+	named, err := claimNamed(record.Issue{Key: check.Issue, Project: check.Project}, check.Role, held)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
 }
 
