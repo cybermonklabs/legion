@@ -11,6 +11,7 @@ import {
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
+import { listTrigger, pickFromList } from "./filters";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import {
   connect,
@@ -458,11 +459,12 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 
   const path = `/api/v1/issues/${issue.key}`;
   const status = "todo";
+  const statusTrigger = listTrigger(page.getByTestId("issue-header"), "Status");
   const writes = watchWrites(page, "PATCH", path);
   const answers = watchAnswers(page, "PATCH", path);
   const network = await outage(page, `**${path}`, "PATCH");
   await navigateInApp(page, conversation);
-  await page.getByLabel("Status").selectOption(status);
+  await pickFromList(statusTrigger, "Todo");
   await expect
     .poll(() => writes.length, "the status change attempted a request")
     .toBeGreaterThan(0);
@@ -523,7 +525,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
         (event) => event.type === "issue.updated" && event.payload.status === status
       )
     ).toHaveLength(1);
-    await expect(page.getByLabel("Status")).toHaveValue(status);
+    await expect(statusTrigger).toHaveAccessibleName("Status Todo");
     await expect(composer).toHaveValue(draft);
     await expect
       .poll(() => sockets.received.filter((type) => type === "events_start").length)

@@ -474,7 +474,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#how-the-two-process-job-finds-the-retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
-        # 140 s x 1.15 = 161 s -> 3 min: one candidate built, a pod measurement until runs of it are.
+        # 140 s x 1.15 = 161 s -> 3 min: one candidate built, a pod measurement and the step's
+        # measured maximum.
         timeout-minutes: 3
         run: |
           report="$RUNNER_TEMP/retention-pair.txt"
@@ -509,7 +510,8 @@ jobs:
         working-directory: packages/envoy
       - name: Browser-test the two-builds rows against the previous release's dashboard
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-builds-step-runs-against
-        # (156 s + 60 s) x 1.15 = 248 s -> 5 min, from pod measurements until runs of it are.
+        # (156 s + 60 s) x 1.15 = 248 s -> 5 min, from pod measurements: the step's measured
+        # maximum, above run 47309483970's 88 s.
         timeout-minutes: 5
         env:
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}

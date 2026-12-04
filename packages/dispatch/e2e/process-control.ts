@@ -22,9 +22,14 @@ export interface StartProcessOptions {
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
  *  refuses a value that is not a port number, or returns undefined when the stack runs no control
- *  server. */
+ *  server. No OS chooses this port: with it unset `controlOrigin` refuses every control request, so
+ *  the refusal ends on who sets the variable rather than on `harnessPort`'s own last sentence. */
 export function controlPort(env: NodeJS.ProcessEnv = process.env): number | undefined {
-  const { port } = harnessPort(env, controlPortVariable);
+  const { port } = harnessPort(
+    env,
+    controlPortVariable,
+    "The harness pool (e2e/harness-pool.ts) sets it for each stack it starts in two-process mode."
+  );
   return port === 0 ? undefined : port;
 }
 

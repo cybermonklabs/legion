@@ -123,11 +123,11 @@ export default defineConfig({
   worker: { format: "es", plugins: () => [notices.worker()] },
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
-    // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which CI sets on every step, so
-    // two builds of one commit can still carry distinct entry chunks. No script in
-    // packages/dispatch sets it (packages/envoy/scripts/build-dispatch-build.sh sets DISPATCH_BUILD
-    // to the commit it builds): the two-process rows take a B of their own from a release's web
-    // dist, not from this commit.
+    // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
+    // not always the one built, and over the clock, which differs per build. Its one caller,
+    // packages/envoy/scripts/build-dispatch-build.sh, sets it to the commit it builds, so one
+    // commit builds the same bytes in every run. No script in packages/dispatch sets it: the
+    // two-process rows take a B of their own from a release's web dist, not from this commit.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
