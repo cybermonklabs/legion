@@ -2318,7 +2318,7 @@ skip_step='Test the database skip counter'
 k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skip_step" \
   ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
-kept_expect "a missing base jobs-page step does not fail the direct harness" 0 '0 failure(s)'
+kept_expect "a known direct step passes with a successful head conclusion and no base jobs-page step" 0 '0 failure(s)'
 
 kept_variant="$work/kept-base-direct-step-renamed"
 cp -R "$kept_skip_ranks" "$kept_variant"
@@ -2330,8 +2330,6 @@ kept_expect "a renamed base jobs-page step does not fail the direct harness" 0 '
 kept_direct="$work/kept-direct-verdict"
 cp -R "$kept_skip_ranks" "$kept_direct"
 log="$kept_direct/logs/143658820420.txt"
-kept_read "$kept_direct" "$kept_changed_skip_harness"
-kept_expect "a known direct step with a successful head conclusion passes" 0 '0 failure(s)'
 for failure in 'FAIL: a new check failed' '##[error]Process completed with exit code 7.'; do
   cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
   printf '2026-12-02T18:22:21.5000000Z %s\n' "$failure" >> "$log"
@@ -2461,24 +2459,10 @@ mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
 
-# Append the CPU reader's pooled verdicts under a "Run" header that names no step kept knows.
-direct_log="$log"
-awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
-    print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
-    print $1 " ##[endgroup]"
-    keep=1
-    next
-  }
-  keep && /##\[endgroup\]/ { exit }
-  keep { print }' "$kept_shell/logs/$shell_job.txt" >> "$direct_log"
-kept_read "$kept_variant" "$kept_changed_shell"
-check "an unknown direct step at head fails by harness and step name" \
-  "$(is "$status:$err" '1:go_cpu_record.py kept: head run 93002: harness .github/scripts/go_cpu_record.test.sh: its direct step "Run .github/scripts/go_cpu_record.test.sh" is not one kept knows, so its conclusion is unread')"
-
-kept_variant="$work/kept-base-direct-step-unknown"
-cp -R "$kept_shell" "$kept_variant"
-log="$kept_variant/logs/$shell_job.txt"
-awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
+# Replace the pooled header with a direct command preview; leave the harness output after it.
+as_direct_step() {
+  local log=$1
+  awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
     print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
     print $1 " ##[endgroup]"
     direct=1
@@ -2486,9 +2470,28 @@ awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
   }
   direct && /##\[endgroup\]/ { direct=0; next }
   1' "$log" > "$log.new"
-mv "$log.new" "$log"
+  mv "$log.new" "$log"
+}
+
+kept_variant="$work/kept-head-direct-step-unknown"
+cp -R "$kept_shell" "$kept_variant"
+as_direct_step "$kept_variant/logs/93025.txt"
+kept_read "$kept_variant" "$kept_changed_shell"
+check "an unknown direct step at head fails by harness and step name" \
+  "$(is "$status:$err" '1:go_cpu_record.py kept: head run 93002: harness .github/scripts/go_cpu_record.test.sh: its direct step "Run .github/scripts/go_cpu_record.test.sh" is not one kept knows, so its conclusion is unread')"
+
+kept_variant="$work/kept-base-direct-step-unknown"
+cp -R "$kept_shell" "$kept_variant"
+as_direct_step "$kept_variant/logs/$shell_job.txt"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "an unknown direct step at base does not fail the harness" 0 '0 failure(s)'
+log="$kept_variant/logs/93025.txt"
+cpu_case='four runs exit 2'
+grep -v "PASS: $cpu_case$" "$log" > "$log.new"
+mv "$log.new" "$log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a missing head case still fails when the base direct step is unknown" 1 \
+  ".github/scripts/go_cpu_record.test.sh::$cpu_case:1: absent"
 
 kept_variant="$work/kept-skipped-base-test-job"
 cp -R "$kept_shell" "$kept_variant"
