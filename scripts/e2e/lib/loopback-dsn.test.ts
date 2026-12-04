@@ -478,3 +478,83 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
     });
   }
 });
+
+// empty_public_schema on a real server: a proof that runs twice on one database (architecture-
+// kinds.sh, verification-results.sh, dispatch-claimant-delivery.sh, lib/two-builds.sh) gives the
+// server a public schema the reset emptied, and the server migrates it from nothing. A migration
+// that makes a sequence of its own (20261129073743_pull_request_window_facts.up.sql's
+// merge_window_queue_requests) fails on the second run when the reset left that sequence. The
+// case makes a database of its own on the server LEGION_TEST_PG_DSN names, and skips, naming what
+// is missing, where this run has no psql or no server, as e2e/__tests__/psql-session.test.ts does.
+const pgServer = process.env.LEGION_TEST_PG_DSN ?? "";
+const pgMissing = [
+  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
+  ...(pgServer === ""
+    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
+    : []),
+];
+if (pgMissing.length > 0) {
+  console.warn(
+    `Skipped the empty_public_schema case in ${import.meta.path}. This run does not have: ` +
+      `${pgMissing.join("; ")}. Supply what is missing and run the tests again.`
+  );
+}
+
+/** psql's answer to sql on the database dsn names: its exit status, its rows and its errors. */
+function psqlRun(dsn: string, sql: string): { code: number; rows: string; errors: string } {
+  const run = Bun.spawnSync(["psql", dsn, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-c", sql], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    rows: run.stdout.toString().trim(),
+    errors: run.stderr.toString().trim(),
+  };
+}
+
+describe.skipIf(pgMissing.length > 0)("lib/loopback-dsn.sh's empty_public_schema", () => {
+  test("leaves no relation in the public schema, so a migration that makes a sequence runs again", () => {
+    const database = `loopback_empty_${process.pid}_${Date.now()}`;
+    const url = new URL(pgServer);
+    url.pathname = `/${database}`;
+    expect(psqlRun(pgServer, `create database ${database}`)).toMatchObject({ code: 0, errors: "" });
+    try {
+      // What a migration makes: a table with the sequence it owns, a view over it, and a sequence
+      // of its own, as merge_window_queue_requests is.
+      const made = psqlRun(
+        url.href,
+        "create table kept (id bigint generated always as identity primary key); " +
+          "create view kept_ids as select id from kept; create sequence queue_requests"
+      );
+      expect(made).toMatchObject({ code: 0, errors: "" });
+
+      const reset = Bun.spawnSync(
+        [
+          "bash",
+          "-c",
+          '. "$1/scripts/e2e/lib/loopback-dsn.sh" && empty_public_schema "$2"',
+          "reset",
+          root,
+          url.href,
+        ],
+        { stderr: "pipe", stdout: "pipe" }
+      );
+      expect(reset.exitCode).toBe(0);
+
+      const left = psqlRun(
+        url.href,
+        "select c.relkind::text || ' ' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace " +
+          "where n.nspname = 'public' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') " +
+          "order by 1"
+      );
+      expect(left).toEqual({ code: 0, rows: "", errors: "" });
+      expect(psqlRun(url.href, "create sequence queue_requests")).toMatchObject({
+        code: 0,
+        errors: "",
+      });
+    } finally {
+      psqlRun(pgServer, `drop database if exists ${database} with (force)`);
+    }
+  });
+});
