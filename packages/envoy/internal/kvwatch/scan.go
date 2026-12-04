@@ -19,12 +19,12 @@ import (
 // watcher held a scan to before kvwatch moved to the jetstream watcher, which has none.
 const ScanIdleTimeout = 10 * time.Second
 
-// KeyScan counts what one pass over a bucket's existing keys delivered. Puts counts live entries
-// handed to visitLive, from the watch or from the stream's leader. Markers counts the delete
-// markers the watch delivered. A key counts in both when the watch delivers a marker written
-// after the list and the leader read returns a put. A leader read that finds no value adds to
-// neither count. Do not report the counts as one total of "keys": a few claims beside many
-// subjects would read as claims left unrestored (LEGION-360).
+// KeyScan counts what a key scan or ScanWritesSince delivered. Puts counts entries handed to
+// visitLive, from the watch or from the stream's leader. Markers counts the delete and purge
+// markers the watch delivered. In a key scan, a key counts in both when the watch delivers a
+// marker written after the list and the leader read returns a put. A leader read that finds no
+// value adds to neither count. Do not report the counts as one total of "keys": a few claims
+// beside many subjects would read as claims left unrestored (LEGION-360).
 type KeyScan struct {
 	Puts    int
 	Markers int
@@ -48,7 +48,7 @@ func (s *KeyScan) count(entry Entry) bool {
 // unexported (nats.go v1.55.0 jetstream/kv.go), so the scan could not tell which options it was
 // given. IncludeHistory, UpdatesOnly and ResumeFromRevision would each make the watch's first
 // delivery something other than the newest message of each key, so none of them can be passed
-// either.
+// either. Use ScanWritesSince to read the writes since a revision.
 type ScanOption func(*scanOptions)
 
 // scanOptions is what a scan's ScanOptions set.
@@ -126,13 +126,40 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 	return drainScan(context.Background(), kv, keys, true, what, idle, log, visitLive, opts)
 }
 
+// ScanWritesSince hands visitLive each retained put matching keys at or after from (at least 1),
+// in stream order, including repeated puts of a key. The watch delivers markers too; they count
+// in KeyScan but are not handed to visitLive. This is not a key scan: it takes no list, reads no
+// stream state and makes no leader read. The key scans take no revision because they need the
+// watch to deliver only the newest message of each key, not a sequence of writes.
+//
+// The watch's nil entry ends the messages written up to the watch's start. Writes after that
+// come after the nil entry and are not handed over; read them next time starting one revision
+// past the cursor. cistore.Writer.ReadMarks starts its cursor at the stream's LastSeq read before
+// the watch and advances it to the newest revision handed over.
+//
+// As in ScanExistingKeys, a watch that delivers no entry for idle times out. An early close
+// without a nil entry, ctx ending or a visitLive error also fails the read. The watch uses a
+// context derived from ctx and cancelled on return, with the same stop-and-drain behavior as
+// ScanExistingKeys.
+func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
+	if from == 0 {
+		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watcher, err := kv.WatchKeys(ctx, keys, jetstream.ResumeFromRevision(from))
+	if err != nil {
+		return KeyScan{}, err
+	}
+	return scanFirstDelivery(ctx, watcher, what, idle, log, visitLive, nil)
+}
+
 // drainScan is both scans (ScanExistingKeys, ScanFilteredKeys) over patterns: the stream's state;
 // the list of each pattern's keys through its last sequence; one watch of them all
 // (WatchFilteredKeys where filtered, else WatchKeys of the one pattern), opened even when the list
-// names no key, so a scan makes exactly one; its first delivery up to the nil entry, the one place
-// the watcher's two endings, ctx's end and the scan's own idle bound are told apart; and then each
-// listed key that the first delivery left out or whose newest entry in it was a marker written
-// after the list, read from the leader in the list's order.
+// names no key, so a scan makes exactly one; its first delivery up to the nil entry
+// (scanFirstDelivery); and then each listed key that the first delivery left out or whose newest
+// entry in it was a marker written after the list, read from the leader in the list's order.
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
@@ -184,47 +211,11 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		return KeyScan{}, err
 	}
 
-	done := func() {
-		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
-		// so a stop that ran after that one is no fault of the scan's and says nothing worth a line.
-		if err := watcher.Stop(); err != nil && ctx.Err() == nil {
-			log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
-		}
-		go bus.DrainWatcher(watcher)
-	}
-	timer := time.NewTimer(idle)
-	defer timer.Stop()
-	var scan KeyScan
-	updates := watcher.Updates()
-firstDelivery:
-	for {
-		select {
-		case entry, open := <-updates:
-			if !open {
-				return KeyScan{}, fmt.Errorf("%s: the bucket's watch ended after %d entries, before it had delivered them all", what, scan.Puts+scan.Markers)
-			}
-			if entry == nil {
-				timer.Stop()
-				done()
-				break firstDelivery
-			}
-			timer.Reset(idle)
-			live := JetStreamEntry(entry)
-			settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
-			if !scan.count(live) {
-				continue
-			}
-			if err := visitLive(live); err != nil {
-				done()
-				return KeyScan{}, err
-			}
-		case <-timer.C:
-			done()
-			return KeyScan{}, fmt.Errorf("%s: the bucket's watch delivered nothing for %s after %d entries: %w", what, idle, scan.Puts+scan.Markers, ErrScanTimedOut)
-		case <-ctx.Done():
-			done()
-			return KeyScan{}, fmt.Errorf("%s: the read's context ended after %d entries, before the bucket's watch had delivered them all: %w", what, scan.Puts+scan.Markers, ctx.Err())
-		}
+	scan, err := scanFirstDelivery(ctx, watcher, what, idle, log, visitLive, func(live Entry) {
+		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
+	})
+	if err != nil {
+		return KeyScan{}, err
 	}
 
 	for _, key := range listed {
@@ -246,6 +237,54 @@ firstDelivery:
 	return scan, nil
 }
 
+// scanFirstDelivery reads a watch through its nil entry, distinguishing an early close, ctx
+// ending and the idle bound. beforeCount, if set, sees every entry, including markers.
+func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
+	done := func() {
+		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
+		// so a stop that ran after that one is no fault of the scan's and says nothing worth a line.
+		if err := watcher.Stop(); err != nil && ctx.Err() == nil {
+			log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
+		}
+		go bus.DrainWatcher(watcher)
+	}
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
+	var scan KeyScan
+	updates := watcher.Updates()
+	for {
+		select {
+		case entry, open := <-updates:
+			if !open {
+				return KeyScan{}, fmt.Errorf("%s: the bucket's watch ended after %d entries, before it had delivered them all", what, scan.Puts+scan.Markers)
+			}
+			if entry == nil {
+				timer.Stop()
+				done()
+				return scan, nil
+			}
+			timer.Reset(idle)
+			live := JetStreamEntry(entry)
+			if beforeCount != nil {
+				beforeCount(live)
+			}
+			if !scan.count(live) {
+				continue
+			}
+			if err := visitLive(live); err != nil {
+				done()
+				return KeyScan{}, err
+			}
+		case <-timer.C:
+			done()
+			return KeyScan{}, fmt.Errorf("%s: the bucket's watch delivered nothing for %s after %d entries: %w", what, idle, scan.Puts+scan.Markers, ErrScanTimedOut)
+		case <-ctx.Done():
+			done()
+			return KeyScan{}, fmt.Errorf("%s: the read's context ended after %d entries, before the bucket's watch had delivered them all: %w", what, scan.Puts+scan.Markers, ctx.Err())
+		}
+	}
+}
+
 // ErrScanTimedOut is the error a scan that delivered no entry within its idle bound carries
-// (ScanExistingKeys).
+// (ScanExistingKeys, ScanWritesSince).
 var ErrScanTimedOut = errors.New("the scan timed out")
