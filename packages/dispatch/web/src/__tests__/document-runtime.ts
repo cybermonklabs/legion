@@ -1,9 +1,12 @@
 import type {
   BlockMark,
   DocumentJSON,
+  EditorInsertHost,
   EditorReferencePicker,
   EditorReferences,
+  PendingPicture,
   ReferenceInsertion,
+  RetryPlace,
 } from "@legion/proof-editor";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -40,6 +43,13 @@ export interface FakeEditor {
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
+  insertHost: EditorInsertHost | null | undefined;
+  insertedPictures: [RetryPlace, PendingPicture][];
+  insertPictureResult: boolean;
+  removedPictures: string[];
+  removePictureResult: RetryPlace | undefined;
+  resolvedPictures: [string, string][];
+  resolvePictureResult: boolean;
   options: EditorOptions;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
@@ -160,12 +170,19 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
+      insertHost: undefined,
+      insertedPictures: [],
+      insertPictureResult: false,
       insertions: [],
       markdown: undefined,
       options,
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
+      removedPictures: [],
+      removePictureResult: undefined,
+      resolvedPictures: [],
+      resolvePictureResult: false,
       root,
       revealed: false,
       selectionEmpty: true,
@@ -231,6 +248,23 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertReference(insertion: ReferenceInsertion) {
         editor.insertions.push(insertion);
         return true;
+      },
+      setInsertHost(host: EditorInsertHost | null) {
+        editor.insertHost = host;
+      },
+      resolvePendingPicture(address: string, markdown: string) {
+        editor.resolvedPictures.push([address, markdown]);
+        return !editor.destroyed && editor.access === "edit" && editor.resolvePictureResult;
+      },
+      removePendingPicture(address: string) {
+        editor.removedPictures.push(address);
+        return !editor.destroyed && editor.access === "edit"
+          ? editor.removePictureResult
+          : undefined;
+      },
+      insertPendingPicture(place: RetryPlace, picture: PendingPicture) {
+        editor.insertedPictures.push([place, picture]);
+        return !editor.destroyed && editor.access === "edit" && editor.insertPictureResult;
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
