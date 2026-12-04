@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// omp_setup_wizard_off reads back as Oh My Pi reads the file: one YAML document. Without this row a
-// wizard left open shows only in a live rig, as a pane that sits on "Setup step 1 of 5". The three
-// model-route libraries' own tests read the config.yml each one writes.
+// Read omp_setup_wizard_off's output as Oh My Pi does: one YAML document. A wizard left open
+// otherwise shows only in a live rig, as a pane that sits on "Setup step 1 of 5". The model-route
+// libraries' own tests read the config.yml each one writes.
 const lib = import.meta.dir;
 const dir = temporaryDirectory("omp-home-test");
 

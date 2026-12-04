@@ -216,8 +216,7 @@ const (
 // take no new work, so the work goes to an issue of the tree whose pull request is still open, or
 // to a person.
 //
-// It names no notice kind: a phase worker's session holds no notice, so a news text that reads as
-// one would tell a worker of a notice routed to the wrong session.
+// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {

@@ -38,12 +38,13 @@ afterEach(() => {
   }
 });
 
-// The probe runs each walk in a shell with the rigs' helpers sourced, the skill-scenario rig's two
-// taken from its script, and prints one line a walk: its name, its exit status, and the first line
-// it wrote on stderr. `fail` is a driver's, here one that prints and returns, so refuse_leftovers'
-// report reaches the line. The two port walks ask for PORT, a port this test listens on
-// (heldPort), so the socket is found in /proc/net/tcp and each walk goes on to the processes it
-// must read; a port nothing listens on ends them earlier, with 1, at "0 sockets listen".
+// The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
+// two taken from its script, and prints one line a walk: its name, its exit status, and the first
+// line it wrote on stderr. `fail` is a driver's, here
+// one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
+// for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
+// each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
+// 1, at "0 sockets listen".
 const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
@@ -64,7 +65,6 @@ walk() {
 walk procs_naming procs_naming "$work" LEGION_E2E_RUN XDG_CONFIG_HOME
 walk marked_processes marked_processes "$work"
 walk stop_marked_processes stop_marked_processes "$work"
-walk run_processes run_processes
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
@@ -110,7 +110,6 @@ perl.test(
       "procs_naming",
       "marked_processes",
       "stop_marked_processes",
-      "run_processes",
       "listening_holders",
       "held_only_by",
       "run_env_pids",
@@ -119,7 +118,7 @@ perl.test(
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
-    for (const name of ["procs_naming", "marked_processes", "run_processes", "run_env_pids"]) {
+    for (const name of ["procs_naming", "marked_processes", "run_env_pids"]) {
       expect(got.find((walk) => walk.name === name)?.said).toMatch(/lists no process's environ/);
     }
     expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toMatch(/lists no process/);
@@ -190,7 +189,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(11);
+    expect(got).toHaveLength(10);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }

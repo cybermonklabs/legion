@@ -132,7 +132,8 @@ fi
 # runs LEGION_OMP_PATH. Otherwise it is --omp's build, else .omp-pin's, under the operator's mise
 # tool store, run as the daemon runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for
 # the tool's environment, and the install's own bin/omp by its absolute path, never an `omp` looked
-# up on PATH, where an operator's wrapper could answer instead.
+# up on PATH, where an operator's wrapper could answer instead (and a wrapper's own setup could
+# rewrite the profile).
 # omp_named is how a refusal below names the Oh My Pi that ran.
 if [ -n "$omp_path" ]; then
   omp=$(realpath -e -- "$omp_path")

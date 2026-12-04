@@ -562,10 +562,7 @@ procs_naming() {
 # `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
 # which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
 # when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
-# They are: claude-backend-tmux.sh's pane_watcher (watcher_pid), stage4b-sandbox-tree.sh's
-# watch_raw pod and event watches (watch_pid, events_pid), its node-memory and interests samplers
-# (sampler_pid, interests_pid) and its pod_shape_watcher (shape_pid), lib/github-apps.sh's token
-# refresher (app_token_refresher) and lib/bridge-tunnel.sh's watchdog (bridge_watchdog_pid).
+# This includes claude-backend-tmux.sh's pane_watcher (watcher_pid).
 run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
@@ -584,55 +581,21 @@ marked_processes() {
   procs_naming "$1" "${run_marks[@]}"
 }
 
-# stop_marked_processes DIR [GRACE] ends every process of the run under DIR (marked_processes), with
+# stop_marked_processes DIR ends every process of the run under DIR (marked_processes), with
 # everything under each, and no other: each is stopped only through freeze_if, while it is the
 # process the walk read and still carries the run's mark, and then ended with its tree
-# (kill_frozen), so a child that cleared its environment, and so carries no mark, goes with the
-# process that started it. A pid the kernel gave to another process since gets no signal. GRACE, in
-# seconds (default 0), gives each SIGTERM first and that long for all of them to exit: a pane's Oh
-# My Pi in the middle of a token refresh gets the time to write the rotated token back to the
-# operator's database before it goes, where a plain SIGKILL could leave it a refresh token that is
-# already spent. Each one's children are read while it is stopped for its TERM, and theirs below,
-# under running parents, each parent held to its start and each child to its parent and its own
-# start (proc_descendants), so a child it leaves behind when it exits is still ended, by its own
-# start time, and a stranger that took a reaped pid below is not. A process still alive after
-# GRACE, or every one with no GRACE, is ended with its tree. It prints why and fails with 2 when the
-# run's processes could not be read, having signalled nothing, and fails with 2 after its signals
-# when a process's tree below it could not be read (proc_children).
+# (kill_frozen), so a child that cleared its environment goes with the process that started it.
+# A pid the kernel gave to another process since gets no signal. It prints why and fails with 2
+# when the run's processes could not be read, having signalled nothing, and fails with 2 after
+# its signals when a process's tree below it could not be read (proc_children).
 stop_marked_processes() {
-  local dir=$1 grace=${2:-0} pairs pid start i entry status=0 found
-  local -a sent=() alive=() below=()
+  local dir=$1 pairs
   pairs=$(marked_processes "$dir") || {
     echo "stop_marked_processes: stopped no process of the run under $dir, since none could be named" >&2
     return 2
   }
   [ -n "$pairs" ] || return 0
-  if [ "$grace" -gt 0 ]; then
-    while read -r pid start; do
-      freeze_if "$pid" "$start" STOP names_dir "$dir" "${run_marks[@]}" || continue
-      found=$(proc_descendants "$pid" "$start") || status=2
-      [ -z "$found" ] || mapfile -t -O "${#below[@]}" below <<<"$found"
-      kill -TERM "$pid" 2>/dev/null || true
-      kill -CONT "$pid" 2>/dev/null || true
-      sent+=("$pid $start")
-    done <<<"$pairs"
-    alive=(${sent[@]+"${sent[@]}"})
-    for ((i = 0; i < grace * 5 && ${#alive[@]} > 0; i++)); do
-      sleep 0.2
-      sent=("${alive[@]}")
-      alive=()
-      for entry in "${sent[@]}"; do
-        [ "$(proc_start "${entry%% *}")" != "${entry#* }" ] || alive+=("$entry")
-      done
-    done
-    pairs=
-    [ "${#alive[@]}" = 0 ] || pairs=$(printf '%s\n' "${alive[@]}")
-  fi
-  kill_held "$dir" "${run_marks[@]}" <<<"$pairs" || status=2
-  for entry in ${below[@]+"${below[@]}"}; do
-    freeze_if "${entry%% *}" "${entry#* }" KILL || true
-  done
-  return "$status"
+  kill_held "$dir" "${run_marks[@]}" <<<"$pairs"
 }
 
 # proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,
