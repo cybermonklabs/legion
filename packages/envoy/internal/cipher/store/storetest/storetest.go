@@ -17,20 +17,20 @@
 // its own (OpenFrom's, a Filled's), but Open's template is its login's on the server, one per
 // login and migration set, as this harness's is. This harness differs from Dispatch's in three
 // ways:
-//   - Nothing drops the template, where a process that builds a Dispatch template drops each other
-//     template of its login that no running test process holds: every broker test binary of a
-//     run, and of every later run of the same migration set on that server, that connects as one
-//     login copies that login's one template, so no binary owns it, and none could drop it while
-//     another copies it. There is one template per login and migration set, owned by that login,
-//     because Postgres copies a database only for its owner, for a superuser, or where the
-//     database is marked a template, and a copy keeps its template's owner of schema and tables:
-//     another login's template refuses the copy, and even marked a template it hands the copy a
-//     schema and tables that login owns. CI gives each job a server of its own. A server that
-//     outlives runs (a dev box's) keeps one template per login and migration set, which drop
-//     database reclaims when no run is using it. The name comes from the embedded migration files
-//     (store.MigrationsDigest) and the login alone, so a change to how Migrate applies them that
-//     leaves the files as they are reuses the template the earlier code built; drop it there to
-//     build it again.
+//   - Nothing drops the template, where a process that builds Dispatch's Open template drops each
+//     other dispatch_shared_v1_ template of its login that no running test process holds, and
+//     never a broker_template_ one: every broker test binary of a run, and of every later run of
+//     the same migration set on that server, that connects as one login copies that login's one
+//     template, so no binary owns it, and none could drop it while another copies it. There is one
+//     template per login and migration set, owned by that login, because Postgres copies a
+//     database only for its owner, for a superuser, or where the database is marked a template,
+//     and a copy keeps its template's owner of schema and tables: another login's template refuses
+//     the copy, and even marked a template it hands the copy a schema and tables that login owns.
+//     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
+//     template per login and migration set, which drop database reclaims when no run is using it.
+//     The name comes from the embedded migration files (store.MigrationsDigest) and the login
+//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.

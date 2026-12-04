@@ -964,8 +964,8 @@ redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at 
 own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens`
 (`hold_test.go`), which stays serial for its span of real time: Go resumes no parallel top-level
-test until every serial one has run, so it builds the template the others clone (`storetest.Open`)
-before any of them runs, and none of them waits in that build.
+test until every serial one has run. `storetest.Main` has found or made the template the tests
+clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same
 `storetest.SetDefaultParallel`. Five of its tests stay serial, each with its comment: the grammar
@@ -1237,7 +1237,7 @@ The broker's `packages/envoy/internal/cipher/store/storetest` (`URL`, `Open`) co
 Every broker test binary of a run, and of every later run of the same migrations on that server as that login, copies it, so no binary owns it.
 It is the login's because Postgres copies a database only for its owner, a superuser, or where the database is marked a template, and a copy keeps its template's owner of schema and tables: another login's template would refuse the copy, or hand it a schema and tables that login owns.
 It differs from Dispatch's in three ways.
-Nothing drops it, where a process that builds a Dispatch template drops each other template of its login that no running process holds (below).
+Nothing drops it, where a process that builds Dispatch's Open template drops each other `dispatch_shared_v1_` template of its login that no running process holds, and never a `broker_template_` one (below).
 A test drops its own copy in its own cleanup (`testdb.DatabaseOn` with the template) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
 And each create and drop opens a connection of its own, so no pool outlives a test.
 CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.

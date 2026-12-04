@@ -1190,8 +1190,9 @@ func teardownExec(database, statement string) error {
 }
 
 // dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
-// up to its bound. Drops in flight together share one checkpoint. Run drops each template the
-// same way (dropThenForce).
+// up to its bound. Drops in flight together share one checkpoint. Run drops each of the binary's
+// own templates the same way (dropThenForce); it never drops Open's template, which is the
+// server's.
 func dropDatabase(name string) {
 	goDrop(name, func() string { return dropThenForce(name, "isolated database") })
 }
