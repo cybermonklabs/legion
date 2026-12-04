@@ -62,10 +62,11 @@
 -- database stopped, before the earlier image is pinned. Which blocks run depends on the release
 -- the rollback goes to. A rollback to a release that holds 20261201223437 (such as
 -- legion-v26.92.0) runs the ways back of 20261203212249_stacked_merge_snapshots and
--- 20261203194037_tree_run, then block A once for each project, with <PROJECT> its key, in any
--- order, and no block B and no other way back: that release reads every column and value that
--- block B drops. Block B runs once, after block A ran for every project, only in a rollback to a
--- release before 20261201223437.
+-- 20261203194037_tree_run, then that of 20261203110224_claim_session_agent on a database that
+-- recorded it, which legion-v26.92.0 does not hold, then block A once for each project, with
+-- <PROJECT> its key, in any order, and no block B and no other way back: that release reads every
+-- column and value that block B drops. Block B runs once, after block A ran for every project,
+-- only in a rollback to a release before 20261201223437.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
 -- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On
