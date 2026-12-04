@@ -152,7 +152,7 @@ const (
 // whole of the duplication between the two queries. It is the measurement list of
 // dispatch://INFRA-7302's S1 (branch legion/INFRA-7302-ranking, never merged into the issue's
 // branch): each ranking option measured on it changes rank and nothing else. rank scores a row by
-// its vector, searchColumn: search's own statements pass searchKeywordRank. Every arm carries
+// its vector, searchColumn: search's own statements pass searchKeywordSaturation. Every arm carries
 // 'keyword' as its own list column, which the shared fused CTE reads to tell this list's rows from
 // the meaning list's; in the keyword-only query it is the only value the column ever takes. Every
 // arm carries q's three filters (searchRowFilters) in the arm itself, so a filtered search reads
@@ -392,23 +392,81 @@ func searchDocumentKeywordLeg(rank func(searchColumn string) string) string {
 	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, searchNoKind&^(1<<searchDocumentKind))
 }
 
-// searchKeywordLegsSQL is search's own keyword list, each match ranked by ts_rank_cd with length
-// normalisation (searchKeywordRank), searchKeywordLegsSeveralSQL the same list narrowed to
-// several projects, and the Until forms each of them with the date window's end (searchWindow).
+// searchKeywordLegsSQL is search's own keyword list, each match ranked by BM25's term saturation
+// (searchKeywordSaturation), searchKeywordLegsSeveralSQL the same list narrowed to several
+// projects, and the Until forms each of them with the date window's end (searchWindow).
 var (
-	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
-	searchKeywordLegsSeveralSQL      = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, 0)
-	searchKeywordLegsUntilSQL        = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, 0)
-	searchKeywordLegsSeveralUntilSQL = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
+	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordSaturation)
+	searchKeywordLegsSeveralSQL      = buildSearchKeywordLegs(searchKeywordSaturation, searchSeveralProjects, searchSince, 0)
+	searchKeywordLegsUntilSQL        = buildSearchKeywordLegs(searchKeywordSaturation, searchOneProject, searchUntil, 0)
+	searchKeywordLegsSeveralUntilSQL = buildSearchKeywordLegs(searchKeywordSaturation, searchSeveralProjects, searchUntil, 0)
 )
 
-// searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
-// 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
-// with every further matching lexeme a text holds, and dividing it by itself plus one maps it
-// onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
-// the query's lexemes, and every kind's keyword rows can be ranked on one list by it
-// (searchRankFusedSQL); at a cut, main's weighted sum (searchFusedSQL) weighs it against a cosine
-// similarity. The related-item check's own rank already passes it (relatedCoordinationRank).
+// searchSaturationK1, searchSaturationB and searchSaturationLength are the three constants of
+// present search's keyword score (searchKeywordSaturation), option O2 of dispatch://INFRA-7302's
+// S1: BM25's k1 and b at their usual values, 1.2 and 0.75 (Robertson and Zaragoza, 2009, and
+// pg_textsearch's and Lucene's defaults), and L0, the length at which the length norm is 1.
+//
+// A row's length is the number of distinct lexemes its vector holds (length(tsvector)), which the
+// vector's header stores, so reading it costs no pass over the vector. It is the unit the term
+// statistics count a length in too: search_items_term_totals.lexemes is the sum of each counted
+// item's distinct lexemes (20261202123349), so O4's mean length over the rows a reader may read
+// is lexemes / items, and O4 differs from this score in its idf and that mean alone. The count of
+// positions is no better a token count: a vector keeps at most 255 positions of a lexeme and
+// none past 16,383.
+//
+// L0 is 100 distinct lexemes, about what a comment of two hundred words holds once its stop words
+// are dropped and its repeats counted once: a comment is the kind the corpus holds most of (at
+// least 36,059 of the 79,555 items of the corpus searchBroadenWords' measurement read), so a
+// comment's length norm is about 1, a shorter post gains, and an issue's spec or a document of
+// thousands of words loses, as b intends. It is a constant because O2 reads no statistics; no copy
+// of production's corpus exists yet to read the true mean from (search_items_term_totals' lexemes
+// over its items, on INFRA-6681's copy), and R3's gate on that copy judges the value. No row's
+// score depends on another row, so the value changes no answer of R2's test.
+const (
+	searchSaturationK1     = 1.2
+	searchSaturationB      = 0.75
+	searchSaturationLength = 100
+)
+
+// searchQueryLexemes is q.tsq's lexemes, each once and each as a tsquery of its own: the quoted
+// lexemes of querytree(q.tsq), which leaves out every lexeme the query negates (`-word`), so a
+// lexeme the query excludes scores nothing. A quoted lexeme of a tsquery's text is itself a
+// tsquery's text, doubled quotes and backslashes included, so the cast reads back the lexeme the
+// query holds. It reads q alone, so Postgres evaluates it once for the statement (an InitPlan),
+// not once for each row.
+const searchQueryLexemes = `(select array(select distinct m[1]::tsquery from regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''', 'g') m) from q)`
+
+// searchKeywordSaturation is present search's score of a keyword row by its vector, searchColumn
+// (option O2 of dispatch://INFRA-7302's S1): BM25's term saturation with idf 1 and a fixed length
+// norm, the sum over the query's lexemes (searchQueryLexemes) of
+//
+//	tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / L0))
+//
+// with k1, b and L0 the constants above, len the row's distinct lexemes (length(tsvector)) and tf
+// the positions of the lexeme in the row's vector. tf is ts_rank_cd of the lexeme alone with every
+// weight 1 and no normalisation: each position of a one-lexeme query is a cover of its own, worth
+// its weight, so the rank is the count of the lexeme's positions, read through ts_rank_cd's binary
+// search of the sorted vector rather than an unnest of the whole vector, which costs a document's
+// whole length (as relatedCoordinationRank says). A lexeme the row does not hold adds 0. The norm
+// is computed once per row (`offset 0` keeps Postgres from folding it back into each lexeme's
+// term). It is one constant text over searchColumn, as every rank this package passes the
+// keyword list is.
+func searchKeywordSaturation(searchColumn string) string {
+	return fmt.Sprintf(`(select coalesce(sum(t.tf * (%[2]g + 1) / (t.tf + d.norm)), 0)
+    from (select %[2]g * (1 - %[3]g + %[3]g * length(%[1]s)::float8 / %[4]d) as norm offset 0) d,
+         (select ts_rank_cd('{1,1,1,1}', %[1]s, l.lexeme, 0)::float8 as tf from unnest(%[5]s) l(lexeme)) t)`,
+		searchColumn, searchSaturationK1, searchSaturationB, searchSaturationLength, searchQueryLexemes)
+}
+
+// searchKeywordRank is the rank of a keyword arm's row of a search at a past time by its search
+// vector, searchColumn (search_as_of.go); present search ranks its list by
+// searchKeywordSaturation. 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation
+// flag: the raw rank grows with every further matching lexeme a text holds, and dividing it by
+// itself plus one maps it onto [0, 1), so a long document no longer scores above a short issue
+// merely by holding more of the query's lexemes; at a cut, main's weighted sum (searchFusedSQL)
+// weighs it against a cosine similarity. The related-item check's own rank already passes it
+// (relatedCoordinationRank).
 func searchKeywordRank(searchColumn string) string {
 	return "ts_rank_cd(" + searchColumn + ", q.tsq, 32)"
 }
@@ -1203,10 +1261,10 @@ func (k searchKinds) statements() *searchStatements {
 		// The arms every statement of the set writes: the kinds it ranks, or all five where it
 		// leaves out every kind (searchKinds.candidateKinds), whose exclusion then keeps no row.
 		arms := k.candidateKinds()
-		one := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchSince, arms)
-		several := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, arms)
-		oneUntil := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, arms)
-		severalUntil := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, arms)
+		one := buildSearchKeywordLegs(searchKeywordSaturation, searchOneProject, searchSince, arms)
+		several := buildSearchKeywordLegs(searchKeywordSaturation, searchSeveralProjects, searchSince, arms)
+		oneUntil := buildSearchKeywordLegs(searchKeywordSaturation, searchOneProject, searchUntil, arms)
+		severalUntil := buildSearchKeywordLegs(searchKeywordSaturation, searchSeveralProjects, searchUntil, arms)
 		pair.keyword = searchQOpener(9) +
 			searchPlacedQueryBody(one, exclude, k.placement(searchOneProject, searchSince), searchSeenParam)
 		pair.keywordSeveral = searchQOpener(9) +
