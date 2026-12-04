@@ -9,12 +9,7 @@ import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import {
-  ATTACH_BATCH,
-  type PaintMarkdown,
-  type SliceYield,
-  useRenderedMarkdown,
-} from "./useRenderedMarkdown";
+import { type PaintMarkdown, type SliceYield, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** The first textblock's own inline content (marks intact), plus the flattened plain text of
@@ -82,10 +77,8 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
 };
 
 /**
- * The two passes over a whole painted body, after its nodes are in it and before anything reads
- * it: a task item's checkbox drawn, and a tight list item's paragraph unwrapped so the item
- * reads as one line rather than a paragraph of its own. One function, so the sliced painter and
- * the whole-body one cannot drift apart - a pass added to either reaches both.
+ * Draw a task item's checkbox and unwrap a tight list item's paragraph on the detached body,
+ * before either painter hands it to the page.
  */
 function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
@@ -151,98 +144,16 @@ function* appendNode(
   }
 }
 
-/** How many nodes `node` holds, itself included, counted no further than `limit`: a subtree
- *  bigger than a batch answers `limit` or a little more, which is all a batch needs to know. */
-function nodeCount(node: Node, limit: number): number {
-  let count = 1;
-  for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
-    count += nodeCount(child, limit - count);
-  }
-  return count;
-}
-
-/**
- * One built node into the page, batch by batch: a node no bigger than a batch goes in whole,
- * and a bigger one - the `<ul>` of an 8,000-item list - goes in as its own empty shell, its
- * children following it. The batch is shared across the whole attach, so a body of many blocks
- * fills as few tasks as a body of one, and a batch that is full ends its task (`"page"`).
- */
-function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
-  const size = nodeCount(node, ATTACH_BATCH + 1);
-  if (size <= ATTACH_BATCH) {
-    parent.appendChild(node);
-    batch.left -= size;
-    if (batch.left <= 0) {
-      batch.left = ATTACH_BATCH;
-      yield "page";
-    }
-    return;
-  }
-  // `appendChild` would carry the children in with it, so they wait off the page in a fragment
-  // and follow one at a time; each one leaves the fragment as it is put in, which is what walks
-  // the loop below.
-  const waiting = document.createDocumentFragment();
-  while (node.firstChild !== null) {
-    waiting.appendChild(node.firstChild);
-  }
-  parent.appendChild(node);
-  batch.left -= 1;
-  if (batch.left <= 0) {
-    batch.left = ATTACH_BATCH;
-    yield "page";
-  }
-  while (waiting.firstChild !== null) {
-    yield* attachNode(node, waiting.firstChild, batch);
-  }
-}
-
-/**
- * `paintBlock`, a piece at a time (`PaintMarkdownInSlices`), for a body of more nodes than one
- * task puts into the page (`paintsAcrossTasks`): the 16,000 elements of an 8,000-item list are
- * built across several tasks rather than in one, and then put into the page a batch at a time
- * (`ATTACH_BATCH`), so no single task holds the reader's thread while the body lands.
- *
- * The build is off the page, exactly as `paintBlock` serializes a body off the page: a tree
- * built in the page would be styled and laid out again for every piece, and everything watching
- * the document - a `MutationObserver`, the DOM recorder a browser test runs under - would pay
- * for each of the 16,000 changes. What reaches the page is the finished tree, and the body's
- * finishing pass (`finishBlock`, the same one `paintBlock` runs) runs on it before it does, so
- * it costs one off-page walk rather than thousands of live mutations. Only the attach itself is
- * split, and by node count rather than by time: putting a node in is a pointer's work, and what
- * it costs is paid by the engine afterwards, where no clock of this module's can see it.
- */
+/** Builds the same detached body as `paintBlock`, yielding between serialized pieces. */
 function* paintBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
 ): Generator<SliceYield> {
-  const built = document.createElement("div");
   for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(built, parsed.child(block), engine);
+    yield* appendNode(element, parsed.child(block), engine);
   }
-  finishBlock(built);
-  yield;
-  // The reader's own text goes as the first batch of the body arrives, so the element holds one
-  // or the other at every moment the engine draws, and the batches fill it from there. What it
-  // held waits off the page meanwhile and goes back if this paint is stopped before its last
-  // batch, so a paint the next answer takes over from leaves the whole body the reader was
-  // reading, never the prefix of one that was still arriving (sjawhar/legion#2519).
-  const held = document.createDocumentFragment();
-  while (element.firstChild !== null) {
-    held.appendChild(element.firstChild);
-  }
-  let landed = false;
-  try {
-    const batch = { left: ATTACH_BATCH };
-    while (built.firstChild !== null) {
-      yield* attachNode(element, built.firstChild, batch);
-    }
-    landed = true;
-  } finally {
-    if (!landed) {
-      element.replaceChildren(held);
-    }
-  }
+  finishBlock(element);
 }
 
 /** What every body draws from: the text, the reading of it the server sent, and what the

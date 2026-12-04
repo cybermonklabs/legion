@@ -10,5 +10,10 @@ assistant-ui uses that ID as the React key.
 If a later read no longer validates the match, the stream returns to its own logical key and loses the stored byline. It keeps a borrowed runtime ID while the turn remains visible, unless a distinct visible stored row needs that ID.
 Adding or removing a user byline leaves the painted body under the same parent, so unchanged text stays mounted.
 
+When a later frame changes the Markdown in a turn, `MarkdownBody` builds the new markup off the page and patches the existing body.
+Unchanged paragraphs, nested items and portal hosts keep their DOM nodes even if siblings change order.
+The painter keeps any `elementtiming` marker added to a retained node to measure its paint.
+A large paint applies its changes in batches. If a newer answer interrupts it, the painter undoes only those changes; the last complete body is restored without moving the nodes that never changed.
+
 The logical turn key is `dispatch:<id>` while the match is valid, regardless of which copy arrived first.
 Raw stream IDs that start with `dispatch:` or `stream:` gain a `stream:` prefix before display. Other raw stream IDs keep their original form.

@@ -106,9 +106,8 @@ const PREVIEW_STYLE = "svg{max-width:100%;height:auto;display:block}";
 type CachedDrawing = Exclude<MermaidDrawing, { unavailable: true }>;
 
 const drawings = new Map<string, CachedDrawing>();
-/** The sources whose `Mermaid source` disclosure a reader opened. A body is painted whole, so
- *  every paint builds the disclosure anew (`useRenderedMarkdown`) and reads this to draw it open
- *  again. Bounded by `CACHE_LIMIT`, the drawings' limit: the oldest opening goes first. */
+/** An opened disclosure keeps its state while mounted. Remember it by source for a later mount,
+ *  bounded by `CACHE_LIMIT`: the oldest opening goes first. */
 const opened = new Map<string, true>();
 /** Resolves each pending `mermaidDrawsSettled` promise; run once nothing waits for the worker. */
 const settledWaiters: (() => void)[] = [];
@@ -255,6 +254,13 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
   },
 });
 
+const drawnSources = new WeakMap<Node, HTMLPreElement>();
+
+/** A drawn figure stands for the source block it replaced. */
+export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
+  return drawnSources.get(node);
+}
+
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
  *  opened disclosure is remembered and read back on a later paint of the same source. */
@@ -281,15 +287,8 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
       if (!open) opened.delete(key);
       else if (!opened.has(key)) rememberUpTo(opened, CACHE_LIMIT, key, true);
     };
-    // The reader's click is recorded too, with the state the summary's activation is about to
-    // produce, because the HTML specification queues `toggle` as a task: a repaint that lands
-    // between the click and that task - the live view painting a streaming turn anew, a decision
-    // card arriving - reads the memory before the listener wrote it and draws the disclosure
-    // closed. Measured, not feared: the label row of `e2e/mermaid.e2e.ts` failed that way once
-    // in 100 repeats on Firefox at the head that recorded from `toggle` alone, the source hidden
-    // for the whole 15 s expect timeout after the reader clicked `Mermaid source`. `toggle`
-    // stays beside it for the keyboard and for an opening the code makes, which no click
-    // reports.
+    // Record a reader's click before the browser queues `toggle`, in case the body goes away
+    // and draws elsewhere before that task runs. `toggle` also covers programmatic changes.
     summary.addEventListener("click", () => remember(!details.open));
     details.addEventListener("toggle", () => remember(details.open));
   } else {
@@ -300,6 +299,7 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     figure.append(status);
     details.open = true;
   }
+  drawnSources.set(figure, pre);
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
@@ -336,6 +336,16 @@ export function requestMermaidDrawing(source: string, draw: LateDraw): () => voi
   );
 }
 
+function mermaidCodeBlocks(element: HTMLElement): HTMLPreElement[] {
+  return Array.from(element.querySelectorAll<HTMLPreElement>("pre[data-language]")).filter((pre) =>
+    isMermaidLanguage(pre.getAttribute("data-language"))
+  );
+}
+
+export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | undefined {
+  return mermaidCodeBlocks(element).at(-1);
+}
+
 /**
  * Draws every mermaid code block `element` holds (painted from `parsed`, the parse of
  * `markdown`) but one whose fence is still open, each through `requestMermaidDrawing`. `openFence`
@@ -353,15 +363,18 @@ export function drawMermaidDiagrams(
   reparse: Reparse,
   openFence?: boolean
 ): () => void {
-  const blocks = Array.from(element.querySelectorAll<HTMLPreElement>("pre[data-language]")).filter(
-    (pre) => isMermaidLanguage(pre.getAttribute("data-language"))
-  );
+  const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
     blocks.pop();
   }
-  const cancels = blocks.map((pre) =>
-    requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
-  );
+  const cancels: (() => void)[] = [];
+  for (const pre of blocks) {
+    const figure = pre.parentElement?.parentElement;
+    if (figure != null && drawnMermaidSource(figure) === pre) continue;
+    cancels.push(
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
+    );
+  }
   return () => {
     for (const cancel of cancels) cancel();
   };
