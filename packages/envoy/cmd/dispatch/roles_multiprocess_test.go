@@ -2812,13 +2812,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 
 func openRoleEditor(t *testing.T, p *dispatchProcess, name, artifact, want string) *docstest.Peer {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
-	defer cancel()
-	peer, err := docstest.DialContext(ctx, p.documentURL(artifact), asUser(dispatchTestLogin), artifact, crdt.New())
-	if err != nil {
-		t.Fatalf("upgrade the editor on %s: %v", name, err)
-	}
-	t.Cleanup(peer.Close)
+	peer := docstest.Dial(t, p.documentURL(artifact), asUser(dispatchTestLogin), artifact, crdt.New())
 	if err := peer.WaitForText(markdown, want, 10*time.Second); err != nil {
 		t.Fatalf("the editor on %s did not receive its initial text: %v", name, err)
 	}
