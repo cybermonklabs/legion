@@ -2866,6 +2866,7 @@ PRIVATE_NAMES_PORT_BUILD = script_run(
 # filter selects the job for the same change.
 GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
+    ("scripts/semantic-line-breaks.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
     ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
