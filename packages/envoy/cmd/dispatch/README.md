@@ -5202,7 +5202,8 @@ Where the lines a headline cuts from a code block start below the block's first 
 A hit costs at most three display reads: the answer, the hit and the run.
 A match inside a block of HTML is marked in `snippet_tree` too.
 `snippet_tree` leaves unmarked a match inside any attribute (such as a fenced code block's info string, a link's address or an image's alt text), because the tree marks no attribute, and, in a body, a match inside an HTML comment, because a body draws no comment; `snippet` marks them.
-There are three exceptions.
+These are the exceptions.
+Where the headline is empty, as for a window that holds only a tag that `ts_headline` leaves out, the snippet is empty.
 Where the server's own parser cut the headline differently than Dispatch reads it, the headline is shown alone, unless its text stands at another place of the source as `ts_headline` writes it, and the tags it crosses stay as `ts_headline` wrote them: where the database's ctype reads a character of a tag otherwise (a letter that a newer Unicode added and the server's glibc does not know), or where the headline's cut of the source crosses another token that `ts_headline` leaves out.
 Where the characters `ts_headline` reads hold a character of every sentinel pair, the headline is cut with U+E000 and U+E001 and shown alone, its tags as `ts_headline` wrote them, and a U+E000 or U+E001 that the stored text holds becomes a `<mark>` or a `</mark>` there.
 A numeric character reference that names a private-use character can make the snippet the whole source.

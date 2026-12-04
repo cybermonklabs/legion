@@ -140,7 +140,7 @@ func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 		{name: "a name starting with an underscore", shape: "<_y>", tag: true},
 		{name: "a name holding a dot, a dash and a colon", shape: "<x.y-z:w>", tag: true},
 		{name: "a < that opens no tag before one", shape: "<<b>", tag: true},
-		{name: "a comment of 2,047 bytes, written as a space", shape: "<!--" + strings.Repeat("x", 2040) + "-->", tag: true},
+		{name: "a comment of 2,047 bytes", shape: "<!--" + strings.Repeat("x", 2040) + "-->", tag: true},
 		{name: "a comment of 2,048 bytes, dropped whole", shape: "<!--" + strings.Repeat("x", 2041) + "-->", tag: true},
 		{name: "a comment closed by its own opening", shape: "<!-->", tag: false},
 		{name: "a comment closed by a dash of its opening", shape: "<!--->", tag: false},
