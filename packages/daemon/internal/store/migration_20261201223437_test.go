@@ -419,10 +419,13 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds 20261203035000_task_held and 20261203085337_phase_step_key, and seeded runs
-	// neither way back: the held task's touches only plan_tasks, pending_task_deliveries and the
-	// queued supervise starts, the phase step key's touches only phases, and this test compares the
-	// store with no store that lacks either, only with itself before block B.
+	// The store holds four migrations above the outbox kinds, and seeded runs none of their ways
+	// back, each of which touches only its own version row and: for 20261203035000_task_held,
+	// plan_tasks, pending_task_deliveries and the queued supervise starts; for
+	// 20261203085337_phase_step_key, phases; for 20261204000200_step_wait, the columns step_wait,
+	// step_wait_since and start_reason of plan_tasks; and for 20261204000201_waited_starts, the
+	// columns step_wait_from, start_report, start_task and start_moved_back of plan_tasks. This test
+	// compares the store with no store that lacks any of the four, only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
