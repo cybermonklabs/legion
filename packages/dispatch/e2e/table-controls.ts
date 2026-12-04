@@ -92,7 +92,14 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.columnFilter,
     CONTROL.dataTable,
   ],
-  "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
+  // The bar's mode menu (Fast, Standard and Deep) is the shared display menu, beside its box.
+  "search bar": [
+    CONTROL.controlRow,
+    CONTROL.searchBox,
+    CONTROL.panelTrigger,
+    CONTROL.chip,
+    CONTROL.displayMenu,
+  ],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox],
 };
 
