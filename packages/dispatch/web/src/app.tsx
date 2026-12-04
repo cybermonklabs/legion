@@ -14,7 +14,6 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
-import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
@@ -68,6 +67,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { ConnectionNotice } from "./features/shell/ConnectionNotice";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -84,11 +84,8 @@ import {
   CONNECTION_ERROR_HEADING,
   LOADING_DISPATCH_LABEL,
   LOADING_NAV_LABEL,
-  RECONNECTING_TEXT,
-  RELOAD_TEXT,
   SIGN_OUT_FAILED_TEXT,
   SIGN_OUT_STOPPED_NEXT,
-  STUCK_LIVE_TEXT,
 } from "./features/shell/shell-words";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -116,13 +113,9 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
-  badgeBlocking,
   borderDefault,
   borderStrong,
   borderTransparent,
-  calloutDangerBg,
-  calloutDangerBorder,
-  calloutWarningBorder,
   canvasText,
   card,
   linkHoverText,
@@ -143,7 +136,6 @@ import {
   railNeedsYouBadgeText,
   railText,
   skeletonBg,
-  statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
@@ -776,7 +768,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
-  const connection = useLiveSocketPill();
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
   const inboxCount = useInboxCount();
@@ -1091,37 +1082,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            takes the pointer. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
           <DraftsNotKept />
-          {connection === "stuck" ? (
-            <p
-              aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
-              data-sr="sr-shell-connection"
-              data-testid="connection-pill"
-            >
-              {STUCK_LIVE_TEXT}
-              <button className="underline" onClick={() => window.location.reload()} type="button">
-                {RELOAD_TEXT}
-              </button>
-            </p>
-          ) : connection === "reconnecting" ? (
-            <p
-              aria-live="polite"
-              className={`rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
-              data-sr="sr-shell-connection"
-              data-testid="connection-pill"
-            >
-              {RECONNECTING_TEXT}
-            </p>
-          ) : null}
+          <ConnectionNotice />
         </div>
         {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
             column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display

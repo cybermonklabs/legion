@@ -58,8 +58,8 @@ export function offlineSurfaceText(what: string): string {
 }
 
 /** What Pending changes says while the browser is offline. */
-export function pendingOfflineText(count: number): string {
-  return `${count} ${count === 1 ? "change" : "changes"} kept in this tab until Dispatch can be reached`;
+export function pendingOfflineText(n: number): string {
+  return `${changeCount(n)} kept in this tab until Dispatch can be reached`;
 }
 
 /** Why Stop trying takes no press once pressed: what a screen reader reads beside it, and its
@@ -73,7 +73,7 @@ export const STOPPING_LABEL = "Stopping…";
 export const NO_KEY_RETRY_TEXT =
   "A Retry sends the same change again, which is the same however often it is made.";
 
-function changeCount(n: number): string {
+export function changeCount(n: number): string {
   return `${n} ${n === 1 ? "change" : "changes"}`;
 }
 
@@ -83,6 +83,19 @@ export function pendingSavingText(n: number): string {
 
 export function pendingLateText(n: number): string {
   return `Dispatch has not confirmed ${changeCount(n)} — still trying`;
+}
+
+export const PENDING_REFUSAL_REASONS = {
+  interrupted: "this page was closed before Dispatch confirmed it.",
+  unconfirmed: "Dispatch has not confirmed it.",
+} as const;
+
+export function pendingRefusedText(label: string, reason: string): string {
+  return `Not saved: ${label} — ${reason}`;
+}
+
+export function pendingConflictText(reason: string, label: string): string {
+  return `${reason}: ${label}`;
 }
 
 export function landedWithoutAnswerText(what: string): string {

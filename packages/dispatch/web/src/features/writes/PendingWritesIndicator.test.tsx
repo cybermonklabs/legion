@@ -64,6 +64,33 @@ test("the indicator shows nothing while no write is out", () => {
   }
 });
 
+test("offline, the indicator counts one and two active writes in this tab, even past their deadline", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const reply = Promise.withResolvers<unknown>();
+  try {
+    act(() => window.dispatchEvent(new Event("offline")));
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => reply.promise);
+    const status = within(screen.getByTestId("pending-writes")).getByRole("status");
+    expect(status).toHaveAttribute("data-sr", "sr-shell-pending-writes");
+    expect(status.textContent).toBe("1 change kept in this tab until Dispatch can be reached");
+    indicatorWrite(writes, "CORE-2 pinned", "PUT", () => reply.promise);
+    await jump(SEND_DEADLINE_MS);
+    expect(status.textContent).toBe("2 changes kept in this tab until Dispatch can be reached");
+
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(status.textContent).toBe("Dispatch has not confirmed 2 changes — still trying");
+    reply.resolve({});
+    await settle();
+  } finally {
+    unmount();
+    window.dispatchEvent(new Event("online"));
+    realClock();
+  }
+});
+
 // What a write is, how many are out, and what the reader may do about each: the count while they
 // are within their deadline, the "not confirmed" line and Stop trying once one is late, and -
 // once the reader stops it - its name with Retry and Discard. A write that lands leaves.
@@ -815,9 +842,9 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
     await settle();
 
     const indicator = await screen.findByTestId("pending-writes");
-    expect(
-      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
-    ).toBeTruthy();
+    const alert = within(indicator).getByRole("alert");
+    expect(alert).toHaveAttribute("data-sr", "sr-shell-pending-refused");
+    expect(alert.textContent).toBe("Not saved: CORE-1 set to done — the key names another write");
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
 
     patchIssue.mockResolvedValueOnce({ key: "CORE-1" } as never);

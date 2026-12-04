@@ -1040,7 +1040,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
   };
 }
 
-test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
+test("the connection pill follows the live socket: empty while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
   const sockets = installFakeLiveSockets();
   const teardown = await renderSignedIn(async () => ({
     event_head: "0",
@@ -1055,9 +1055,10 @@ test("the connection pill follows the live socket: none while it connects, Recon
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   try {
     expect(sockets.sockets).toHaveLength(1);
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    const pill = screen.getByTestId("connection-pill");
+    expect(pill).toBeEmptyDOMElement();
     act(() => sockets.latest().open());
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    expect(pill).toBeEmptyDOMElement();
 
     act(() => sockets.latest().drop(1006));
     expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
@@ -1070,7 +1071,6 @@ test("the connection pill follows the live socket: none while it connects, Recon
         if (socket.readyState === 0) socket.drop(1006);
       }
     });
-    const pill = screen.getByTestId("connection-pill");
     expect(pill).toHaveTextContent("Live updates are not reaching this page");
     expect(within(pill).getByRole("button", { name: "Reload" })).toBeTruthy();
 
@@ -1080,11 +1080,11 @@ test("the connection pill follows the live socket: none while it connects, Recon
     act(() => jest.advanceTimersByTime(16_000));
     expect(sockets.sockets).toHaveLength(attempts + 1);
     act(() => sockets.latest().open());
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    expect(pill).toBeEmptyDOMElement();
 
     // A rotation (4001) reopens without one.
     act(() => sockets.latest().drop(4001));
-    expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
+    expect(pill).toBeEmptyDOMElement();
   } finally {
     // A zero-delay timer scheduled on Bun's fake clock (here the event feed's refresh after the
     // reopen at 121 s) stalls every later `waitFor` in the process once real timers are back,
