@@ -11,10 +11,14 @@ import (
 
 // TestAnInvalidTemplateIsMadeAgain checks that the harness rebuilds a template marked invalid by
 // an interrupted drop (datconnlimit = -2) and copies all its migrations. It uses ownServer so the
-// catalog update cannot invalidate a template another test process uses. Only a superuser can
-// make that update, so testdb.SkipOutsideCI skips a login without that privilege locally but
-// fails in CI. At the merge base, urlOn tries to copy the invalid template and Postgres rejects
-// the copy with "cannot use invalid database" before the test checks the catalog again.
+// catalog update cannot invalidate a template another test process uses. ownServer's login,
+// postgres, is the cluster's bootstrap superuser, which Postgres requires for an update of
+// pg_database (ownServer itself skips outside CI through testdb.SkipOutsideCI when no local
+// server can start).
+//
+// Control: remove "and datconnlimit <> -2" from makeTemplate's find, and urlOn tries to copy
+// the invalid template, which Postgres refuses ("cannot use invalid database") before the test
+// checks the catalog again.
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -24,15 +28,6 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 		t.Fatalf("connect to the test's own Postgres server: %v", err)
 	}
 	t.Cleanup(func() { admin.Close(context.Background()) })
-
-	var login string
-	var superuser bool
-	if err := admin.QueryRow(ctx, "select current_user, rolsuper from pg_roles where rolname = current_user").Scan(&login, &superuser); err != nil {
-		t.Fatalf("read the test server's login and superuser privilege: %v", err)
-	}
-	if !superuser {
-		testdb.SkipOutsideCI(t, "the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
-	}
 
 	// Build as if a prior process had left the template on disk, without caching it in templates.
 	name, err := makeTemplate(server.String())

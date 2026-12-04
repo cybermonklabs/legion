@@ -97,18 +97,19 @@ var templates sync.Map
 // templateLockKey is the session advisory lock a process takes when it finds no valid template
 // for its login (template). It looks again under the lock because another process may have
 // finished the template in the meantime. If it is still missing or invalid, the process drops
-// any invalid template, sweeps its login's unfinished builds, and builds the template. A binary
-// that finds a valid template before taking the lock can use it without waiting for a build.
+// any invalid template, sweeps its login's unfinished builds, and builds the template. A database
+// of the template's name appears only through the rename that ends a build, so a valid one is
+// complete and is used without the lock.
 // Every broker test binary of a run, and of every other run on the server, whatever its login,
 // may ask at once.
 // Postgres keeps an advisory lock per database, so the lock is taken on a connection to the
 // server's postgres database (lockDatabase), whatever database the server's URL names, and under
 // the same key for every login: two binaries that name the same server through different
 // databases, or as different logins, take the one lock. Builds are swept per login: the sweep of
-// unfinished builds below drops only builds of its own login. The server's one lock keeps
-// another process from building under that lock during the sweep. If a holder never releases
-// the lock, the shared wait (takeTemplateLock) fails naming the lock 30 s before the test
-// binary's deadline, not at go test's alarm.
+// unfinished builds below drops only builds of its own login. The sweep runs under the server's
+// one template lock, which every build takes, so no other process starts a build while it runs.
+// If a holder never releases the lock, the shared wait (takeTemplateLock) fails naming the lock
+// 30 s before the test binary's deadline, not at go test's alarm.
 const templateLockKey = "envoy broker storetest template"
 
 // lockDatabase is the database of the server templateLockKey is taken in: one every Postgres
@@ -175,8 +176,8 @@ func makeTemplate(raw string) (string, error) {
 	key := loginKey(login)
 	name := "broker_template_" + digest[:16] + "_" + key
 	builds := "broker_template_build_" + key
-	// From Postgres 16, an interrupted drop database can leave a row with datconnlimit = -2.
-	// find treats that invalid database as missing and returns "".
+	// An interrupted drop database leaves its row with datconnlimit = -2 (Postgres 16, and 15.4,
+	// 14.9, 13.12, 12.16 and 11.21). find treats that invalid database as missing and returns "".
 	find := func() (string, error) {
 		var exists bool
 		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&exists); err != nil {
@@ -187,8 +188,9 @@ func makeTemplate(raw string) (string, error) {
 		}
 		return name, nil
 	}
-	// Only a valid template is reused without the lock. An interrupted drop can leave one
-	// that must be rebuilt under the lock.
+	// A database of the template's name appears only through the rename that ends a build, so a
+	// valid one is complete and is used without the lock. An interrupted drop leaves an invalid
+	// one, which find skips and the build under the lock replaces.
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
@@ -201,10 +203,14 @@ func makeTemplate(raw string) (string, error) {
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
-	// No valid template exists under the build lock, so any database of this name was left
+	dropDatabase := func(database string) error {
+		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+		return err
+	}
+	// No valid template exists under the template lock, so any database of this name was left
 	// invalid by an interrupted drop. Postgres refuses to copy it or connect to it, and its name
 	// would block the final rename.
-	if _, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+	if err := dropDatabase(name); err != nil {
 		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
 	// A build can remain on the server if its process died before renaming it, a build step failed
@@ -221,7 +227,7 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("list unfinished template builds: %w", err)
 	}
 	for _, leftover := range leftovers {
-		if _, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{leftover}.Sanitize()+" with (force)"); err != nil {
+		if err := dropDatabase(leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
@@ -358,7 +364,7 @@ func URL(t testing.TB, params ...string) string {
 
 // urlOn is URL on the server raw names, as serverURL answers it: a database of the test's own,
 // copied from the template of raw's login (template), with params added as URL adds them. URL
-// calls it on the DatabaseURLEnv server, and a test calls it on that server as another login.
+// calls it on the DatabaseURLEnv server, and a test calls it on that server as another login or on a server of its own (ownServer).
 func urlOn(t testing.TB, raw string, params ...string) string {
 	t.Helper()
 	set := []string{"search_path=" + testSchema}
