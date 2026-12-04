@@ -33,4 +33,5 @@ Migration `20261204043300_check_state_serials` records the serials of the state 
 Migration `20261204043301_phase_verdict_gone` adds `phases.states_serial`, gives `phases.verdict` the default `''` and strips `verdict` from each queued notice.
 Migration `20261204043302_phase_return_to` adds `phases.return_to`.
 The tester's `phase-finished` notice can carry the tested head, what the move waits for and the checks that do not pass.
+`phases.verdict` holds the pass or fail of a step of a role that the deployment defines, and `''` on the tester's row; that step's `phase-finished` notice names it as `step_verdict`, since no stored notice keeps the key `verdict`.
 Each migration's header holds its way back, and [the rollback section](../../docs/rollbacks/20261204043300_check_state_serials.md#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) gives the three in order.
