@@ -348,18 +348,21 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// The walk is read once, where the reviewer's row or the confirmed conflict's line reads it.
+	var w Walk
+	if issue.Phase == phase.Reviewing || decide {
+		if w, err = e.walk(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var reviewer record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
 	}
 	if decide {
-		w, err := e.walk(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
@@ -1015,7 +1018,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1776,7 +1779,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
 	}
@@ -1871,7 +1874,9 @@ func openMergeForHead(pr *record.PullRequest) bool {
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
-// waiting on those children rather than as started.
+// waiting on those children rather than as started. Only the pr-blocked notice, which the
+// architect reads, then adds that a child of another project is not the architect's to release or
+// end (otherProjectChild); the post on the issue keeps the message alone.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
@@ -1897,14 +1902,16 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tell {
 		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
+		reason := message
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
+			reason = message + " " + otherProjectChild
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: message}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: reason}); err != nil {
 			return err
 		}
 	}

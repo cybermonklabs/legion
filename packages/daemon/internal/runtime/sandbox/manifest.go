@@ -105,11 +105,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 // pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
-// Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
-// for extended-duration protection. podTemplate sets both against eviction, unconditionally;
-// probeManifest sets only the first; and cachePodTemplate sets the first and the second as "true",
-// so the cluster autoscaler may move a cache pod and remove the node it held.
+// doNotDisruptAnnotation and safeToEvictAnnotation are the two autoscaler annotation keys a pod
+// template can carry: Karpenter's own (AWS), which every pod carries, the image probe's included
+// (podTemplate, probeManifest), and the Cluster Autoscaler's, which GKE Autopilot honours as a
+// request for extended-duration protection. podTemplate sets the second against eviction only on
+// a pod asking for that run time (podKind.asksExtendedRunTime): the controller's pod always, an
+// issue pod only while its reservation is Guaranteed. An issue pod whose cpu or memory request is
+// below its limit carries the second not at all, so Autopilot stops giving it a node of its own
+// and it shares a node and bursts; evictedOverRequest states which of the cluster's ends of such a
+// pod the daemon charges. cachePodTemplate sets the first and the second as "true", so the
+// cluster autoscaler may move a cache pod and remove the node it held.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -421,6 +426,7 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 type launch struct {
 	spec runtime.SpawnSpec
 	name string
+
 	// kind is the pod's kind, decided once from the claim (prepare): every facet of the pod that an
 	// issue pod and the project controller's build differently is the kind's.
 	kind podKind
@@ -432,9 +438,12 @@ type launch struct {
 	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
 	// launch keeps reads none of them.
 	microVM *MicroVM
-	// roles are the pod's launcher roles, all of them served by the pod's one container: the roles
-	// of the kind its labels name (podKindOf).
+	// roles are the pod's launcher slots, all of them served by the pod's one container: the kind's
+	// roles (podKindOf), and for an issue pod the slots issueSlots adds.
 	roles []claim.Role
+	// agentRoles holds the role of each plan agent that gets a slot (Runtime.agentSlots), by its
+	// name: the App its slot holds until a claim of it runs there (gitHubBundles).
+	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
 	// the controller's own volume, TreeRoot.
@@ -466,6 +475,8 @@ type launch struct {
 	// role Secret records (GitHubDefaultKey, launcherBound), the projection being the pod's own.
 	gitHubDirs    []string
 	gitHubDefault string
+	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
+	gitHubCredential *shimwire.LauncherGitHubCredential
 	// gh is the image's real gh (Tools.GH), every agent's LEGION_GH_PATH.
 	gh string
 	// claude is what a Claude Code launch needs beyond an Oh My Pi one, resolved once in prepare
@@ -527,12 +538,6 @@ type keptPod struct {
 	// overlaysRecord is how the launch read the pod's settings overlays record for its role
 	// (recordedOverlays).
 	overlaysRecord overlayRecordState
-	// store is the session store this pod was built under (heldSessionStore), the kind alone: it
-	// is all a start command names, since the URL itself is in the file the pod projects or its
-	// own launcher writes (sessionDSNFile). A pod created before the store was configured carries
-	// none, and its role is told neither of Oh My Pi's two session variables rather than a URL
-	// file it cannot read.
-	store ompsessions.StoreKind
 	// checker is the manifest digest of the deployment's leak check this pod's install holds, as
 	// the pod records it (recordedLeakChecker): the digest its template was built under
 	// (leakCheckerAnnotation), the install made at the image's own pin, or else the digest of the
@@ -774,23 +779,6 @@ func withVariantOverlays(own, variants []string) []string {
 	return slices.Concat(own, variants)
 }
 
-// sessionStore is the kind of store this launch's generation keeps its session in: the one the
-// kept pod was built under, which is the only one its role can reach (keptPod.store), and the
-// configuration's for a launch that builds the pod itself. The kind is all of a store a start
-// command names, since the URL itself is in the file the pod projects or its own launcher writes
-// (sessionDSNFile). Oh My Pi refuses to start on a URL file it cannot read, so a role of a kept
-// pod told the configuration's store — a key the pod's providers volume does not project, a
-// proxy its launcher does not serve — would never register and never answer the round that is to
-// replace that pod (INFRA-484). What it costs is that such a role writes its session into the
-// store its pod has until the round replaces the pod, which a role that never started could not
-// do at all.
-func (l launch) sessionStore(r *Runtime) ompsessions.StoreKind {
-	if l.kept != nil {
-		return l.kept.store
-	}
-	return r.sessionStore.Kind
-}
-
 // claudeInputs are the parts of a Claude Code launch that are decided before the pod is touched:
 // the `legion` the pod runs claude-bridge from, the session this generation starts, and the MCP
 // document its launcher writes. Each is resolved in prepare rather than where it is used, so one
@@ -922,6 +910,12 @@ func sessionIDFault(id string) string {
 // agent command, its launcher file and three of its variables are the Claude lane's.
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+// slot is the agent's slot. Spawn validation admits only claims that have a slot.
+func (l launch) slot() claim.Agent {
+	slot, _ := l.spec.Claim.Slot()
+	return slot
+}
+
 // prepare checks spec and resolves everything a launch needs from it, reading the prompt files on
 // the daemon's disk, so a launch that cannot be honoured is refused before any API call: the
 // shared refusal, over every name a spec may not set — the runtime's own, the composed ones and,
@@ -954,6 +948,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
+	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
@@ -969,17 +964,17 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(spec.Role))
+		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
 		// A launch that resumes continues the recorded transcript, by the id read from its path,
 		// which is the rule a Claude claim's recorded session is held to and the tmux lane's too
-		// (claudeResumeSession, runtime/tmux/claude.go): a transcript of this pod's own Claude
+		// (claudeResumeSession, runtime/tmux/claude.go): a transcript of this agent's own Claude
 		// Code directory and nothing else. One that starts a session names a fresh uuid.
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(claudeConfigDir(spec.Role), spec.ResumeSessionFile)
+			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -1101,7 +1096,8 @@ func (l launch) agentArgv(agent []string) []string {
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
+		slot := l.slot()
+		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
@@ -1119,7 +1115,7 @@ func (l launch) agentArgv(agent []string) []string {
 
 // claudeArgv is the command the shim runs for a Claude Code role: the agent command
 // claudelaunch.Argv builds around the `legion claude-bridge` the pod runs it under, naming the
-// Claude Code this generation's start script installed (claudeCodeBinary, under the role's state
+// Claude Code this generation's start script installed (claudeCodeBinary, under the agent's state
 // home: the image carries none) and the image's claude-envoy root (claudePluginDir), reading the
 // MCP document its launcher writes into this generation's private directory (claudeMCPFile), and
 // `--append-system-prompt-file` naming the system prompt file the same launcher writes beside it
@@ -1132,7 +1128,8 @@ func (l launch) agentArgv(agent []string) []string {
 // name itself is never passed. Options.Agent, the operator's Oh My Pi override, does not reach
 // here: the Claude command is the runtime's, as the tmux lane's is the host's boot-resolved one.
 func (l launch) claudeArgv() []string {
-	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
+	slot := l.slot()
+	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
@@ -1224,21 +1221,29 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // asks nothing of its placement: an ephemeral disk is made where the pod is scheduled, so the
 // scheduler puts such a pod wherever a node has room. A claim that outlives its pods binds each
 // later pod to the zones of its volume. The controller applies a template only to the next pod
-// it creates, so the template is rebuilt for every relaunch. Its metadata
-// carries, beside the two stop-eviction annotations, the configuration the pod is built from
-// (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
+// it creates, so the template is rebuilt for every relaunch. Its metadata carries Karpenter's
+// stop-eviction annotation, which every pod of every kind carries; the Cluster Autoscaler's, only
+// where the pod's kind and its reservation ask GKE for extended run time
+// (podKind.asksExtendedRunTime), a microVM pod's as a gVisor pod's; and the configuration the pod
+// is built from (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
-// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
-// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
-// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
-// entries and the role's own, and the files of every arm the project declares, as the
-// configuration reads when the pod is made. This is the one write of that record, so a launch that
-// later keeps the pod tells its role the entries the pod was made with that it can be shown to
-// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
-// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
-// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
-// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
+// without rebuilding the launch that built it (drift.go); and, under a configured leak check
+// setting, the checker digest the pod was built under (leakCheckerAnnotation). Neither
+// stop-eviction annotation is in that shape, and the conditional one is not either: the only thing
+// that moves it is a request, which the shape already holds, so a pod whose annotation would move
+// is drifted by its reservation alone, while putting the annotation in the shape would change the
+// shape string of every pod of every deployment at this release and open a fleet-wide update
+// round for a value that did not change. It carries the contract of the daemon that makes the pod
+// too (contractAnnotation), which a later daemon reads against its floor (floorDrift). It carries
+// the PI_CONFIG_FILES entries the pod's launches are told as well (settingsOverlaysAnnotation,
+// settingsOverlaysRecord): for each role of the pod the operator's entries and the role's own, and
+// the files of every arm the project declares, as the configuration reads when the pod is made.
+// This is the one write of that record, so a launch that later keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptBy, keptOverlays), and no launch
+// that keeps a pod writes it. A microVM pod's labels carry labelSandbox beside its kind's, on the
+// template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do, and
+// its annotations carry the guest memory it asks Kata for (kataDefaultMemoryAnnotation), which no
+// gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1268,12 +1273,15 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	for i := range spec.Containers {
 		kubeletLiteral(&spec.Containers[i])
 	}
-	labels := r.labels(l)
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
-		podShapeAnnotation: r.podShapes[l.shapeKey()],
-		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation: "true",
+		podShapeAnnotation:     r.podShapes[l.shapeKey()],
+		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
 	}
+	if l.kind.asksExtendedRunTime(r) {
+		annotations[safeToEvictAnnotation] = "false"
+	}
+	labels := r.labels(l)
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
@@ -1643,11 +1651,9 @@ func (r *Runtime) sessionDSNPointer() []corev1.EnvVar {
 
 // sessionDSNFile is the file a generation of l reads its session database's URL from: the
 // providers mount's projection of the Secret key under postgres, and, under cloudsql-iam, the file
-// the generation's own launcher writes in its private directory beside the socket it proxies. The
-// store is the one the pod that generation runs in was built under, which is the configuration's
-// for a launch that builds the pod and the kept pod's own otherwise (launch.sessionStore).
+// the generation's own launcher writes in its private directory beside the socket it proxies.
 func (r *Runtime) sessionDSNFile(l launch) string {
-	if l.sessionStore(r) == ompsessions.StoreCloudSQLIAM {
+	if r.sessionStore.Kind == ompsessions.StoreCloudSQLIAM {
 		return generationDir(l.spec.Generation) + "/" + ompsessions.DSNFileName
 	}
 	return providersDSNFile
@@ -1790,15 +1796,16 @@ func composeEntry(env []corev1.EnvVar, name string, compose func(operator string
 // The XDG base directories, at the standard offsets from the image's HOME: what the issue pod's
 // workspace-init is told (xdgEnvironment), the state home xdgStateHome itself there. A role is
 // told none of the three home-directory ones: its cache and data homes are the issue's
-// scratch's, shared with every other role of the pod, and its state home a directory per role under
-// that scratch (roleEnvironment). The config home is the one path a role is told the same as
+// scratch's, shared with every other role of the pod, and its state home a directory per slot,
+// named for the agent that runs in it, under that scratch (roleEnvironment, roleStateHome). The
+// config home is the one path a role is told the same as
 // workspace-init. There it is the pod's shared in-memory volume: jj keeps a repository's `--repo`
 // configuration under $XDG_CONFIG_HOME/jj/repos/, so workspace-init writes Legion's settings of the
 // issue's clone there (git.abandon-unreachable-commits false, no repository identity). In an issue
 // pod's roles container that volume is under launcher.HomeMountsDir, which no role sees, and each
-// role's role-init binds the role's own config home at the path instead, a copy of the shared one
-// made once per pod (launcher.ConfigHomeDir): the role's jj reads Legion's settings, and what a
-// role writes there — a git `core.fsmonitor`, a jj alias — never runs in another role's git or
+// slot's role-init binds the slot's own config home at the path instead, a copy of the shared one
+// made once per pod (launcher.ConfigHomeDir): the agent's jj reads Legion's settings, and what an
+// agent writes there — a git `core.fsmonitor`, a jj alias — never runs in another slot's git or
 // jj. The shared volume starts empty in every pod, and no role writes it, so nothing an agent wrote
 // reaches workspace-init's jj.
 const (
@@ -1810,8 +1817,8 @@ const (
 
 // xdgEnvironment is the four XDG base directories on the image's HOME: what the issue pod's
 // workspace-init is told (initEnvironment). A role is told none of the three home-directory ones
-// but the config home, at whose path it sees its own; its cache and data homes are the issue's
-// scratch's and its state home a directory per role there (roleEnvironment).
+// but the config home, at whose path it sees its slot's own; its cache and data homes are the
+// issue's scratch's and its state home a directory per slot there (roleEnvironment).
 func xdgEnvironment() []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
@@ -1823,10 +1830,11 @@ func xdgEnvironment() []corev1.EnvVar {
 
 // scratchRoot is the issue's scratch, on the issue's volume, which every launcher container
 // mounts whole at TreeRoot: the four directories every role of the pod is told the same one of
-// (roleEnvironment) and `state`, which holds one state home per role (roleStateHome).
+// (roleEnvironment) and `state`, which holds one state home per slot, each named for the agent
+// that runs in it (roleStateHome).
 const scratchRoot = TreeRoot + "/scratch"
 
-// roleEnvironment is where a role's agent puts what it writes without being told where:
+// roleEnvironment is where the agent in slot puts what it writes without being told where:
 // its temporary directory, the three XDG homes a tool caches under, and the three tool caches that
 // resolve to a path of their own (Go's build and module caches, bun's install cache). Every one of
 // them is on the issue's volume, where neither the pod's ephemeral storage nor the pod's memory
@@ -1843,21 +1851,22 @@ const scratchRoot = TreeRoot + "/scratch"
 // installs for (LEGION-198, where that hardlinking was first met), and the issue's roles share one
 // checkout — workspace.Location names the repository and the issue, never a role — so a file
 // edited in place inside node_modules is already in the packages every role runs from, whatever we
-// do about caches. XDG_STATE_HOME alone stays the role's own (roleStateHome), and for a mechanism
-// rather than caution: Oh My Pi names its browser broker's lock from the state root, the name is
-// an abstract unix socket, and an abstract socket name is one name across every container of the
-// pod, so one state home would block every role's broker but the first. Only the config home is
-// neither the issue's scratch nor a directory of it: each role sees its own at xdgConfigHome,
+// do about caches. XDG_STATE_HOME alone stays one per slot, the agent's own whatever role its step
+// is on (roleStateHome), and for a mechanism rather than caution: Oh My Pi names its browser
+// broker's lock from the state root, the name is an abstract unix socket, and an abstract socket
+// name is one name across every container of the pod, so one state home would block every agent's
+// broker but the first. Only the config home is neither the issue's scratch nor a directory of
+// it: each slot's agent sees its own at xdgConfigHome,
 // which role-init seeds from the pod's shared in-memory volume, where workspace-init writes the jj
 // configuration the agents' jj reads. None of these directories outlives the pod: the issue's disk
 // is the pod's own generic ephemeral volume, so a later pod of the issue downloads and builds
 // again, and the sharing here is between the roles of one pod, not between pods.
-func roleEnvironment(role claim.Role) []corev1.EnvVar {
+func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
 		{Name: "XDG_CACHE_HOME", Value: scratchRoot + "/cache"},
 		{Name: "XDG_DATA_HOME", Value: scratchRoot + "/data"},
-		{Name: "XDG_STATE_HOME", Value: roleStateHome(role)},
+		{Name: "XDG_STATE_HOME", Value: roleStateHome(slot)},
 		{Name: "TMPDIR", Value: scratchRoot + "/tmp"},
 		{Name: "GOCACHE", Value: goBuildCache},
 		{Name: "GOMODCACHE", Value: goModCache},
@@ -1865,17 +1874,18 @@ func roleEnvironment(role claim.Role) []corev1.EnvVar {
 	}
 }
 
-// roleStateHome is the XDG_STATE_HOME a role's agent is told, `/legion/scratch/state/<role>`: the
-// one directory of the issue's scratch that is one per role rather than one for the issue, in a pod
-// whose roles share the network namespace, the workspace path and the rest of that
-// scratch. Oh My Pi keeps its browser broker's lock under its state root (`run/daemons/<hash of
+// roleStateHome is the XDG_STATE_HOME the agent in slot is told, `/legion/scratch/state/<slot>`.
+// The slot is the agent's name (claim.Token.Slot), whatever role its step is on, so each
+// generation finds the state its agent's earlier generations left. It is the one directory of
+// the issue's scratch that is one per slot rather than one for the issue. Oh My Pi keeps its
+// browser broker's lock under its state root (`run/daemons/<hash of
 // the workspace's real path>/broker.pid`), taken as an abstract unix socket named from the lock
-// path, and an abstract socket name is one name across every role of the pod, whose namespaces
-// share the pod's network namespace; with one state root the first role's lock would block every
-// other role's broker, and their `browser.open` would fail while `broker.sock` sits in the first
-// role's own view of the filesystem. The per-role homes hang
-// under one `state` directory so that the shared and the per-role halves of the scratch stay
-// visibly apart and no role's name can collide with a shared directory's. The shim makes Oh My
+// path, and an abstract socket name is one name across every slot of the pod, whose namespaces
+// share the pod's network namespace; with one state root the first agent's lock would block every
+// other agent's broker, and their `browser.open` would fail while `broker.sock` sits in the first
+// agent's own view of the filesystem. The per-slot homes hang
+// under one `state` directory so that the shared and the per-slot halves of the scratch stay
+// visibly apart and no agent's name can collide with a shared directory's. The shim makes Oh My
 // Pi's profile directory under it before Oh My Pi starts (podsafety.EnsureStateHome), since Oh My
 // Pi reads the variable only where that directory exists. It is on the issue's volume, which is
 // neither the pod's memory nor the pod's ephemeral storage, so Oh My Pi's logs, Chromium's
@@ -1883,18 +1893,19 @@ func roleEnvironment(role claim.Role) []corev1.EnvVar {
 // charged to neither — and, unlike the container's own filesystem, the state home outlives a
 // restart of the `roles` container, though not the pod, whose own ephemeral volume the issue's
 // disk is.
-func roleStateHome(role claim.Role) string {
-	return scratchRoot + "/state/" + string(role)
+func roleStateHome(slot claim.Agent) string {
+	return scratchRoot + "/state/" + string(slot)
 }
 
-// claudeConfigDir is a Claude Code role's CLAUDE_CONFIG_DIR, `<role state home>/claude`: its
-// transcripts, its plugin data and the rest of Claude Code's own state. It is the role's own
-// directory of the issue's scratch (roleStateHome), so it is writable by the pod's uid and gid
-// 1000 and is no other role's; like the rest of the pod's disk it lives and dies with the pod
-// (INFRA-80). Nothing in the image makes it: the generation's start script does, before the agent
-// execs (startScript).
-func claudeConfigDir(role claim.Role) string {
-	return roleStateHome(role) + "/claude"
+// claudeConfigDir is the CLAUDE_CONFIG_DIR of a Claude Code agent in slot, `<slot state
+// home>/claude`: its transcripts, its plugin data and the rest of Claude Code's own state. It is
+// the slot's own directory of the issue's scratch (roleStateHome), so it is writable by the pod's
+// uid and gid 1000 and is no other agent's, and a generation of the agent on another role resumes
+// the transcripts its earlier ones left; like the rest of the pod's disk it lives and dies with
+// the pod. Nothing in the image makes it: the generation's start script does, before the
+// agent execs (startScript).
+func claudeConfigDir(slot claim.Agent) string {
+	return roleStateHome(slot) + "/claude"
 }
 
 // uv's settings in the worker container, which the pod's environment hands the image's uv.
@@ -1940,9 +1951,9 @@ const (
 	// own place at `/legion/go`, beside the workspaces rather than under the issue's scratch
 	// (scratchRoot), where they were the issue's one pair before the rest of the scratch became the
 	// issue's too.
-	// The state home is the one directory of that scratch no two roles share: Oh My Pi's browser
+	// The state home is the one directory of that scratch no two slots share: Oh My Pi's browser
 	// broker takes its lock as an abstract unix socket named from a path under the state home, one
-	// name across every container of the pod, so one state home would block every role's broker
+	// name across every container of the pod, so one state home would block every agent's broker
 	// but the first (roleStateHome).
 	goBuildCache = TreeRoot + "/go/build"
 	goModCache   = TreeRoot + "/go/mod"
@@ -1990,20 +2001,10 @@ func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try may run once it holds its
-// pod's launch turn (relaunch), the sum of a replacing try's waits and of its bounded calls at
-// their full budgets (launchBound): the boot timeout three times — ensureSandbox's wait for a
-// Sandbox being deleted, awaitPodGone, awaitNewPod — then awaitRoleLauncher's backstop, the
-// longest start bound a pod of the runtime gets (startBound: the kept-volume bound where the
-// microvm block keeps an issue pod's volume and that bound is longer, the boot timeout otherwise)
-// plus the boot timeout, ProvisionBound and two recheck intervals (launcherBackstop), then the
-// termination grace the start frame has past the launcher deadline, then relaunchCalls times
-// apiTimeout for every client call, mint, store read and launcher frame between those waits. The
-// wait for the launch turn itself (lockPod) is outside it: that is another launch's time, bounded
-// by that launch's own try, and counting it here would end a try that had not yet begun. Generous
-// by design — a try that runs every call to its budget is still legitimate, and the one thing the
-// bound must never be is shorter than a provisioning pod's rightful wait; a hung try ends at the
-// bound either way, charged to the launch budget, and the next try runs. A test shortens it
+// LaunchBound satisfies runtime.Runtime: the runtime's launchBound, the bound of a try of a pod of
+// its roles alone once it holds its pod's launch turn (relaunch), whose formula launchBound states.
+// The wait for the launch turn itself (lockPod) is outside it, bounded by the launch whose turn it
+// is. A pod with more slots than its roles runs to tryBound instead. A test shortens it
 // (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
@@ -2020,24 +2021,19 @@ func (r *Runtime) LaunchBound() time.Duration {
 // attributes, so every pod's attributes name the issue it serves — roleOperatorEnv), then the
 // spec's own, then one `<NAME>_FILE` pointer per secret into the generation's private launcher
 // directory, then one per providers secret into the providers mount, then OMP_SESSION_STORAGE=sql
-// and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
-// session database every session is a row in (Options.SessionStore, sessionDSNFile) — of the pod
-// the generation runs in, which is the configuration's store for a launch that builds the pod and
-// the kept pod's own otherwise (launch.sessionStore). Oh My Pi refuses to start on an unreadable
-// URL file, so a generation told a file its pod does not carry never starts, never registers and
-// never answers the round that is to replace that pod (INFRA-484); a pod created before the store
-// was configured carries no URL file at all, and its generation is told neither variable rather
-// than one it cannot read, until the round replaces the pod (movedSessionStore, keptPod.store).
+// and OMP_SESSION_SQL_DSN_FILE naming the configured store's URL file (sessionDSNFile). An issue
+// pod with a different store or none waits for replacement before it starts a role (relaunch).
 // None of them repeats another: the runtime refuses a spec naming one of its own (runtimeOwned),
 // and the daemon an operator's variable naming one of the runtime's or a spec's. The temporary
 // directory, XDG homes and tool caches are the issue pod's disk's (roleEnvironment) — the issue's
 // scratch and its Go caches, which every role of it is told the same of, but the state home, one
-// per role — carried to the role's shim by the start command (launcherCommand's Env). POD_UID is
-// the pod's own incarnation, from the downward API. The secrets broker is told when the runtime
-// enrolls pods. PI_SHELL_PREFIX puts the `legion` directory first on PATH alone: a pod's gh is the
-// image's, so no directory of the issue's disk leads PATH. The GIT_CONFIG pairs are the GitHub
-// credential of every git the role runs, in the issue's clone or outside it, and two settings that
-// would run a program another role planted in the clone, the fsmonitor and the hooks, turned off
+// per slot, the agent's — carried to the role's shim by the start command (launcherCommand's
+// Env). POD_UID is the pod's own incarnation, from the downward API. The secrets broker is told
+// when the runtime enrolls pods. PI_SHELL_PREFIX puts the `legion` directory first on PATH
+// alone: a pod's gh is the image's, so no directory of the issue's disk leads PATH. The GIT_CONFIG
+// pairs give every git the role runs its GitHub credential, in the issue's clone or outside it,
+// and turn off two settings that would run a program another role planted in the clone, the
+// fsmonitor and the hooks
 // (GitConfigEnv); other settings of the shared clone can still run one. The reviewer's git reads
 // no global or system configuration either, and the fsmonitor off and the hooks at /dev/null
 // after those pairs (gitConfigEnvFor). A Claude Code role, and no other, is also told Claude
@@ -2047,6 +2043,7 @@ func (r *Runtime) LaunchBound() time.Duration {
 // (runtime.SessionExclusiveVariable=1).
 func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	spec := l.spec
+	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
 	add("LEGION_ROLE", string(spec.Role))
@@ -2137,7 +2134,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// so the result is read in a turn the daemon sees rather than after one it thinks has
 		// ended. Both names are the runtime's (runtimeOwned), so neither a spec nor an operator's
 		// pod.env may place them.
-		for _, pair := range claudelaunch.Environment(claudeConfigDir(spec.Role)) {
+		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
@@ -2151,7 +2148,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// start command alone (launchEnvironment) and changes nothing of the pod.
 		add(claudelaunch.SessionVariable, l.claude.session)
 	}
-	env = append(env, roleEnvironment(spec.Role)...)
+	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}})
@@ -2173,13 +2170,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	// probe's). A Claude role is told them too: Claude Code ignores them, and its launcher reaches
 	// the table through them to keep the Claude session's files (claudelaunch.SessionVariable).
 	//
-	// They are gated on the store of the pod the generation runs in, as the broker's two are on
-	// that pod's enrollment (launch.sessionStore, l.enrolls): a kept pod created before any store
-	// was configured projects no URL file, and a role told one it cannot read would refuse to
-	// start, never register and never answer the round that is to replace that pod — so it is told
-	// neither and keeps its session as a file on the pod's disk until the round replaces the pod
-	// (INFRA-484, keptPod.store).
-	if store := l.sessionStore(r); store.InDatabase() {
+	// A launch cannot keep a pod whose session store differs from the configuration.
+	if r.sessionStore.Kind.InDatabase() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
@@ -2302,7 +2294,8 @@ type handedAddress struct{ name, value string }
 // carries no enrollment says what it was handed, which is no broker at all. The stream is fixed
 // for the pod's life, so a pod a daemon created under another stream dials it until the pod is
 // replaced; the other five are fixed for the generation's life, and the Sandbox records them per
-// role (recordAddresses) so a daemon restarted under other addresses can tell (evaluate).
+// slot, the agent's whatever role its step is on (recordAddresses), so a daemon restarted under
+// other addresses can tell (evaluate).
 // TestHandedAddressesAreEveryAddressAPodCarries keeps this list equal to what those two build.
 func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 	brokerURL := ""
