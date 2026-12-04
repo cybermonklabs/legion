@@ -983,6 +983,8 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	// c-limits' negative control (INFRA-7548): 400 ms before the first write of each answer.
+	time.Sleep(400 * time.Millisecond)
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
