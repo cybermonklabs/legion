@@ -184,7 +184,10 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
+# Every table, view, sequence, routine and type of the public schema goes, and the extensions it
+# holds stay, with every object they own. The sequences go after the tables and views, so a
+# sequence a table owns has gone with its table, and what is left is one a migration made on its
+# own, as merge_window_queue_requests is, which the next run's `create sequence` makes again.
 # `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
@@ -203,6 +206,13 @@ begin
     else
       execute format('drop table if exists public.%I cascade', object.table_name);
     end if;
+  end loop;
+  for object in
+    select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+      and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+  loop
+    execute format('drop sequence if exists public.%I cascade', object.relname);
   end loop;
   for object in
     select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace
