@@ -635,7 +635,10 @@ type retractResultStateInput struct {
 
 // listIssuesV2 answers GET /api/v2/issues: one page of readable issues across the projects named
 // (or every readable project), intersected with ref=, key= and ancestor= where given. The refusals
-// of its continuation keys come before ref= is resolved (issueListContinuationRefused).
+// of its continuation keys come before ref= is resolved (issueListContinuationRefused), and a later
+// page (page_token) resolves no ref=: it reads the keys its first page kept, whose filters, ref=
+// among them, the continuation's digest binds, and a resolution's refusal would come before the
+// token's own refusals, which dispatch://INFRA-7641/spec orders first.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
@@ -651,7 +654,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		projects = append(projects, strings.TrimSpace(project))
 	}
 	var refKeys []string
-	if query.Ref != nil {
+	if query.Ref != nil && query.PageToken == nil {
 		named, err := s.issueRefKeys(r.Context(), *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -698,7 +701,9 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 // where projects names none — that filters keep, intersected with refKeys (ref=), filters.Key
 // (key=) and filters.Ancestor (ancestor=), and under filters.ChangedAfter the cursor page of the
 // issues changed after it (answerChangedAfterIssueListV2). A first page with continuation=true
-// keeps the whole list for owner, the caller's key owner (answerContinuedIssueListV2). The caller
+// keeps the whole list for owner, the caller's key owner (answerContinuedIssueListV2), and a
+// request with page_token reads a later page of a kept list (answerLaterIssueListV2), never an
+// offset page, once the filters' own values passed the checks every list makes of them. The caller
 // has already been authenticated and resolved to viewer once per request.
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
 	login := ""
@@ -747,6 +752,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+	if filters.PageToken != nil {
+		// A later page reads the keys its first page kept, not the list: no filter runs again,
+		// and the continuation's digest binds each of them.
+		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		return
+	}
 	// A route matters only while there is work to reach, so route_status reads open issues
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
@@ -800,7 +811,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	case filterSet.ChangedAfter:
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
-	case filters.Continuation && filters.PageToken == nil:
+	case filters.Continuation:
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
 	case filterSet.hasFilter():

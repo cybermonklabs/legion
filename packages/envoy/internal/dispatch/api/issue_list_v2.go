@@ -949,11 +949,13 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 	return append(arguments, cursor, horizon)
 }
 
-// readPageSummaries reads, through q, the summaries of pageKeys alone through the key-set text, the
-// second step of a route_status read beside one of the list's own filters: every filter and the
-// reader's access already ran in its first step, and the key-set text holds the access clause
-// again, so every statement enforces it. q is the pool on every read but a first page with
-// continuation=true, whose statements all run on its transaction (readContinuedFirstPage).
+// readPageSummaries reads, through q, the summaries of pageKeys alone through the key-set text, in
+// issueListOrder: the second step of a route_status read beside one of the list's own filters,
+// every filter and the reader's access having run in its first step, and the read of a later
+// page's kept keys (answerLaterIssueListV2), which runs no filter of the list again. The key-set
+// text holds the access clause, so every statement enforces it; it reads read's viewer and moved
+// alone. q is the pool on every read but a first page with continuation=true, whose statements all
+// run on its transaction (readContinuedFirstPage).
 func readPageSummaries(ctx context.Context, q queryer, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
 	arguments := []any{
 		[]string{}, []string{}, "",
