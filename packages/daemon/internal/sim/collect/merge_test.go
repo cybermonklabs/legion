@@ -21,7 +21,11 @@ func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
 	pairs := []commitPair{{one: base2, two: head10}, {one: base3, two: head10}, {one: base1, two: head20}}
 
 	c := &collection{verdicts: map[commitPair]mergeVerdict{}}
-	if refused := c.mergePairs(context.Background(), clone, pairs, false); len(refused) > 0 {
+	refused, err := c.mergePairs(context.Background(), clone, pairs, false)
+	if err != nil {
+		t.Fatalf("the merges: %v", err)
+	}
+	if len(refused) > 0 {
 		t.Fatalf("git gave no verdict for %+v", refused)
 	}
 	if merges := ran.merges(); len(merges) != 1 || !slices.Contains(merges[0], "--stdin") {
@@ -73,7 +77,10 @@ func TestABatchGitCutsShortIsMergedOneCommandEach(t *testing.T) {
 			ran := &gitCommands{}
 			clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
 			c := &collection{verdicts: map[commitPair]mergeVerdict{}}
-			refused := c.mergePairs(context.Background(), clone, pairs, row.ends)
+			refused, err := c.mergePairs(context.Background(), clone, pairs, row.ends)
+			if err != nil {
+				t.Fatalf("the merges: %v", err)
+			}
 			if _, named := refused[pairs[1]]; !named {
 				t.Errorf("git gave no verdict of the commit it does not hold, and the collection named %+v", refused)
 			}
@@ -109,8 +116,12 @@ func TestAPairAskedTwiceIsMergedOnce(t *testing.T) {
 	pair := commitPair{one: base2, two: head10}
 
 	c := &collection{verdicts: map[commitPair]mergeVerdict{}}
-	c.mergePairs(context.Background(), clone, []commitPair{pair, pair}, false)
-	c.mergePairs(context.Background(), clone, []commitPair{pair}, false)
+	if _, err := c.mergePairs(context.Background(), clone, []commitPair{pair, pair}, false); err != nil {
+		t.Fatalf("the merges: %v", err)
+	}
+	if _, err := c.mergePairs(context.Background(), clone, []commitPair{pair}, false); err != nil {
+		t.Fatalf("the merges again: %v", err)
+	}
 	if _, held := c.verdicts[pair]; !held {
 		t.Fatal("the collection kept no verdict of the pair")
 	}

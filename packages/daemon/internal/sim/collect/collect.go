@@ -88,6 +88,15 @@ type Config struct {
 	GitDirs map[string]string
 	// MemoryCap is the memory guard's cap on git's processes, in bytes; 0 is DefaultMemoryCap.
 	MemoryCap int64
+	// VerdictsFrom is the raw directory of each other collection whose git verdicts this one
+	// takes in place of merging them itself: before each repository's git phase and before each
+	// batch of merges, the verdicts those directories have gained since the last read go into
+	// this collection's memo, and a pair one of them holds git's verdict of is merged no more
+	// (verdicts.go). Git's verdict of a pair of commits rests on those two commits alone, so a
+	// verdict another collection merged is the one this one would merge, and the files this
+	// collection writes are the files it writes with no such directory given. The directories
+	// are read and never written.
+	VerdictsFrom []string
 
 	// SkipRepositories is each repository the collection reads nothing of, of GitHub or of git:
 	// the raw directory's manifest names it with the issues whose inputs name it.
@@ -240,15 +249,18 @@ type collection struct {
 	renamed []raw.RawRenamed
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
-	// has merged, so a merge two readings share is made once (gitread.go). The git phase runs
-	// one command at a time, so neither map is read under the lock. walked is each answer of
-	// the walk of a base branch that collection kept (CollectWalkFile), by repository, which a
-	// resume replays before it walks that repository's branches and then holds no more.
-	// collectors is each collector commit that wrote part of the output directory, in order,
-	// which a resume of a directory another collector wrote carries on with this one's own.
+	// has merged or took from the collections beside it, so a merge two readings share is made
+	// once (gitread.go). shared is how the repository whose git phase runs now takes those
+	// verdicts and records its own (verdicts.go). The git phase runs one command at a time, so
+	// neither map is read under the lock. walked is each answer of the walk of a base branch
+	// that collection kept (CollectWalkFile), by repository, which a resume replays before it
+	// walks that repository's branches and then holds no more. collectors is each collector
+	// commit that wrote part of the output directory, in order, which a resume of a directory
+	// another collector wrote carries on with this one's own.
 	earlier    *earlier
 	walked     map[string][]walkAnswer
 	verdicts   map[commitPair]mergeVerdict
+	shared     verdictShare
 	collectors []string
 	counts     Collected
 	mu         sync.Mutex

@@ -260,7 +260,25 @@ Such a resume says on its standard error which commits wrote the directory, and 
 A directory whose collection finished, which holds `raw.json`, is refused too, with `--resume` as without it.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
-It, the git record and the pairs record are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all three as it finishes.
+It, the git record, the pairs record and the verdict record of the section that follows are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all four as it finishes.
+
+#### Take the verdicts another collection merged
+
+Windows that overlap share pull requests, and git's verdict of a pair of commits rests on those two commits alone: the verdict one collection merged is the verdict another would merge.
+`--verdicts-from` names the raw directory of another collection whose verdicts this one takes in place of merging them again, and may be given more than once:
+
+```sh
+... --out raw/w2 --verdicts-from raw/w1 --verdicts-from raw/w3
+```
+
+Before each repository's git phase, and again before each batch of merges, the collection reads what those directories have gained since it last read them: `git/<owner>__<repo>.jsonl` and `git-pairs/<owner>__<repo>.jsonl`, which a collection that finished leaves, and `collect-git/`, `collect-git-pairs/` and `collect-verdicts/<owner>__<repo>.jsonl`, the records a collection still running writes as it goes.
+So the collections of windows that reach over one another run beside each other, each taking the merges the others have already made, which is most of the hours a busy repository costs.
+A line the other collection has not finished writing is left for the next read, and only a verdict git gave is taken: a refusal, a kill and a pair past the bound a collection merges are merged here.
+
+The directories named are read and never written: the collection writes its own `--out` alone, and the files it writes there, `raw.json` and its digests included, are the files it writes with no such directory given, byte for byte.
+It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken stands for the merge it leaves out.
+`collect-verdicts/<owner>__<repo>.jsonl` is the collection's own record of every verdict it merged, appended one batch of merges at a time so that a collection beside it reads a batch whole while this one still runs.
+`--verdicts-from` is no field of `collect.json`, so a resume may name directories the run that stopped did not: what it names changes no file the collection writes.
 
 ### 7. Build the window file
 

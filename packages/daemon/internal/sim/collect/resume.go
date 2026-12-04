@@ -285,7 +285,8 @@ func scanEarlier(dir string, marked bool) (*earlier, error) {
 		}
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
 		if name == CollectMarkerFile || name == CollectWalkFile ||
-			strings.HasPrefix(name, CollectGitDir+"/") || strings.HasPrefix(name, CollectGitPairsDir+"/") {
+			strings.HasPrefix(name, CollectGitDir+"/") || strings.HasPrefix(name, CollectGitPairsDir+"/") ||
+			strings.HasPrefix(name, CollectVerdictsDir+"/") {
 			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
 		}
@@ -633,8 +634,9 @@ func (c *collection) replayWalk(r *repoReads) {
 }
 
 // dropRecords removes the collector's own records of the collection: the walk's file, the blocks
-// of each repository's git file and the lines of its pair verdicts. The collection has finished,
-// its own files hold what those records carry, and no resume of the directory follows.
+// of each repository's git file, the lines of its pair verdicts and the verdicts this collection
+// merged. The collection has finished, its own files hold what those records carry, and no
+// resume of the directory and no collection beside it follows.
 func (c *collection) dropRecords() error {
 	if c.out == "" {
 		return nil
@@ -642,7 +644,7 @@ func (c *collection) dropRecords() error {
 	if err := os.Remove(filepath.Join(c.out, CollectWalkFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("collect: remove %s: %w", CollectWalkFile, err)
 	}
-	for _, dir := range []string{CollectGitDir, CollectGitPairsDir} {
+	for _, dir := range []string{CollectGitDir, CollectGitPairsDir, CollectVerdictsDir} {
 		if err := os.RemoveAll(filepath.Join(c.out, dir)); err != nil {
 			return fmt.Errorf("collect: remove %s: %w", dir, err)
 		}

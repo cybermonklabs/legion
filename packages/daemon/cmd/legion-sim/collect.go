@@ -36,8 +36,9 @@ type collectFlags struct {
 	provider  string
 	manifests []string
 
-	gitDirs   []string
-	memoryCap int64
+	gitDirs      []string
+	memoryCap    int64
+	verdictsFrom []string
 
 	skip []string
 
@@ -79,6 +80,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 			"manifest's own directory (repeatable)")
 	set.StringArrayVar(&f.gitDirs, "git-dir", nil, "a local clone, as <owner>/<repo>=<path> (repeatable)")
 	set.Int64Var(&f.memoryCap, "git-memory-cap", 0, "the memory guard's cap on git's processes, in bytes (0 for the default)")
+	set.StringArrayVar(&f.verdictsFrom, "verdicts-from", nil,
+		"the raw directory of another collection whose git verdicts this one takes in place of merging them again: "+
+			"a pair of commits it holds git's verdict of is merged no more here, and the directory is only read "+
+			"(repeatable)")
 	set.StringArrayVar(&f.skip, "skip-repository", nil,
 		"a repository the collection reads nothing of, as <owner>/<repo> (repeatable)")
 	set.DurationVar(&f.tickInterval, "tick-interval", 0, "the deployment's controller wake interval")
@@ -104,7 +109,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		DispatchURL: f.dispatchURL, Concurrency: f.concurrency,
 		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
-		MemoryCap: f.memoryCap, SkipRepositories: f.skip,
+		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
 		Collector: f.collector, Out: f.out, Resume: f.resume,
 	}
