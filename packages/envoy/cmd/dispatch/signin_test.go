@@ -19,6 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
+	t.Helper()
+	const name = "retire-plain-refresh-tokens"
+	for _, job := range bootRepairJobs[:] {
+		if job.name == name {
+			return job
+		}
+	}
+	t.Fatalf("no boot repair job named %q", name)
+	return bootRepairJob{}
+}
+
 // A retirement attempt stops at the repair pass's 30-second bound even when the issuer never
 // answers. Each revocation's own 10-second bound runs on the same fake clock. The issuer receives
 // the second request at 10 s and the third at 20 s. At 30 s the pass ends, the fourth request is
@@ -47,9 +59,10 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 
 	bound := fake.Now().Add(bootRepairPassTimeout)
 	retired := make(chan struct{})
+	job := retirePlainRefreshTokensJob(t)
 	go func() {
 		defer close(retired)
-		if runBootRepairPass(ctx, fake, bootRepairJobs[0], &bootRepairDeps{people: people, canRevoke: true}) {
+		if runBootRepairPass(ctx, fake, job, &bootRepairDeps{people: people, canRevoke: true}) {
 			t.Error("the pass reported done with unrecalled tokens")
 		}
 	}()
@@ -122,7 +135,7 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	if runBootRepairPass(ctx, clock.Real(), bootRepairJobs[0], &bootRepairDeps{people: people, canRevoke: true}) {
+	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}) {
 		t.Error("the pass reported done with unrecalled tokens")
 	}
 	if out := logs.String(); !strings.Contains(out, "retired=0 failed=2") {

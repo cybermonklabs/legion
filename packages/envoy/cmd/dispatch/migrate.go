@@ -38,9 +38,6 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		printCommandOutput(stderr, "%s\n", migrateUsage)
 		return 2
 	}
-	if env == nil {
-		env = processSettings()
-	}
 	if wait {
 		return migrateWait(ctx, env, timeout, stderr)
 	}
@@ -115,7 +112,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 				return fmt.Errorf("%s: resolve dashboard directory: %w", pass.Name, err)
 			}
 		}
-		if err := pass.run(ctx, env); err != nil {
+		if err := pass.Run(ctx, env); err != nil {
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}

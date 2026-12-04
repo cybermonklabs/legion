@@ -20,11 +20,6 @@ type releasePass struct {
 	Run  func(ctx context.Context, env releasePassEnv) error
 }
 
-// run executes a pass that opens and finishes its own transactions before returning.
-func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
-	return p.Run(ctx, env)
-}
-
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
@@ -36,7 +31,6 @@ type releasePassEnv struct {
 	ProjectOwnerFallback string
 	WebDistDir           string
 	DashboardTimeout     time.Duration
-	DashboardPublished   *dashboard.Published // Optional result for the server's build registry.
 	FailOnPruneError     bool
 }
 
@@ -156,9 +150,6 @@ func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
 	default:
 		slog.Info("dispatch: published dashboard assets", "build", published.Build, "entry", published.Entry,
 			"assets", published.Assets, "written", published.Written)
-	}
-	if env.DashboardPublished != nil {
-		*env.DashboardPublished = published
 	}
 
 	// Keep the builds still served by live processes. The build just published is among the

@@ -14,17 +14,19 @@ func readinessBuild(boot bootConfig) (readiness.Build, error) {
 	if err != nil {
 		return readiness.Build{}, fmt.Errorf("resolve dashboard directory: %w", err)
 	}
-	build, _, err := readinessBuildForDist(boot, dist)
+	build, _, err := readinessBuildForDist(boot, dist, true)
 	return build, err
 }
 
 // readinessBuildForDist also returns the entry chunk the serving process gives its router.
-func readinessBuildForDist(boot bootConfig, dist string) (readiness.Build, string, error) {
+func readinessBuildForDist(boot bootConfig, dist string, needReleaseBuild bool) (readiness.Build, string, error) {
 	build := readiness.Build{ParentStatusRule: boot.ParentStatusRule, HoldDecisionsStep: boot.HoldDecisionsStep}
 	var err error
-	build.ReleaseBuild, err = releaseBuild()
-	if err != nil {
-		return readiness.Build{}, "", err
+	if needReleaseBuild {
+		build.ReleaseBuild, err = releaseBuild()
+		if err != nil {
+			return readiness.Build{}, "", err
+		}
 	}
 	var entry string
 	build.DashboardBuild, entry, err = dashboard.BuildID(dist)

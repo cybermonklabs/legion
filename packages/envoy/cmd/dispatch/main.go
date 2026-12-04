@@ -441,10 +441,10 @@ type bootConfig struct {
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], nil, os.Stdout, os.Stderr))
-	}
 	env := processSettings()
+	if len(os.Args) > 1 {
+		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
+	}
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -532,7 +532,7 @@ func main() {
 	var gate *readinessGate
 	var registration *processes.Registration
 	stopEarlyHTTP := func() {
-		if gate != nil && gate.served.Load() == nil {
+		if boot.MigrateStep && gate.served.Load() == nil {
 			drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
 			defer stop()
 			_ = server.Shutdown(drain)
@@ -545,7 +545,7 @@ func main() {
 		if registration != nil {
 			deregisterAfterDrain(registration)()
 		}
-		if gate != nil && signals.Err() != nil {
+		if boot.MigrateStep && signals.Err() != nil {
 			slog.Info("dispatch: stopped before opening application routes")
 			os.Exit(0)
 		}
@@ -618,28 +618,26 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
+	webDistDir, err := defaultWebDistDir(boot.WebDist)
+	if err != nil {
+		slog.Error("dispatch: resolve web dist dir", "error", err)
+		exitBoot()
+	}
+	// Step-off only needs the release ID to record the decisions pass's receipt.
+	needReleaseBuild := boot.MigrateStep || !boot.HoldDecisionsStep
+	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir, needReleaseBuild)
+	if err != nil {
+		slog.Error("dispatch: identify release prerequisites", "error", err)
+		exitBoot()
+	}
+
 	var database *store.Store
-	var webDistDir string
-	var dashboardBuild dashboard.Published
-	var dashboardAssets []string
-	if gate != nil {
+	if boot.MigrateStep {
 		database = openStepDatabase(ctx, boot.DatabaseURL)
 		if database == nil {
 			exitBoot()
 		}
-		webDistDir, err = defaultWebDistDir(boot.WebDist)
-		if err != nil {
-			slog.Error("dispatch: resolve web dist dir", "error", err)
-			exitBoot()
-		}
-		build, entry, err := readinessBuildForDist(boot, webDistDir)
-		if err != nil {
-			slog.Error("dispatch: identify release prerequisites", "error", err)
-			exitBoot()
-		}
-		dashboardBuild.Build, dashboardBuild.Entry = build.DashboardBuild, entry
-		dashboardAssets = build.DashboardAssets
-		go gate.poll(ctx, database.Pool, build)
+		go gate.poll(ctx, database.Pool, release)
 		select {
 		case <-gate.prerequisites:
 		case <-ctx.Done():
@@ -716,16 +714,11 @@ func main() {
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	releaseEnv := releasePassEnv{Database: database, HoldDecisionsStep: boot.HoldDecisionsStep,
-		DecisionStep: decisionStep, DashboardPublished: &dashboardBuild, DashboardTimeout: dashboardPublishTimeout}
+	releaseEnv := releasePassEnv{
+		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+	}
 	if !boot.MigrateStep {
-		if !boot.HoldDecisionsStep {
-			releaseEnv.Build, err = releaseBuild()
-			if err != nil {
-				slog.Error("dispatch: identify this release build", "error", err)
-				os.Exit(1)
-			}
-		}
 		// Fill the two reader tables and finish decisions phase 1 before serving. Each pass
 		// commits its batches separately, so a process killed here leaves progress for the next.
 		for _, pass := range [...]struct {
@@ -736,7 +729,7 @@ func main() {
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
-			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
+			if err := releasePasses[pass.index].Run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
 				os.Exit(1)
 			}
@@ -749,22 +742,9 @@ func main() {
 		} else if outside > 0 {
 			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
 		}
-		webDistDir, err = defaultWebDistDir(boot.WebDist)
-		if err != nil {
-			slog.Error("dispatch: resolve web dist dir", "error", err)
-			os.Exit(1)
-		}
-		releaseEnv.WebDistDir = webDistDir
-		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[dashboardReleasePass].Run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
-		}
-		if dashboardBuild.Build != "" {
-			dashboardAssets, err = dashboard.ListAssets(webDistDir)
-			if err != nil {
-				slog.Error("dispatch: list dashboard assets", "error", err)
-				os.Exit(1)
-			}
 		}
 	}
 
@@ -864,7 +844,7 @@ func main() {
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
 		AssetStore:     dashboard.NewStore(database.Pool),
-		DashboardEntry: dashboardBuild.Entry,
+		DashboardEntry: dashboardEntry,
 		BuildCommit:    buildCommit,
 		People:         people,
 		Sessions:       sessions,
@@ -1140,7 +1120,7 @@ func main() {
 		releaseEnv.ParentStatusRule = boot.ParentStatusRule
 		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
 		releaseEnv.ParentStatusLeases = parentStatusFixLeases
-		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[parentStatusReleasePass].Run(ctx, releaseEnv); err != nil {
 			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 				slog.Info("dispatch: stopped while waiting for the parent status fix")
 				return
@@ -1152,19 +1132,14 @@ func main() {
 	parentStatusRule, err := api.ReadParentStatusFix(ctx, database.Pool, boot.ParentStatusRule)
 	if err != nil {
 		if !boot.MigrateStep && ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			slog.Info("dispatch: stopped while waiting for the parent status fix")
 			return
 		}
-		failure := "dispatch: read the parent status fix"
-		if !boot.MigrateStep {
-			failure = "dispatch: run the parent status fix"
-		}
-		slog.Error(failure, "error", err)
+		slog.Error("dispatch: read the parent status fix", "error", err)
 		exitBoot()
 	}
 	if !boot.MigrateStep {
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[projectOwnersReleasePass].Run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)
 		}
@@ -1179,7 +1154,8 @@ func main() {
 	}
 
 	// In step-on mode the starting listener is already bound. Do not start serving loops until
-	// the registry has admitted this build with its assets present. Step-off binds later, as before.
+	// the registry has admitted this build with its assets present. In step-off mode, serving
+	// starts after registration.
 	join := func() (*processes.Registration, error) {
 		embedderIdentity := ""
 		if embedder != nil {
@@ -1187,15 +1163,15 @@ func main() {
 		}
 		return joinRegistry(ctx, database, processes.Instance{
 			Commit:           buildCommit,
-			DashboardBuild:   dashboardBuild.Build,
+			DashboardBuild:   release.DashboardBuild,
 			SigningKeys:      signingKey.Fingerprints(),
 			SchemaVersion:    pmdoc.SchemaVersion(),
 			SchemaCreatable:  pmdoc.SchemaCreatable(),
 			EmbedderIdentity: embedderIdentity,
 			FileStore:        fileStore != nil,
-		}, dashboardAssets, gate)
+		}, release.DashboardAssets, gate)
 	}
-	if gate != nil {
+	if boot.MigrateStep {
 		registration, err = join()
 		if err != nil {
 			if signals.Err() != nil {
@@ -1852,7 +1828,7 @@ func main() {
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	if gate == nil {
+	if !boot.MigrateStep {
 		server = newHTTPServer(handler, time.Now)
 		listener, err = listenDispatch(boot)
 		if err != nil {
@@ -1882,7 +1858,7 @@ func main() {
 	ciInstance.set(registration.ID)
 	go processes.RunPrune(ctx, database.Pool, registryPruneLeases)
 	go announcer.Run(ctx)
-	if gate != nil {
+	if boot.MigrateStep {
 		if !gate.openAfterRegistration(ctx, handler) {
 			exitAfterIntakes()
 		}
@@ -1913,7 +1889,7 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if gate == nil {
+	if !boot.MigrateStep {
 		serveErr = startServing(cancel, server, listener)
 	}
 	if err := serveUntilStopped(ctx, cancel, server, serveErr, documentService, database.Pool, waitBackground, waitIntakes,
@@ -3478,7 +3454,12 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 	}
 	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
 		// Keep the joined error for serving boot, while reporting each mismatched setting.
-		for _, refusal := range err.(interface{ Unwrap() []error }).Unwrap() {
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
+			return "", nil
+		}
+		for _, refusal := range joined.Unwrap() {
 			name := "DISPATCH_PORT"
 			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
 				name = "DISPATCH_LISTEN_HOST"

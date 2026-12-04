@@ -109,10 +109,6 @@ func runSubcommand(ctx context.Context, args []string, env settingValues, stdout
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
 		if sub.name == args[0] {
-			// Migrate parses help and usage before it reads the environment.
-			if env == nil && sub.name != "migrate" {
-				env = processSettings()
-			}
 			return sub.run(ctx, args[1:], env, stdout, stderr)
 		}
 		names[i] = sub.name
