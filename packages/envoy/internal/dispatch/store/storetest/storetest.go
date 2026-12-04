@@ -10,6 +10,8 @@
 // templates made once per key, as OpenFrom's are (makeTemplate): Open's key is openKey, and this
 // tree's runner migrates it. A filled template (Filled) is a copy of Open's into which a Fill
 // writes rows once, for tests that each need the same rows; OpenFilled clones it.
+// For tests that need state written by a process, Built starts from a copy of Open's template
+// or another Built's. OpenBuilt clones the result.
 //
 // Under Main, the default, each template is made by the first test that asks for it, and that test
 // pays for it: Open's took 3.8 to 8.5 s in CI's envoy-go job. A package whose TestMain is MainEager
@@ -316,15 +318,15 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, unless RunEager opened
 // it before the tests. It makes no template: RunEager makes Open's and the filled templates its
-// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled). The
-// server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
+// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled, OpenBuilt).
+// The server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
 // (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect string
 // this package hands out instead takes, when it is made, the seconds left until the test binary's
 // deadline less testwait's margin (testdb.WithConnectDeadline), not pgx's default (two minutes in
 // a pool, no bound through pgx.Connect): a clone's store, Empty's URL, and the URL each template's
-// migrate or Fill is given, made by whoever makes the template when it makes it (makeTemplate:
-// the test that asks, or RunEager, whose bound is testwait.MainGiveUpAt). The admin pool's
-// connections take that bound as each is made (openAdmin). A pool opened from such a string
+// migrate, Fill or Build is given, made by whoever makes the template when it makes it
+// (makeTemplate: the test that asks, or RunEager, whose bound is testwait.MainGiveUpAt). The admin
+// pool's connections take that bound as each is made (openAdmin). A pool opened from such a string
 // measures its bound from when the string was made: a connection it makes s seconds later can end
 // s seconds past the binary's deadline less the margin, which a migrate, made and run at once, and
 // a test's own store keep within the margin unless the test runs on for longer than it. The admin
@@ -464,8 +466,8 @@ func Empty(t testing.TB) string {
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
-// templates are the templates this test binary made, by key, each once: Open's (openKey), each
-// OpenFrom caller's and each Filled's. Run drops every one of them.
+// templates are the templates this test binary made, by key, each once: Open's (openKey) and those
+// OpenFrom, OpenFilled, OpenBuilt and RunEager name. Run drops every one of them.
 var templates = struct {
 	sync.Mutex
 	byKey map[string]*templateDatabase
@@ -555,10 +557,40 @@ func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	})
 }
 
-// openTemplate is what Open, OpenFrom and OpenFilled share: it makes sure t can have a database
-// (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd), failing
-// t where it could not be made, and returns a store on a new database cloned from it, dropped after
-// t ends.
+// Built is a template that a process brings to its state, for example a Dispatch server that
+// uploads and settles a document. OpenFrom starts with an empty database instead. Filled checks
+// for open sessions as soon as Fill ends (noSessionLeftOpen), so it can fail on a process's
+// session that Postgres is still ending.
+//
+// Key names the template in the same namespace as OpenFrom and Filled. The first test that asks
+// for a Key makes its template as a file copy of From's template, making From's first if needed.
+// If From is nil, the source is Open's migrated template.
+//
+// Build gets the template's connection string, whose connects end by the maker's connect end
+// (testdb.WithConnectEnd). Its context has no deadline. After Build returns, storetest closes the
+// template to new connections without reading its sessions. Postgres waits up to five seconds
+// for any session still ending when it copies the template. If Build returns an error or ends
+// its test, every later caller fails with the template's error.
+type Built struct {
+	Key   string
+	From  *Built
+	Build func(ctx context.Context, databaseURL string) error
+}
+
+// OpenBuilt returns a store on a new database cloned from built's template and drops the clone
+// after t ends. Tests clone the state Build wrote instead of running the process again. It skips t
+// when DISPATCH_TEST_DATABASE_URL is unset.
+func OpenBuilt(t testing.TB, built Built) *store.Store {
+	t.Helper()
+	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
+		return makeBuilt(built, end, bounded)
+	})
+}
+
+// openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
+// database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
+// failing t where it could not be made, and returns a store on a new database cloned from it,
+// dropped after t ends.
 func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bool) (string, error)) *store.Store {
 	t.Helper()
 	ready(t)
@@ -571,7 +603,7 @@ func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bo
 }
 
 // makeOpen answers Open's template, made where no caller has made it yet (makeTemplate). It is
-// the one place Open's template is defined, for Open, makeFilled and RunEager.
+// the one place Open's template is defined, for Open, makeFilled, makeBuilt and RunEager.
 func makeOpen(end time.Time, bounded bool) (string, error) {
 	return makeTemplate(openKey, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
 		return migrateWithThisTree(databaseURL)
@@ -595,6 +627,26 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 			return err
 		}
 		return noSessionLeftOpen(filled.Key, name, closed, end, bounded)
+	})
+}
+
+// makeBuilt prepares the source before asking makeTemplate to copy it. A failure to prepare the
+// source names its key so the caller can tell which template failed.
+func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
+	fromKey := openKey
+	var from string
+	var err error
+	if built.From == nil {
+		from, err = makeOpen(end, bounded)
+	} else {
+		fromKey = built.From.Key
+		from, err = makeBuilt(*built.From, end, bounded)
+	}
+	if err != nil {
+		return "", fmt.Errorf("prepare the template it copies, %q: %w", fromKey, err)
+	}
+	return makeTemplate(built.Key, end, bounded, from, "build", func(_, databaseURL string) error {
+		return built.Build(context.Background(), databaseURL)
 	})
 }
 
@@ -686,15 +738,15 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 }
 
 // makeTemplate answers the template of key, which it makes once per key in the test binary, through
-// the one entry Open, OpenFrom, OpenFilled and RunEager share (templates), where no caller has made
-// it yet: a new database that copies from's files (cloneStatement), runs with JIT off, is brought
-// to what the template holds by fill, given its name and its connection string, and is then closed
-// to connections. end and bounded are its maker's connect end, a test's (testdb.ConnectEnd) or
-// RunEager's (testwait.MainGiveUpAt): they bound each of its admin statements' wait
-// (adminExecUntil) and the connects of fill's connection string (testdb.WithConnectEnd). step
-// names fill in fill's error ("<step> template database: …") and in the error a fill that ended
-// its test leaves. A caller after the maker gets what the maker got: the template's database, or
-// why it could not be made.
+// the one entry Open, OpenFrom, OpenFilled, OpenBuilt and RunEager share (templates), where no
+// caller has made it yet: a new database that copies from's files (cloneStatement), runs with JIT
+// off, is brought to what the template holds by fill, given its name and its connection string, and
+// is then closed to connections. end and bounded are its maker's connect end, a test's
+// (testdb.ConnectEnd) or RunEager's (testwait.MainGiveUpAt): they bound each of its admin
+// statements' wait (adminExecUntil) and the connects of fill's connection string
+// (testdb.WithConnectEnd). step names fill in fill's error ("<step> template database: …") and in
+// the error a fill that ended its test leaves. A caller after the maker gets what the maker got:
+// the template's database, or why it could not be made.
 func makeTemplate(key string, end time.Time, bounded bool, from, step string, fill func(name, databaseURL string) error) (string, error) {
 	templates.Lock()
 	entry := templates.byKey[key]
@@ -899,12 +951,13 @@ func Run(run func() int) int {
 func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
 
 // RunEager is Run, but before run it makes Open's template, then each of filled's templates, in
-// order, each once, through the entries Open, OpenFrom and OpenFilled read (makeTemplate), so the
-// tests find them made and none pays for them. Under Main the first test that calls Open pays for
-// Open's template, 3.8 to 8.5 s in CI's envoy-go job; under RunEager TestMain pays it. The time
-// moves from that test to TestMain and is not saved: it stays in the package's time, which go test
-// prints beside the package. So a run of one test by name, even one that opens no database, pays
-// for every template RunEager makes, where under Main it pays only for those it asks for.
+// order, each once, through the entries Open, OpenFrom, OpenFilled and OpenBuilt read
+// (makeTemplate), so the tests find them made and none pays for them. Under Main the first test
+// that calls Open pays for Open's template, 3.8 to 8.5 s in CI's envoy-go job; under RunEager
+// TestMain pays it. The time moves from that test to TestMain and is not saved: it stays in the
+// package's time, which go test prints beside the package. So a run of one test by name, even one
+// that opens no database, pays for every template RunEager makes, where under Main it pays only for
+// those it asks for.
 //
 // After each template it writes one line to stderr: `storetest: template "<key>" made in <d>`, or
 // `storetest: template "<key>" could not be made after <d>: <error>`. A template that could not be
