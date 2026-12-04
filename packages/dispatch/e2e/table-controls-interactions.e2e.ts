@@ -1,7 +1,7 @@
 /** The shared table controls under a reader's pointer or keyboard: where chips and pickers draw,
  *  how their panels scroll, and where focus goes when a control or selected row disappears. */
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
-import type { Locator, Request, Route } from "@playwright/test";
+import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
@@ -37,6 +37,7 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -245,11 +246,11 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
   const more = row.getByRole("button", { name: MORE_FILTERS });
   /** What the reader sees of the focused control the instant after a key, or null once the focus
    *  is outside `within`: whether it is a chip, and for a chip its name, whether its words are
-   *  cut short, and how much of it is shown (`shownOf`). */
-  const focusedChip = (within: string) =>
+   *  cut short, and how much of it is shown (`shown`, `shownOf` as a handle in the page that
+   *  `functionInPage` makes after each load). */
+  const focusedChip = (within: string, shown: JSHandle<typeof shownOf>) =>
     page.evaluate(
-      ({ measure, selector }) => {
-        const shown = new Function(`return (${measure})`)() as typeof shownOf;
+      ({ selector, shown }) => {
         const focused = document.activeElement;
         if (!(focused instanceof HTMLElement)) return null;
         if (focused.closest(selector) === null) return null;
@@ -262,7 +263,7 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
           ...shown(focused),
         } as const;
       },
-      { measure: shownOf.toString(), selector: within }
+      { selector: within, shown }
     );
   const cut: string[] = [];
   const walks: string[] = [];
@@ -284,6 +285,7 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
     const where = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
     await page.goto(NINE_NARROWINGS);
+    const shown = await functionInPage(page, shownOf);
     // Nine chips, one per narrowing: the ones the chips line has room for, then the ones its
     // `+N more` lists in its panel.
     const chips = await chipsInLineAndPanel(row, 9, where);
@@ -304,7 +306,7 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
       await page.keyboard.press("Tab");
       // The Tab moves the focus while the browser handles the press, and nothing in the row
       // scrolls or moves when a control takes it, so the instant after it is what the reader sees.
-      const reading = await focusedChip('[data-control="control-row"]');
+      const reading = await focusedChip('[data-control="control-row"]', shown);
       if (reading === null) break;
       if (!reading.chip) continue;
       walked.push(reading.label);
@@ -327,7 +329,7 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
       for (let press = 0; press < 12; press++) {
         // The panel took the focus above, and each Tab moves it at once, to the panel's next chip
         // or past the last onto `+N more`, so the instant after it is what the reader sees.
-        const reading = await focusedChip('[role="dialog"]');
+        const reading = await focusedChip('[role="dialog"]', shown);
         if (reading === null) break;
         if (reading.chip) {
           listed.push(reading.label);
@@ -372,11 +374,9 @@ test("Clear filters stays in view in the Inbox's row however many narrowings are
     await settledChipsLine(row, 9, `${size.width}x${size.height}`);
     const clear = row.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(1);
+    const shown = await functionInPage(page, shownOf);
     // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
-    const reading = await clear.evaluate((button, measure) => {
-      const shown = new Function(`return (${measure})`)() as typeof shownOf;
-      return shown(button);
-    }, shownOf.toString());
+    const reading = await clear.evaluate((button, shown) => shown(button), shown);
     if (reading.shown < reading.width - 1) {
       hidden.push(
         `${size.width}x${size.height}: ${Math.round(reading.shown)} of Clear filters' ${Math.round(reading.width)}px are in view`
@@ -428,7 +428,7 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     // beside it, so its name and the line's chips are read from one settled line.
     const name = (await more.getAttribute("aria-label")) ?? "";
     const line = await chipNames(row);
-    const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
+    const cut = await row.evaluate(cutInChipsLine, await functionInPage(page, shownOf));
     expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
     // Opened by a pointer: a panel named as `+N more` is, listing every chip the line left out
     // and none it draws, with the focus on its first chip.
@@ -491,9 +491,9 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 async function focusInRow(
   row: Locator
 ): Promise<{ where: "chip" | "trigger" | "clear" | "elsewhere"; label: string; whole: boolean }> {
+  const shown = await functionInPage(row.page(), shownOf);
   return row.evaluate(
-    (root, { measure, more }) => {
-      const shown = new Function(`return (${measure})`)() as typeof shownOf;
+    (root, { more, shown }) => {
       const focused = document.activeElement;
       // The panel `+N more` opens is drawn on the page's body, outside the row, and is named as
       // `+N more` is; so is the panel a phone's Inbox options opens, which holds the trigger.
@@ -513,7 +513,7 @@ async function focusInRow(
       if (label === "Clear filters") return { where: "clear", label, whole } as const;
       return { where: "elsewhere", label, whole } as const;
     },
-    { measure: shownOf.toString(), more: MORE_FILTERS.source }
+    { more: MORE_FILTERS.source, shown }
   );
 }
 

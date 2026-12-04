@@ -1,3 +1,7 @@
+// First: an ES module's imports evaluate in order, and the schemas of @legion/contracts are made
+// when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
+import "./zod-jitless";
+
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

@@ -352,9 +352,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	// The served and former addresses and the trusted proxy ranges are optional lists of strings,
-	// none a secret: origins and CIDRs, rendered as plain settings.
-	for _, input := range []string{"servedOrigins", "formerOrigins", "trustedProxyRanges"} {
+	// The served and former addresses, the sites that may frame the conversation page and the
+	// trusted proxy ranges are optional lists of strings, none a secret: origins and CIDRs,
+	// rendered as plain settings.
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

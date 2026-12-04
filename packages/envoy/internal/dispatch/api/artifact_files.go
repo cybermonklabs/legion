@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -180,9 +181,15 @@ const (
 // `-v<number>` once a newer version arrives, which the year-long cache would hide. `private`
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
+//
+// The answer's type is the version's stored type (versionAnswerType), but a JavaScript type, which
+// is answered as text/plain; charset=utf-8 with the same bytes: a browser runs an answer as a
+// script, a module or a worker only under a JavaScript type, and under the nosniff every answer
+// carries it refuses a script of any other type, so a person's upload on Dispatch's origin never
+// passes the page policy's script-src 'self' (routes.pageReportPolicy). The stored type is kept.
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
 	headers := func(length int64) {
-		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
+		w.Header().Set("Content-Type", versionAnswerType(deref(contentType)))
 		if sha != nil {
 			w.Header().Set("ETag", *sha)
 		}
@@ -244,6 +251,31 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// javaScriptTypes are the essences of the JavaScript MIME types, the types a browser runs as a
+// script (https://mimesniff.spec.whatwg.org/#javascript-mime-type).
+var javaScriptTypes = []string{
+	"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+	"text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+	"text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+	"text/x-ecmascript", "text/x-javascript",
+}
+
+// versionAnswerType is the Content-Type a file version stored under stored is answered with:
+// stored, or application/octet-stream for none, but text/plain; charset=utf-8 where any
+// comma-separated part of it has a JavaScript essence (javaScriptTypes), its type and subtype
+// lowercased with any parameter dropped. A part is read so, and not by mime.ParseMediaType alone,
+// because a browser takes the last valid type of a list and reads a malformed parameter leniently,
+// and a type stored before the upload's check could still be one.
+func versionAnswerType(stored string) string {
+	for part := range strings.SplitSeq(stored, ",") {
+		essence, _, _ := strings.Cut(part, ";")
+		if slices.Contains(javaScriptTypes, strings.ToLower(strings.TrimSpace(essence))) {
+			return "text/plain; charset=utf-8"
+		}
+	}
+	return cmp.Or(stored, "application/octet-stream")
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

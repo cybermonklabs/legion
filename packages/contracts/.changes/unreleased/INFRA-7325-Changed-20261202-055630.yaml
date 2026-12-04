@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch API's file-version routes say that a version stored under a JavaScript type is
+  answered as `text/plain; charset=utf-8`, with the same bytes, so no upload runs as a script on
+  Dispatch's origin.
+time: 2026-12-02T05:56:30Z
+custom:
+    Issue: INFRA-7325

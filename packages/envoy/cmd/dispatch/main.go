@@ -360,6 +360,12 @@ type bootConfig struct {
 	// (brokerTokenVerifier, proofOrigins).
 	ServedOrigins []string
 	FormerOrigins []string
+	// ConversationFrameOrigins is DISPATCH_CONVERSATION_FRAME_ORIGINS, the https origins that may
+	// frame an issue's conversation page, each as weborigin.Parse returns it; nil for none, which
+	// leaves that page with no frame protection (parseConversationFrameOrigins,
+	// checkConversationFrameOrigins). The router renders it (routes.AppContextOptions); every other
+	// page refuses every frame whatever it holds.
+	ConversationFrameOrigins []string
 	// TrustedProxyRanges is DISPATCH_TRUSTED_PROXY_RANGES, the proxies whose X-Forwarded-For
 	// Dispatch trusts (parseTrustedProxyRanges): the caller address the router resolves for every
 	// request is read under them (routes.AppContextOptions, auth.ResolveForwardedAddress), which
@@ -477,8 +483,8 @@ func main() {
 	// The served and the former addresses are beside the canonical origin: their own spellings
 	// were judged with the rest of the settings (parseAddressLists), and their hosts against the
 	// canonical origin's, the proof origins' and each other's only now that the canonical origin
-	// is read.
-	if err := checkServedOrigins(boot, serverURL); err != nil {
+	// is read; so are the sites that may frame the conversation page (checkAddresses).
+	if err := checkAddresses(boot, serverURL); err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
@@ -2352,6 +2358,10 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.ServedOrigins, boot.FormerOrigins, err = parseAddressLists(env); err != nil {
 		return bootConfig{}, err
 	}
+	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
+	if boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting)); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
 		return bootConfig{}, err
 	}
@@ -2742,6 +2752,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
+	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
 	built.TrustedProxyRanges = boot.TrustedProxyRanges
 	built.InsecureCookie = boot.InsecureCookie
 	built.EnvoyURL = boot.EnvoyURL

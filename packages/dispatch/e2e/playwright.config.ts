@@ -466,6 +466,9 @@ const parallelProjects = [
   // The events the engine fires for a socket the server closes right after the handshake, where
   // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
   // retired-build row, whose socket Dispatch closes with 4002 as it opens.
+  // The CSP report the engine sends for a script from an origin the report-only policy does not
+  // allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+  // server's count of the report the engine sends to the policy's `report-uri`.
   // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
   // it belongs to: Space on its checked choice, for which this engine sends no click; a second
   // press on its control, whose press and click this engine orders by its own focus rule for a
@@ -630,6 +633,9 @@ const parallelProjects = [
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
+  // The CSP report the engine sends for a script from an origin the report-only policy does not
+  // allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+  // server's count of the report the engine sends to the policy's `report-uri`.
   // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on its control:
   // Space on its checked choice, for which this engine sends the press's click where Chromium and
   // WebKit send none, and a second press on its control, whose press and click this engine orders
