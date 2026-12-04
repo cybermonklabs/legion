@@ -304,7 +304,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -603,7 +604,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
@@ -974,7 +976,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: phase.RoleFor(phase.Merging), Claim: "claim"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: phase.RoleFor(phase.Merging), To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)

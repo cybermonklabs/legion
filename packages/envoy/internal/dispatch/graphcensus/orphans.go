@@ -50,8 +50,6 @@ func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int)
 	return orphaned, nil
 }
 
-// orphanedDocumentNode is, for the document node n, whether it is orphaned at an issue's address:
-// at any state but gone, at an address no artifacts row holds, and naming an issue.
 func orphanedDocumentNode(n string) string {
 	return n + `.state <> '` + graphstore.StateGone + `'
 		  and not exists (select 1 from artifacts a where a.ref_key = ` + n + `.id)
@@ -77,6 +75,9 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // that got there first has committed its row when the read runs, and the node is left: the answer
 // is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
 // removable document's, which only an issue's are, and is left too.
+//
+// It stays for good: a rollback to any earlier release, and a write an older build makes in any
+// later roll, still reach it.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
 	issue, _, found := strings.Cut(ref, "/")
 	if !found {

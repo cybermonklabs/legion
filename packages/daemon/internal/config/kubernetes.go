@@ -111,6 +111,17 @@ type Kubernetes struct {
 	// the pod as LEGION_TEST_PG_DSN, so no agent points a test at the deployment's own databases.
 	// False when the file sets none. It needs an image carrying /usr/local/bin/legion-testpg.
 	TestPostgres bool
+	// TestPostgresDisk is `runtime.kubernetes.test_postgres_disk`: the size, a Kubernetes quantity
+	// as the file wrote it, of a disk of its own that every issue pod running the test database
+	// keeps the cluster on, "" when the file sets none. The disk is a generic ephemeral volume on
+	// the issue disk's StorageClass, made with the pod and deleted with it, in place of the
+	// `testpg` emptyDir: the kubelet counts a pod's emptyDir volumes against its ephemeral-storage
+	// limit and not a volume a claim provides, so a test database that fills its disk can no
+	// longer get its pod evicted. It requires TestPostgres. A pod created after the
+	// key is set gets the disk, and a running pod keeps its emptyDir until it is replaced: the
+	// size is no part of the shape the daemon compares a running pod with (sandbox's
+	// podShapeRecord), so setting the key opens no update round.
+	TestPostgresDisk string
 	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
 	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
@@ -351,6 +362,14 @@ type MicroVMConfig struct {
 	// ComputeClass is the GKE ComputeClass whose nodes run the microVM pods. It is "" only in a
 	// block no issue pod uses.
 	ComputeClass string
+	// RuntimeClass is `microvm.runtime_class`: the RuntimeClass every microVM pod runs under, an
+	// issue's and the controller's; defaultMicroVMRuntimeClass, GKE Sandbox's own, when the file
+	// sets none. A gVisor pod runs under gVisor's whatever this says.
+	RuntimeClass string
+	// DefaultMemory is `microvm.default_memory`: the guest memory, in MiB, that every microVM pod
+	// asks its Kata hypervisor for by the annotation io.katacontainers.config.hypervisor.default_memory;
+	// defaultMicroVMMemory when the file sets none. A gVisor pod carries no such annotation.
+	DefaultMemory int
 	// StorageClass is the class of a microVM issue pod's workspace volume: the file's
 	// `microvm.storage_class`, else Kubernetes.StorageClass, which the loader fills in. The
 	// controller's disk stays on Kubernetes.StorageClass in either sandbox.
@@ -545,7 +564,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	}
 	// Not echoed either: the URL refused here fits no grammar of the key, and what stands as its
 	// host can be a token pasted after the scheme.
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
@@ -714,8 +733,8 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-// isLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
-func isLoopbackHost(host string) bool {
+// IsLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
+func IsLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
@@ -873,6 +892,9 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.TestPostgres, err = readTestPostgres(fields["test_postgres"]); err != nil {
 		return nil, err
 	}
+	if block.TestPostgresDisk, err = readTestPostgresDisk(fields["test_postgres_disk"], block.TestPostgres); err != nil {
+		return nil, err
+	}
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
@@ -910,6 +932,34 @@ func readTestPostgres(value *yaml.Node) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false", key)
 	}
 	return on, nil
+}
+
+// leastTestPostgresDisk is the smallest test_postgres_disk the loader takes. The launcher resets
+// the test database whenever its disk has under 2 GiB free (launcher.testPGResetFloor), and a
+// disk of about 2 GiB never shows that much free, since the filesystem's metadata and its root
+// reserve are not free to the server, so the launcher would reset it at every check. The least
+// size is that floor with room above it for a fresh cluster and its WAL.
+const leastTestPostgresDisk = "4Gi"
+
+// readTestPostgresDisk reads `runtime.kubernetes.test_postgres_disk`, "" when absent: a positive
+// Kubernetes quantity, read as issue_volume is (readQuantity), of at least leastTestPostgresDisk.
+// A smaller size is refused naming the size and the least one, since the launcher would reset the
+// test database on it at every check. It is refused while test_postgres is not true, naming both
+// keys: a disk for a test database no pod runs is a mistake the operator must see, not a setting
+// the daemon may drop without a word.
+func readTestPostgresDisk(value *yaml.Node, testPostgres bool) (string, error) {
+	const key = kubernetesKey + ".test_postgres_disk"
+	size, err := readQuantity(value, key)
+	if err != nil || size == "" {
+		return size, err
+	}
+	if below(size, leastTestPostgresDisk) {
+		return "", fmt.Errorf("%s is %s, under the %s least size: the launcher resets the test database while its disk has under 2 GiB free, so a smaller disk would be reset at every check", key, size, leastTestPostgresDisk)
+	}
+	if testPostgres {
+		return size, nil
+	}
+	return "", fmt.Errorf("%s is the disk of the pod's own test database, so it requires %s.test_postgres: true", key, kubernetesKey)
 }
 
 // readSetup reads `runtime.kubernetes.setup`, an argv of non-empty strings (readStrings), nil when
@@ -1114,6 +1164,12 @@ const (
 	// the key of the taint on them: the RuntimeClass adds the selector and the toleration to a pod
 	// at admission.
 	sandboxRuntimeLabel = "sandbox.gke.io/runtime"
+	// defaultMicroVMRuntimeClass and defaultMicroVMMemory are what a microvm block that names no
+	// runtime_class or no default_memory settles to: GKE Sandbox's own microVM RuntimeClass, and
+	// 256 MiB of guest memory, which the pod asks of its Kata hypervisor before its container's
+	// limit is added. The key table says them as each key's default.
+	defaultMicroVMRuntimeClass = "microvm"
+	defaultMicroVMMemory       = 256
 	// workloadPoolForm and identityProviderForm are the two metadata members' forms, as the
 	// refusals name them.
 	workloadPoolForm     = "<PROJECT_ID>.svc.id.goog"
@@ -1195,9 +1251,12 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 }
 
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox
-// requires while an issue pod runs in a microVM; its storage_class, storageClass when the block
-// names none; its keep_volume, false when absent and otherwise only true or false, as
-// readTestPostgres reads test_postgres; and its metadata block, nil when absent.
+// requires while an issue pod runs in a microVM; its runtime_class, a string a blank value
+// refuses and that must be a RuntimeClass's name (a DNS-1123 subdomain),
+// defaultMicroVMRuntimeClass when absent; its default_memory, a positive whole number of MiB,
+// defaultMicroVMMemory when absent; its storage_class, storageClass when the block names none;
+// its keep_volume, false when absent and otherwise only true or false, as readTestPostgres reads
+// test_postgres; and its metadata block, nil when absent.
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", microVMKey)
@@ -1209,6 +1268,21 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 	block := &MicroVMConfig{}
 	if block.ComputeClass, err = optionalString(fields["compute_class"], microVMKey+".compute_class"); err != nil {
 		return nil, err
+	}
+	if block.RuntimeClass, err = optionalString(fields["runtime_class"], microVMKey+".runtime_class"); err != nil {
+		return nil, err
+	}
+	if err := dns1123SubdomainName(microVMKey+".runtime_class", block.RuntimeClass, "RuntimeClass", "a RuntimeClass"); err != nil {
+		return nil, err
+	}
+	block.RuntimeClass = cmp.Or(block.RuntimeClass, defaultMicroVMRuntimeClass)
+	memory, err := readPositiveInteger(fields["default_memory"], microVMKey+".default_memory", 0)
+	if err != nil {
+		return nil, err
+	}
+	block.DefaultMemory = defaultMicroVMMemory
+	if memory != nil {
+		block.DefaultMemory = *memory
 	}
 	if block.StorageClass, err = optionalString(fields["storage_class"], microVMKey+".storage_class"); err != nil {
 		return nil, err
@@ -1648,6 +1722,18 @@ func unfilledPlaceholder(key, value, put string) error {
 	return fmt.Errorf("%s is an unfilled placeholder: put %s in its place", key, put)
 }
 
+// dns1123SubdomainName refuses value, key's, where it is set and is no DNS-1123 subdomain, the
+// name the API server holds ServiceAccounts, PersistentVolumeClaims and RuntimeClasses to. The
+// value is named as written only where it has a key's shape (wordNamed). An unset key's "" is no
+// error.
+func dns1123SubdomainName(key, value, kind, article string) error {
+	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is no %s's name: %s is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters",
+		wordNamed(key, value), kind, article)
+}
+
 // serviceAccountName refuses value, key's, where it is set and is no ServiceAccount's name: the API
 // server names a ServiceAccount by a DNS-1123 subdomain, as it does a claim (readClaimSource), and
 // refuses a pod that names any other, so a name such as `Legion_Cache` or `a/b` would show only
@@ -1656,10 +1742,7 @@ func unfilledPlaceholder(key, value, put string) error {
 // first (unfilledPlaceholder), whose own sentence says what to put there. An unset key's "" is no
 // error.
 func serviceAccountName(key, value string) error {
-	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%s is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key, value))
+	return dns1123SubdomainName(key, value, "ServiceAccount", "a ServiceAccount")
 }
 
 // readPodEnv is `pod.env`: a mapping of variable to value, refusing a variable shaped like a
@@ -1833,8 +1916,8 @@ func readClaimSource(value *yaml.Node, key string) (*corev1.PersistentVolumeClai
 	if err != nil {
 		return nil, err
 	}
-	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, fmt.Errorf("%s is no PersistentVolumeClaim's name: a claim is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key+".name", name))
+	if err := dns1123SubdomainName(key+".name", name, "PersistentVolumeClaim", "a claim"); err != nil {
+		return nil, err
 	}
 	return &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}, nil
 }
@@ -1866,7 +1949,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if isLoopbackHost(server) || isUnspecifiedHost(server) {
+	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2574,7 +2657,7 @@ func readResources(value *yaml.Node) (PodResources, bool, error) {
 			into = &resources.Issue
 		case name == string(claim.RoleController):
 			into = &resources.Controller
-		case claim.IsRole(claim.Role(name)):
+		case claim.IsBuiltin(claim.Role(name)):
 			return resources, false, fmt.Errorf("%s.%s is gone: an issue pod has one reservation, %s.issue", key, name, key)
 		case !keyShape(name):
 			return resources, false, fmt.Errorf("%s: it must be issue or controller", unknownKeyAt(value.Content[i], key))
@@ -2677,12 +2760,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if isLoopbackHost(cfg.Bind) {
+		if IsLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if isLoopbackHost(host) || isUnspecifiedHost(host) {
+	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2703,7 +2786,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case isLoopbackHost(host):
+		case IsLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"

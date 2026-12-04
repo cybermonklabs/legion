@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/tlsalert"
@@ -175,7 +176,9 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts).
+// the number of attempts made (MintAttempts). The first attempt is made whatever time the
+// caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
+// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
@@ -302,8 +305,10 @@ func tracesConnections(client *http.Client) bool {
 // classify is the one rule for what an attempt's failure was, as broker_mint_attempts_total
 // names it, and whether the call is made again. A 5xx, a 408, a rate limit and a call or body read
 // that failed while the caller's context lives are retried; a refusal (mintStatusError.refused), a
-// call the caller's context ended (cancelled or past its deadline), an answer past its cap and a
-// 2xx or 3xx the call did not want are not.
+// call the caller's context ended, an answer past its cap and a 2xx or 3xx the call did not want
+// are not. A call whose caller went away (context.Canceled) is cancelled; one its caller's
+// deadline ended (context.DeadlineExceeded), such as the broker's request bound, is upstream: an
+// upstream that did not answer in time.
 func classify(ctx context.Context, err error) (outcome string, retry bool) {
 	var status *mintStatusError
 	var transport *mintTransportError
@@ -322,8 +327,11 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		}
 		return attemptUpstream, false
 	case errors.As(err, &transport):
-		if ctx.Err() != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
 			return attemptCancelled, false
+		case ctx.Err() != nil:
+			return attemptUpstream, false
 		}
 		return attemptUpstream, true
 	}
@@ -361,11 +369,10 @@ func TransportFailure(ctx context.Context, err error) string {
 	var op *net.OpError
 	var certificate *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
-	var timeout interface{ Timeout() bool }
 	switch {
 	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 		return "was cancelled before it answered"
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+	case nettimeout.InChain(err):
 		return "did not answer in time"
 	case errors.As(err, &dns):
 		return "could not be resolved"

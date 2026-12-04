@@ -46,7 +46,7 @@ func sha256Hex(token string) string {
 // and the same search finds one logged on purpose, so it can see a token where one is. A release
 // of stored values alone writes no such line.
 func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	const (
 		acmeToken      = "ghs_" + "AcmeInstallationTokenMinted0001"
 		adaToken       = "ghs_" + "AdaInstallationTokenMinted00002"
@@ -55,7 +55,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		appID          = "123456"                                          // policytest.TypeValue's github-app value
 		serviceAccount = "robot-1@acme-deployment.iam.gserviceaccount.com" // policytest.TypeValue's anthropic-federation value
 	)
-	capture := captureRecords(t)
 	github := `"github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}`
 	file := policytest.KindsFile(
 		`{"name": "APP_KEY", "proxy": "example", `+github+`}`,
@@ -63,6 +62,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		`{"name": "FEDERATION_KEY", "proxy": "anthropic"}`,
 	)
 	m, enr, key := newAirlockFixture(t, file)
+	capture := captureRecords(m)
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
 	retag(t, m,
 		policytest.TypeSecret("APP_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
@@ -144,7 +144,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		}
 	}
 	// The control: the same search, over the same capture, finds a token once one is logged.
-	slog.Info("a line that holds a token, written on purpose", "token", acmeToken)
+	m.Log.Info("a line that holds a token, written on purpose", "token", acmeToken)
 	if !strings.Contains(loggedText(capture), acmeToken) {
 		t.Fatal("the search finds no token in a log that holds one, so its finding none above says nothing")
 	}
