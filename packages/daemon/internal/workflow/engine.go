@@ -4050,6 +4050,23 @@ func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return claimNamed(issue, role, worker)
 }
 
+// viewWorker is the claim of the worker on role's step of the task issue is a copy of
+// (record.Issue.ViewTask): stepWorker on the plan of issue's run, read here where issue is read for
+// a task, so for a plan of several tasks the agent the plan names for that task's step, else the
+// claim role's phases row names. Its readers hold the copy of a task and no plan: the reviewer's
+// claim a review-App review is judged by (reviewersClaim) and the reviewer told a round is stuck
+// (tellStuckReview, tellStuckMergeState).
+func (e *Engine) viewWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	var stored *record.StoredPlan
+	if issue.ViewTask != "" && recordsSteps(issue) {
+		var err error
+		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return "", err
+		}
+	}
+	return e.stepWorker(ctx, tx, issue, stored, role, nil)
+}
+
 // claimOf is the claim a row or fact of role on issue that names named stands for: named, or the
 // role's own token where it names none (record.ClaimOrOwn under issue's project token), as a writer
 // names a claim only where it is not that token (claimNamed).

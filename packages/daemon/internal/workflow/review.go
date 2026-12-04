@@ -1002,7 +1002,7 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 // registration of the reviewer's agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.stepWorker(ctx, tx, issue, nil, claim.RoleReviewer, nil)
+	token, err := e.viewWorker(ctx, tx, issue, claim.RoleReviewer)
 	if err != nil || token == "" {
 		return "", "", err
 	}
@@ -1657,7 +1657,7 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.stepWorker(ctx, tx, issue, nil, claim.RoleReviewer, nil)
+	reviewer, err := e.viewWorker(ctx, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
