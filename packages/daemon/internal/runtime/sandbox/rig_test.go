@@ -370,7 +370,7 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	}
 	if _, isController := l.kind.(controllerPod); isController && r.gatewayClassBoot.Load() <= 0 {
 		l.gatewayMark = gatewayMark{high: true, seq: testGatewayClassBoot}
-	} else if err := r.readGatewayMark(context.Background(), &l); err != nil {
+	} else if _, err := r.readGatewayMark(context.Background(), &l); err != nil {
 		t.Fatal(err)
 	}
 	return l
@@ -2311,10 +2311,22 @@ func (g *rig) refuseFeeds(refusal error) int {
 // as New builds one (markClient over requestConfig), whose transport is the rig's (markTransport),
 // so each read and write of the mark reaches the rig's dynamic fake.
 func (g *rig) rigMarkClient() rest.Interface {
-	g.marks = &markTransport{g: g, mutations: map[string][]string{}}
-	client, err := markClient(requestConfig(&rest.Config{Host: "https://sandbox-rig.invalid", Transport: g.marks}))
+	g.marks = newMarkTransport(g.t, g.dyn)
+	return markClientOver(g.t, g.marks)
+}
+
+// newMarkTransport is a mark transport (markTransport) that applies each request through dyn.
+func newMarkTransport(t testing.TB, dyn *dynamicfake.FakeDynamicClient) *markTransport {
+	return &markTransport{t: t, dyn: dyn, mutations: map[string][]string{}}
+}
+
+// markClientOver is a mark client built as New builds one (markClient over requestConfig), whose
+// transport is marks.
+func markClientOver(t testing.TB, marks *markTransport) rest.Interface {
+	t.Helper()
+	client, err := markClient(requestConfig(&rest.Config{Host: "https://sandbox-rig.invalid", Transport: marks}))
 	if err != nil {
-		g.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return client
 }
@@ -2333,8 +2345,9 @@ func (g *rig) rigMarkClient() rest.Interface {
 // while it calls a reactor (testing/fake.go, Fake.Invokes), and every other request of the rig with
 // it.
 type markTransport struct {
-	g  *rig
-	mu sync.Mutex
+	t   testing.TB
+	dyn *dynamicfake.FakeDynamicClient
+	mu  sync.Mutex
 	// mutations are the bodies of the creates and patches sent, in order, by Sandbox name, every
 	// one the transport was sent whatever became of it; holds are the ones to hold.
 	mutations map[string][]string
@@ -2395,7 +2408,7 @@ func (m *markTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		body = read
 	}
-	sandboxes := m.g.dyn.Resource(sandboxGVR).Namespace(parts[4])
+	sandboxes := m.dyn.Resource(sandboxGVR).Namespace(parts[4])
 	code := http.StatusOK
 	var object *unstructured.Unstructured
 	var err error
@@ -2471,7 +2484,7 @@ func (m *markTransport) refusal(req *http.Request, err error) (*http.Response, e
 		}
 		return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
 	case failedPatchTest(err):
-		return capturedAnswer(m.g.t, "test-failed-seq").response(req), nil
+		return capturedAnswer(m.t, "test-failed-seq").response(req), nil
 	}
 	return nil, err
 }

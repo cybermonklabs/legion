@@ -572,6 +572,27 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// LaunchMarkRefused is the daemon's word that a launch's try fails with the gateway-class mark
+	// of its pod still due (D5 of dispatch://INFRA-7650): Kubernetes refused a write of the mark the
+	// launch made, or its answer was lost, and no later write of the launch landed it. The writes
+	// are the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and
+	// the write-back of that pass's mark before the write that starts the pod. relaunch calls it
+	// once, before the try fails and before any pod starts, with the launch's target (the issue's
+	// key, or the controller, whose launch names no issue) and the uid of the Sandbox it wrote,
+	// none for a create that left no Sandbox the launch read. The daemon queues a gateway_class row
+	// for that target, a fresh write of it that reads the Sandbox and the record, so the mark
+	// lands at the row's pace whatever becomes of the launch and its budget, as LaunchTook tells
+	// it what a launch did. nil tells nobody.
+	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
+	// builds its pod (c-kind-mark case 5, scripts/e2e/gateway-class-kind.sh): relaunch calls the
+	// first once its pod template has landed and before the first read of its mark's passes, and
+	// the second once a pass found nothing to write and before the write that sets the Sandbox
+	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call
+	// returns. A change of the record the proof commits in the first hold is one the launch
+	// reads; one it commits in the second is a change of a started pod, which the change's own
+	// row writes. nil in production, which holds no launch.
+	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for

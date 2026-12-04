@@ -427,7 +427,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
 		}
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {
 			t.Errorf("the Sandbox names %q replaced by its round and %q displaced, want %s for both: the replacement is the round's own",
 				s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation], old)

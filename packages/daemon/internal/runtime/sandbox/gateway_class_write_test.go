@@ -42,7 +42,9 @@ import (
 // whatever its counter. A raise that answers a stored counter above the template's writes that
 // counter without raising it again, and a test that fails because another write landed between
 // the read and the patch is followed by a read of the Sandbox and the record that writes only a
-// still-newer counter.
+// still-newer counter. The launch's template (D5 step 1) and its step 2 decide by rule (a) as a
+// row does: a counter above the record's, or an equal one with another label, raises the record
+// and writes at the raised counter, and an equal one with the label agreeing raises nothing.
 func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-rule"
@@ -194,6 +196,67 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 			})
 		}
 	})
+
+	for name, tc := range map[string]struct {
+		record         runtime.GatewayClass
+		label, counter string
+		high           bool
+		after          int64
+		raised         []gatewayClassRaise
+	}{
+		"(a) a set over a higher counter":                    {record: p0(3), counter: "5", high: true, after: 6, raised: []gatewayClassRaise{{templateSeq: 5}}},
+		"(a) a set over an equal counter with no label":      {record: p0(3), counter: "3", high: true, after: 4, raised: []gatewayClassRaise{{templateSeq: 3}}},
+		"(a) a removal over a higher counter":                {record: p1(3), label: gatewayClassHigh, counter: "5", after: 6, raised: []gatewayClassRaise{{templateSeq: 5, templateHigh: true}}},
+		"(a) a removal over an equal counter with the label": {record: p1(3), label: gatewayClassHigh, counter: "3", after: 4, raised: []gatewayClassRaise{{templateSeq: 3, templateHigh: true}}},
+		"(a) an equal counter with the label agreeing":       {record: p0(3), label: gatewayClassHigh, counter: "3", high: true, after: 3},
+	} {
+		raised := slices.Clone(tc.raised)
+		for i := range raised {
+			raised[i].project, raised[i].issue = testProject, testTree
+		}
+		for _, step := range []string{"step 1", "step 2"} {
+			t.Run("the launch's "+step+", "+name, func(t *testing.T) {
+				t.Parallel()
+				var l *markLaunch
+				if step == "step 1" {
+					l = newMarkLaunch(t, rootSpec(t), issueSeed(t, tc.label, tc.counter))
+					l.record(tc.record)
+					l.run(t)
+				} else {
+					l = newMarkLaunch(t, rootSpec(t), issueSeed(t, "", "1"))
+					l.record(p1(1))
+					l.afterTemplate.arm()
+					l.start(t)
+					l.afterTemplate.awaitReached(t)
+					l.g.setTemplateMark(t, l.name, tc.label, tc.counter)
+					l.record(tc.record)
+					l.afterTemplate.letGo()
+					l.finish(t)
+				}
+				l.wantTemplate(t, tc.high, fmt.Sprint(tc.after))
+				l.wantPod(t, tc.high)
+				if got := l.store.gatewayClassRaises(); !slices.Equal(got, raised) {
+					t.Errorf("the Store saw the raises %+v, want %+v", got, raised)
+				}
+				if record, _ := l.store.fakeStore.GatewayClass(context.Background(), testProject, testTree); record.Seq != tc.after {
+					t.Errorf("the record's counter after the launch is %d, want %d", record.Seq, tc.after)
+				}
+				// The write over the row's template is the launch's first (step 1) or second (step
+				// 2) write of its Sandbox, testing the counter it read.
+				writes := l.g.markWrites(l.name)
+				nth := map[string]int{"step 1": 0, "step 2": 1}[step]
+				if step == "step 2" && tc.raised == nil {
+					return
+				}
+				if len(writes) <= nth {
+					t.Fatalf("the launch sent %v, want a write over the template it read", writes)
+				}
+				if tests := patchTests(patchOps(t, writes[nth])); tests[markCounterPath] != tc.counter {
+					t.Errorf("the write %s tests %v, want the counter %s it read", writes[nth], tests, tc.counter)
+				}
+			})
+		}
+	}
 }
 
 // A row's write changes the gateway-class label and its counter on its Sandbox's template and
@@ -738,7 +801,10 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 // that lands logs every field of R5; an overloaded answer, and a failed test, each log a Warn line
 // saying that a fresh write follows; a refusal logs one and leaves the write due; a Sandbox gone
 // before the fresh write logs that line. No line says whose write a template holds: every line is
-// one of the mark's five.
+// one of the mark's five. The create of D5 step 0 and the launch's steps 1 to 3 log theirs the
+// same way: a create answered 503, then created afresh after a read by its name; a template write
+// answered 504, then written again; a pass of step 2 answered 504, 504 and then a failed test, then
+// its own outcome; and step 3's write-back of its last pass's mark, which reads the Sandbox alone.
 func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-attempts"
@@ -958,6 +1024,154 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		}
 		check(t, a, markOverloadedLine, markGoneLine)
 	})
+
+	// launchCheck fails t unless the launch's lines are want, every attempt's line carrying the
+	// mark's fields and saying that a fresh write follows where one does, no line resend's or of
+	// another kind, and each create and write of the mark sent after a read of the Sandbox and then
+	// of the record, the write-back after the Running patch after a read of the Sandbox alone.
+	launchCheck := func(t *testing.T, l *markLaunch, seq *markSequence, want ...string) {
+		t.Helper()
+		l.wantLines(t, want...)
+		if strings.Contains(l.logs.String(), "sending it again after a backoff") {
+			t.Errorf("the launch logged resend's line: %s", l.logs.String())
+		}
+		for _, line := range allLines(t, l.logs) {
+			if strings.Contains(line.msg(), "gateway-class") && !isMarkLine(line.msg()) {
+				t.Errorf("the launch logged %q, a line of none of the mark's kinds", line.msg())
+			}
+		}
+		for _, line := range markLines(t, l.logs) {
+			if line.msg() == markWrittenLine || line.msg() == markRefusedLine || line.msg() == markOverloadedLine {
+				for _, field := range []string{"sandbox", "uid", "issue", "value", "counter", "cause"} {
+					if _, ok := line[field]; !ok {
+						t.Errorf("the line %v names no %s", line, field)
+					}
+				}
+			}
+			saysFresh := line.msg() == markRefusedLine || line.msg() == markOverloadedLine || line.msg() == markLostLine
+			if strings.Contains(line.msg(), "a fresh write of the target follows") != saysFresh {
+				t.Errorf("the line %q says a fresh write follows where it should not, or does not where it should", line.msg())
+			}
+		}
+		events := seq.all()
+		running := false
+		for i, event := range events {
+			switch {
+			case event == "running":
+				running = true
+			case event == "mark" && running:
+				if i < 1 || events[i-1] != "get" || (i > 1 && events[i-2] == "read") {
+					t.Errorf("the write-back came after %v, want a read of the Sandbox alone after the Running patch", events[:i])
+				}
+			case event == "create" || event == "template" || event == "mark":
+				if i < 2 || events[i-2] != "get" || events[i-1] != "read" {
+					t.Errorf("the %s came after %v, want a read of the Sandbox and then of the record before it", event, events[:i])
+				}
+			}
+		}
+	}
+	// launchAttempts is a launch of the issue of rootSpec over objects, whose record is P0 at 2,
+	// each of whose requests of its own Sandbox (not its repository cache's) is recorded in seq as
+	// its kind (a get, a create, a template, a mark, running, or another patch) and answered by
+	// answer, by its order among its kind (from 1), or let through with false.
+	launchAttempts := func(t *testing.T, objects []k8sruntime.Object, answer func(l *markLaunch, kind string, nth int) (bool, error)) (*markLaunch, *markSequence) {
+		t.Helper()
+		l := newMarkLaunch(t, rootSpec(t), objects)
+		seq := &markSequence{}
+		l.store.seq = seq
+		l.record(p0(2))
+		sent := map[string]int{}
+		l.g.dyn.PrependReactor("*", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			kind, name := a.GetVerb(), ""
+			switch typed := a.(type) {
+			case k8stesting.CreateAction:
+				if object, err := metaOf(typed.GetObject()); err == nil {
+					name = object.GetName()
+				}
+			case k8stesting.PatchAction:
+				name = typed.GetName()
+				switch body := string(typed.GetPatch()); {
+				case templatePatched(body):
+					kind = "template"
+				case markPatched(body):
+					kind = "mark"
+				case modePatchedBody(body, modeRunning):
+					kind = "running"
+				}
+			case k8stesting.GetAction:
+				name = typed.GetName()
+			}
+			if name != l.name {
+				return false, nil, nil
+			}
+			seq.add(kind)
+			sent[kind]++
+			handled, err := answer(l, kind, sent[kind])
+			return handled, nil, err
+		})
+		return l, seq
+	}
+	t.Run("the create answered 503, then a fresh create", func(t *testing.T) {
+		t.Parallel()
+		l, seq := launchAttempts(t, nil, func(_ *markLaunch, kind string, nth int) (bool, error) {
+			if kind == "create" && nth == 1 {
+				return true, apierrors.NewServiceUnavailable("the API server is shutting down")
+			}
+			return false, nil
+		})
+		l.run(t)
+		launchCheck(t, l, seq, markOverloadedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2))
+		l.wantPod(t, true)
+	})
+	t.Run("the launch's template answered 504, then written again", func(t *testing.T) {
+		t.Parallel()
+		l, seq := launchAttempts(t, issueSeed(t, "", ""), func(_ *markLaunch, kind string, nth int) (bool, error) {
+			if kind == "template" && nth == 1 {
+				return true, timedOut()
+			}
+			return false, nil
+		})
+		l.run(t)
+		launchCheck(t, l, seq, markOverloadedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2))
+		l.wantPod(t, true)
+	})
+	t.Run("the launch's step 2 answered 504, 504, then a failed test, then its own outcome", func(t *testing.T) {
+		t.Parallel()
+		l, seq := launchAttempts(t, issueSeed(t, "", ""), func(l *markLaunch, kind string, nth int) (bool, error) {
+			if kind != "mark" {
+				return false, nil
+			}
+			switch nth {
+			case 1, 2:
+				return true, timedOut()
+			case 3:
+				l.record(p0(4))
+				l.g.setTemplateMark(t, l.name, gatewayClassHigh, "3")
+				return true, capturedAnswer(t, "test-failed-seq").statusError(t)
+			}
+			return false, nil
+		})
+		l.afterTemplate.arm()
+		l.start(t)
+		l.afterTemplate.awaitReached(t)
+		l.record(p0(3))
+		l.afterTemplate.letGo()
+		l.finish(t)
+		launchCheck(t, l, seq, markWrittenLine, markOverloadedLine, markOverloadedLine, markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 4))
+		l.wantTemplate(t, true, "4")
+	})
+	t.Run("the launch's write-back of its last pass's mark", func(t *testing.T) {
+		t.Parallel()
+		l, seq := launchAttempts(t, issueSeed(t, "", ""), func(*markLaunch, string, int) (bool, error) { return false, nil })
+		l.beforeRunning.arm()
+		l.start(t)
+		l.beforeRunning.awaitReached(t)
+		l.g.setTemplateMark(t, l.name, "", "")
+		l.beforeRunning.letGo()
+		l.finish(t)
+		launchCheck(t, l, seq, markWrittenLine, fmt.Sprintf(markUnneededLine, 2), markWrittenLine)
+		l.wantPod(t, true)
+	})
 }
 
 // Each answer Kubernetes gave a mark patch on kind (testdata/patch-answers), returned by the rig's
@@ -967,7 +1181,10 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 // decides again at once, with no follow-up, its write then landing with its own line, or the
 // Sandbox of another uid gone; a failed test over a Sandbox unchanged on that read, the admission
 // policy's denial and the RBAC refusal each log one Warn line carrying Kubernetes' message and
-// answer refused; a missing Sandbox ends as gone.
+// answer refused; a missing Sandbox ends as gone. The launch's steps 1 and 2 read each answer so
+// too, a refusal ending the try with the refused-mark callback; and each answer to step 3's
+// write-back, the failed test included, ends the try before any pod starts, with the callback and
+// no read of the record after the launch's last pass.
 func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-answers"
@@ -1043,6 +1260,144 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 				t.Errorf("the refusal names the uid %q, want the uid read, %s", got.SandboxUID, uid)
 			}
 		})
+	}
+
+	type launchRow struct {
+		answer string
+		// counter is the template's counter where the row's patch is sent; move is what lands
+		// while that patch is out, before Kubernetes' answer.
+		counter string
+		move    func(t *testing.T, l *markLaunch)
+		// lands is whether the launch goes on to its pod; due is whether its try ends with the
+		// refused-mark callback.
+		lands, due bool
+		lines      []string
+	}
+	anotherUID := func(t *testing.T, l *markLaunch) {
+		if err := l.g.dyn.Tracker().Delete(sandboxGVR, testNamespace, l.name); err != nil {
+			t.Error(err)
+		}
+		if err := l.g.dyn.Tracker().Create(sandboxGVR, markSandbox(t, l.name, "uid-sandbox-another", modeSuspended, issueLabelsOf(testTree), "", "1"), testNamespace); err != nil {
+			t.Error(err)
+		}
+	}
+	movedRV := func(_ *testing.T, l *markLaunch) { setResourceVersion(l.g, l.name, "rv-moved") }
+	refusal := func(answer string) launchRow {
+		return launchRow{answer: answer, counter: "1", due: true, lines: []string{markRefusedLine}}
+	}
+	steps := map[string]map[string]launchRow{
+		"step 1": {
+			"test-failed-seq, another counter": {answer: "test-failed-seq", counter: "1", lands: true, move: func(t *testing.T, l *markLaunch) {
+				l.record(p0(3))
+				l.g.setTemplateMark(t, l.name, "", "2")
+			}, lines: []string{markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 3)}},
+			"test-failed-resourceversion, another resourceVersion of a template with no counter": {answer: "test-failed-resourceversion", lands: true, move: movedRV,
+				lines: []string{markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2)}},
+			"test-failed-uid, another uid":             {answer: "test-failed-uid", counter: "1", move: anotherUID, lines: []string{markRefusedLine, markGoneLine}},
+			"test-failed-seq over a Sandbox unchanged": refusal("test-failed-seq"),
+			"admission-denied":                         refusal("admission-denied"),
+			"forbidden":                                refusal("forbidden"),
+			"not-found":                                {answer: "not-found", counter: "1", lines: []string{markGoneLine}},
+		},
+		"step 2": {
+			"test-failed-seq, another counter": {answer: "test-failed-seq", counter: "1", lands: true, move: func(t *testing.T, l *markLaunch) {
+				l.record(p0(3))
+				l.g.setTemplateMark(t, l.name, gatewayClassHigh, "2")
+			}, lines: []string{markWrittenLine, markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 3)}},
+			"test-failed-resourceversion, another resourceVersion of a template with no counter": {answer: "test-failed-resourceversion", lands: true, move: movedRV,
+				lines: []string{markWrittenLine, markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2)}},
+			"test-failed-uid, another uid":             {answer: "test-failed-uid", counter: "1", move: anotherUID, lines: []string{markWrittenLine, markRefusedLine, markGoneLine}},
+			"test-failed-seq over a Sandbox unchanged": {answer: "test-failed-seq", counter: "1", due: true, lines: []string{markWrittenLine, markRefusedLine}},
+			"admission-denied":                         {answer: "admission-denied", counter: "1", due: true, lines: []string{markWrittenLine, markRefusedLine}},
+			"forbidden":                                {answer: "forbidden", counter: "1", due: true, lines: []string{markWrittenLine, markRefusedLine}},
+			"not-found":                                {answer: "not-found", counter: "1", lines: []string{markWrittenLine, markGoneLine}},
+		},
+		"step 3's write-back": {},
+	}
+	for _, answer := range []string{"test-failed-seq", "test-failed-resourceversion", "test-failed-uid", "admission-denied", "forbidden"} {
+		steps["step 3's write-back"][answer] = launchRow{answer: answer, due: true, lines: []string{markWrittenLine, fmt.Sprintf(markUnneededLine, 1), markRefusedLine}}
+	}
+	steps["step 3's write-back"]["not-found"] = launchRow{answer: "not-found", lines: []string{markWrittenLine, fmt.Sprintf(markUnneededLine, 1), markGoneLine}}
+	for step, rows := range steps {
+		for name, tc := range rows {
+			t.Run("the launch's "+step+", "+name, func(t *testing.T) {
+				t.Parallel()
+				// Step 1 writes the P0 record's mark at 2 over the template's counter; for step 2 and
+				// the write-back it writes 1 over a template with none, step 2 then writes 2 over
+				// step 1's 1, and the write-back writes 1 again over a removal of it.
+				counter := tc.counter
+				if step != "step 1" {
+					counter = ""
+				}
+				l := newMarkLaunch(t, rootSpec(t), issueSeed(t, "", counter))
+				l.record(p0(map[bool]int64{true: 2, false: 1}[step == "step 1"]))
+				pick := templatePatched
+				if step != "step 1" {
+					pick = markPatched
+				}
+				answer := capturedAnswer(t, tc.answer)
+				l.answerPatches(pick, func(nth int, _ k8stesting.Action) (bool, error) {
+					if nth != 1 {
+						return false, nil
+					}
+					if tc.move != nil {
+						tc.move(t, l)
+					}
+					return true, answer.statusError(t)
+				})
+				hold := map[string]*launchHold{"step 2": l.afterTemplate, "step 3's write-back": l.beforeRunning}[step]
+				if hold != nil {
+					hold.arm()
+				}
+				l.start(t)
+				if hold != nil {
+					hold.awaitReached(t)
+					switch {
+					case step == "step 3's write-back":
+						l.g.setTemplateMark(t, l.name, "", "")
+					case tc.counter == "":
+						l.record(p0(2))
+						l.g.setTemplateMark(t, l.name, gatewayClassHigh, "")
+					default:
+						l.record(p0(2))
+					}
+					hold.letGo()
+				}
+				err := l.wait(t)
+				l.wantLines(t, tc.lines...)
+				lines := markLines(t, l.logs)
+				if refused := linesWith(lines, markRefusedLine); len(refused) > 0 {
+					var status metav1.Status
+					if err := json.Unmarshal(answer.Body, &status); err != nil {
+						t.Fatal(err)
+					}
+					if refused[0].num("code") != float64(answer.Code) || !strings.Contains(refused[0].str("answer"), status.Message) ||
+						refused[0].str("value") != gatewayClassHigh || refused[0].str("issue") != testTree {
+						t.Errorf("the Warn line is %v, want the mark's fields and Kubernetes' %d answer %q", refused[0], answer.Code, status.Message)
+					}
+				}
+				if tc.lands {
+					if err != nil {
+						t.Fatalf("the launch = %v, want its fresh write to land and the pod to start", err)
+					}
+					l.wantPod(t, true)
+				} else {
+					if err == nil {
+						t.Fatal("the launch succeeded, want its try to end")
+					}
+					l.wantNoPodStarted(t)
+				}
+				calls := l.refused.all()
+				if want := l.target(launchUID); tc.due && (len(calls) != 1 || calls[0] != want) {
+					t.Errorf("the refused-mark callback was called with %+v, want once with %+v", calls, want)
+				} else if !tc.due && len(calls) != 0 {
+					t.Errorf("the refused-mark callback was called with %+v, want no call", calls)
+				}
+				if step == "step 3's write-back" {
+					l.wantNoReadAfter(t, 2)
+				}
+			})
+		}
 	}
 }
 

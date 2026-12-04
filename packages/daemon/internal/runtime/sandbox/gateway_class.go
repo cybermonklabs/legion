@@ -219,19 +219,10 @@ func decideMark(m templateMark, want markWant) markWrite {
 }
 
 // markOps are the operations of the one patch that makes decision over s, whose template carries
-// m, after the test of s's uid that sendMark puts first. The patch tests the counter annotation as
-// m read it, or, where the template carried none, s's resourceVersion, since a JSON patch cannot
-// test that a key is absent; a removal by rule (b) tests both, so it fails wherever any write
-// landed after its read, a template rewrite that carries the same counter included. Every other
-// label and annotation of the template stays.
+// m, after the test of s's uid that sendMark puts first: the fence (markFence), then the label and
+// the counter decision leaves. Every other label and annotation of the template stays.
 func markOps(s *sandbox, m templateMark, decision markWrite) []jsonPatchOp {
-	var ops []jsonPatchOp
-	if m.counted {
-		ops = append(ops, jsonPatchOp{Op: "test", Path: markCounterPath, Value: m.seqText})
-	}
-	if !m.counted || decision.op == markRemove {
-		ops = append(ops, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion})
-	}
+	ops := markFence(s, m, decision.op == markRemove)
 	meta := s.Spec.PodTemplate.Metadata
 	switch {
 	case (decision.op == markRemove || !decision.high) && m.labelled:
@@ -249,6 +240,24 @@ func markOps(s *sandbox, m templateMark, decision markWrite) []jsonPatchOp {
 		ops = append(ops, jsonPatchOp{Op: "add", Path: templateAnnotationsPath, Value: map[string]string{gatewayClassSeqAnnotation: counter}})
 	default:
 		ops = append(ops, jsonPatchOp{Op: "add", Path: markCounterPath, Value: counter})
+	}
+	return ops
+}
+
+// markFence are the tests of a patch of the mark over s, whose template carries m, after the test
+// of s's uid that sendMark puts first: the counter annotation as m read it, or, where the template
+// carried none, s's resourceVersion, since a JSON patch cannot test that a key is absent. A
+// removal by rule (b) tests both, so it fails wherever any write landed after its read, a
+// template rewrite that carries the same counter included. Every write of the mark is fenced so,
+// a launch's whole template (writeLaunchTemplate) and the write that starts its pod
+// (setLaunchRunning) among them.
+func markFence(s *sandbox, m templateMark, removal bool) []jsonPatchOp {
+	var ops []jsonPatchOp
+	if m.counted {
+		ops = append(ops, jsonPatchOp{Op: "test", Path: markCounterPath, Value: m.seqText})
+	}
+	if !m.counted || removal {
+		ops = append(ops, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion})
 	}
 	return ops
 }
@@ -272,73 +281,90 @@ const (
 	markRefused
 )
 
+// markAttempt is what the last attempt of writeMark came to: its outcome; the Sandbox it read, or
+// the one its landed patch returned; what its target wanted as it decided; and Kubernetes' answer
+// to its patch, or the error that stood for it, where the patch did not land.
+type markAttempt struct {
+	outcome markOutcome
+	sandbox *sandbox
+	want    markWant
+	answer  error
+}
+
 // writeMark is the one write of the mark every writer calls, over s, the Sandbox as the writer
 // read it from the API server, and want, what its target wants as read after s (D4 of
-// dispatch://INFRA-7650): it decides by D4's rule (decideMark), raises the record through the
-// Store where rule (a) says, sends the one patch the decision needs once (sendMark), and ends the
-// attempt with its line. After a removal by rule (b) lands, it reads the record of want's key
+// dispatch://INFRA-7650): it decides by D4's rule and raises the record through the Store where
+// rule (a) says (markDecision), sends the one patch the decision needs once (sendMark), and ends
+// the attempt with its line. After a removal by rule (b) lands, it reads the record of want's key
 // again and, where a record exists now, goes on by rule (a) over the template the removal
 // returned, so a record that appeared since its read is written, and none is created. It answers
-// the outcome of its last attempt and the Sandbox that attempt read; its error is a read or a raise
-// of the record that failed.
-func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (markOutcome, *sandbox, error) {
+// its last attempt; its error is a read or a raise of the record that failed.
+func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (markAttempt, error) {
 	for {
 		m := markOf(s)
-		decision := decideMark(m, want)
-		if decision.op == markRaise {
-			raising, cancel := call(ctx)
-			raised, err := r.store.RaiseGatewayClass(raising, r.project, want.issue, m.seq, m.high())
-			cancel()
-			if err != nil {
-				return 0, s, fmt.Errorf("sandbox runtime: raise the gateway-class counter of %s past the template's %d: %w", want.issue, m.seq, err)
-			}
-			if !raised.Recorded {
-				want = markWant{rule: markByNoRecord, issue: want.issue}
-				continue
-			}
-			if raised.Seq < m.seq {
-				return 0, s, fmt.Errorf("sandbox runtime: the raise of %s's gateway-class counter past the template's %d answered %d", want.issue, m.seq, raised.Seq)
-			}
-			// The raise answers the stored counter: past the template's, or, where the stored
-			// class is the template's at its counter, the same counter, which puts a label of
-			// another value right.
-			want.class = raised
-			decision = markWrite{op: markSet, high: raised.High, seq: raised.Seq}
+		decision, decided, err := r.markDecision(ctx, m, want)
+		if err != nil {
+			return markAttempt{sandbox: s, want: want}, err
 		}
-		fields := markFields(s, want)
+		want = decided
+		fields := markFields(s.Name, string(s.UID), want)
 		if decision.op == markNone {
 			r.log.Info(fmt.Sprintf(markUnneededLine, want.counter()), append(fields,
 				"class", classValue(want.high()), "recordCounter", want.counter(), "templateCounter", m.seq)...)
-			return markUnneeded, s, nil
+			return markAttempt{outcome: markUnneeded, sandbox: s, want: want}, nil
 		}
 		fields = append(fields, "value", decision.value(), "counter", decision.counter(), "cause", want.cause())
 		written, err := r.sendMark(ctx, s, markOps(s, m, decision))
 		if err != nil {
-			return r.markAnswer(s, err, fields), s, nil
+			return markAttempt{outcome: r.markAnswer(s, err, fields), sandbox: s, want: want, answer: err}, nil
 		}
 		r.log.Info(markWrittenLine, fields...)
 		if decision.op != markRemove || want.issue == "" {
-			return markLanded, written, nil
+			return markAttempt{outcome: markLanded, sandbox: written, want: want}, nil
 		}
 		gc, err := r.readMarkRecord(ctx, want.issue)
 		if err != nil {
-			return 0, written, err
+			return markAttempt{sandbox: written, want: want}, err
 		}
 		if !gc.Recorded {
-			return markLanded, written, nil
+			return markAttempt{outcome: markLanded, sandbox: written, want: want}, nil
 		}
 		s, want = written, markWant{rule: markByRecord, issue: want.issue, class: gc}
 	}
+}
+
+// markDecision is D4's decision for want over the template mark m (decideMark), with the raise of
+// the record past m that rule (a) asks for made through the Store: it answers the write to make, a
+// set at the counter the raise answered in place of a raise, and what the target wants after the
+// raise, no record where the raise found none. Its error is a raise that failed.
+func (r *Runtime) markDecision(ctx context.Context, m templateMark, want markWant) (markWrite, markWant, error) {
+	decision := decideMark(m, want)
+	if decision.op != markRaise {
+		return decision, want, nil
+	}
+	raising, cancel := call(ctx)
+	raised, err := r.store.RaiseGatewayClass(raising, r.project, want.issue, m.seq, m.high())
+	cancel()
+	if err != nil {
+		return markWrite{}, want, fmt.Errorf("sandbox runtime: raise the gateway-class counter of %s past the template's %d: %w", want.issue, m.seq, err)
+	}
+	if !raised.Recorded {
+		want = markWant{rule: markByNoRecord, issue: want.issue}
+		return decideMark(m, want), want, nil
+	}
+	if raised.Seq < m.seq {
+		return markWrite{}, want, fmt.Errorf("sandbox runtime: the raise of %s's gateway-class counter past the template's %d answered %d", want.issue, m.seq, raised.Seq)
+	}
+	// The raise answers the stored counter: past the template's, or, where the stored class is
+	// the template's at its counter, the same counter, which puts a label of another value right.
+	want.class = raised
+	return markWrite{op: markSet, high: raised.High, seq: raised.Seq}, want, nil
 }
 
 // markAnswer logs Kubernetes' answer err to a patch of the mark over s, or the error that stood
 // for it, and says what the writer does next: a 404 is the Sandbox gone; a failed test, an
 // overload and every other refusal or lost answer each log one Warn line naming the attempt's
 // fields and the answer, saying that a fresh write of the target follows.
-//
-// A failed test and an admission policy's denial both answer 422 Invalid; the API server's failed
-// test names no cause, and a denial names the policy among its causes
-// (testdata/patch-answers/README.md), so only the first reads the Sandbox again at once.
 func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
@@ -352,7 +378,7 @@ func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 	}
 	fields = append(fields, "code", answer.Code, "answer", err.Error())
 	switch {
-	case answer.Reason == metav1.StatusReasonInvalid && (answer.Details == nil || len(answer.Details.Causes) == 0):
+	case testFailed(err):
 		r.log.Warn(markRefusedLine, fields...)
 		return markFenced
 	case serverBusy(err):
@@ -363,10 +389,30 @@ func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 	return markRefused
 }
 
-// markFields are what every line of one attempt names: the Sandbox, its uid, and the issue or the
-// controller where the target has one.
-func markFields(s *sandbox, want markWant) []any {
-	fields := []any{"sandbox", s.Name, "uid", string(s.UID)}
+// testFailed is whether err is the API server's answer to a JSON patch whose test failed. A
+// failed test and an admission policy's denial both answer 422 Invalid; the API server's failed
+// test names no cause, and a denial names the policy among its causes
+// (testdata/patch-answers/README.md), so only the first reads the Sandbox again at once.
+func testFailed(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	answer := status.Status()
+	return answer.Reason == metav1.StatusReasonInvalid && (answer.Details == nil || len(answer.Details.Causes) == 0)
+}
+
+// answered is whether err is an answer of Kubernetes, a Status client-go decoded, rather than an
+// error that stood for an answer that never came.
+func answered(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status)
+}
+
+// markFields are what every line of one attempt names: the Sandbox, the uid it read (none for a
+// create that holds none yet), and the issue or the controller where the target has one.
+func markFields(name, uid string, want markWant) []any {
+	fields := []any{"sandbox", name, "uid", uid}
 	switch {
 	case want.rule == markByController:
 		fields = append(fields, "controller", true)
@@ -398,11 +444,15 @@ func (r *Runtime) sendMark(ctx context.Context, s *sandbox, ops []jsonPatchOp) (
 		Body(body).MaxRetries(0).Do(ctx))
 }
 
-// readMarkSandbox reads the Sandbox name from the API server through the mark client, once, never
-// from the informer, whose copy may lag a launch's patch (D7): the Sandbox, or false where the
-// API server holds none.
+// readMarkSandbox reads the Sandbox name from the API server through the mark client, never from
+// the informer, whose copy may lag a launch's patch (D7): the Sandbox, or false where the API
+// server holds none. A row's read is sent once; a launch's (launching) is sent again while the API
+// server answers it overloaded (resend), as every read of a launch is, since a read carries no
+// mark a later change could leave stale.
 func (r *Runtime) readMarkSandbox(ctx context.Context, name string) (*sandbox, bool, error) {
-	s, err := markAnswered(r.marks.Get().Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(name).MaxRetries(0).Do(ctx))
+	s, err := resend(ctx, r, "get sandboxes "+name, func() (*sandbox, error) {
+		return markAnswered(r.marks.Get().Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(name).MaxRetries(0).Do(ctx))
+	})
 	if apierrors.IsNotFound(err) {
 		return nil, false, nil
 	}
@@ -515,12 +565,12 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 		if err != nil {
 			return runtime.GatewayClassWrite{}, err
 		}
-		outcome, tested, err := r.writeMark(ctx, s, want)
+		attempt, err := r.writeMark(ctx, s, want)
 		if err != nil {
 			return runtime.GatewayClassWrite{}, err
 		}
 		fenced = nil
-		switch outcome {
+		switch attempt.outcome {
 		case markLanded:
 			return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: string(s.UID)}, nil
 		case markUnneeded:
@@ -531,7 +581,7 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 			if !time.Now().Before(deadline) {
 				return refused, nil
 			}
-			fenced = tested
+			fenced = attempt.sandbox
 		case markOverloaded:
 			overloaded++
 			wait := backoff.Wait(r.busyBackoff, overloaded)
@@ -580,8 +630,7 @@ func (r *Runtime) markWantOf(ctx context.Context, target runtime.GatewayClassTar
 	key := target.Issue
 	switch {
 	case target.Controller || s.Name == r.controllerSandboxName():
-		boot, err := r.gatewayBoot()
-		return markWant{rule: markByController, boot: boot}, err
+		return r.controllerWant()
 	case key == "" && (s.Labels[labelProbe] != "" || s.Labels[labelCache] != ""):
 		return markWant{rule: markByNoRecord}, nil
 	case key == "":
@@ -591,6 +640,19 @@ func (r *Runtime) markWantOf(ctx context.Context, target runtime.GatewayClassTar
 		}
 		key = mapped
 	}
+	return r.issueWant(ctx, key)
+}
+
+// controllerWant is what the project controller wants of its pod's template, by rule (c): high at
+// the running boot's id, with no record to read.
+func (r *Runtime) controllerWant() (markWant, error) {
+	boot, err := r.gatewayBoot()
+	return markWant{rule: markByController, boot: boot}, err
+}
+
+// issueWant is what the issue key wants of its Sandbox's template, read now from its record: rule
+// (a), with the record, for a key with one, and rule (b) for a key with no record of this project.
+func (r *Runtime) issueWant(ctx context.Context, key string) (markWant, error) {
 	gc, err := r.readMarkRecord(ctx, key)
 	if err != nil {
 		return markWant{}, err

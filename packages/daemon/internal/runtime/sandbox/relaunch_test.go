@@ -39,9 +39,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "run",
-// "create secret", "update secret", "delete secret", and "record addresses", the role's address
-// record written before its generation starts (recordAddresses).
+// steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "write
+// template" (the whole pod template a launch writes while its Sandbox is Suspended, D5 step 1 of
+// dispatch://INFRA-7650), "write mark" (a write of the gateway-class mark alone), "run", "create
+// secret", "update secret", "delete secret", and "record addresses", the role's address record
+// written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {
 	t.Helper()
 	var out []string
@@ -52,6 +54,10 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 		switch {
 		case w.resource == "sandboxes" && w.verb == "patch" && modePatched(t, w.patch, modeRunning):
 			out = append(out, "run")
+		case w.resource == "sandboxes" && w.verb == "patch" && templatePatched(w.patch):
+			out = append(out, "write template")
+		case w.resource == "sandboxes" && w.verb == "patch" && markPatched(w.patch):
+			out = append(out, "write mark")
 		case w.resource == "sandboxes" && w.verb == "patch" && modePatched(t, w.patch, modeSuspended):
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
@@ -82,7 +88,7 @@ func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	name := SandboxName(workerToken)
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
 	for _, w := range g.writes() {
 		if w.verb == "create" && w.resource == "sandboxes" {
 			if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
@@ -187,7 +193,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 	t.Run("suspended", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-kept", modeSuspended, labels)})
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "create secret", "write template", "run", "record addresses")
 		if g.sandbox(name).UID != "uid-sandbox-kept" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("locator %+v over sandbox %s", loc, g.sandbox(name).UID)
 		}
@@ -199,7 +205,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "write template", "run", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
 		}
@@ -217,7 +223,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			_ = g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name)
 		}()
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || deletedAt.IsZero() {
 			t.Fatalf("spawned into sandbox %s, before the old one was deleted", s.UID)
 		}
@@ -338,7 +344,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
 	loc := g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
 		t.Fatalf("the issue's Sandbox = %+v, want one this launch created, owning no volume claim template", s)
@@ -937,7 +943,7 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
 	if loc.Sandbox.PodUID == "uid-pod-dead" || loc.Sandbox.PodUID != string(g.pod(name).UID) || loc.Sandbox.Generation != 2 {
 		t.Fatalf("resumed at %+v; the pod now is %s", loc.Sandbox, g.pod(name).UID)
 	}
@@ -1078,7 +1084,7 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "create secret", "write template", "run", "record addresses")
 	if g.sandbox(name).UID != "uid-sandbox-kept" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 		t.Fatalf("locator %+v over sandbox %s", loc, g.sandbox(name).UID)
 	}
@@ -1218,7 +1224,7 @@ func TestASecretOwnedByAnEarlierSandboxIsReplaced(t *testing.T) {
 		}}},
 	}})
 	g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "delete secret", "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "delete secret", "create secret", "write template", "run", "record addresses")
 	if secret := g.secret(secretName(name)); secret.UID == "uid-secret-old" || secret.OwnerReferences[0].UID != g.sandbox(name).UID {
 		t.Fatalf("secret %s owned by %+v", secret.UID, secret.OwnerReferences)
 	}
@@ -1351,7 +1357,7 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
 	}
 	name := SandboxName(workerToken)
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "suspend")
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
 	}

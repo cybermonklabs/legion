@@ -493,8 +493,9 @@ type launch struct {
 	// pod carries the configuration as it now reads.
 	kept *keptPod
 	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
-	// template (readGatewayMark, D2 of dispatch://INFRA-7650), rendered by podTemplate on the
-	// template's metadata alone.
+	// template (D2 of dispatch://INFRA-7650): the create of its Sandbox's from a read of its target
+	// (readGatewayMark), and its own template's by D4's rule over a read of the Sandbox
+	// (writeLaunchTemplate), rendered by podTemplate on the template's metadata alone.
 	gatewayMark gatewayMark
 }
 

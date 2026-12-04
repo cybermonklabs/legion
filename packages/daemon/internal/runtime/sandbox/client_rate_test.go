@@ -579,18 +579,22 @@ func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 }
 
 // The informers list and watch on the informers' clients, and every other request goes through the
-// requests' clients: here a launch's read and create of its Sandbox (ensureSandbox). Swapped, every
-// watch would end at the requests' timeout and no other request would have one. start waits for
-// each informer's first list alone (synced), and each reflector sends its watch after that list,
-// so the test waits until the three watches are sent, to whichever client, before it reads what
-// each client was sent: a watch sent to the wrong client then fails the comparison, naming both.
+// requests' clients: here a launch's read and create of its Sandbox (ensureSandbox), the create
+// sent through the mark client, which New builds over the requests' configuration (markClient), so
+// it stands here over the requests' dynamic fake. Swapped, every watch would end at the requests'
+// timeout and no other request would have one. start waits for each informer's first list alone
+// (synced), and each reflector sends its watch after that list, so the test waits until the three
+// watches are sent, to whichever client, before it reads what each client was sent: a watch sent
+// to the wrong client then fails the comparison, naming both.
 func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	informerDyn, informerKube := newDynamic(t), kubefake.NewClientset()
 	requestDyn, requestKube := newDynamic(t), kubefake.NewClientset()
-	r, err := configure(testOptions())
+	opts := testOptions()
+	opts.MarkClient = markClientOver(t, newMarkTransport(t, requestDyn))
+	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
