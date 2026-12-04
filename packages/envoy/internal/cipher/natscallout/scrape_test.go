@@ -79,7 +79,7 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 // slot, they would fill all the slots. A live admission within half a second and the wait for
 // empty counts and slots show the replica can still finish requests while the scrape is stuck.
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

@@ -817,7 +817,7 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // can verify both that the storm crossed the waiting bound and that the hub never gave up.
 // It also checks that some connections were admitted.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
@@ -860,7 +860,7 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 // replica's counts: they prove that none was admitted, the flood reached the bound, and the hub
 // never gave up.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	registry := metrics.New()

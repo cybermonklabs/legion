@@ -60,7 +60,7 @@ func (t *tally) count(key string) int64 {
 // must keep at most one label, and the log handler's high-water mark must stay at one record:
 // a refusal that logged its own line, even after answering, would wait behind the reporter.
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	log := newStalledLog()
