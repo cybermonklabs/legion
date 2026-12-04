@@ -16,8 +16,8 @@ import (
 // finds such a headline in the source as ts_headline writes it instead (placeTaggedHeadline).
 //
 // Everything else ts_headline writes as the source has it, but for any other token it leaves out
-// (a headline across one stands nowhere in the view and is read alone): a URL or a hyphenated
-// word is skipped as a whole, but its parts cover the same text.
+// (the view, which holds that token, does not hold a headline across one at that place): a URL or
+// a hyphenated word is skipped as a whole, but its parts cover the same text.
 // Every `<` the parser meets outside a tag starts a tag of its own, since the base state
 // (TPS_Base) tries a tag first at a `<`, the blank state (TPS_InSpace) stops at one, and no other
 // token reads one; a `<` that opens no tag is blank text, written as it stands. So a scan from the
@@ -82,8 +82,8 @@ func (tag headlineTag) viewEnd() int {
 // left out, as PostgreSQL 18.6 writes it. ok is false when source holds no tag or no view holds
 // plain, and then SearchSnippet reads the headline alone, its fallback. The views are built only
 // here, and SearchSnippet asks for them only where the plain search of the source found no place
-// for the headline or found one that takes a byte of a tag, so a headline that stands in its
-// source clear of every tag costs no view.
+// for the headline or found one that takes a byte of a tag, so a headline whose first place in its
+// source is clear of every tag costs no view.
 //
 // A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
 // sentinel marks what follows it, so it goes before the source of the view's next byte, past the
@@ -129,9 +129,9 @@ func placeTaggedHeadline(headline, plain, source string, tags []headlineTag, sta
 	return rebuilt.String(), at, end, true
 }
 
-// headlineTags is every tag the default parser reads in source, in order (headlineTagReader's
-// tagEnd at each `<` outside a tag), each with where it stands in the view as PostgreSQL 18.7
-// writes it.
+// headlineTags is every tag the default parser reads in source as this port reads a tag (the ctype
+// note above), in order (headlineTagReader's tagEnd at each `<` outside a tag), each with where it
+// stands in the view as PostgreSQL 18.7 writes it.
 func headlineTags(source string) []headlineTag {
 	var tags []headlineTag
 	reader := newHeadlineTagReader(source)

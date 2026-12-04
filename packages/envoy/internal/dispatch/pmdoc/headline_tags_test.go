@@ -7,11 +7,11 @@ import (
 )
 
 // A headline ts_headline wrote a tag of its source in is set back into the source with the tag
-// in place: the parser read the tag as one tag token, ts_headline wrote it as one space (or as
-// nothing where it is too long, headlineTagMaxBytes), and the headline is no substring of its
-// source. Each headline below is exactly what ts_headline answered for its source with search.go's
-// headlineOptions, measured on PostgreSQL 18.7; the checks beside each are what the snippet must
-// read as.
+// in place: the parser read the tag as one tag token, and ts_headline wrote it as one space (or as
+// nothing where it is too long, headlineTagMaxBytes), so a headline across a tag is no substring
+// of its source. Each headline below is exactly what ts_headline answered for its source with
+// search.go's headlineOptions, measured on PostgreSQL 18.7; the checks beside each are what the
+// snippet must read as.
 func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 	t.Parallel()
 	longComment := "<!-- " + strings.Repeat("x", 2100) + " -->"
