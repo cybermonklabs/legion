@@ -59,8 +59,13 @@ const relayIssue = "T-1"
 // relayAPI is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
 // beside the outbox, reaching the Envoy listener at listener, and the Background it registered.
 // outboxPublishes is the deployment's OutboxPublishes: true where an outbox publishes the events
-// (NATS on), false for the relay-only loop of a deployment with NATS off.
-func relayAPI(t *testing.T, database *store.Store, broker *events.Broker, listener string, outboxPublishes bool) (http.Handler, api.Background) {
+// (NATS on), false for the relay-only loop of a deployment with NATS off. Each of options sets
+// what a test needs beyond that on the server's inputs before they are built: an AgentPublisher,
+// a listener take-over window.
+func relayAPI(
+	t *testing.T, database *store.Store, broker *events.Broker, listener string, outboxPublishes bool,
+	options ...func(*api.DepsInput),
+) (http.Handler, api.Background) {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
@@ -77,11 +82,15 @@ func relayAPI(t *testing.T, database *store.Store, broker *events.Broker, listen
 	if err := os.WriteFile(tokenFile, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
-	apiDeps, err := api.NewDeps(api.DepsInput{
+	input := api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 		EnvoyURL: listener, EnvoyAccountTokenFile: tokenFile, OutboxPublishes: outboxPublishes,
-	})
+	}
+	for _, option := range options {
+		option(&input)
+	}
+	apiDeps, err := api.NewDeps(input)
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
 	}
@@ -104,13 +113,13 @@ type relayRig struct {
 }
 
 // newRelayRig is a rig on a database of its own, whose API server reaches listener and runs with
-// outboxPublishes (relayAPI). No outbox runs until the test runs one (runRelay).
-func newRelayRig(t *testing.T, listener *standInListener, outboxPublishes bool) *relayRig {
+// outboxPublishes and options (relayAPI). No outbox runs until the test runs one (runRelay).
+func newRelayRig(t *testing.T, listener *standInListener, outboxPublishes bool, options ...func(*api.DepsInput)) *relayRig {
 	t.Helper()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, relayIssue, nil)
-	handler, background := relayAPI(t, database, broker, listener.url, outboxPublishes)
+	handler, background := relayAPI(t, database, broker, listener.url, outboxPublishes, options...)
 	return &relayRig{
 		database: database, broker: broker, handler: handler, relay: background.RelayIntent,
 		listener: listener, published: &lanePublisher{lanes: listener.lanes},

@@ -30,10 +30,11 @@ body: |-
   124 connections to Postgres. A burst of requests that waits for the shared pool's connections no
   longer holds back the deliveries.
 
-  The deliveries to one session, or to one role, go in the order of their writes. Up to 4 of them
-  are relayed at once: each claims and resolves its delivery beside the others, and makes its
-  send only after the one before it was answered. A send the relay will retry stops the sends
-  behind it, and a later delivery waits while an earlier one waits to be retried.
+  One issue's deliveries to one session, or to one role, go in the order of their writes, and so
+  do the direct messages and broadcast copies to one session. Up to 4 of them are relayed at once:
+  each claims and resolves its delivery beside the others, and makes its send only after the one
+  before it was answered. A send the relay will retry stops the sends behind it, and a later
+  delivery waits while an earlier one waits to be retried.
 time: 2026-12-03T00:16:48Z
 custom:
     Issue: INFRA-7343

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -44,7 +45,11 @@ const intentMaxRetryAge = 24 * time.Hour
 // (model.SendTurn): the relay waits for that turn right before its listener send, with no
 // transaction held, and hands it on once the listener answered a send it will not try again,
 // before its settle, so the chain's sends go one after another while the rest of each relay
-// overlaps them.
+// overlaps them: its claim, its post's load, its resolve and its prepare before its turn, and its
+// settle after it. A relay its turn stops takes back the session its prepare pinned or the
+// resolution it recorded on the attempt (unpinStoppedMessageIntent,
+// undoStoppedMentionResolution) and keeps its claim and the intent's first-try stamp, so its next
+// try reaches whom it would have reached had it never started.
 func (s *server) relayIntent(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -518,8 +523,14 @@ func (s *server) relayCommentIntent(
 	}
 	wanted := commentExpectsReply(comment)
 	// Wait for this intent's turn on its chain (model.SendTurn), with no transaction held: each
-	// intent before it has handed its turn on.
+	// intent before it has handed its turn on. A relay its turn stops puts back the resolution it
+	// recorded above, so its next try resolves the mention as if it had never started.
 	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
+		if errors.Is(err, model.ErrSendTurnStopped) {
+			if undoErr := s.undoStoppedMentionResolution(ctx, intent, attempt, recorded); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+		}
 		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(ctx, target, target.Target, comment.Body, intent.DedupeID, nil, wanted, frame, false)
@@ -686,7 +697,11 @@ func (s *server) inspectAndClaimCommentIntent(
 
 // recordCommentIntentResolution records the listener resolution on comment_deliveries and renews
 // claimed_at on both comment_deliveries and delivery_intents in one statement so the claim stays
-// mirrored while the send runs (Decision 1).
+// mirrored while the send runs (Decision 1). It takes the attempt while it carries the intent's
+// own claim, renewed by the outbox since the relay's claim or not, or a claim no sender holds
+// (intentClaimHeldHere), as the relay's first claim does, and reads that claim under the attempt
+// row's lock (lockCommentAttemptTx). Another sender's live claim, or a settled attempt, leaves
+// held false, and the settle that follows reads which.
 func (s *server) recordCommentIntentResolution(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -700,15 +715,18 @@ func (s *server) recordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
+		return model.CommentDelivery{}, claim, false, err
+	}
 	renewed := claim
 	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
 		`,
-			    delivery = $5,
-			    session_id = coalesce(session_id, $6),
-			    resolve_error = $7`,
-		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4`,
-		commentDeliveryColumns+", claimed_at", "$8"),
-		comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError, intent.ID),
+			    delivery = $4,
+			    session_id = coalesce(session_id, $5),
+			    resolve_error = $6`,
+		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
+		commentDeliveryColumns+", claimed_at", "$7"),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
 		&renewed.claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
@@ -723,6 +741,66 @@ func (s *server) recordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, err
 	}
 	return recorded, renewed, true, nil
+}
+
+// lockCommentAttemptTx locks the mention attempt's row for the rest of tx, as
+// inspectAndClaimCommentIntent's read does, before a write that compares the attempt's claim with
+// the intent's (intentClaimHeldHere). That write then reads both claims after the lock: a renewal
+// by the outbox (renewPendingIntentClaims in internal/dispatch/outbox), which writes the attempt
+// row and then the intent in one statement, has committed before it or waits for tx. Without the
+// lock, a write that waited on the row a renewal held would compare the renewed attempt with the
+// intent's claim as it stood before that renewal, and miss.
+func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
+	_, err := tx.Exec(ctx, `
+		select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
+	`, commentID, target, attempt)
+	return err
+}
+
+// undoStoppedMentionResolution puts back, on a mention's attempt, what
+// recordCommentIntentResolution wrote there (recorded) - the mode, the session and the resolve
+// error - to what the relay's claim read (read), once the relay's turn stopped it
+// (model.ErrSendTurnStopped). The relay sends nothing, and its next try, behind the intent before
+// it on its chain, resolves the mention as if this one had never started: a role's holder at
+// that try, not the holder this one found. The claim and the intent's first-try stamp stay: the
+// relay held the attempt, and the listener take-over window counts from that first try.
+//
+// It writes only while the attempt is pending, still holds what the record wrote and carries the
+// intent's own claim - the one the record left, or the outbox's renewal of it while the relay
+// waited for its turn (intentClaimHeldHere) - read under the row's lock (lockCommentAttemptTx);
+// an attempt another sender took or settled meanwhile is left as it is. A failure is logged and
+// returned as the relay's error, the turn having stopped the intents behind it already.
+func (s *server) undoStoppedMentionResolution(
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+) error {
+	err := func() error {
+		tx, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			update comment_deliveries
+			set delivery = $4, session_id = $5, resolve_error = $6
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
+			  and `+intentClaimHeldHere("$10"),
+			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
+			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
+		); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}()
+	if err != nil {
+		slog.Error("dispatch: put back the resolution of a mention whose relay its turn stopped",
+			"intent", intent.ID, "comment", intent.PostID, "target", intent.Target, "attempt", intent.Attempt, "error", err)
+		return fmt.Errorf("put back the resolution of a mention whose relay its turn stopped: %w", err)
+	}
+	return nil
 }
 
 // relayMessageIntent relays one direct message or broadcast copy intent.
@@ -834,8 +912,15 @@ func (s *server) relayMessageIntent(
 	isConnectedOnly := pending.connectedOnly || isSessionSwitch(message, pending.resolved.Delivery)
 	wanted := contracts.ExpectsReplyOptional
 	// Wait for this intent's turn on its chain (model.SendTurn), with no transaction held: each
-	// intent before it has handed its turn on.
+	// intent before it has handed its turn on. A relay its turn stops takes back the session its
+	// prepare pinned, so its next try reaches whom it would have reached had it never started: a
+	// role's holder at that try, not the holder this one found.
 	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
+		if errors.Is(err, model.ErrSendTurnStopped) {
+			if undoErr := s.unpinStoppedMessageIntent(ctx, intent, attempt.SessionID, pending); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+		}
 		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(
@@ -999,31 +1084,40 @@ func (s *server) prepareMessageIntentSend(
 	return pending, true, nil
 }
 
-// messageIntentClaimSQL is the statement both relay writes of a message attempt's claim run
-// (intentClaimMirrorSQL, Decision 1): it renews claimed_at on message_deliveries, pins a row
-// still unpinned to $4, mirrors that same claim onto the delivery intent $5 names and stamps
-// its first try, and answers the row's claim and session. $1 is the message, $2 the attempt and
-// $3 the claim this relay holds.
+// messageIntentClaimSQL is the statement each of the relay's two later writes of a message
+// attempt's claim runs - the prepare's, and the re-check before a queue for a session the listener
+// has no record of (intentClaimMirrorSQL, Decision 1): it renews claimed_at on message_deliveries,
+// pins a row still unpinned to $3, mirrors that same claim onto the delivery intent $4 names and
+// stamps its first try, and answers the row's claim and session. $1 is the message and $2 the
+// attempt. The re-check comes after the relay's wait for its turn (model.SendTurn) and its send,
+// which together can last longer than the age at which the outbox renews a pending intent's claim
+// (renewPendingIntentClaims in internal/dispatch/outbox), so it takes the attempt while it carries
+// the intent's own claim, renewed or not, or a claim no sender holds (intentClaimHeldHere), as the
+// relay's first claim does. Another sender's live claim, or a settled attempt, matches no row.
 var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
 	`,
-			    session_id = coalesce(nullif(session_id, ''), $4)`,
-	`message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3`,
-	"claimed_at, session_id", "$5")
+			    session_id = coalesce(nullif(session_id, ''), $3)`,
+	`message_id = $1 and attempt = $2 and state = 'pending' and `+intentClaimHeldHere("$4"),
+	"claimed_at, session_id", "$4")
 
 // renewMessageIntentClaimTx runs messageIntentClaimSQL on tx for pending's attempt of messageID,
-// writing the renewed claim and the session the row names onto pending. held is false, with
-// pending untouched, when the claim is no longer this relay's: the attempt was answered, taken
-// by another sender or settled by its post's delete meanwhile, and the settle that follows
-// reads which. The relay keeps this write of its own rather than taking the sender's
-// (holdMessageDeliveryClaim), which dispatch://INFRA-7180's pull request deletes with the
-// sender.
+// under the attempt row's lock (lockMessageAttemptTx), writing the renewed claim and the session
+// the row names onto pending. held is true while the attempt carries the intent's own claim,
+// renewed by the outbox or not, or a claim no sender holds; it is false, with pending untouched,
+// when another sender holds the attempt's claim live or the attempt was answered or settled by its
+// post's delete meanwhile, and the settle that follows reads which. The relay keeps this write of
+// its own rather than taking the sender's (holdMessageDeliveryClaim), which
+// dispatch://INFRA-7180's pull request deletes with the sender.
 func renewMessageIntentClaimTx(
 	ctx context.Context, tx pgx.Tx, messageID, intentID string, pending *pendingMessageDelivery,
 ) (held bool, err error) {
+	if err := lockMessageAttemptTx(ctx, tx, messageID, pending.attempt); err != nil {
+		return false, err
+	}
 	var claimedAt time.Time
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
-		messageID, pending.attempt, pending.claimedAt, pending.resolved.attemptSessionID, intentID,
+		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
 	).Scan(&claimedAt, &sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -1056,6 +1150,65 @@ func (s *server) renewMessageIntentClaim(
 		return pending, false, err
 	}
 	return next, true, nil
+}
+
+// lockMessageAttemptTx locks the message attempt's row for the rest of tx, as
+// inspectAndClaimMessageIntent's read does, before a write that compares the attempt's claim with
+// the intent's (intentClaimHeldHere): lockCommentAttemptTx says why.
+func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
+	_, err := tx.Exec(ctx, `
+		select 1 from message_deliveries where message_id = $1 and attempt = $2 for update
+	`, messageID, attempt)
+	return err
+}
+
+// unpinStoppedMessageIntent takes back the session the relay's prepare pinned on a message's
+// attempt (pending.resolved.attemptSessionID) once the relay's turn stopped it
+// (model.ErrSendTurnStopped), where the attempt named no session when the relay's claim read it
+// (pinnedBefore is ""). The relay sends nothing, and its next try, behind the intent before it on
+// its chain, routes the message as if this one had never started: to a role's holder at that try,
+// not the holder this one found (route in relayMessageIntent). An attempt pinned before this relay
+// keeps its pin. The claim and the intent's first-try stamp stay: the relay held the attempt, and
+// the listener take-over window counts from that first try.
+//
+// It writes only while the attempt is pending, still names the session the prepare pinned and
+// carries the intent's own claim - the one the prepare left, or the outbox's renewal of it while
+// the relay waited for its turn (intentClaimHeldHere) - read under the row's lock
+// (lockMessageAttemptTx); an attempt another sender took or settled meanwhile is left as it is. A
+// failure is logged and returned as the relay's error, the turn having stopped the intents behind
+// it already.
+func (s *server) unpinStoppedMessageIntent(
+	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery,
+) error {
+	pinned := pending.resolved.attemptSessionID
+	if pinnedBefore != "" || pinned == "" {
+		return nil
+	}
+	err := func() error {
+		tx, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := lockMessageAttemptTx(ctx, tx, intent.PostID, pending.attempt); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			update message_deliveries set session_id = ''
+			where message_id = $1 and attempt = $2 and state = 'pending' and session_id = $3
+			  and `+intentClaimHeldHere("$4"),
+			intent.PostID, pending.attempt, pinned, intent.ID,
+		); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}()
+	if err != nil {
+		slog.Error("dispatch: take back the session a message's relay pinned before its turn stopped it",
+			"intent", intent.ID, "message", intent.PostID, "attempt", pending.attempt, "error", err)
+		return fmt.Errorf("take back the session a message's relay pinned before its turn stopped it: %w", err)
+	}
+	return nil
 }
 
 // newerMessageAttemptInAnotherModeStands reports whether an attempt of the message later than

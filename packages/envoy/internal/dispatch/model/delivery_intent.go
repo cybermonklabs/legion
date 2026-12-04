@@ -144,14 +144,17 @@ func IntentSendAnswered(ctx context.Context) bool {
 // SendTurn orders the listener sends of the delivery intents one chain relays side by side: a
 // batch's chain of one (owner, destination key) and the intent pass's lane of one
 // (dispatch://INFRA-7343, spec v8 R5). The owner's order holds for the listener sends alone, so
-// each intent's reads, claim, resolution and settle may overlap the sends of the intents beside
-// it: the outbox relays several intents of one chain at once, and each relay waits for its turn
-// (Await) right before its send, so the sends still go one after another, in the chain's order.
-// A relay hands its turn on (Release) as soon as the listener answered a send it will not try
-// again, before its settle, and in any case as it returns: as sent when it settled the intent,
-// and as not sent when it will try again, failed, or left the attempt to another sender, which
-// stops every turn behind it, as the outbox holds the rest of a chain behind a send that did not
-// settle.
+// each intent's claim, its post's load, its resolve and its prepare before its turn, and its
+// settle after it, may overlap the sends of the intents beside it: the outbox relays several
+// intents of one chain at once, and each relay waits for its turn (Await) right before its send,
+// so the sends still go one after another, in the chain's order. A relay its turn stops takes back
+// the session its prepare pinned or the resolution it recorded on its attempt, and keeps its claim
+// and the intent's first-try stamp, so its next try reaches whom it would have reached had it
+// never started. A relay hands its turn on (Release) as soon as the listener answered a send it
+// will not try again, before its settle, and in any case as it returns: as sent when it settled
+// the intent, and as not sent when it will try again, failed, or left the attempt to another
+// sender, which stops every turn behind it, as the outbox holds the rest of a chain behind a send
+// that did not settle.
 type SendTurn struct {
 	after    *SendTurn
 	released chan struct{}
