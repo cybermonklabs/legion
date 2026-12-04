@@ -262,12 +262,7 @@ export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
  *  opened disclosure is remembered and read back on a later paint of the same source. */
-function drawBlock(
-  pre: HTMLPreElement,
-  drawn: MermaidDrawing,
-  key: string,
-  preservePaintedNodes: boolean
-): void {
+function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
   const figure = document.createElement("figure");
@@ -302,10 +297,8 @@ function drawBlock(
     figure.append(status);
     details.open = true;
   }
-  if (preservePaintedNodes) {
-    drawnSources.set(figure, pre);
-    drawnBlocks.add(pre);
-  }
+  drawnSources.set(figure, pre);
+  drawnBlocks.add(pre);
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
@@ -354,22 +347,20 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
 
 /**
  * Draws each mermaid code block `element` holds (painted from `parsed`, the parse of `markdown`)
- * except the one whose fence is still open, through `requestMermaidDrawing`. A preserving paint
- * skips figures already drawn. `openFence` is the fence check's answer where the parse worker
- * already made it with the parse
- * (`markdown-parse.worker.ts`); where it is `undefined` the check runs here, with `reparse`, which
- * parses with the engine and soft-break policy that produced `parsed`, and only when the body ends
- * in a mermaid block. A block whose source is cached draws now; every other one when the worker
- * answers, in the order the bodies were painted. Returns the cancel for those late draws, which
- * runs each block's own cancel.
+ * except blocks whose figure already exists or whose fence is still open, through
+ * `requestMermaidDrawing`. `openFence` is the fence check's answer where the parse worker
+ * already made it with the parse (`markdown-parse.worker.ts`). Otherwise the check runs here
+ * only when the body ends in a mermaid block. It uses `reparse` with the same engine and
+ * soft-break policy that produced `parsed`. A block whose source is cached draws now; every
+ * other one draws when the worker answers, in the order the bodies were painted. Returns the
+ * cancel for those late draws, which runs each block's own cancel.
  */
 export function drawMermaidDiagrams(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   markdown: string,
   reparse: Reparse,
-  openFence?: boolean,
-  preservePaintedNodes = false
+  openFence?: boolean
 ): () => void {
   const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
@@ -377,11 +368,9 @@ export function drawMermaidDiagrams(
   }
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
-    if (preservePaintedNodes && drawnBlocks.has(pre)) continue;
+    if (drawnBlocks.has(pre)) continue;
     cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) =>
-        drawBlock(pre, drawn, key, preservePaintedNodes)
-      )
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
     );
   }
   return () => {

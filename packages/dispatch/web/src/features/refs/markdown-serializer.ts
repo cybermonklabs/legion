@@ -12,10 +12,9 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * `import()` as the headless editor it serializes for (`markdown-engine.ts`, `loadEngine`): a
  * `DOMSerializer` cannot be built before that editor's schema exists, so parsing `prosemirror-
  * model` on the first route - a quarter of a megabyte, for a page that may render no Markdown at
- * all before the reader asks for some - buys nothing. The serializer's own `renderSpec`, which
- * the sliced painter opens a node with (`MarkdownBody`, `paintBlockInSlices`), travels on the
- * engine for the same reason: it is a static of that class, so a page that named it to call it
- * after the engine existed would parse the library before its first paint anyway. The display
+ * all before the reader asks for some - buys nothing. `MarkdownBody`'s `appendNode`, called by
+ * `buildBlockInSlices`, opens a node with `renderSpec`. That static method comes from the engine
+ * so a surface can call it without importing the library on the first route. The display
  * schema a tree the server sent is drawn into (`displaySchemaOf`) and the drawing itself
  * (`buildEngine`'s `draw`) are built here for the same reason again: both name `Schema`, and
  * neither can run before the editor's own schema exists.

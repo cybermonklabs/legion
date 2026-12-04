@@ -142,16 +142,17 @@ function* appendNode(
   }
 }
 
-/** Builds the same body as `paintBlock`, yielding between serialized pieces. */
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
 function* buildBlockInSlices(
-  element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
-): Generator<undefined> {
+): Generator<undefined, HTMLElement> {
+  const element = document.createElement("div");
   for (let block = 0; block < parsed.childCount; block += 1) {
     yield* appendNode(element, parsed.child(block), engine);
   }
   finishBlock(element);
+  return element;
 }
 
 /** Count only far enough to decide whether the node fits in an attach batch. */
@@ -197,8 +198,7 @@ function* replaceBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
 ): Generator<SliceYield> {
-  const built = document.createElement("div");
-  yield* buildBlockInSlices(built, parsed, engine);
+  const built = yield* buildBlockInSlices(parsed, engine);
   yield;
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
@@ -223,8 +223,7 @@ function* replaceBlockInSlices(
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
-   *  element as its literal characters where neither the tree nor the markdown could be drawn -
-   *  no engine, a tree the schema refuses, a parse the parser refuses (`useRenderedMarkdown`).
+   *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
@@ -346,7 +345,11 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
-  const paintInSlices = preservePaintedNodes ? buildBlockInSlices : replaceBlockInSlices;
+  const sliceOptions = inline
+    ? {}
+    : preservePaintedNodes
+      ? { buildInSlices: buildBlockInSlices }
+      : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
@@ -356,8 +359,7 @@ function PaintedBody({
     {
       pictures: variant,
       onRendered,
-      paintInSlices: inline ? undefined : paintInSlices,
-      preservePaintedNodes: !inline && preservePaintedNodes,
+      ...sliceOptions,
       rawHtml: "text",
       references,
       softBreaks,

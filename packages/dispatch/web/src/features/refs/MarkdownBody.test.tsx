@@ -2062,8 +2062,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // An edit that produces more than a batch still paints in slices, even if the element
-  // already holds formatted text.
   test("slices the paint of a changed source into a body it already shows formatted", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment before its edit");
@@ -2125,8 +2123,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // An owed worker answer must not cut the current paint short. The reader sees the whole
-  // body while the next frame is pending, not a truncated prefix.
   test("goes on filling a body when the next frame arrives mid-paint, rather than leaving part of one", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment the reader is watching");
@@ -2159,8 +2155,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A frame arriving during a batch must not stop the paint it started after. The reader keeps
-  // seeing that body fill while the new frame's own worker reply is still owed.
   test("keeps painted paragraphs when the next frame arrives mid-paint", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long turn the reader is watching");
@@ -2306,8 +2300,20 @@ describe("A long body parsed in the worker", () => {
       }
       expect(done()).toBe(true);
     };
+    const stepUntilError = (done: () => boolean): unknown => {
+      let thrown: unknown;
+      act(() => {
+        try {
+          stepUntil(done);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      return thrown;
+    };
     return {
       stepUntil,
+      stepUntilError,
       pending: () => tasks.size,
       restore: () => {
         cancel.mockRestore();
@@ -2369,66 +2375,132 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  test.each(["during reconciliation", "in a completion hook"] as const)(
-    "paints the next ready frame after a sliced paint throws %s",
-    (when) => {
-      const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
-      const latest = [...original, "The next ready frame."];
-      const failure = new Error("The sliced paint failed");
-      const duringReconciliation = when === "during reconciliation";
-      let throwOnRendered = !duringReconciliation;
-      let completed = 0;
-      const onRendered = (): void => {
-        if (throwOnRendered) {
-          throwOnRendered = false;
-          throw failure;
-        }
-        completed += 1;
-      };
-      const clock = stepPageTasks();
-      const view = render(storedFrame(original, onRendered));
-      const element = markdownElement(view.container);
-      const firstBatch = (): boolean => topParagraphs(view.container).length > 250;
+  test("paints the next ready frame after a sliced paint throws during reconciliation", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The next ready frame."];
+    const failure = new Error("Reconciliation failed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
+      expect(topParagraphs(view.container).length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+        throw failure;
+      });
       try {
-        clock.stepUntil(firstBatch);
-        const attached = topParagraphs(view.container);
-        expect(attached.length).toBeLessThan(original.length);
-        expect(pendingMark(view.container)).toBe("true");
-
-        const insert = duringReconciliation
-          ? spyOn(element, "insertBefore").mockImplementationOnce(() => {
-              throw failure;
-            })
-          : undefined;
-        try {
-          if (duringReconciliation) {
-            view.rerender(storedFrame([...original, "The older ready frame."], onRendered));
-            view.rerender(storedFrame(latest, onRendered));
-          }
-          let thrown: unknown;
-          try {
-            clock.stepUntil(() => pendingMark(view.container) === null);
-          } catch (error) {
-            thrown = error;
-          }
-          expect(thrown).toBe(failure);
-        } finally {
-          insert?.mockRestore();
-        }
-
-        if (!duringReconciliation) view.rerender(storedFrame(latest, onRendered));
-        clock.stepUntil(() => pendingMark(view.container) === null);
-        const after = topParagraphs(view.container);
-        expect(after.map((item) => item.textContent)).toEqual(latest);
-        expect(completed).toBe(1);
-        expect(fallbackMark(view.container)).toBeNull();
-        if (!duringReconciliation) expect(after[0]).toBe(attached[0]);
+        view.rerender(storedFrame([...original, "The older ready frame."], onRendered));
+        view.rerender(storedFrame(latest, onRendered));
+        expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
       } finally {
-        view.unmount();
-        clock.restore();
+        insert.mockRestore();
       }
+
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      expect(topParagraphs(view.container).map((item) => item.textContent)).toEqual(latest);
+      expect(completed).toBe(1);
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
     }
-  );
+  });
+
+  test("keeps the completed body when a sliced paint throws in a completion hook", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The next ready frame."];
+    const failure = new Error("The completion hook failed");
+    const onRendered = (): never => {
+      throw failure;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    try {
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
+      const attached = topParagraphs(view.container);
+      expect(attached.length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
+      expect(topParagraphs(view.container).map((item) => item.textContent)).toEqual(original);
+      expect(topParagraphs(view.container)[0]).toBe(attached[0]);
+      expect(pendingMark(view.container)).toBeNull();
+      expect(fallbackMark(view.container)).toBeNull();
+
+      let completed = 0;
+      view.rerender(
+        storedFrame(latest, () => {
+          completed += 1;
+        })
+      );
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      const after = topParagraphs(view.container);
+      expect(after.map((item) => item.textContent)).toEqual(latest);
+      expect(after[0]).toBe(attached[0]);
+      expect(completed).toBe(1);
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
+  test("shows literal source and clears portals when the final sliced paint throws", () => {
+    const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    });
+    const original = ["See dispatch://CORE/artifact/runbook-md"];
+    const added = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const final = [...original, ...added];
+    const failure = new Error("The final reconciliation failed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      const outlet = within(element).getByRole("link");
+      expect(outlet.firstChild).not.toBeNull();
+      view.rerender(storedFrame(final, onRendered));
+      clock.stepUntil(() => topParagraphs(view.container).length > original.length);
+      expect(topParagraphs(view.container).length).toBeLessThan(final.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+        throw failure;
+      });
+      try {
+        expect(clock.stepUntilError(() => pendingMark(view.container) === null)).toBe(failure);
+      } finally {
+        insert.mockRestore();
+      }
+
+      expect(element.textContent).toBe(final.join("\n\n"));
+      expect(element.childElementCount).toBe(0);
+      expect(outlet.firstChild).toBeNull();
+      expect(fallbackMark(view.container)).toBe("true");
+      expect(pendingMark(view.container)).toBeNull();
+      expect(clock.pending()).toBe(0);
+      expect(completed).toBe(1);
+    } finally {
+      view.unmount();
+      clock.restore();
+      summary.mockRestore();
+    }
+  });
 
   // A ready replacement cancels the running paint and restores the body that preceded it.
   // The next paint takes over that whole body, not the prefix the canceled paint had added.
