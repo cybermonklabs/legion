@@ -34,6 +34,7 @@ import {
   warmMarkdownRenderer,
 } from "../refs/markdown-engine";
 import { isPlainClick } from "../refs/picture-lightbox";
+import { WordedLinksMarked } from "../refs/RefLink";
 import { RecordIssue } from "../refs/role-holders";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
@@ -97,16 +98,20 @@ function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
   const storedAnswer =
     card.surface === "document-version-body" && recordsAnswerState(host.node.attrs);
   return (
-    <AskBlockCard
-      ask={card.blockAsks.find((ask) => ask.block_id === blockId)}
-      host={host}
-      inBody={false}
-      onAnswered={card.onAnswered}
-      owner={card.owner}
-      readOnly={card.readOnly}
-      rowResolution={card.rowResolution}
-      served={storedAnswer ? undefined : card.servedAsk?.(blockId)}
-    />
+    // The card's own words (an answer, its thread) mark a worded issue link as the card does
+    // everywhere; only the document's text draws one as its words alone (`DrawnDocument`).
+    <WordedLinksMarked.Provider value={true}>
+      <AskBlockCard
+        ask={card.blockAsks.find((ask) => ask.block_id === blockId)}
+        host={host}
+        inBody={false}
+        onAnswered={card.onAnswered}
+        owner={card.owner}
+        readOnly={card.readOnly}
+        rowResolution={card.rowResolution}
+        served={storedAnswer ? undefined : card.servedAsk?.(blockId)}
+      />
+    </WordedLinksMarked.Provider>
   );
 }
 
@@ -656,7 +661,11 @@ function DrawnDocument({
         ref={article}
       >
         <div className={`${markdownClassName} max-w-none`} ref={root} />
-        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        <RecordIssue.Provider value={source?.issue}>
+          {/* A document draws a link whose words its author wrote as those words alone, with no
+              status mark, as the document editor draws it (`reference-decorations.ts`). */}
+          <WordedLinksMarked.Provider value={false}>{portals}</WordedLinksMarked.Provider>
+        </RecordIssue.Provider>
         {threadSlot === undefined ? null : createPortal(thread?.children, threadSlot)}
         <BlockReferenceRail
           items={items}
