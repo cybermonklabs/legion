@@ -833,7 +833,7 @@ export function DeliveryPage(): ReactNode {
           />
         )}
         {data === undefined ? null : (
-          <div className={`text-xs ${textMutedOnCanvas}`} ref={generatedLine}>
+          <div className={`text-xs ${textMutedOnCanvas}`} data-visual-stamp ref={generatedLine}>
             Generated {new Date(answeredAt).toLocaleString()} · window{" "}
             {new Date(data.window.from).toLocaleDateString()}–
             {new Date(data.window.to).toLocaleDateString()}

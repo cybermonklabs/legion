@@ -1,12 +1,44 @@
-/* What the visual review paints over every `<time>` (e2e/visual.e2e.ts's `stylePath`; the long
-   comment above its mask list says why it is painted and not masked): a background in
-   Playwright's own mask colour and no visible words, so the time's box is in a baseline and its
-   text is not. The page draws it, so the page's own clipping clips it, as it clips the time. No
-   property here moves anything. A time's own classes set its colour, and lose to these rules:
-   Tailwind's utilities stand in a cascade layer, and a stylesheet in no layer, as this one is,
-   outranks every layered rule whatever its specificity. */
+/* What the visual review paints and sizes during a shot (`e2e/visual.e2e.ts` adds this sheet to
+   the page right after navigation with `page.addStyleTag` so C1, C2, C3 and every shot see one
+   layout, and passes it as `stylePath` on every capture). Tailwind's utilities stand in a cascade
+   layer, and a stylesheet in no layer, as this one is, outranks every layered rule whatever its
+   specificity.
+
+   Three rules live here:
+   - `time`: paints over every `<time>` and its descendants with Playwright's mask colour and
+     transparent text, with no layout property, so the page's own clipping clips it as it clips
+     the time.
+   - `[data-visual-stamp]`: sizes and paints the `Generated ...` stamp on the Delivery and
+     Pipeline headers (`DeliveryPage.tsx`, `PipelinePage.tsx`). Its width is pinned to 28 rem
+     (holding the longest en-US stamp without moving the window control beside it along the
+     `justify-between` header row) and its height to 1 rem (one `text-xs` line), with transparent
+     text and `#ff00ff` fill, so the heading and window control stay compared without masking the
+     whole header.
+   - `[data-visual-fill]`: pins the Delivery timeline container (`Timeline.tsx`) to `flex: none`
+     and `height: 28rem` so it no longer takes whatever room the sections above it leave in the
+     page's `xl:h-[calc(100dvh-3rem)]` box, letting C2 verify independence and keeping the
+     timeline baseline one height regardless of changes above it. */
 time,
 time * {
   background: #ff00ff;
   color: transparent;
+}
+
+[data-visual-stamp] {
+  display: inline-block;
+  width: 28rem;
+  height: 1rem;
+  overflow: hidden;
+  white-space: nowrap;
+  background: #ff00ff;
+  color: transparent;
+}
+
+[data-visual-stamp] * {
+  color: transparent;
+}
+
+[data-visual-fill] {
+  flex: none;
+  height: 28rem;
 }

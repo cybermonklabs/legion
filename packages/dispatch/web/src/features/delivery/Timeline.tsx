@@ -516,7 +516,7 @@ export function Timeline({
   ]);
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col select-none">
+    <div className="flex min-h-0 w-full flex-1 flex-col select-none" data-visual-fill>
       {/* Lane header row: plain HTML, not echarts, so labels stay crisp and always visible
           without syncing with the chart's zoom and pan. Padding matches the echarts grid's
           left/right margins so columns line up. */}
