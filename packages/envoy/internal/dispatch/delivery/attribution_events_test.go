@@ -259,12 +259,10 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 }
 
 // A move's two events take both issues' owner locks in one statement, sorted by lock key, before
-// the first append (appendAttributionChange, events.Broker.LockOwners), so it never holds one
-// issue's lock while it waits for the other's against a writer that takes them the other way
-// round. The test is that other writer: it holds the issue whose lock sorts first, and once the
-// move waits, takes the other. A move that took the issue it left first, as its own appends reach
-// it, would hold that lock while it waited for the one the test holds, and Postgres would break
-// the cycle as a deadlock.
+// the first append (events.Broker.LockOwners). The other writer in this test holds the issue
+// whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
+// it left first, as its appends reach it, it would hold that lock while waiting for the one the
+// test holds, and Postgres would break the cycle as a deadlock.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -299,7 +297,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := appendAttributionChange(ctx, tx, events.NewBroker(), head, &high); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

@@ -97,11 +97,6 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 	return read, true, nil
 }
 
-// Queryer is what ReadsAt reads its rows through: a transaction (pgx.Tx) or a pool.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // ReadsAt answers every read recorded of a run of project at commit, the commit the run ran at,
 // whatever its repository, run, attempt or outcome, in the wire shape model.SpecCheckRunRead
 // (ReadAt in UTC), and a non-nil empty slice where there is none: newest first by the time its
