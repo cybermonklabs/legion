@@ -82,7 +82,7 @@ type gatewayClassKindFile struct {
 // reservations, the API and the worker stream bound on every interface of the driver's container
 // and advertised at its address (advertise_host), wake pacing off, so the proof's launches start
 // as they are asked, room in the cap for every issue of the run and a P0 bound of 1, which case 2
-// holds a P0 root at, no design gate, so a todo child under a running root starts, no idle
+// holds a P0 root at, no design gate, so handed-over roots start without a person's approval, no idle
 // release, since no stub ever takes a turn and a release would delete the pods the proof reads, the
 // stand-in shared leak check (liveLeakCheckSetting), and two GitHub Apps whose key command prints a
 // placeholder, which the boot never uses: the driver hands the daemon placeholder App tokens

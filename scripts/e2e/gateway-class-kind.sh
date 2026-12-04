@@ -12,8 +12,9 @@
 # whose record committed while the P0 bound held it, and whose own row then found no Sandbox, is
 # launched with the label on its pod's first watch event, and a P1 root's pod carries none;
 # (3) a running pod follows its issue's own priority, with and without resolved_priority, within
-# 30 seconds of each commit; (4) a child with no priority of its own follows the two events of
-# internal/intake/testdata/dispatch-resolved/resolved-only.json, rewritten to the run's project;
+# 30 seconds of each commit; (4) an issue with no priority of its own, under a Dispatch parent
+# never handed to Legion, follows the two events of
+# internal/intake/testdata/dispatch-resolved/resolved-only.json, rewritten to the run's issues;
 # (5) a launch held at either of its two holds while its record changes ends with the changed
 # mark; (6) a Sandbox Suspended between its launch's template and its passes takes a promotion and
 # starts no pod; (7) a restart over the same store mends three templates an earlier release, or

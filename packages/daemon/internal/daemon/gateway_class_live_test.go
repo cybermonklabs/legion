@@ -106,13 +106,14 @@ var gatewayLiveControls = map[string]struct {
 
 // The issues of the run, by the number of their key (<project>-<n>). case 4's two are the numbers
 // of internal/intake/testdata/dispatch-resolved/resolved-only.json, whose events name ACME-13 under
-// ACME-7, rewritten to the run's project.
+// ACME-7, rewritten to the run's issues 13 and 12.
 const (
 	issueHolder      = 1  // case 2: the P0 root that fills the P0 bound of 1
 	issueHeld        = 2  // case 2: the P0 root the bound holds, launched once the bound is lifted
 	issueOwn         = 3  // case 3: the root whose own priority moves
-	issueParent      = 7  // case 2's P1 root, the parent of case 4's child, case 8's refused write
-	issueChild       = 13 // case 4: the child with no priority of its own; case 8's deleted Sandbox
+	issueParent      = 7  // case 2's P1 root; case 8's refused write
+	issueChildParent = 12 // case 4: the Dispatch parent of case 4's issue, never handed to Legion, so admission starts case 4's issue as a root of its own while Dispatch still resolves its priority through this parent
+	issueChild       = 13 // case 4: the issue with no priority of its own, under issueChildParent; case 8's deleted Sandbox
 	issueFirstDemote = 21 // case 5, first hold: P0 demoted to P1
 	issueFirstRaise  = 22 // case 5, first hold: P1 promoted to P0
 	issueLastDemote  = 23 // case 5, second hold: P0 demoted to P1
@@ -123,7 +124,6 @@ const (
 var (
 	ownP0 = liveDispatchPriority{own: new(0), resolved: new(0)}
 	ownP1 = liveDispatchPriority{own: new(1), resolved: new(1)}
-	ownP2 = liveDispatchPriority{own: new(2), resolved: new(2)}
 )
 
 // TestTheGatewayClassMarkLive runs the cases of c-kind-mark that GATEWAY_CLASS_CONTROL picks
@@ -512,23 +512,25 @@ func (r *markLive) caseOwnPriority(t *testing.T) {
 	}
 }
 
-// caseInheritedPriority is case 4: a child with no priority of its own, under a root of the run,
-// runs in a pod the daemon's admission starts; the two events of resolved-only.json, captured from a
-// real Dispatch, with their keys rewritten to the run's project, resolve it to P0 from an issue
-// above it and then to no priority, and its pod's label follows each within 30 seconds of the
-// commit.
+// caseInheritedPriority is case 4: a todo issue with no priority of its own, under a Dispatch
+// parent never handed to Legion, runs in a pod the daemon's admission starts as a root of its own;
+// the two events of resolved-only.json, captured from a real Dispatch, with their keys rewritten to
+// the run's issues, resolve it to P0 from an issue above it and then to no priority, and its pod's
+// label follows each within 30 seconds of the commit.
 func (r *markLive) caseInheritedPriority(t *testing.T) {
-	parent, child := r.key(issueParent), r.key(issueChild)
-	if _, recorded := r.state(t).Issues[parent]; !recorded {
-		r.handOver(t, parent, "", ownP2)
-		r.awaitAdmitted(t, parent)
-	}
+	parent, child := r.key(issueChildParent), r.key(issueChild)
+	r.board.place(parent, "todo", "", false)
 	raw, err := os.ReadFile(r.resolved)
 	if err != nil {
 		t.Fatalf("read resolved-only.json: %v", err)
 	}
+	rewritten := strings.NewReplacer(
+		`"ACME-7"`, `"`+parent+`"`,
+		`"ACME-13"`, `"`+child+`"`,
+		`"ACME"`, `"`+r.cfg.Project+`"`,
+	).Replace(string(raw))
 	var events []map[string]any
-	if err := json.Unmarshal([]byte(strings.ReplaceAll(string(raw), `"ACME`, `"`+r.cfg.Project)), &events); err != nil {
+	if err := json.Unmarshal([]byte(rewritten), &events); err != nil {
 		t.Fatalf("decode resolved-only.json: %v", err)
 	}
 	if len(events) != 2 {
@@ -547,8 +549,7 @@ func (r *markLive) caseInheritedPriority(t *testing.T) {
 		}
 	}
 
-	r.board.place(child, "todo", parent, false)
-	r.priorityEvent(t, child, &liveDispatchPriority{}, "status")
+	r.handOver(t, child, parent, liveDispatchPriority{})
 	name := r.sandboxOf(t, child)
 	r.awaitRunningWithin(t, name, 6*time.Minute, func() string {
 		issue := r.state(t).Issues[child]
