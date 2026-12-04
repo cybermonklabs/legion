@@ -15,9 +15,10 @@ import (
 // twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
 // rows since register_plan refuses a plan of two tasks in this release: task a at its step 1, the
 // checker's, worked by agent p, and task b at its step 1, the critic's, worked by agent q. Each
-// step runs on its role's own claim, so p's record is the checker's and q's the critic's
-// (claimAgent). Each role's phases row names its agent's claim at entry 1, and each agent's claim
-// is idle and was given that entry. It answers each agent's claim token, by the plan's name.
+// step runs on its role's own claim, so p's record is the checker's and q's the critic's, by
+// claim.Agent of the role. Each role's phases row names its agent's claim at entry 1, and each
+// agent's claim is idle and was given that entry. It answers each agent's claim token, by the
+// plan's name.
 func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
 	r.t.Helper()
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}}, "b": {{"critic", "q"}}})
@@ -38,7 +39,7 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
-	checker, critic := r.claimAgent(tokens["p"]), r.claimAgent(tokens["q"])
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.toldAgent(reconcileRoot, record.AudienceHolder, checker, 4)
 	r.toldAgent(reconcileRoot, record.AudienceHolder, critic, 4)

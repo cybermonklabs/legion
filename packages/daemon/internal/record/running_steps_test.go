@@ -154,9 +154,16 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 // waiting at no act; and e done at its merge.
 func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
-	agents := map[string][2]claim.Agent{
-		"a": {"implementer", "reviewer"}, "b": {"implementer-2", "r"}, "c": {"tester-3", "reviewer-3"},
-		"d": {"implementer-4", "reviewer-4"}, "e": {"implementer-5", "reviewer-5"},
+	perTask := map[string]struct {
+		first     string
+		firstType plan.Type
+		agents    [2]claim.Agent
+	}{
+		"a": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer", "reviewer"}},
+		"b": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-2", "r"}},
+		"c": {"tester", plan.TypeTesting, [2]claim.Agent{"tester-3", "reviewer-3"}},
+		"d": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-4", "reviewer-4"}},
+		"e": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-5", "reviewer-5"}},
 	}
 	standing := map[string]struct {
 		state TaskState
@@ -173,13 +180,10 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 	for _, task := range []string{"a", "b", "c", "d", "e"} {
 		tasks = append(tasks, PlanTask{Issue: issue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 			State: standing[task].state, Place: standing[task].place})
-		first, firstType := "implementer", plan.TypeImplementation
-		if task == "c" {
-			first, firstType = "tester", plan.TypeTesting
-		}
+		own := perTask[task]
 		steps = append(steps,
-			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: first, Type: firstType, Agent: agents[task][0]},
-			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: agents[task][1]})
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: own.first, Type: own.firstType, Agent: own.agents[0]},
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: own.agents[1]})
 	}
 	return v, tasks, steps
 }

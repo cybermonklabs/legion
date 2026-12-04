@@ -26,8 +26,8 @@ import (
 // reads what a start carries as the start's executor reads it (outbox.newsForStart). The plans
 // name their agents apart from their roles (p, q, …), as a plan's rows keep the names it gives, but
 // a record is kept under the name of the claim that runs the step (record.PlaceAgent), which in
-// this release is the step's role's own: each case writes and reads its records by that name
-// (claimAgent).
+// this release is the step's role's own: each case writes and reads its records by that name,
+// claim.Agent of the step's role.
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -79,19 +79,6 @@ func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
 	return mustClaimToken(r.t, reconcileRoot, role)
 }
 
-// claimAgent is the name of the agent whose claim token is token, the token's last part
-// (claim.Token.Cut): the name a running step's agent takes (record.PlaceAgent), and so the name of
-// the record its news is kept on. Each step of these cases runs on its role's own claim
-// (stepToken), so it is that role, whatever name the plan rows give the step's agent.
-func (r *newsReconcileRig) claimAgent(token claim.Token) claim.Agent {
-	r.t.Helper()
-	_, agent, ok := token.Cut()
-	if !ok {
-		r.t.Fatalf("the claim token %s names no agent", token)
-	}
-	return agent
-}
-
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
 // step's start writes it: the task's place on the plan rows, and role's phases row naming that
 // claim at that step, at entry.
@@ -117,8 +104,8 @@ func (r *newsReconcileRig) endTask(task string) {
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
 // (record.Store.BaselineAgentTold, the fresh agent's rule): agent is the name the step's agent
-// takes (record.PlaceAgent, claimAgent), its claim runs session, and before ("" where the task ran
-// none) is the name of the agent of the step of its task that ran last before it.
+// takes (record.PlaceAgent), its claim runs session, and before ("" where the task ran none) is
+// the name of the agent of the step of its task that ran last before it.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -192,7 +179,7 @@ func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}, {"critic", "q"}}, "b": {{"critic", "q"}}})
-	checker, critic := r.claimAgent(tokens["p"]), r.claimAgent(tokens["q"])
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["p"], 1)
@@ -230,7 +217,7 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 		t.Parallel()
 		r := newNewsReconcileRig(t)
 		tokens := r.agentPlan(map[string][]agentStep{"a": {{"auditor", "s"}}, "b": {{"critic", "q"}, {"checker", "p"}}})
-		auditor, critic, checker := r.claimAgent(tokens["s"]), r.claimAgent(tokens["q"]), r.claimAgent(tokens["p"])
+		auditor, critic, checker := claim.Agent("auditor"), claim.Agent("critic"), claim.Agent("checker")
 		r.told(reconcileRoot, record.AudienceHolder, 4)
 		r.record(reconcilePair, "")
 		r.runStep("a", 1, "auditor", tokens["s"], 1)
@@ -332,7 +319,7 @@ func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "n"}}, "b": {{"critic", "m"}, {"checker", "n"}}})
-	checker, critic := r.claimAgent(tokens["n"]), r.claimAgent(tokens["m"])
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["n"], 1)
@@ -363,7 +350,7 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
-	checker, critic := r.claimAgent(tokens["p"]), r.claimAgent(tokens["q"])
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	r.enter(reconcileRoot, checker, "ses-p", "")
@@ -394,7 +381,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
-	checker, critic := r.claimAgent(tokens["p"]), r.claimAgent(tokens["q"])
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.enter(reconcileRoot, checker, "ses-p", "")
 	r.enter(reconcileRoot, critic, "ses-q", "")
@@ -420,7 +407,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		if err := r.runner.execute(r.ctx, starts[i].row); err != nil {
 			t.Fatalf("run %s's news-only start: %v", agent, err)
 		}
-		if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(r.claimAgent(tokens[agent]))}) {
+		if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(claim.Agent(role))}) {
 			t.Fatalf("%s's task carries %+v, want the spec from 4 to 5 on the record of its claim, the %s's", agent, news.Items, role)
 		}
 	}
