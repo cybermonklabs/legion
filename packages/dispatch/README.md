@@ -1282,7 +1282,7 @@ every recording no row writes any more.
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
+four the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
 `chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
 last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
@@ -1344,15 +1344,20 @@ back inside half a second on the fastest of up to five fresh wakes, a sleeping v
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
+`e2e/large-document-cost.e2e.ts` (each press paints within 200 ms while typing, receiving a burst
+of remote edits and scrolling a 10,000-block document with 100 comment marks, with Chromium's
+CPU slowed 4×).
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
-Each sets `default: false`, so a run that names no project holds none of their 51 rows, and each
+Each sets `default: false`, so a run that names no project holds none of their 52 rows, and each
 caps its own workers at one.
-What holds a reading to a quiet machine is the run being one worker wide, and the three files
-reach that in two ways: `e2e/main-thread-hold.ts` fails a measuring row of
+What holds a reading to a quiet machine is the run being one worker wide.
+`e2e/main-thread-hold.ts` fails a measuring row of
 `e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
-since four workers on one machine make a second of wall clock unmeasurable, and the rows of
-`e2e/agent-workspace-timing.e2e.ts`, which read a clock of their own, take that one worker from
-the command that runs them.
+since four workers on one machine make a second of wall clock unmeasurable.
+`e2e/large-document-cost.e2e.ts` checks the same worker count directly.
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save one Chromium CPU profile per phase and the
+press timestamps that locate the slowest presses in those profiles.
+`e2e/agent-workspace-timing.e2e.ts` takes that one worker from the command that runs it.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is
 `bun run e2e -- --project=chromium-alone e2e/heavy-bodies.e2e.ts --workers=1`, which names that
