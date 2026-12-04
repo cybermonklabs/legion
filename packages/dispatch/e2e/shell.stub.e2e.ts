@@ -1,12 +1,13 @@
 /** What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
- *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row
- *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes.
- *  None of it is a claim about what the server computes, so each runs against a recording rather
- *  than against a harness (packages/dispatch/README.md, "The stubbed layer"). Three of them run
- *  with no recording at all, and take no `scene`: their page never reaches the API, because the
- *  row answers `whoami` itself or the entry chunk never loads.
+ *  Every row here is about the page: a chunk the browser could not download, a `whoami` the server
+ *  refuses, a sidebar taller than the viewport, the gutter a route with no margin takes. None of
+ *  it is a claim about what the server computes, so each runs against typed answers from the
+ *  builders in `e2e/stub/answers/` rather than against a harness (packages/dispatch/README.md,
+ *  "The stubbed layer"). Three of them take no `scene`: their page reaches the API only for the
+ *  refusal of `whoami` that the server's fault point makes, or never, because the entry chunk
+ *  never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */
@@ -15,48 +16,27 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { createIssue, createProject } from "./api";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
+import type { ShellScene } from "./stub/answers/states/shell";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const unreachable = await createIssue({ project: "CORE", title: "Unreachable page" });
-  const withMargin = await createIssue({ project: "CORE", title: "Has a margin" });
-  // Enough projects that the navigation is taller than any viewport under test.
-  for (let index = 0; index < 17; index += 1) {
-    const key = `P${String(index).padStart(2, "0")}`;
-    await createProject({ key, name: `Project ${key}` });
-  }
-  return {
-    lastProject: "P16",
-    person: "alice",
-    unreachable: unreachable.key,
-    withMargin: withMargin.key,
-  };
-});
+const test = stubbed<ShellScene>();
 
 // whoami answers 503 EVENT_HEAD_READ_FAILED when it cannot read the event log's head at all: the
 // database or its pool does not answer. Unlike EVENT_HEAD_UNAVAILABLE that need not end on its own,
 // so the page asks again only as any read does, and then shows that it could not reach Dispatch,
 // with Retry, rather than loading for ever.
 //
-// It takes no `scene`: every `whoami` is this row's own refusal, the app never opens, and so no
-// read of it reaches the API. There is nothing for a recording to answer.
+// It takes no `scene`: every `whoami` is the server's own refusal, which the row's list holds as
+// its one entry, the app never opens, and so no other read of it reaches the API.
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED @pr", async ({
   page,
 }) => {
   let refused = 0;
+  // Counts each ask and leaves its answer to the fixture, which serves the server's own refusal.
   await page.route("**/auth/whoami", (route) => {
     refused++;
-    return route.fulfill({
-      body: JSON.stringify({
-        code: "EVENT_HEAD_READ_FAILED",
-        error: "the event log's head could not be read",
-      }),
-      contentType: "application/json",
-      status: 503,
-    });
+    return route.fallback();
   });
 
   await page.clock.install();
@@ -170,12 +150,11 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays @pr
 // more and then stays. The broadcasts page's chunk imports nothing the entry does not already, so
 // Vite inserts no preload link for it and only the bundle's handler sees it fail.
 //
-// The recording is what answers the reads of the load that does open; the row names nothing of
-// the seeding, so it binds the fixture under a name that says why it is here.
+// The row's list is what answers the reads of the load that does open; the row names nothing of
+// the state, so it takes no `scene`.
 test("an entry chunk's reloads and a page chunk's share the tab's three @pr", async ({
   baseURL,
   page,
-  scene: _recording,
 }) => {
   await page.route(/\/assets\/BroadcastsPage-[^/]+\.js$/u, (route) => route.abort());
   const counts = await missEntryChunk(page, (request) => request <= 2, baseURL ?? "");
