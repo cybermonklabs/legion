@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A server process's registration (`processes.Instance`) takes a `Clock`, which is the real clock
+  when it is nil, as it is in every Dispatch server. Two things run on it: `Register`'s wait beside
+  a live process that refuses its signing keys (when that wait gives up, and the pause between two
+  tries), and the heartbeat's ticks. The database's clock still decides which rows are live, and
+  each heartbeat's 2 s bound stays on the wall clock. No interval changes. The test of a refusal
+  beside a live peer is now `TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait`. Its peer is
+  live because the test dates the peer's row a day ahead of the database's clock, and the test moves
+  fake clocks one try at a time. Before, the test failed when the peer's real-clock heartbeats did
+  not reach the database within a one-second window.
+time: 2026-12-04T00:22:23Z
+custom:
+  Issue: pr6985
