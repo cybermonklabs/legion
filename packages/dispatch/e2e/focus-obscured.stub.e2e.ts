@@ -440,7 +440,7 @@ test("focus-obscured instrument: the visible box (viewport, clips, sr-only, clip
   });
 });
 
-// SLOW(>=2s): walks 401 buttons to test FOCUS_BOUND = 400 alongside eight witness/sentinel cases.
+// SLOW(>=2s): walks 401 buttons to test FOCUS_BOUND = 400 alongside nine witness/sentinel/modal cases.
 test("focus-obscured instrument: the walk (start, stops, return, bound, witness) @pr", async ({
   page,
 }) => {
@@ -527,6 +527,43 @@ test("focus-obscured instrument: the walk (start, stops, return, bound, witness)
     const result = await walkFocus(page, { witness: page.locator("#dlg") });
     expect.soft(result.stop).toBe("came back");
     expect.soft(result.elements.map((el) => el.name)).toEqual(["Dialog first", "Dialog second"]);
+  });
+
+  await test.step("A modal dialog (role=dialog aria-modal=true, useDialog-like Tab trap) whose focus is on a control outside a sub-element witness, over a page with a button covered by a fixed opaque bar", async () => {
+    await drawPage(
+      page,
+      `<button id="bg-btn" style="margin: 80px 0 0 80px; width: 140px; height: 40px">Behind dialog</button>
+       <div id="bg-bar" aria-label="Background bar" style="position: fixed; left: 60px; top: 60px; width: 180px; height: 80px; background: white"></div>
+       <aside id="drawer" role="dialog" aria-modal="true" aria-label="Inbox" style="position: fixed; top: 0; right: 0; bottom: 0; width: 320px; background: white; padding: 16px; z-index: 40">
+         <button id="drawer-close">Close</button>
+         <button id="drawer-toggle" aria-expanded="true">Filter</button>
+         <div id="drawer-panel">
+           <button id="panel-action">Apply filter</button>
+         </div>
+       </aside>`
+    );
+    await page.evaluate(() => {
+      const drawer = document.getElementById("drawer");
+      const closeBtn = document.getElementById("drawer-close");
+      const toggleBtn = document.getElementById("drawer-toggle");
+      const panelAction = document.getElementById("panel-action");
+      if (!drawer || !closeBtn || !toggleBtn || !panelAction) return;
+      drawer.addEventListener("keydown", (event) => {
+        if (event.key !== "Tab") return;
+        if (event.shiftKey && document.activeElement === closeBtn) {
+          event.preventDefault();
+          panelAction.focus();
+        } else if (!event.shiftKey && document.activeElement === panelAction) {
+          event.preventDefault();
+          closeBtn.focus();
+        }
+      });
+      toggleBtn.focus();
+    });
+    const result = await walkFocus(page, { witness: page.locator("#drawer-panel") });
+    expect.soft(result.stop).toBe("came back");
+    expect.soft(result.elements.map((el) => el.name)).toEqual(["Filter", "Apply filter", "Close"]);
+    expect.soft(result.covered).toEqual([]);
   });
 
   await test.step("A textarea whose listbox shows under it while it holds the focus, and closes when it loses the focus; the witness is the textarea matched only while the listbox shows", async () => {

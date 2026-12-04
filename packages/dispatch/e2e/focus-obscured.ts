@@ -750,13 +750,39 @@ async function tabFromPageStart(page: Page): Promise<void> {
   }
 }
 
+/** Whether `document.activeElement` lies inside `witnessEl` (when given) or inside an open modal
+ *  dialog (an element with `aria-modal="true"`, or a `<dialog>` matching `:modal`). Evaluated in
+ *  the page with no closure over this module. */
+function focusStartsInWitnessOrModal(witnessEl: Element | null): boolean {
+  const active = document.activeElement;
+  if (active === null || active === document.body || active === document.documentElement) {
+    return false;
+  }
+  if (witnessEl?.contains(active)) {
+    return true;
+  }
+  const ariaModal = active.closest('[aria-modal="true"]');
+  if (ariaModal !== null && getComputedStyle(ariaModal).display !== "none") {
+    return true;
+  }
+  try {
+    return active.closest("dialog:modal") !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Walks keyboard focus through `page` with Tab up to `bound` presses (`FOCUS_BOUND` by default).
  *
- * - On a settled page (no `witness`), or when a state left focus outside `witness`, resets focus
- *   to the top of `body` with a temporary sentinel before the first Tab.
- * - When `witness` is given and focus is already inside `witness`, starts from that focused
- *   element without disturbing it (moving focus out of a menu or picker closes it).
+ * - On a settled page (no `witness`) or when a state left focus outside both `witness` and any
+ *   open modal dialog, resets focus to the top of `body` with a temporary sentinel before the
+ *   first Tab.
+ * - When focus is already inside `witness` (when given) or inside an open modal dialog (an
+ *   element with `aria-modal="true"`, or a `<dialog>` matching `:modal`), starts from that
+ *   focused element without disturbing it (moving focus out of a menu or picker closes it, and
+ *   moving focus out of a modal dialog onto the sentinel walks the page behind it, which no
+ *   keyboard user can reach).
  * - Rechecks every covered reading on every animation frame for `COVER_RECHECK_MS` (500 ms),
  *   counting only covers that persist throughout, and prints a `FOCUS-COVERED` line for each.
  * - Stops when focus leaves the page (`body` or none), returns to an already-seen element by
@@ -779,24 +805,31 @@ export async function walkFocus(
 
   let presses = 0;
   let lastId: number | null = null;
-  let startedFromWitness = false;
+  let startFromCurrentFocus = false;
 
-  if (witness !== undefined) {
-    // Wait until the witness and focus have settled before deciding whether focus started inside
-    // the witness, rather than branching on a single-instant probe.
-    await expect
-      .poll(
-        async () => {
+  // R3 start rule: keep the current focus when it lies inside the state's witness (moving focus
+  // out of a menu or picker closes it) or inside an open modal dialog (`aria-modal="true"`, or a
+  // `<dialog>` matching `:modal`, since a keyboard user in a modal cannot reach the page behind
+  // it); otherwise reset to the top of `body` through the sentinel. Read inside `expect.poll`
+  // rather than branching on a single-instant probe.
+  await expect
+    .poll(
+      async () => {
+        if (witness !== undefined) {
           const visible = await witness.isVisible();
           if (!visible) return true;
-          const inside = await witness.evaluate((el) => el.contains(document.activeElement));
-          startedFromWitness = inside;
+          startFromCurrentFocus = await witness.evaluate(focusStartsInWitnessOrModal);
           return true;
-        },
-        { message: "reading whether initial focus lies inside the state's witness" }
-      )
-      .toBe(true);
-  }
+        }
+        startFromCurrentFocus = await page.evaluate(focusStartsInWitnessOrModal, null);
+        return true;
+      },
+      {
+        message:
+          "reading whether initial focus lies inside the state's witness or an open modal dialog",
+      }
+    )
+    .toBe(true);
 
   const recordReading = async (reading: FocusCoverReading): Promise<FocusStopReason | null> => {
     if (!reading.active || reading.id === null || reading.description === null) {
@@ -852,7 +885,7 @@ export async function walkFocus(
     return null;
   };
 
-  if (startedFromWitness) {
+  if (startFromCurrentFocus) {
     const initial = await readSettledFocus(page, witness);
     if (!initial.witnessVisible) {
       return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
