@@ -605,12 +605,17 @@ function readAtTop(history: typeof EMPTY_HISTORY) {
   return control.read;
 }
 
+function firstPageableGap(history: typeof EMPTY_HISTORY) {
+  const gap = history.gaps[0];
+  if (gap?.kind !== "gap") throw new Error("expected a pageable gap");
+  return gap;
+}
+
 test("the unknown top and inline notice share the partial walk and its retries", () => {
   const live = liveBeforeFirstReplay(2, 3);
   expect(historyTopControl(live.history)).toBeUndefined();
   const split = acceptHistoryReplay(live, [turn(6), turn(7)], "bridge", 1, true, undefined);
-  const gap = split.history.gaps[0];
-  if (gap?.kind !== "gap") throw new Error("expected a pageable gap");
+  const gap = firstPageableGap(split.history);
   const read = readAtTop(split.history);
   expect(read).toEqual({ cursor: gap, kind: "gap" });
   const loading = beginHistoryPage(split.history, read);
@@ -620,7 +625,7 @@ test("the unknown top and inline notice share the partial walk and its retries",
   expect(transient.resubscribe).toBe(false);
   expect(historyTopControl(transient.history)).toMatchObject({ error: true });
   const retry = readAtTop(transient.history);
-  expect(retry.cursor).toBe(transient.history.gaps[0]);
+  expect(retry.cursor).toBe(firstPageableGap(transient.history));
   expect(retry.cursor.before).toBe("bridge");
   const expired = rejectHistoryPage(transient.history, retry, true, 1);
   expect(expired.resubscribe).toBe(true);
@@ -638,7 +643,7 @@ test("the unknown top and inline notice share the partial walk and its retries",
   expect(historyTopControl(replayed.history)).toMatchObject({ error: false });
   const partial = acceptHistoryPage(replayed, fresh, [turn(5)], "before t5", 2);
   const next = readAtTop(partial.history);
-  expect(next.cursor).toBe(partial.history.gaps[0]);
+  expect(next.cursor).toBe(firstPageableGap(partial.history));
   expect(next.cursor).toMatchObject({ before: "before t5", newer: { id: "t5" } });
   const joined = acceptHistoryPage(partial, next, [turn(3), turn(4)], "before t3", 2);
   expect(joined.history.gaps).toEqual([]);
@@ -669,7 +674,7 @@ test("closing the oldest gap keeps its continuation even when a later gap remain
   );
   const second = acceptHistoryReplay(first, [turn(8)], "before t8", 2, true, undefined);
   const read = readAtTop(second.history);
-  expect(read.cursor).toBe(second.history.gaps[0]);
+  expect(read.cursor).toBe(firstPageableGap(second.history));
   const joined = acceptHistoryPage(second, read, [turn(3), turn(4)], "before t3", 2);
   expect(joined.history.gaps).toEqual([second.history.gaps[1]]);
   expect(readAtTop(joined.history).cursor.before).toBe("before t3");
@@ -678,8 +683,7 @@ test("closing the oldest gap keeps its continuation even when a later gap remain
 test("a failed restore can give the established top and an inline gap the same cursor", () => {
   const initial = acceptHistoryReplay(empty, [turn(3)], "before t3", 1, true, undefined);
   const split = acceptHistoryReplay(initial, [turn(6)], "before t6", 2, true, undefined);
-  const cursor = split.history.gaps[0];
-  if (cursor?.kind !== "gap") throw new Error("expected a pageable gap");
+  const cursor = firstPageableGap(split.history);
   const topFailed = rejectHistoryPage(split.history, readAtTop(split.history), true, 2);
   const gapFailed = rejectHistoryPage(topFailed.history, { cursor, kind: "gap" }, true, 2);
   const restored = acceptHistoryReplay(
@@ -741,7 +745,7 @@ test.each([true, false])("an empty replay can start the top walk (live anchors: 
     1
   );
   const next = readAtTop(partial.history);
-  expect(next.cursor).toBe(partial.history.gaps[0]);
+  expect(next.cursor).toBe(firstPageableGap(partial.history));
   expect(next.cursor).toMatchObject({ before: "before t5", newer: { id: "t5" } });
   const complete = acceptHistoryPage(
     partial,
