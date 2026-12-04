@@ -378,6 +378,8 @@ unhomed:
     row: "test-value-md 1.20 plan-pointer-drive.sh (devbox-tests-md section 1): delete; INFRA-5797"
   - finding: "script: scripts/e2e/production-check-look-id.sh: production-check-look-id.sh"
     row: "test-value-md 9.33 TestProductionCheckLookIDLive and production-check-look-id.sh: keep part 2 of task ends with its look, daemon-live, delete the rest; INFRA-5797"
+  - finding: "script: scripts/e2e/register-gate-basis-across-projects.sh: register-gate-basis-across-projects.sh"
+    row: "test-value-md 9.59 register-gate-basis-across-projects.sh and the across-projects mode: delete, a one-time proof of INFRA-6831; INFRA-5797"
   - finding: "script: scripts/e2e/register-gate-basis.sh: register-gate-basis.sh"
     row: "test-value-md 9.13 register-gate-basis.sh's driver, its LEGION_E2E_NATS_URL gate with it: delete; INFRA-5797"
   - finding: "script: scripts/e2e/retro-after-close.sh: retro-after-close.sh"
