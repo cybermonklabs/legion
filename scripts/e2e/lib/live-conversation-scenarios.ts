@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
@@ -13,9 +13,11 @@ import {
 import {
   blocks,
   claudeInput,
+  digest,
   type Fields,
   fields,
   fixturePng,
+  isPiModeKind,
   Journal,
   legacySession,
   piCollabSender,
@@ -23,6 +25,9 @@ import {
   piCustomWords,
   piInstructionMarker,
   piIrcSender,
+  piModeEntry,
+  piModeLog,
+  piModePrompts,
   piRawMarker,
   type Rig,
   type Runtime,
@@ -110,13 +115,11 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "plan-yolo-handoff": "Oh My Pi runtime",
   "prewalk-checklist": "Oh My Pi runtime",
   "prewalk-continue": "Oh My Pi runtime",
-  "prewalk-plan": "Oh My Pi runtime",
   "session-agent-notice": "Oh My Pi runtime",
   "skillful-notice": "Oh My Pi runtime",
   "streaming-edit-recovery": "Oh My Pi runtime",
   "task-agent-notice": "Oh My Pi runtime",
   "unavailable-custom-tools": "Oh My Pi runtime",
-  "vibe-mode-context": "Oh My Pi runtime",
   "video-attachment": "Oh My Pi runtime",
 };
 const includes = (row: TranscriptRow, marker: string) =>
@@ -347,6 +350,12 @@ function answerTo(rows: TranscriptRow[], input: string, marker: string): Transcr
   return undefined;
 }
 
+function exactPiReply(row: TranscriptRow, reply: string): boolean {
+  if (row.type !== "message" || roleOf(row) !== "assistant") return false;
+  const parts = blocks(fields(row.message).content).filter((part) => part.type !== "thinking");
+  return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === reply;
+}
+
 function picture(operation: string, input: string): Check {
   return {
     ...words(
@@ -411,6 +420,173 @@ async function addAnswer(rig: Rig, signal: AbortSignal): Promise<void> {
     signal,
     headers
   );
+}
+
+const prewalkOperation = "Pi /prewalk plan nudge";
+const vibeFirstOperation = "Pi Vibe first enabled prompt";
+const vibeSecondOperation = "Pi Vibe second enabled prompt";
+const modesOffOperation = "Pi prompt with both native modes off";
+const piModeOrder = [
+  { kind: "user", operation: prewalkOperation, input: piModePrompts.prewalk },
+  { kind: "prewalk-plan", operation: prewalkOperation, input: piModePrompts.prewalk, ordinal: 0 },
+  {
+    kind: "vibe-mode-context",
+    operation: vibeFirstOperation,
+    input: piModePrompts.vibeFirst,
+    ordinal: 0,
+  },
+  { kind: "user", operation: vibeFirstOperation, input: piModePrompts.vibeFirst },
+  {
+    kind: "vibe-mode-context",
+    operation: vibeSecondOperation,
+    input: piModePrompts.vibeSecond,
+    ordinal: 1,
+  },
+  { kind: "user", operation: vibeSecondOperation, input: piModePrompts.vibeSecond },
+  { kind: "user", operation: modesOffOperation, input: piModePrompts.disabled },
+] as const;
+
+function piModeChecks(log: TranscriptRow[], session: string): Check[] {
+  const observed = log.filter((row) => row.session === session);
+  const admissions = observed.filter((row) => row.kind === "user" || isPiModeKind(row.kind));
+  const valid =
+    admissions.length === piModeOrder.length &&
+    piModeOrder.every(({ kind, input }, index) => {
+      const row = admissions[index];
+      return (
+        row?.kind === kind &&
+        typeof row.bodyLength === "number" &&
+        row.bodyLength > 0 &&
+        text(row.bodyDigest) !== "" &&
+        typeof row.timestamp === "number" &&
+        (kind === "user" || text(row.prefixDigest) !== "") &&
+        (kind !== "user" || row.bodyDigest === digest(input))
+      );
+    }) &&
+    admissions[2]?.bodyDigest === admissions[4]?.bodyDigest;
+  return piModeOrder.map((step, index): Check => {
+    const { kind, operation, input } = step;
+    const admission = valid ? admissions[index] : undefined;
+    if (kind === "user") {
+      const control = {
+        ...words("native mode user input", operation, "user", input, (row) =>
+          exactUserText(row, input)
+        ),
+        id: piPersonId,
+        nativeOrder: admission?.line,
+        personText: input,
+      };
+      if (input !== piModePrompts.disabled) return control;
+      return {
+        ...control,
+        kind: "post-mode user input",
+        hook: async (rows) => {
+          const prompt = control.select?.(rows);
+          const turn = text(prompt?.id);
+          const turnTimestamp = fields(prompt?.message).timestamp;
+          const promptDigest = digest(input);
+          if (
+            !turn ||
+            typeof turnTimestamp !== "number" ||
+            turnTimestamp !== admission?.timestamp
+          ) {
+            return undefined;
+          }
+          const requests = observed.flatMap((row) => {
+            if (
+              row.kind !== "provider context" ||
+              row.timestamp !== turnTimestamp ||
+              row.promptDigest !== promptDigest ||
+              typeof row.request !== "number" ||
+              typeof row.modeInputs !== "number" ||
+              typeof row.displayMetadataInputs !== "number" ||
+              !Array.isArray(row.bodyMatches)
+            ) {
+              return [];
+            }
+            return [
+              {
+                bodyMatches: row.bodyMatches.map(text),
+                displayMetadataInputs: row.displayMetadataInputs,
+                modeInputs: row.modeInputs,
+                request: row.request,
+              },
+            ];
+          });
+          if (requests.length === 0) return undefined;
+          return {
+            displayRecordIds: rows.filter(custom(piModeEntry)).map((row) => text(row.id)),
+            kind: "post-mode context hook",
+            modelJournalEntries: rows.filter(
+              (row) =>
+                (row.type === "custom_message" && isPiModeKind(row.customType)) ||
+                (row.type === "message" && isPiModeKind(fields(row.message).customType))
+            ).length,
+            promptDigest,
+            requests,
+            session,
+            turn,
+            turnTimestamp,
+          };
+        },
+      };
+    }
+    const anchor = valid ? admissions[kind === "prewalk-plan" ? index - 1 : index + 1] : undefined;
+    return {
+      baseline: "missing",
+      eventBody: (row) => nonempty(fields(row.data).text),
+      foldInitially: kind === "vibe-mode-context",
+      hook: async (rows) => {
+        const turnTimestamp = anchor?.timestamp;
+        const bodyLength = admission?.bodyLength;
+        const timestamp = admission?.timestamp;
+        if (
+          !admission ||
+          !anchor ||
+          typeof turnTimestamp !== "number" ||
+          typeof bodyLength !== "number" ||
+          typeof timestamp !== "number"
+        ) {
+          return undefined;
+        }
+        const turn = rows.find(
+          (row) => exactUserText(row, input) && fields(row.message).timestamp === turnTimestamp
+        );
+        const id = text(turn?.id);
+        if (!id) return undefined;
+        return {
+          bodyDigest: text(admission.bodyDigest),
+          bodyLength,
+          kind: "native message_end",
+          prefixDigest: text(admission.prefixDigest),
+          mode: kind,
+          position: admission.line,
+          session,
+          timestamp,
+          turn: id,
+          turnTimestamp,
+          userPosition: anchor.line,
+        };
+      },
+      id: piSource,
+      kind,
+      nativeOrder: admission?.line,
+      operation,
+      select: (rows) => {
+        // Equal-text Vibe admissions are paired with distinct append IDs in occurrence order.
+        const row = rows.filter(
+          (item) =>
+            item.type === "custom" && custom(piModeEntry)(item) && fields(item.data).kind === kind
+        )[step.ordinal];
+        const body = text(fields(row?.data).text);
+        return row && text(row.id) && body && digest(body) === admission?.bodyDigest
+          ? row
+          : undefined;
+      },
+      source: "Oh My Pi runtime",
+      testId: user,
+    };
+  });
 }
 
 export async function scenarios(
@@ -589,12 +765,88 @@ export async function scenarios(
     }
   });
   const piBg = "Pi native async Bash";
+  const piBgStarted = "CONVERSATION-PI-BACKGROUND-STARTED";
   const piBgReply = "CONVERSATION-PI-BACKGROUND-ACK";
-  const piBgCommand = "sleep 2; printf CONVERSATION-PI-BACKGROUND";
-  await attempt(piBg, async () => {
-    await piPrompt(
-      `Call the bash tool with async true and command \`${piBgCommand}\`. When the call returns its job ID, reply CONVERSATION-PI-BACKGROUND-STARTED and stop your turn without waiting. After the runtime delivers its result, reply ${piBgReply}. Do not poll.`
+  const piBgOutput = "CONVERSATION-PI-BACKGROUND";
+  const piBgFifo = "local-background-release";
+  const piBgCommand = `read -r _ < ./${piBgFifo}; printf ${piBgOutput}`;
+  let backgroundJob = "";
+  let backgroundStart: TranscriptRow | undefined;
+  const piBgResult: Selector = (row) => {
+    if (!backgroundJob || !custom("async-result")(row) || row.type !== "custom_message") {
+      return false;
+    }
+    const completed = `Background job ${backgroundJob} (${piBgCommand}) has completed. Resume your work using the result below.`;
+    return (
+      blocks(fields(row.details).jobs).some(
+        (job) =>
+          job.jobId === backgroundJob &&
+          job.type === "bash" &&
+          job.status === "completed" &&
+          job.label === piBgCommand
+      ) &&
+      text(row.content).startsWith(`<system-notice>\n${completed}\n${piBgOutput}\n\nWall time: `)
     );
+  };
+  await attempt(piBg, async () => {
+    const path = join(rig.pi.home, "cwd", piBgFifo);
+    if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) {
+      throw new Error("Could not create the background Bash release FIFO");
+    }
+    const gate = await open(path, "r+");
+    try {
+      await piPrompt(
+        `Call the bash tool once with async true and exact command \`${piBgCommand}\`. When the call returns its job ID, reply ${piBgStarted} only and stop your turn. After the runtime delivers its result in a later turn, reply ${piBgReply} only. Do not poll.`
+      );
+      const call = await seen(
+        "the gated native Bash call",
+        (row) => {
+          const id = bashCall(row, "pi", piBgCommand);
+          return (
+            id !== "" &&
+            blocks(fields(row.message).content).some(
+              (part) => part.id === id && fields(part.arguments).async === true
+            )
+          );
+        },
+        12000
+      );
+      const callId = bashCall(call, "pi", piBgCommand);
+      const started = await seen(
+        "the gated call's native job ID",
+        (row) => row.line > call.line && bashResult(row, "pi", callId),
+        12000
+      );
+      const job = fields(fields(fields(started.message).details).async);
+      if (job.state !== "running" || job.type !== "bash" || text(job.jobId) === "") {
+        throw new Error("The native Bash call did not return a running job ID");
+      }
+      backgroundJob = text(job.jobId);
+      const firstReply = await seen(
+        "the first reply while the Bash job is still gated",
+        (row) => row.line > started.line && row.type === "message" && roleOf(row) === "assistant",
+        12000
+      );
+      if (!exactPiReply(firstReply, piBgStarted)) {
+        throw new Error("The first reply did not exactly acknowledge the gated Bash job");
+      }
+      backgroundStart = firstReply;
+      if ((await journal.read()).some(piBgResult)) {
+        throw new Error("The matching Bash result arrived before FIFO release");
+      }
+      // prompt_result is the first turn's yield. The session itself cannot settle until the job exits.
+      await gate.writeFile("release\n", { signal });
+      const result = await seen(
+        "the exact native Bash result after FIFO release",
+        (row) => row.line > firstReply.line && piBgResult(row)
+      );
+      await seen(
+        "the exact reply after the matching native Bash result",
+        (row) => row.line > result.line && exactPiReply(row, piBgReply)
+      );
+    } finally {
+      await gate.close();
+    }
     await idle(rig.pi);
   });
   await attempt("Dispatch Send to Pi", () => send("CONVERSATION-PI-DISPATCH"));
@@ -647,6 +899,11 @@ export async function scenarios(
       // The real direct Send has a plain one-line summary and no separate message payload.
       eventBody: (row) => envoyBody(row.content),
     },
+    {
+      ...words("reply before background result", piBg, "assistant", piBgStarted),
+      exactPart: piBgStarted,
+      select: (rows) => rows.find((row) => row.line === backgroundStart?.line),
+    },
     dispatchSend("Dispatch Send to Pi", "CONVERSATION-PI-DISPATCH"),
     event(
       "hidden Envoy card",
@@ -658,21 +915,14 @@ export async function scenarios(
         includes(row, "CONVERSATION-CTX-ENVOY-HIDDEN"),
       customBody
     ),
-    event(
-      "background result",
-      piBg,
-      "Oh My Pi background result",
-      custom("async-result"),
-      customBody
-    ),
+    event("background result", piBg, "Oh My Pi background result", piBgResult, customBody),
     {
       ...words("reply to background result", piBg, "assistant", piBgReply),
       exactPart: piBgReply,
       // A reply before the journal's result can repeat the instruction without answering it.
       select: (rows) => {
-        const result = rows.findIndex(custom("async-result"));
-        const answers = textFrom("assistant", piBgReply);
-        return result < 0 ? undefined : rows.find((row, index) => index > result && answers(row));
+        const result = rows.find(piBgResult);
+        return result && rows.find((row) => row.line > result.line && exactPiReply(row, piBgReply));
       },
     },
     event(
@@ -925,6 +1175,39 @@ export async function scenarios(
       custom("continue-reminder"),
       customBody
     ),
+  ]);
+
+  await arm("Oh My Pi native Prewalk and Vibe");
+  await attempt(prewalkOperation, async () => {
+    try {
+      await piPrompt("/prewalk anthropic/claude-fable-5-1");
+      await piPrompt(piModePrompts.prewalk);
+    } finally {
+      await piPrompt("/prewalk off");
+    }
+  });
+  await attempt(vibeFirstOperation, async () => {
+    await piPrompt("/conversation-vibe on");
+    await piPrompt(piModePrompts.vibeFirst);
+  });
+  await attempt(vibeSecondOperation, () => piPrompt(piModePrompts.vibeSecond));
+  await attempt(modesOffOperation, async () => {
+    await piPrompt("/conversation-vibe off");
+    await piPrompt(piModePrompts.disabled);
+    await idle(rig.pi);
+  });
+  const modeLog = new Journal(join(rig.pi.home, "cwd", piModeLog));
+  const modesOffReply = "CONVERSATION-MODES-OFF-ACK";
+  await check([
+    ...piModeChecks(await modeLog.read(), rig.pi.id),
+    {
+      ...words("post-mode assistant reply", modesOffOperation, "assistant", modesOffReply),
+      exactPart: modesOffReply,
+      select: (rows) => {
+        const reply = answerTo(rows, piModePrompts.disabled, modesOffReply);
+        return reply && exactPiReply(reply, modesOffReply) ? reply : undefined;
+      },
+    },
   ]);
 
   await arm("Oh My Pi custom senders and typed skill");

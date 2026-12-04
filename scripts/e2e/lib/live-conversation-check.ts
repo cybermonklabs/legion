@@ -2,12 +2,16 @@ import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/a
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   blocks,
+  digest,
   type Fields,
   fields,
   fixturePng,
+  isPiModeKind,
   type Journal,
+  type PiModeKind,
   piInstructionMarker,
   piLongTail,
+  piModePrefixChars,
   piRawMarker,
   readObject,
   type TranscriptRow,
@@ -17,13 +21,43 @@ import {
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source" | "withheld";
-export type HookWitness = {
-  kind: "context hook";
-  session: string;
-  turn: string;
+type PostModeRequest = {
   request: number;
-  bodyDigest: string;
+  modeInputs: number;
+  displayMetadataInputs: number;
+  bodyMatches: string[];
 };
+export type HookWitness =
+  | {
+      kind: "context hook";
+      session: string;
+      turn: string;
+      request: number;
+      bodyDigest: string;
+    }
+  | {
+      kind: "native message_end";
+      mode: PiModeKind;
+      timestamp: number;
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      position: number;
+      userPosition: number;
+      bodyDigest: string;
+      bodyLength: number;
+      prefixDigest: string;
+    }
+  | {
+      kind: "post-mode context hook";
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      promptDigest: string;
+      requests: PostModeRequest[];
+      displayRecordIds: string[];
+      modelJournalEntries: number;
+    };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
 type Tool = { name: string; command: string; id: string } & (
   | { kind: "call" }
@@ -42,6 +76,7 @@ export type Check = {
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
   source?: string;
   piCard?: boolean;
+  foldInitially?: boolean;
   foldLong?: boolean;
   marker?: string;
   exactPart?: string;
@@ -52,6 +87,7 @@ export type Check = {
   dispatch?: StoredSend;
   queue?: QueueWitness;
   reasoning?: boolean;
+  nativeOrder?: number;
 };
 
 type Selected = {
@@ -77,6 +113,7 @@ const excludedMarkers = [
   "/conversation-typed ",
   "/conversation-controller-start ",
   "/conversation-claim",
+  "/conversation-vibe ",
 ];
 const eventOnlyMarkers = [
   "<dispatch-first-skill>",
@@ -126,6 +163,7 @@ function assess(
   rows: Row[],
   frames: Captured,
   expected: Baseline,
+  modeIds: ReadonlySet<string>,
   baseline: boolean
 ): Result {
   const { row, hook, tool, body } = selected;
@@ -142,6 +180,13 @@ function assess(
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
+  const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  const modeHeading = modeEnd ? `${label}\n\n` : "";
+  const matchesModeBody = (value: string | null | undefined): boolean =>
+    modeEnd !== undefined &&
+    typeof value === "string" &&
+    value.length >= piModePrefixChars &&
+    digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
   const matches = [...frames.messages.values()].filter(({ message: value }) => {
     const message = fields(value);
     const parts = blocks(message.parts);
@@ -152,13 +197,22 @@ function assess(
       (nativeId !== undefined && message.id === nativeId) ||
       (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
       (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
-      (expected === "missing" && label !== undefined && parts[0]?.text === label) ||
+      (!modeEnd && expected === "missing" && label !== undefined && parts[0]?.text === label) ||
       (dispatch &&
         (message.dispatchMessageId === dispatch.id ||
           (message.role === "user" &&
             parts.some((part) => part.type === "text" && part.text === dispatch.body))))
     ) {
       return true;
+    }
+    if (modeEnd && !modeIds.has(text(message.id))) {
+      return parts.some((part) => {
+        if (part.type !== "text") return false;
+        const body = text(part.text);
+        return matchesModeBody(
+          body.startsWith(modeHeading) ? body.slice(modeHeading.length) : body
+        );
+      });
     }
     return (
       message.role === check.role &&
@@ -181,6 +235,14 @@ function assess(
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     if (dispatch && shown.id === `dispatch:${dispatch.id}`) return [index];
     if (
+      modeEnd &&
+      !modeIds.has(shown.id) &&
+      (matchesModeBody(shown.event.body) || shown.text.some(matchesModeBody))
+    ) {
+      return [index];
+    }
+    if (
+      !modeEnd &&
       expected === "missing" &&
       label !== undefined &&
       (shown.event.source === label || normalize(shown.text[0] ?? "") === label)
@@ -257,6 +319,7 @@ function assess(
         parts.every((part, index) => part.type === "text" && part.text === wanted[index]) &&
         dom.event.source === label &&
         dom.event.body === displayBody &&
+        (check.foldInitially !== true || openedFromFolded) &&
         (check.foldLong !== true ||
           (displayBody !== null &&
             displayBody.length > 16000 &&
@@ -332,7 +395,7 @@ function assess(
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
     ...(dom && { domId: dom.id }),
-    ...(check.foldLong &&
+    ...((check.foldLong || check.foldInitially) &&
       dom && {
         bodyLength: dom.event.body?.length ?? 0,
         openedFromFolded,
@@ -374,6 +437,7 @@ export type Report = {
   beforeReload?: Result;
   afterReload?: Result;
   witness?: NativeWitness | HookWitness;
+  nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
   failures: string[];
@@ -488,12 +552,15 @@ export async function checkPhase({
       taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
   const eventIds = new Set<string>();
+  const modeIds = new Set<string>();
   if (!baseline) {
     for (const [index, check] of cases.entries()) {
       const row = selected[index]?.row;
       if (!check.source || !row) continue;
       const id = typeof check.id === "string" ? check.id : check.id?.(row);
-      if (id !== undefined) eventIds.add(id);
+      if (id === undefined) continue;
+      eventIds.add(id);
+      if (selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
     }
   }
   const inspect = async (transport: Wire["mode"]): Promise<Observation> => {
@@ -510,7 +577,15 @@ export async function checkPhase({
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
           results = cases.map((check, index) =>
-            assess(check, selected[index] ?? {}, rows, frames, expected[index] ?? "shown", baseline)
+            assess(
+              check,
+              selected[index] ?? {},
+              rows,
+              frames,
+              expected[index] ?? "shown",
+              modeIds,
+              baseline
+            )
           );
           // The section notice must be absent everywhere. The other input guards still
           // allow a model to quote context in its own reply.
@@ -585,7 +660,32 @@ export async function checkPhase({
     const wants = expected[index] ?? "shown";
     const failures: string[] = [];
     if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
-    if (check.hook && !hook) failures.push("no native provider-input hook witness");
+    if (check.hook && !hook) {
+      failures.push(
+        isPiModeKind(check.kind)
+          ? "no independent Pi mode message_end witness"
+          : "no native provider-input hook witness"
+      );
+    }
+    if (hook?.kind === "post-mode context hook") {
+      if (
+        hook.requests.some(
+          (item) =>
+            item.modeInputs !== 0 || item.displayMetadataInputs !== 0 || item.bodyMatches.length > 0
+        )
+      ) {
+        failures.push("a post-mode provider request carried prior mode context");
+      }
+      const ids = hook.displayRecordIds;
+      if (
+        ids.length !== (baseline ? 0 : 3) ||
+        ids.includes("") ||
+        new Set(ids).size !== ids.length ||
+        hook.modelJournalEntries !== 0
+      ) {
+        failures.push("the journal did not keep exactly the expected display-only mode records");
+      }
+    }
     if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
     if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
     if (check.tool && !tool) failures.push("no exact native tool call ID");
@@ -615,6 +715,7 @@ export async function checkPhase({
       beforeReload: before,
       failures,
       kind: check.kind,
+      nativeOrder: check.nativeOrder,
       operation: check.operation,
       phase,
       queue: check.queue,
@@ -631,9 +732,9 @@ export async function checkPhase({
   ] as const) {
     // Tool results are nested in the earlier call's card, not placed at the later journal line.
     const inOrder = selected
-      .flatMap(({ row, tool }, index) => {
+      .flatMap(({ row, hook, tool }, index) => {
         const shown = observed[index]?.index ?? -1;
-        return row && tool?.kind !== "result" && shown >= 0
+        return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
           ? [{ line: row.line, index, shown }]
           : [];
       })
@@ -643,6 +744,21 @@ export async function checkPhase({
       if (previous && previous.line < current.line && previous.shown >= current.shown) {
         reports[current.index]?.failures.push(
           `${label}: transcript order reversed against ${cases[previous.index]?.kind}`
+        );
+      }
+    }
+    // Mode metadata can be appended before its host predecessor has been written.
+    const nativeOrder = cases
+      .flatMap(({ nativeOrder }, index) => {
+        const shown = observed[index]?.index ?? -1;
+        return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
+      })
+      .sort((a, b) => a.nativeOrder - b.nativeOrder);
+    for (const [index, current] of nativeOrder.entries()) {
+      const previous = nativeOrder[index - 1];
+      if (previous && previous.shown >= current.shown) {
+        reports[current.index]?.failures.push(
+          `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
         );
       }
     }

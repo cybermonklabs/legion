@@ -108,13 +108,11 @@ export const piCustomKinds = [
   "plan-yolo-handoff",
   "prewalk-checklist",
   "prewalk-continue",
-  "prewalk-plan",
   "session-agent-notice",
   "skillful-notice",
   "streaming-edit-recovery",
   "task-agent-notice",
   "unavailable-custom-tools",
-  "vibe-mode-context",
   "video-attachment",
 ] as const;
 export const piIrcSender = "ConversationPeer";
@@ -122,6 +120,35 @@ export const piCollabSender = "FixtureCollaborator";
 export const piInstructionMarker = "CONVERSATION-PRIVATE-INSTRUCTION-SECTION";
 export const piRawMarker = "CONVERSATION-RAW-METADATA-";
 export const piLongTail = "The last words are violet paper boats.";
+
+export type PiModeKind = "prewalk-plan" | "vibe-mode-context";
+export const piModeEntry = "envoy-runtime-context";
+export const piModeLog = "conversation-native-modes";
+// The native bodies have different opening words even in a folded preview.
+export const piModePrefixChars = 96;
+export const piModePrompts = {
+  prewalk: "Reply CONVERSATION-PREWALK-ACK only. Do not call any tool.",
+  vibeFirst: "Reply CONVERSATION-VIBE-FIRST only. Do not call any tool.",
+  vibeSecond: "Reply CONVERSATION-VIBE-SECOND only. Do not call any tool.",
+  disabled: "Reply CONVERSATION-MODES-OFF-ACK only. Do not call any tool.",
+} as const;
+
+export function isPiModeKind(value: unknown): value is PiModeKind {
+  return value === "prewalk-plan" || value === "vibe-mode-context";
+}
+
+export function digest(value: string): string {
+  return new Bun.CryptoHasher("sha256").update(value).digest("hex");
+}
+
+export function textContent(value: unknown): string {
+  return typeof value === "string"
+    ? value
+    : blocks(value)
+        .filter((part) => part.type === "text")
+        .map((part) => text(part.text))
+        .join("\n");
+}
 
 export function piCustomWords(kind: (typeof piCustomKinds)[number]): string[] {
   if (kind === "irc:incoming") return ["Please count the blue kites.\n  Leave the red ones alone."];

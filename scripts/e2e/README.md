@@ -4637,6 +4637,16 @@ The IRC case checks the sender and words separately from the runtime envelope.
 The collaboration case checks the guest's exact name and literal punctuation, including a backslash and a literal entity.
 Kinds with unknown producers keep the generic plug-in heading.
 
+The native mode cases use `/prewalk anthropic/claude-fable-5-1` and the pinned host's `AgentSession.setVibeModeState`, not `pi.sendMessage`.
+Keep the session on a different primary model, such as the default Haiku, because Prewalk skips a target that matches the primary model and effort.
+A separate observer counts one Prewalk plan and two equal-text Vibe notes from native `message_end` events.
+Chromium compares each mode row with its neighboring user rows in that native order, not with the physical append order of the display metadata.
+On head, each admission has its own display-only journal ID and one exact public row with the same wire ID live and after reload.
+Both Vibe rows must start folded each time.
+The pinned baseline must omit all three rows even though the same native observer sees the admissions.
+The driver turns off both modes with `/prewalk off` and the same Vibe setter.
+`report.json` records the exact control turn and its provider requests, which must carry neither the prior mode text nor its display metadata.
+
 The instruction-section notice is a privacy control, not a visible event.
 The extension sends a unique synthetic marker and the check requires its journal entry.
 The marker must be absent from the wire and rendered thread both live and after reload.
@@ -4664,6 +4674,11 @@ The driver opens the view before it resumes that session and does not edit the j
 
 The Oh My Pi roster case uses `anthropic/claude-fable-5-1` for two turns.
 This model keeps the original prompt when the tool roster changes, so the runtime sends a roster notice.
+
+The Oh My Pi background Bash case waits on a private FIFO made with `mkfifo`.
+The driver releases it only after the original prompt yields and the first assistant reply exactly acknowledges the linked Bash job.
+The job must deliver the matching command's exact output, and the second exact acknowledgement must follow the result row.
+
 The Claude Code fixture enables the runtime's token-count reminder.
 
 Set `ANTHROPIC_BASE_URL` to the model gateway for the continued-turn reminder case.

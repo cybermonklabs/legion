@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent";
@@ -6,14 +7,21 @@ import { claimEnvoyRole } from "../../../packages/pi-shared/src/role-claim-bridg
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
 import {
   blocks,
+  digest,
   fields,
+  isPiModeKind,
   piCollabSender,
   piCustomKinds,
   piCustomWords,
   piInstructionMarker,
   piIrcSender,
+  piModeEntry,
+  piModeLog,
+  piModePrefixChars,
+  piModePrompts,
   piRawMarker,
   text,
+  textContent,
 } from "./live-conversation-runtime";
 
 type FixtureSession = NonNullable<AgentRef["session"]> & {
@@ -24,6 +32,8 @@ type FixtureSession = NonNullable<AgentRef["session"]> & {
   ): Promise<unknown>;
   followUp(prompt: string, images: undefined, options: { synthetic: boolean }): Promise<void>;
   setActiveToolPresentation(tools: string[], mounted: string[]): Promise<void>;
+  setVibeModeState(state: { enabled: true } | undefined): void;
+  subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
 };
 
 export default function liveConversation(pi: PiApi): void {
@@ -34,6 +44,46 @@ export default function liveConversation(pi: PiApi): void {
     if (!live) throw new Error("No live conversation fixture session");
     return live as FixtureSession;
   };
+  const modeBodies = new Map<string, string>();
+  const modePrompts = new Set<string>(Object.values(piModePrompts));
+  pi.on("session_start", async (_event, ctx) => {
+    const id = ctx.sessionManager.getSessionId();
+    const live = session(id);
+    const log = join(ctx.cwd, piModeLog);
+    live.subscribe((event) => {
+      if (event.type !== "message_end" || live.sessionManager.getSessionId() !== id) return;
+      const message = fields(event.message);
+      const kind = message.role === "custom" ? message.customType : message.role;
+      if (kind !== "user" && !isPiModeKind(kind)) return;
+      const body = textContent(message.content);
+      if (kind === "user" && !modePrompts.has(body)) return;
+      const bodyDigest = digest(body);
+      if (isPiModeKind(kind) && body !== "") modeBodies.set(body.trim(), bodyDigest);
+      // This callback records host order before the journal's asynchronous writes.
+      appendFileSync(
+        log,
+        `${JSON.stringify({
+          bodyDigest,
+          bodyLength: body.length,
+          kind,
+          prefixDigest: isPiModeKind(kind) ? digest(body.slice(0, piModePrefixChars)) : undefined,
+          session: id,
+          timestamp: message.timestamp,
+        })}\n`,
+        { mode: 0o600 }
+      );
+    });
+  });
+  pi.registerCommand("conversation-vibe", {
+    description: "Set the native Vibe state of this isolated RPC session",
+    handler: async (args, ctx) => {
+      const mode = args.trim();
+      if (mode !== "on" && mode !== "off") throw new Error("Expected Vibe on or off");
+      session(ctx.sessionManager.getSessionId()).setVibeModeState(
+        mode === "on" ? { enabled: true } : undefined
+      );
+    },
+  });
   pi.registerCommand("conversation-python", {
     description: "Run the native terminal Python path in this RPC session",
     handler: async (_args, ctx) => {
@@ -160,6 +210,33 @@ export default function liveConversation(pi: PiApi): void {
       (message) =>
         message.role === "user" && typeof message.timestamp === "number" && message.timestamp > 0
     );
+    if (input && textContent(input.content) === piModePrompts.disabled) {
+      const bodyMatches = new Set<string>();
+      let modeInputs = 0;
+      let displayMetadataInputs = 0;
+      for (const message of messages) {
+        if (isPiModeKind(message.customType)) modeInputs++;
+        if (message.customType === piModeEntry) displayMetadataInputs++;
+        const body = textContent(message.content) || text(fields(message.data).text);
+        for (const [admitted, bodyDigest] of modeBodies) {
+          if (body.includes(admitted)) bodyMatches.add(bodyDigest);
+        }
+      }
+      await appendFile(
+        join(ctx.cwd, piModeLog),
+        `${JSON.stringify({
+          bodyMatches: [...bodyMatches],
+          displayMetadataInputs,
+          kind: "provider context",
+          modeInputs,
+          promptDigest: digest(piModePrompts.disabled),
+          request,
+          session: ctx.sessionManager.getSessionId(),
+          timestamp: input.timestamp,
+        })}\n`,
+        { mode: 0o600 }
+      );
+    }
     if (
       !input ||
       !blocks(input.content).some(
