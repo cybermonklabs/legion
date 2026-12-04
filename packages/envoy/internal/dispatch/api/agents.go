@@ -1,13 +1,21 @@
 package api
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
-	"sort"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -47,32 +55,10 @@ type agentActivity struct {
 	lastActivity *time.Time
 }
 
-// agentActivities reads agent_activity for every session sessionIDs names, in one statement
-// (agentActivityQuery), answering a map that holds only the sessions with a row.
-func (s *server) agentActivities(ctx context.Context, sessionIDs []string) (map[string]agentActivity, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, agentActivityQuery, sessionIDs)
-	if err != nil {
-		return nil, fmt.Errorf("query agent activity: %w", err)
-	}
-	defer rows.Close()
-
-	activity := make(map[string]agentActivity, len(sessionIDs))
-	for rows.Next() {
-		var sessionID string
-		var kept agentActivity
-		if err := rows.Scan(&sessionID, &kept.openAsks, &kept.lastActivity); err != nil {
-			return nil, fmt.Errorf("scan agent activity: %w", err)
-		}
-		activity[sessionID] = kept
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent activity: %w", err)
-	}
-	return activity, nil
-}
-
-// agentAnswerRow is one row of either agents list: session as the listener answered it, with the
-// machine_id standing in for a host the listener did not name, and its kept counts.
+// agentAnswerRow is one row of GET /api/v2/agents' page: session as the listener answered it,
+// with the machine_id standing in for a host the listener did not name, and its kept counts. GET
+// /api/v1/agents writes the same row's bytes from its listing (agentsListing), which gives each
+// session the same host.
 func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
 	// A listener that predates the "host" field (packages/envoy/internal/session's
 	// SessionEntry.Host) answers with none; fall back to the routing machine_id rather than
@@ -84,19 +70,49 @@ func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
 // listAgents is readable by any authenticated caller: a session picks a target by the
 // capabilities it advertises. Sending to a session without an issue needs the person scope
 // (its route's OAuthScopes), since it writes to someone else's conversation. The list is
-// the stored copy of the listener's sessions every process shares (agentsRoster), each with its
-// kept counts (agentActivityQuery).
+// the stored copy of the listener's sessions every process shares (agentsRoster), every session
+// of it newest heartbeat first, then by session id, each with its kept counts
+// (agentActivityQuery). It lists the roster this process holds, stored or not, so a roster whose
+// store the database refused is still listed, as before the kept rows.
 //
 // The copy carries the unresponsive sessions as well as the live ones, each row with its own
 // `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
 // dropping it: it is still working, still holds its claims, and is still a target a reader may
 // pick (dispatch://INFRA-392).
+//
+// All of the answer but the counts depends on the roster alone, which every list reads unchanged
+// for up to routeRosterTTL: the order of the rows and each row's JSON up to its counts. So the
+// roster's first list builds that once (agentsListing) and every list of the roster shares it; a
+// list reads only the counts, of every listed session in one primary-key statement, and writes
+// the body from the two. At 22,890 sessions and 12.6 lists a second, a list that copied, sorted
+// and encoded the whole roster on every request took half of Dispatch's CPU
+// (dispatch://INFRA-7293).
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	roster, ok := s.agentsRoster(w, r, false)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, rows)
+	if len(roster.sessions) == 0 {
+		// Nothing to look up: the read would bind an empty id list and return no rows.
+		WriteJSON(w, http.StatusOK, []agentResponse{})
+		return
+	}
+	listing := roster.listing
+	if listing == nil {
+		// A roster buildRouteRoster did not build, a struct literal, holds no listing: this list
+		// builds one for itself alone.
+		listing = &agentsListing{}
+	}
+	if err := listing.built(roster.sessions); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	activity, err := s.readListedActivity(r.Context(), listing)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	listing.write(w, activity)
 }
 
 // agentsRoster is the roster both versions of the agents route list, or the refusal it writes
@@ -164,41 +180,183 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool)
 	return roster, true
 }
 
-// agentRows is GET /api/v1/agents' list (listAgents says how it is read): every session of the
-// roster the request accepted (agentsRoster), newest heartbeat first, then by session id, each
-// with the counts agent_activity keeps for it, read for every listed session in one primary-key
-// statement; or the refusal it writes and false. It answers the roster this process holds, stored
-// or not, so a roster whose store the database refused is still listed, as before the kept rows.
-func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	roster, ok := s.agentsRoster(w, r, false)
-	if !ok {
-		return nil, false
-	}
-	if len(roster.sessions) == 0 {
-		// Nothing to look up: the read would bind an empty id list and return no rows.
-		return []agentResponse{}, true
-	}
-	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(roster.sessions)
-	sort.SliceStable(sessions, func(left, right int) bool {
-		if sessions[left].LastSeen != sessions[right].LastSeen {
-			return sessions[left].LastSeen > sessions[right].LastSeen
-		}
-		return sessions[left].SessionID < sessions[right].SessionID
-	})
-	sessionIDs := make([]string, len(sessions))
-	for index, session := range sessions {
-		sessionIDs[index] = session.SessionID
-	}
-	activity, err := s.agentActivities(r.Context(), sessionIDs)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
+// agentsListing is GET /api/v1/agents' answer for one roster but its kept counts: the order of
+// its rows, the session ids agentActivityQuery reads, and each row's JSON up to its counts. All
+// of it depends on the roster alone, so the roster holds it (routeRoster.listing) and every list
+// of that roster shares it, built by the first list that reads it (built) rather than on every
+// request (listAgents says why).
+type agentsListing struct {
+	once sync.Once
+	// err is why the listing could not be built: a session encoding/json refused. Every list of
+	// the roster answers it.
+	err error
+	// ids is each session id of the roster once, in the list's order: agentActivityQuery's
+	// parameter, whose `= any` reads the same rows with an id listed once or twice.
+	ids []string
+	// slots maps each of ids to its index there, the slot of its kept counts in a list's read of
+	// them (readListedActivity).
+	slots map[string]int
+	// rows is the list's rows in its order, each with its session's slot and the end of its
+	// object in objects; a row's object starts where the row before it ends.
+	rows []agentsListingRow
+	// objects is each row's JSON object as WriteJSON encodes it in an agentResponse, without the
+	// two counts that end it and its closing brace: the session's fields, with the host
+	// agentAnswerRow gives it.
+	objects []byte
+}
 
-	rows := make([]agentResponse, 0, len(sessions))
-	for _, session := range sessions {
-		rows = append(rows, agentAnswerRow(session, activity[session.SessionID]))
+// agentsListingRow is one row of an agentsListing: the slot of its session's kept counts, and the
+// end of its object in the listing's objects.
+type agentsListingRow struct {
+	slot int
+	end  int
+}
+
+// built builds the listing of sessions, the roster's list, on its first call and answers the
+// build's error; a call while the build runs waits for it, and every later call answers the same.
+func (l *agentsListing) built(sessions []envoy.Session) error {
+	l.once.Do(func() { l.err = l.build(sessions) })
+	return l.err
+}
+
+// build orders sessions as the list answers them, newest heartbeat first, then by session id byte
+// for byte, and encodes each row's object. It sorts the sessions' indices rather than the
+// sessions, which every read of the roster shares; the index breaks a remaining tie, so a session
+// listed twice with one heartbeat keeps the listener's order, as the stable sort of a copy of the
+// sessions the list made before kept it.
+//
+// Each object is what json.Marshal answers for the session, with the host agentAnswerRow gives
+// it, but its closing brace: agentResponse embeds the session first, so its object is the
+// session's fields, then open_asks and last_activity. One encoder writes every object into one
+// buffer, json.Marshal's bytes and a newline each, and the newline and the brace are cut off.
+func (l *agentsListing) build(sessions []envoy.Session) error {
+	order := make([]int, len(sessions))
+	for index := range order {
+		order[index] = index
 	}
-	return rows, true
+	slices.SortFunc(order, func(left, right int) int {
+		return cmp.Or(
+			cmp.Compare(sessions[right].LastSeen, sessions[left].LastSeen),
+			strings.Compare(sessions[left].SessionID, sessions[right].SessionID),
+			cmp.Compare(left, right),
+		)
+	})
+
+	l.ids = make([]string, 0, len(sessions))
+	l.slots = make(map[string]int, len(sessions))
+	l.rows = make([]agentsListingRow, len(order))
+	var objects bytes.Buffer
+	encoder := json.NewEncoder(&objects)
+	var session envoy.Session
+	for position, index := range order {
+		session = sessions[index]
+		// A listener that predates the "host" field answers with none (agentAnswerRow).
+		session.Host = cmp.Or(session.Host, session.MachineID)
+		if err := encoder.Encode(&session); err != nil {
+			return fmt.Errorf("encode session %q of the agents list: %w", session.SessionID, err)
+		}
+		objects.Truncate(objects.Len() - len("}\n"))
+		slot, listed := l.slots[session.SessionID]
+		if !listed {
+			slot = len(l.ids)
+			l.slots[session.SessionID] = slot
+			l.ids = append(l.ids, session.SessionID)
+		}
+		l.rows[position] = agentsListingRow{slot: slot, end: objects.Len()}
+	}
+	l.objects = objects.Bytes()
+	return nil
+}
+
+// listedActivity is one listed session's kept counts as a list reads them: its open asks, and the
+// time of its newest event where active is true. It holds the time rather than a pointer to one,
+// so a list's counts are one allocation however many of its sessions hold a row.
+type listedActivity struct {
+	openAsks     int
+	lastActivity time.Time
+	active       bool
+}
+
+// readListedActivity reads agent_activity for every session of listing in one statement
+// (agentActivityQuery), answering each session's counts at its slot; a session that holds no row
+// keeps the zero counts, no asks and no activity. The session id is scanned as the driver's own
+// bytes, valid until the next row, and looked up without a copy, so a row allocates nothing.
+func (s *server) readListedActivity(ctx context.Context, listing *agentsListing) ([]listedActivity, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, agentActivityQuery, listing.ids)
+	if err != nil {
+		return nil, fmt.Errorf("query agent activity: %w", err)
+	}
+	defer rows.Close()
+
+	activity := make([]listedActivity, len(listing.ids))
+	var sessionID pgtype.DriverBytes
+	var openAsks int
+	var lastActivity pgtype.Timestamptz
+	for rows.Next() {
+		if err := rows.Scan(&sessionID, &openAsks, &lastActivity); err != nil {
+			return nil, fmt.Errorf("scan agent activity: %w", err)
+		}
+		slot, listed := listing.slots[string(sessionID)]
+		if !listed {
+			continue
+		}
+		if lastActivity.Valid && lastActivity.InfinityModifier != pgtype.Finite {
+			// The scan into a *time.Time this read made before refuses an infinite time, so the
+			// list still refuses it rather than answer the zero time for it.
+			return nil, fmt.Errorf("scan agent activity: the last_activity of session %q is %s", sessionID, lastActivity.InfinityModifier)
+		}
+		activity[slot] = listedActivity{openAsks: openAsks, lastActivity: lastActivity.Time, active: lastActivity.Valid}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent activity: %w", err)
+	}
+	return activity, nil
+}
+
+// agentsListWriters holds the buffered writers GET /api/v1/agents writes its body through, 64 KiB
+// each: the list of 22,890 sessions is about 10 MB, which a request writes a buffer at a time
+// rather than building whole.
+var agentsListWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 64<<10) }}
+
+// write answers the list with each row's kept counts at its slot of activity: 200 and, byte for
+// byte, the body WriteJSON writes for the list's []agentResponse. That is "[", the rows separated
+// by ",", then "]" and the newline json.Encoder ends a value with; each row is its object, then
+// `,"open_asks":` and the count, `,"last_activity":` and null or the time between quotes, and the
+// brace that closes it. The time is timestampValue's text, RFC 3339 in UTC, which holds no
+// character JSON escapes. A write that fails is logged as WriteJSON logs it.
+func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	out := agentsListWriters.Get().(*bufio.Writer)
+	out.Reset(w)
+	defer func() {
+		out.Reset(nil)
+		agentsListWriters.Put(out)
+	}()
+	// counts is the end of each row in turn, from `,"open_asks":` to the closing brace, in one
+	// buffer the request keeps for every row.
+	counts := make([]byte, 0, 96)
+	_ = out.WriteByte('[')
+	start := 0
+	for index, row := range l.rows {
+		if index > 0 {
+			_ = out.WriteByte(',')
+		}
+		_, _ = out.Write(l.objects[start:row.end])
+		start = row.end
+		kept := activity[row.slot]
+		counts = strconv.AppendInt(append(counts[:0], `,"open_asks":`...), int64(kept.openAsks), 10)
+		counts = append(counts, `,"last_activity":`...)
+		if kept.active {
+			counts = append(kept.lastActivity.UTC().AppendFormat(append(counts, '"'), time.RFC3339Nano), '"')
+		} else {
+			counts = append(counts, "null"...)
+		}
+		counts = append(counts, '}')
+		_, _ = out.Write(counts)
+	}
+	_, _ = out.WriteString("]\n")
+	if err := out.Flush(); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
 }

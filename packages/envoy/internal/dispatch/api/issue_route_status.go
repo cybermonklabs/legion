@@ -92,6 +92,11 @@ type routeRoster struct {
 	// holds its page to it: a page whose kept rows (agent_roster_state) are older than the roster
 	// the request accepted is a store that failed, and is refused rather than answered.
 	sent time.Time
+	// listing is GET /api/v1/agents' listing of sessions (agentsListing), built by the roster's
+	// first list and shared, like sessions, by every copy of the roster, so the roster's rows are
+	// ordered and encoded once however many lists read it. It is nil for a roster
+	// buildRouteRoster did not build, whose list builds a listing for itself.
+	listing *agentsListing
 }
 
 // state is the state the roster holds for a session: the row's own, or envoy.StateGone when the
@@ -481,13 +486,15 @@ func (s *server) fetchAndStoreRouteRoster(ctx context.Context) (routeRoster, err
 	return s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx)), nil
 }
 
-// buildRouteRoster indexes the listed sessions by id and by the roles they hold.
+// buildRouteRoster indexes the listed sessions by id and by the roles they hold, and gives them an
+// empty agents listing, which the roster's first GET /api/v1/agents builds.
 func buildRouteRoster(listed []envoy.Session) routeRoster {
 	roster := routeRoster{
 		answered: true,
 		sessions: listed,
 		entries:  make(map[string]int, len(listed)),
 		holders:  map[string]string{},
+		listing:  &agentsListing{},
 	}
 	lastSeen := map[string]int64{}
 	for index, session := range listed {
