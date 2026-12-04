@@ -21,6 +21,7 @@ const oneRowTables = [
   "document_search_backfill",
   "embeddings_project_key_backfill",
   "embeddings_rate_limit",
+  "priority_members_fill",
   "search_items_fill",
   "suggestion_outcome_cursor",
 ];
