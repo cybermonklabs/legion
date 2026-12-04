@@ -835,7 +835,7 @@ measures it by its own keep (`keptCopyWindow`). A holder's claim drains each of 
 the default lane and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`;
 when the stream does not give that list - no answer within `roleKeepDrainWindow`, a lost
 connection or a stream error - a claim's handover drains only the default lane, and a sweep's
-handover the lanes the sweep read and the default lane),
+handover the lanes on which the sweep found copies left, and the default lane),
 under the role's guard, each from its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
