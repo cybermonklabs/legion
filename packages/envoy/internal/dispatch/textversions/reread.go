@@ -55,12 +55,17 @@ func (r *ruleSet) changeTypes(again []string) []string {
 }
 
 // rereadProgress is where a re-read under way stands, which the filler keeps between its
-// batches: the cursor it reads up to, and the last event its committed batches read. A batch that
-// finds another cursor starts the re-read again from the log's first event, and so does a filler
-// that starts again: its batches write only what a batch of this build writes, and a version the
-// table holds is kept (insertAgainSQL), so a re-read read again writes nothing twice.
+// batches: the cursor it reads up to, the last event its committed batches read, and the
+// generation of the horizon the bound of those batches was of (events.Horizon.Generation). A
+// cursor is a number of the log as it stood in that generation: a Reset since may stand for a log
+// that was emptied and wrote that number again, so progress of another generation names events
+// the log no longer holds. A batch that finds another cursor, or a bound of another generation,
+// starts the re-read again from the log's first event, and so does a filler that starts again: its
+// batches write only what a batch of this build writes, and a version the table holds is kept
+// (insertAgainSQL), so a re-read read again writes nothing twice.
 type rereadProgress struct {
 	cursor, after int64
+	generation    uint64
 }
 
 // rereadBatch writes one batch of the re-read a batch of this build makes where the cursor row
@@ -72,7 +77,10 @@ type rereadProgress struct {
 //     that change a post's text (changeTypes, rereadLogTypes), within the batch's bounds, through
 //     their own index (rereadEventsQuery, events_post_text_changes), to the log's end: a lower
 //     version's row of a post can hold a text an event of these types changed, whatever that
-//     event's id, since the row was read from the post when that version's batch wrote it.
+//     event's id, since the row was read from the post when that version's batch wrote it. Those
+//     earlier batches count only where they read up to this cursor under a bound of this
+//     generation, the horizon's generation the batch's bound is of (rereadProgress); else the
+//     re-read starts again from the log's first event.
 //   - It decides again (decideReread) each of those events of the types this build's rules read
 //     and version stored's did not (rereadTypes), whose id is at or below the cursor: the events
 //     above it a batch of this build writes after the re-read.
@@ -92,9 +100,9 @@ type rereadProgress struct {
 // last batch commits leaves the rules version stored as it was, so the next batch reads again; and
 // a batch of a lower version that writes again lowers it again (advanceCursorQuery), so the next
 // batch of this build reads again everything up to the new cursor.
-func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, cursor int64, stored int) (batchResult, error) {
-	if f.reread.cursor != cursor {
-		f.reread = rereadProgress{cursor: cursor}
+func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, cursor int64, stored int, generation uint64) (batchResult, error) {
+	if f.reread.cursor != cursor || f.reread.generation != generation {
+		f.reread = rereadProgress{cursor: cursor, generation: generation}
 	}
 	again := rereadTypes(stored, f.rules.version)
 	changes := f.rules.changeTypes(again)

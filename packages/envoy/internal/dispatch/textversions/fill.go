@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
 )
 
 // The fill writes the keyword table from the event log in batches, each one transaction of its
@@ -61,6 +62,10 @@ const (
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
 const fillHoldName = "search-text-versions-fill"
 
+// fillGateLabel is the label each batch of the fill enters the test gate under (testgate.Enter),
+// which a test reset hook that waits for the batch names.
+const fillGateLabel = "keyword fill"
+
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
 // each re-read batch's, and that of a batch that found the event log reset under the cursor.
 const (
@@ -105,6 +110,11 @@ type filler struct {
 	// pause, when set, runs before each batch and holds it back until it returns; an error ends
 	// the pass with it.
 	pause func(ctx context.Context) error
+	// afterBatch, when set, runs after each attempt at a batch (filler.attempt), outside the test
+	// gate and before the rest, with what the attempt came to (batchAttempt); an error ends the
+	// pass with it, where the attempt ended with none. Nothing in production sets it: a test waits
+	// on it, or holds the filler in it.
+	afterBatch func(ctx context.Context, attempt batchAttempt) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
 	// takes at most half of one backend's time: clock.Sleep, which a test replaces.
 	rest func(ctx context.Context, d time.Duration) error
@@ -117,8 +127,9 @@ type filler struct {
 	// rules is the rules the fill decides by: this build's (currentRules), or in a test a lower
 	// version's, standing for a fill of an earlier build.
 	rules *ruleSet
-	// reread is where the re-read under way stands (rereadBatch): the cursor it reads up to and
-	// the last event its committed batches read. It is the zero value while none is under way.
+	// reread is where the re-read under way stands (rereadBatch): the cursor it reads up to, the
+	// last event its committed batches read and the horizon's generation their bound was of. It is
+	// the zero value while none is under way.
 	reread rereadProgress
 	// progress is what the batches since the last progress line wrote, and breaches the events
 	// this fill wrote at or before a reach it had stored.
@@ -178,52 +189,64 @@ func (f *filler) heldBelow(safe int64) bool {
 	return f.horizon.Gap() != events.GapNone || f.horizon.Proven() > safe
 }
 
-// pass reads the event log's safe horizon once (Horizon.Safe, or Horizon.Await while Safe answers
-// 0, which it does until an observation is proven) and writes batches up to it, resting after
-// each as long as it ran, and answers the horizon it wrote up to. A batch that finds the log
-// reset under the cursor empties the table (filler.batch), and one that finds the horizon read
-// from a log since reset writes nothing: either way the horizon names ids of an old log, and the
-// pass forgets it (Horizon.Reset) and reads it again, so no id of the new log still open is
-// passed.
+// pass reads the event log's safe horizon once, with the generation of the horizon it is of
+// (Horizon.SafeWithGeneration, or Horizon.AwaitWithGeneration while Safe answers 0, which it does
+// until an observation is proven), and writes batches up to it, resting after each as long as it
+// ran, and answers the horizon it wrote up to. A batch that finds the log reset under the cursor
+// empties the table (filler.batch), and one that finds the horizon read from a log since reset
+// writes nothing: either way the horizon names ids of an old log, and the pass forgets it
+// (Horizon.Reset) and reads it again, so no id of the new log still open is passed. A batch
+// boundary that finds the horizon's generation moved past the one the pass read (filler.attempt)
+// writes nothing either, and the pass reads the horizon again: the Reset that moved it has
+// forgotten the old log's horizon already.
 func (f *filler) pass(ctx context.Context) (int64, error) {
 	for {
-		safe, err := f.horizon.Safe(ctx)
+		safe, generation, err := f.horizon.SafeWithGeneration(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("keyword fill: read the event log's safe horizon: %w", err)
 		}
 		if safe == 0 {
-			if safe, err = f.horizon.Await(ctx); err != nil {
+			if safe, generation, err = f.horizon.AwaitWithGeneration(ctx); err != nil {
 				return 0, fmt.Errorf("keyword fill: await the event log's safe horizon: %w", err)
 			}
 		}
-		again, err := f.batchesTo(ctx, safe)
+		again, err := f.batchesTo(ctx, safe, generation)
 		if err != nil || !again {
 			return safe, err
 		}
-		f.horizon.Reset()
 	}
 }
 
-// batchesTo writes batches up to safe until one reads no event or reads every event left up to
-// safe, and answers whether the horizon must be read again, the log having been reset. A re-read
-// batch (rereadBatch) is followed by the next batch whatever it read, after its rest: the batches
-// of the re-read run until one raises the rules version, and then the batches of the events above
-// the cursor.
-func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
+// batchesTo writes batches up to safe, the horizon of generation, until one reads no event or
+// reads every event left up to safe, and answers whether the horizon must be read again: after a
+// batch that found the log reset, or the horizon read from a log since reset, which forgets the
+// horizon first (Horizon.Reset), and after a boundary that found the horizon's generation moved
+// past generation (filler.attempt), which a Reset moved. A re-read batch (rereadBatch) is followed
+// by the next batch whatever it read, after its rest: the batches of the re-read run until one
+// raises the rules version, and then the batches of the events above the cursor.
+func (f *filler) batchesTo(ctx context.Context, safe int64, generation uint64) (bool, error) {
 	for {
 		if f.pause != nil {
 			if err := f.pause(ctx); err != nil {
 				return false, err
 			}
 		}
-		result, err := f.batch(ctx, safe)
+		result, err := f.attempt(ctx, safe, generation)
 		if result.events > 0 || result.reread {
 			f.record(result)
+		}
+		if f.afterBatch != nil {
+			if seamErr := f.afterBatch(ctx, result.attempt(generation, f.reread, err)); err == nil {
+				err = seamErr
+			}
 		}
 		switch {
 		case err != nil:
 			return false, err
+		case result.staleGeneration:
+			return true, nil
 		case result.reset || result.oldHorizon:
+			f.horizon.Reset()
 			return true, nil
 		case result.reread:
 			if err := f.rest(ctx, result.took); err != nil {
@@ -240,6 +263,34 @@ func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
 			return false, nil
 		}
 	}
+}
+
+// attempt makes one attempt at a batch up to safe, the horizon of generation, at a boundary of
+// the pass's batches, inside the test gate (testgate.Enter, which does nothing in production), so
+// a test reset hook that closes the gate resets nothing while a batch runs. Before the batch it
+// ties each value the filler keeps to the generation it was read in; only Reset moves a horizon's
+// generation (Horizon.Generation), and a Reset stands for a log that may have been emptied and
+// given its ids again.
+//
+// The bound's tie: a horizon whose generation has moved past generation was reset after the pass
+// read safe, which may then stand past an id of the new log still open. The attempt writes
+// nothing and answers a result on which the pass reads the horizon again (staleGeneration). It
+// leaves the re-read's progress alone.
+//
+// The re-read's tie: progress of a re-read kept under another generation's bound names events by
+// a cursor number the new log can hold again for another event, so the attempt drops it, whether
+// or not the batch then reads again, and the next re-read starts from the log's first event.
+// rereadBatch makes the same check of its own.
+func (f *filler) attempt(ctx context.Context, safe int64, generation uint64) (batchResult, error) {
+	ctx, leave := testgate.Enter(ctx, fillGateLabel)
+	defer leave()
+	if f.horizon.Generation() != generation {
+		return batchResult{staleGeneration: true}, nil
+	}
+	if f.reread.generation != generation {
+		f.reread = rereadProgress{}
+	}
+	return f.batch(ctx, safe, generation)
 }
 
 // batchResult is what one batch did.
@@ -261,12 +312,64 @@ type batchResult struct {
 	// oldHorizon one that found the horizon above the log's newest id, read from a log since
 	// reset, and wrote nothing.
 	reset, oldHorizon bool
+	// staleGeneration is an attempt that found the horizon's generation moved past the one the
+	// pass's bound is of, and ran no batch (filler.attempt).
+	staleGeneration bool
 	// reread is a re-read batch (rereadBatch): events is then how many events of the types it
 	// reads it read, from first, rows the versions it decided of those it read again, redone
 	// the rows it decided again and changed, and raised whether it read everything and raised the
 	// cursor row's rules version, so the next batch writes the events above the cursor.
 	reread, raised bool
 	redone         int
+}
+
+// attemptOutcome is what one attempt at a batch came to (batchAttempt).
+type attemptOutcome string
+
+// The outcomes of an attempt at a batch: a batch that wrote the events it read, none included; a
+// re-read batch; an attempt that found the horizon's generation moved and ran no batch; a batch
+// that found the horizon above the log's newest id; one that found the log reset under the
+// cursor; and one that ended with an error.
+const (
+	attemptWrote           attemptOutcome = "wrote"
+	attemptReread          attemptOutcome = "reread"
+	attemptStaleGeneration attemptOutcome = "stale_generation"
+	attemptOldHorizon      attemptOutcome = "old_horizon"
+	attemptLogReset        attemptOutcome = "log_reset"
+	attemptFailed          attemptOutcome = "failed"
+)
+
+// batchAttempt is one attempt at a batch as the filler's afterBatch seam is told it: what it came
+// to, the generation of the horizon the pass's bound is of, the cursor the batch moved to or read
+// up to (0 where it ran no batch, or emptied the table), the first event it read (0 for none),
+// and the re-read's progress as the filler keeps it after the attempt.
+type batchAttempt struct {
+	outcome    attemptOutcome
+	generation uint64
+	cursor     int64
+	first      int64
+	reread     rereadProgress
+}
+
+// attempt is r as an attempt at a batch up to the bound of generation, which ended with err,
+// with the re-read's progress reread.
+func (r batchResult) attempt(generation uint64, reread rereadProgress, err error) batchAttempt {
+	attempt := batchAttempt{generation: generation, cursor: r.cursor, first: r.first, reread: reread}
+	switch {
+	case err != nil:
+		attempt.outcome = attemptFailed
+	case r.staleGeneration:
+		attempt.outcome = attemptStaleGeneration
+	case r.reset:
+		attempt.outcome = attemptLogReset
+	case r.oldHorizon:
+		attempt.outcome = attemptOldHorizon
+	case r.reread:
+		attempt.outcome = attemptReread
+	default:
+		attempt.outcome = attemptWrote
+	}
+	return attempt
 }
 
 // The statements of a batch's transaction (filler.batch) but its read of the events.
@@ -398,21 +501,22 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
  where s.n = 1 or s.running <= $4
  order by s.id`
 
-// batch writes one batch, up to safe, in one READ COMMITTED transaction: it locks the cursor row
-// (creating it at no event where none is); under a hold, checks that the hold is still this
-// holder's and writes nothing otherwise (duty.ErrHoldLost); checks the log against the cursor
-// (events.EventLogWasReset) and empties both tables of a log that was reset; where the cursor row
-// holds a lower rules version than the fill's, writes a re-read batch in place of this one
-// (rereadBatch), and nothing above the cursor until the re-read raises it; reads the events above
-// the cursor up to safe within the batch's bounds on what that read counts (readEventsQuery);
-// decides their versions with the rules, which count what the versions read and end the batch
-// where its bytes reach the bound (decideVersions, batchBytes); bounds its statements by the bytes
-// the rules counted (statementTimeout) and writes the versions; moves the cursor to the last event
-// decided; computes the reach (store.ComputeTextVersionsReach) and stores it where it is later
-// than the one stored; and commits. A batch that reads no event still stores the reach, so a fill
-// caught up keeps it current. An event whose payload the rules cannot read stops the batch there:
-// the events before it are written and answered, with the error that names it.
-func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
+// batch writes one batch, up to safe, the horizon of generation, in one READ COMMITTED
+// transaction: it locks the cursor row (creating it at no event where none is); under a hold,
+// checks that the hold is still this holder's and writes nothing otherwise (duty.ErrHoldLost);
+// checks the log against the cursor (events.EventLogWasReset) and empties both tables of a log
+// that was reset; where the cursor row holds a lower rules version than the fill's, writes a
+// re-read batch in place of this one (rereadBatch), and nothing above the cursor until the re-read
+// raises it; reads the events above the cursor up to safe within the batch's bounds on what that
+// read counts (readEventsQuery); decides their versions with the rules, which count what the
+// versions read and end the batch where its bytes reach the bound (decideVersions, batchBytes);
+// bounds its statements by the bytes the rules counted (statementTimeout) and writes the versions;
+// moves the cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach)
+// and stores it where it is later than the one stored; and commits. A batch that reads no event
+// still stores the reach, so a fill caught up keeps it current. An event whose payload the rules
+// cannot read stops the batch there: the events before it are written and answered, with the
+// error that names it.
+func (f *filler) batch(ctx context.Context, safe int64, generation uint64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = store.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -455,10 +559,10 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		return batchResult{reset: true}, nil
 	}
 	if safe > newest {
-		return batchResult{oldHorizon: true}, nil
+		return batchResult{oldHorizon: true, cursor: cursor}, nil
 	}
 	if storedRules < f.rules.version {
-		return f.rereadBatch(ctx, tx, started, cursor, storedRules)
+		return f.rereadBatch(ctx, tx, started, cursor, storedRules, generation)
 	}
 	read, candidates, err := f.readEvents(ctx, tx, cursor, safe)
 	if err != nil {

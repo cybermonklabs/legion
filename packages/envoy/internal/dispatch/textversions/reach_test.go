@@ -126,7 +126,7 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	if aEvent <= b.id {
 		t.Fatalf("A's event %d does not come after B's %d", aEvent, b.id)
 	}
-	if _, err := fill.batch(ctx, safe); err != nil {
+	if _, err := fill.batch(ctx, safe, fill.horizon.Generation()); err != nil {
 		t.Fatalf("a batch up to the horizon read before A committed: %v", err)
 	}
 	textversionstest.RequireRowsOf(t, database, textversionstest.OneEach(b.id))
@@ -284,7 +284,7 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 		t.Fatalf("catch the fill up: %v", err)
 	}
 	pastTheMargin(t, database, committed.startedAt)
-	if _, err := fill.batch(t.Context(), committed.id); err != nil {
+	if _, err := fill.batch(t.Context(), committed.id, fill.horizon.Generation()); err != nil {
 		t.Fatalf("a batch of the caught-up fill: %v", err)
 	}
 	stored := readCursorRow(t, database).reach
