@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each field reaches a path or a git argument only after its check, so a request with a field
@@ -766,6 +767,95 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	ask(conflicts.Question{Head: o.SHA("m_new"), Protected: o.SHA("p11")})
 	if n := passes(); n != 1 {
 		t.Fatalf("%d passes after a further request, want still 1", n)
+	}
+}
+
+// TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun pins the race between a lock-free
+// maintenance repack and a concurrent comparison writing a loose object: git's create_tmpfile
+// creates an empty objects/<xx> fanout directory before opening tmp_obj_XXXXXX inside it, so a
+// repack that runs prune-packed (rmdir) without holding the object store's write lock removes
+// that directory under the comparison and makes git merge-tree fail with
+// "unable to create temporary file: No such file or directory".
+//
+// Not parallel: it sets the package variables maintainEvery and repackPause.
+func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	gitDir := t.TempDir()
+	h := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	reached, releaseRepack := conflicts.PauseRepack(t)
+
+	res, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo:      "o/r",
+		Base:      base,
+		Questions: []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answers[0].Verdict == conflicts.VerdictError {
+		t.Fatalf("setup question failed: %+v", res.Answers[0])
+	}
+
+	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
+	var emptyDir string
+	for b := range 256 {
+		cand := filepath.Join(objectsDir, fmt.Sprintf("%02x", b))
+		if _, err := os.Stat(cand); errors.Is(err, fs.ErrNotExist) {
+			emptyDir = cand
+			break
+		}
+	}
+	if emptyDir == "" {
+		t.Fatal("every objects/<xx> fanout directory already exists before test setup")
+	}
+
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo:  "o/r",
+		Base:  base,
+		Pairs: []conflicts.ForwardMergePair{{From: base, To: base}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	testwait.Receive(t, "maintenance pass reaching its repack", reached)
+
+	releaseStore := conflicts.HoldObjectStore(t, h, "o/r")
+	if err := os.Mkdir(emptyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	releaseRepack()
+
+	testwait.Until(t, "lock-free repack finishing while a comparison holds the object-store read lock", func() (int64, bool) {
+		st, ok := conflicts.Stats(h, "o/r")
+		if !ok {
+			return 0, false
+		}
+		calls := st.Git["repack"].Calls
+		return calls, calls >= 1
+	})
+
+	if _, err := os.Stat(emptyDir); err != nil {
+		releaseStore()
+		t.Fatalf("lock-free repack removed empty loose-object directory %s while a comparison held the object-store read lock: %v", filepath.Base(emptyDir), err)
+	}
+	releaseStore()
+	conflicts.WaitMaintenance(h)
+
+	st, ok := conflicts.Stats(h, "o/r")
+	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance stats after pass = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
 	}
 }
 
