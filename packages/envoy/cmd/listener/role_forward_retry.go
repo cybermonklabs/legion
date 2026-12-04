@@ -167,7 +167,7 @@ const streamClockAllowance = time.Minute
 // the stream stored late for a resolution of its own send passes, the allowance taking up the two
 // clocks' difference. A frame the kept lane's drain forwarded, or Dispatch's outbox from a kept
 // copy, carries the time the copy was kept (KeptAt) and the issued_at of a message that may have
-// waited its hour on the lane, so its issued_at says nothing of the forward: it never passes. Only
+// waited its keep window on the lane, so its issued_at says nothing of the forward: it never passes. Only
 // the publish route withdraws, and only a frame its own attempt stored (answeredLateForward), which
 // carries no KeptAt, so such a frame is never withdrawn.
 func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {

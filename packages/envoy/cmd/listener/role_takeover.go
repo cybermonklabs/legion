@@ -10,7 +10,7 @@
 // subject from the acknowledgement floor of its session consumer on and copies each role message of
 // the role under a minted dedupe key of its own (runTakeoverPasses, takenFrameDedupeKey), and writes
 // the record when it changed it or once its last write is takeoverRecordRefresh old; the claim
-// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptLane).
+// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptRole).
 // The session relay copies a role message whose role another session holds instead of delivering it
 // (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity alone
 // (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A

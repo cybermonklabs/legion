@@ -1216,9 +1216,10 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 
 // Where the replaced session's floor is unknown - its session consumer gone with no record of
 // where it read to, as the server's removal of an inactive consumer leaves it - a handover's pass
-// starts at the first message the stream holds on that session's subject, not an hour before the
-// claim as a role takeover's does: a message to a session has no hour, and one stored more than an
-// hour before the claim and never read would otherwise never reach the claimant. The claim's own
+// starts at the first message the stream holds on that session's subject, not maxRoleKeepWindow
+// (three hours) before the claim as a role takeover's does: a message to a session has no keep
+// time, and one stored longer before the claim and never read would otherwise never reach the
+// claimant. The claim's own
 // handover is held (gateClaimDrainHeld), and the sweep's first pass finds no floor and leaves the
 // read of the consumer to its next. In the case the claim's time is two hours after the unread
 // message was stored, and the claimant receives it; it fails where the pass starts an hour before

@@ -755,7 +755,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		rig.claim(t, copiesTaker, copiesRole, false)
 		// The claim's pass finds neither the consumer nor a record of its floor, writes its record
 		// so, and leaves the next read of the consumer to the sweep's next pass, which starts from
-		// the hour before the claim: the floor is unknown. That pass takes the role's guard only
+		// maxRoleKeepWindow (three hours) before the claim: the floor is unknown. That pass takes the role's guard only
 		// once the claim's handover has given it back.
 		if copiesAwait(passWrote) {
 			rig.awaitHandoverIdle(t, copiesRole)

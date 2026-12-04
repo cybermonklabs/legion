@@ -206,7 +206,7 @@ const roleKeepDrainIdleRounds = 3
 // included (drainKeptRole). Each walk is bounded by roleKeepDrainWindow, the walks that make no
 // progress by roleKeepDrainIdleRounds and the walks that failed by their widening pauses, so this
 // is the last bound rather than the usual one - a handover ends when the lane is drained or when
-// its walk with no live holder stops at a copy still inside its hour - and it is wide enough for
+// its walk with no live holder stops at a copy still inside its keep window - and it is wide enough for
 // the walks a lane of thousands of copies takes.
 const roleKeepHandoverWindow = 10 * time.Minute
 
@@ -360,7 +360,7 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 // this walk's own forward may have stored the copy (mayHaveStored) - and 0 where no forward of it
 // can have been stored. The cursor written names it (bus.KeptRoleCursor.ForwardUnconfirmed), so
 // the next walk, which reads the copy at once since nothing is claimed, still judges it as one
-// under a forward's claim (keptCopyClaimOf): its dead letter or its expiry notice, when its hour
+// under a forward's claim (keptCopyClaimOf): its dead letter or its expiry notice, when its keep window
 // ends or the holder refuses its mode, says that it may have reached a holder, as the claim given
 // up would have made it say.
 func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64) {
@@ -485,7 +485,7 @@ func (g *roleKeepGuards) tryHold(role string) (func(), bool) {
 //
 // The rule is roleKeptReason's, which also names the reason the role lane keeps under; this is its
 // answer for a caller that names no reason: the publish route, whose 202 names the resolution's
-// own state (roleSend.noHolder, roleSend.kept), and the sweep (handOverSweptLane).
+// own state (roleSend.noHolder, roleSend.kept), and the sweep (handOverSweptRole).
 func roleKeepable(result roles.Resolution) bool {
 	_, keepable := roleKeptReason(result)
 	return keepable
@@ -768,7 +768,7 @@ var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: it
 // session the claim names, which the kept line names as its session_id: the lapsed holder, and
 // empty for the other two, since an unclaimed role has none and a read that failed found none.
 // Kept, it writes the lane's line, which names the copy the lane holds, its stream sequence and
-// when its hour ends (keptRoleCopy), counts the delivery under roleKeptDeliveryStatus and
+// when its keep window ends (keptRoleCopy), counts the delivery under roleKeptDeliveryStatus and
 // publishes no delivery exception: the message is not lost, and the handover the keep starts
 // forwards it once a resolution finds the role's holder live (keepForNextHolder). A keep that kept
 // nothing is reported false, and the caller's own give-up, its exception, its metric and its line,
@@ -1392,9 +1392,9 @@ const (
 	// not take its delivery mode - with a dead letter, or, for a copy of Dispatch's delivery of a
 	// post, with an expiry notice (endKeptCopyWithExpiryNotice) - and no walk confirmed that end.
 	keptCopyModeClaimed
-	// keptCopyExpiryClaimed: a walk claimed the copy, because its hour ended, to end it with a dead
-	// letter (endKeptCopyWithDeadLetter) or, for a copy Dispatch answers for (an outbox copy, or a
-	// copy of Dispatch's delivery of a post), with an expiry notice (endKeptCopyWithExpiryNotice),
+	// keptCopyExpiryClaimed: a walk claimed the copy, because its keep window ended, to end it with a dead
+	// letter (endKeptCopyWithDeadLetter) or, for a copy Dispatch answers for (an outbox copy, a
+	// copy of Dispatch's delivery of a post, or a copy kept for a keep_for time), with an expiry notice (endKeptCopyWithExpiryNotice),
 	// and no walk confirmed that end. A walk that takes the claim over judges the copy expired again
 	// (judgeKeptRoleCopy), which sends a listener's copy's dead letter again and the notice of a
 	// copy Dispatch answers for again.
@@ -1459,7 +1459,7 @@ const (
 	// keptCopyExpiryNotice: the walk tells Dispatch that a copy it answers for ended.
 	// A walk that takes over the claim can resend that notice with the same message id.
 	keptCopyExpiryNotice
-	// keptCopyWait: the copy is inside its hour and the walk has no live holder to forward it to,
+	// keptCopyWait: the copy is inside its keep window and the walk has no live holder to forward it to,
 	// so the walk stops at it.
 	keptCopyWait
 )
@@ -1724,10 +1724,10 @@ func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig) {
 // says (keptRoleDeadLetter) and its line names.
 type keptRoleDrop struct {
 	reason deadLetterReason
-	// forwarded is a copy a walk claimed to forward inside its hour and whose forward no walk
+	// forwarded is a copy a walk claimed to forward inside its keep window and whose forward no walk
 	// confirmed: the stream may have stored that forward, so the copy may have reached the
 	// session that held the role then. It qualifies a drop of either reason, since such a copy
-	// is dropped at the end of its hour or, inside it, because the role's live holder now does
+	// is dropped at the end of its keep window or, inside it, because the role's live holder now does
 	// not take its delivery mode (keptCopyClaim.forwardUnconfirmed). The claim of the copy's dead
 	// letter carries it (claimReason), so every walk that takes that claim over drops the copy
 	// as forwarded again (keptCopyClaimOf).

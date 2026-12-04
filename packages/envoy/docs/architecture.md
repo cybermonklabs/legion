@@ -1064,7 +1064,7 @@ copy keeps it. A direct message has no hour: it is copied however long before th
 stored, from the replaced session's floor on.
 
 Fourth, with no floor known, a pass starts at the first message the stream holds on the replaced
-session's subject, not an hour before the claim as a takeover record's does, so a direct message
+session's subject, not three hours (`maxRoleKeepWindow`) before the claim as a takeover record's does, so a direct message
 stored earlier and never read is handed over too, along with what the session read in the
 stream's retention.
 

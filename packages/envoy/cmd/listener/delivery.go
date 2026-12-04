@@ -223,7 +223,7 @@ type listenerDeliveryHandlerConfig struct {
 	handoffGiveUpWindow time.Duration
 	// handoffGiveUpClock sets the clock for that window. Nil uses the real clock.
 	handoffGiveUpClock clock.Timeouts
-	// now is the listener's clock, which a kept copy's age and the end of its hour are measured
+	// now is the listener's clock, which a kept copy's age and the end of its keep window are measured
 	// by, against the time the stream stored the copy: the keep's answer (storeKeptRoleCopy), the
 	// handovers the claim route, the keep, a registration that makes a holder live again,
 	// the session relay (sessionRelays.takeOverFrame) and a takeover pass (runTakeoverPass)
