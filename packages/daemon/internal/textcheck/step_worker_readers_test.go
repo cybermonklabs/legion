@@ -90,8 +90,9 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/daemon/outbox.go", fn: "outbox.pausedCancel"}: {calls: 1,
 		how:  "the fallback of the agent the plan names for each open step (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
 		test: "TestPausedCancelReadsEachTasksStepsAgent"},
-	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
-		test: "TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn"},
+	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1,
+		how:  "the fallback of the agent the plan names for each open step (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
+		test: "TestOpenPhaseWorkerReadsEachTasksStepsAgent"},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
 		test: "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"},
 }
