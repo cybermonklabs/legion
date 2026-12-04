@@ -3657,14 +3657,23 @@ type Store interface {
 	// issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer of the snapshot. Where one stands, merge replaces it if its merged_at is
-	// known and later than the stored one, or the stored one is unknown, and also, whatever its
-	// time, where merge is of one of the issue's pull request rows, the one its number names, in
-	// state merged, and the stored snapshot is of another pull request (Postgres.PutMergeSnapshot
-	// says why). It answers whether the snapshot was written: false leaves the snapshot as it
-	// stands, while a standing never-merged confirmation is taken all the same. A merge that names
-	// no pull request is refused.
+	// is the one writer of the snapshot, save a missing head, which FillMergeHead fills. Where one
+	// stands, merge replaces it if its merged_at is known and later than the stored one, or the
+	// stored one is unknown, and also, whatever its time, where merge is of one of the issue's pull
+	// request rows, the one its number names, in state merged, and the stored snapshot is of another
+	// pull request (Postgres.PutMergeSnapshot says why). It answers whether the snapshot was
+	// written: false leaves the snapshot as it stands, while a standing never-merged confirmation is
+	// taken all the same. A merge that names no pull request is refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	// FillMergeHead writes head, the final head a read of pull request number answered, as the
+	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
+	// it wrote. It writes the head alone, and only where the snapshot names number and no head: a
+	// snapshot whose number changed since the read is of another pull request, and one that names
+	// a head already holds what its merge gave, so either is left as it is
+	// (Postgres.FillMergeHead). An empty head or a number below 1 is refused, and nothing is
+	// written. The outbox's start of a next change writes the head GitHub answered with it
+	// (internal/daemon's startMergedHead), so the record names that head from then on.
+	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 	// MergeHistoryOf is issue key's merge history as its rows show it now (MergeHistoryRow): its
 	// evidence and the class derived from it, read through the one evidence projection. It writes
 	// nothing, and refuses a key the record holds no issue of. The merge read reads it before it

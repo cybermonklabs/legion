@@ -380,9 +380,10 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // finds no ancestor to be a view on writes the view away.
 //
 // The merge snapshot (merge_number, merge_head, merge_sha, merge_base, merge_repo, merged_at)
-// is PutMergeSnapshot's alone, so neither half names it: a whole new record of a merged issue,
-// a re-entered child's among them, keeps its merge, which stands on the issue's own row and
-// scanIssue reads into Issue.Merge. The wait's columns (close_wait_since to standing_told_at) are
+// is PutMergeSnapshot's alone, save a missing merge_head, which FillMergeHead fills, so neither
+// half names it: a whole new record of a merged issue, a re-entered child's among them, keeps its
+// merge, which stands on the issue's own row and scanIssue reads into Issue.Merge. The wait's
+// columns (close_wait_since to standing_told_at) are
 // the record's own, written whole from the copy as every other field is. tree_generation is the
 // tree's run (Issue.TreeGeneration): an insert writes the record's ($55), or its generation where
 // it gives none, and an update writes it only where the write moves the issue to another tree,
@@ -1121,6 +1122,35 @@ func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 		return false, fmt.Errorf("record the merge of %s: the issue has no record", issue)
 	}
 	return false, nil
+}
+
+// FillMergeHead sets merge_head to head on issue's row, in one statement, only where the row's
+// snapshot names pull request number (merge_number) and no head (merge_head is null), and answers
+// whether it wrote. head is what a read of that pull request answered, so it is the head of that
+// pull request alone: a snapshot whose number changed since the read is of another pull request,
+// whose head it is not, and a snapshot that names a head holds what its merge gave, which a read
+// made later does not replace. The statement takes the row's lock and tests the guard on the row
+// as it stands then, so a merge written after the read, or a fill that ran first, wins over it.
+// No other column moves: the snapshot's merge commit, base, repository and merged_at stay as
+// PutMergeSnapshot wrote them, and a later merge replaces the whole snapshot as it does any. An
+// empty head or a number below 1 names no head of a merge, and is refused before anything is
+// written. A written head keeps the issue among those its transaction wrote (noteIssueWrite), as
+// PutMergeSnapshot does; false, which an issue with no snapshot or no record answers as well,
+// names no issue.
+func (s *Postgres) FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error) {
+	if head == "" || number < 1 {
+		return false, fmt.Errorf("record the merged head of %s's pull request #%d: a head is the final head of a pull request that merged", issue, number)
+	}
+	tag, err := tx.Exec(ctx, `update issues set merge_head = $3 where key = $1 and merge_number = $2 and merge_head is null`,
+		issue, number, head)
+	if err != nil {
+		return false, fmt.Errorf("record the merged head of %s's pull request #%d: %w", issue, number, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	noteIssueWrite(ctx, issue)
+	return true, nil
 }
 
 // ConfirmNeverMerged records, on issue key's row, that a person confirmed its work never merged

@@ -46,7 +46,7 @@ import (
 // record.StandsAt), and no worker of such an issue runs, so it is in neither of those two and is
 // answered by the last arm. An issue of `admission.active` whose next change's start waits for
 // the head its last pull request merged reads `waiting` instead (nextChangeStartWaitReason): no
-// role of it starts until that head is known, so its slot holds no work.
+// role of it starts while no place has given that head, so its slot holds no work.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -185,7 +185,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// merging, which holds no slot and so stands in `admission.held` rather than in a
 			// list this pass reads (atWorkInSlotlessPhase). The one slot holder that is not working
 			// now is an issue whose next change's start waits for the head its last pull request
-			// merged, which reads `waiting`.
+			// merged, which reads `waiting` while no place has given one.
 			if _, placed := active[issue.Key]; placed {
 				reason := nextChangeStartWaitReason(issue)
 				if reason == "" {
@@ -250,14 +250,14 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // nextChangeStartWaitReason is the sentence of an issue whose next change's start waits for the
 // final head its last pull request merged (api.WhyWaiting), and "" for every other issue. The
 // condition is the one under which every start of the issue's roles carries the start at the
-// branch and finds no head in the record, so the outbox's supervise asks GitHub for it and holds
-// the start where GitHub gives none: the issue stands on a next change (record.OnNextChange) whose
-// start at the branch has not run at its generation (record.Issue.BranchStartedGeneration), with a
-// base to start from, which is when workflow's nextChangeStartAt names the branch; and its merge
-// snapshot names no head (record.Merge.Head), whatever pull request number the snapshot names,
-// which is the record's test of the outbox's startMergedHead. The start takes the first head that
-// the record names or a read of GitHub gives, and the mark that the start at the branch ran at the
-// issue's generation ends the sentence.
+// branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
+// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
+// with a base to start from, which is when workflow's nextChangeStartAt names the branch; and its
+// merge snapshot names no head (record.Merge.Head), whatever pull request number the snapshot
+// names. The outbox's startMergedHead reads the same field, and writes any head GitHub answers
+// onto the merge snapshot (record.Store.FillMergeHead), so the record names the head from then on
+// and `why` reads `waiting` only while no place has given one; the mark that the start at the
+// branch ran at the issue's generation ends the sentence as well.
 func nextChangeStartWaitReason(issue record.Issue) string {
 	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation ||
 		(issue.Merge.Base == "" && issue.DefaultBranch == "") || issue.Merge.Head != "" {

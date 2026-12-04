@@ -71,6 +71,14 @@ func newStartMergedRig(t *testing.T, merge record.Merge) *startMergedRig {
 	rig.issue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U", Merge: merge}
 	putOutboxIssue(t, pool, records, rig.issue)
+	if merge.Merged() {
+		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.PutMergeSnapshot(ctx, tx, rig.issue.Key, merge)
+			return err
+		}); err != nil {
+			t.Fatalf("seed the merge snapshot of %s: %v", rig.issue.Key, err)
+		}
+	}
 	rig.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 		records: records, tokens: roleTokens{}, project: "legion", githubAPI: url, now: time.Now}
 	return rig
@@ -139,18 +147,38 @@ func TestANextChangeStartWithNoHeadOnItsRowTakesTheMergeSnapshotsHead(t *testing
 
 // Rule 3: where neither the start's record nor the merge snapshot carries a merged head, the start
 // reads the head GitHub answers for the merged pull request the snapshot names
-// (issue.Merge.Number).
+// (issue.Merge.Number) and writes it onto the merge snapshot (record.Store.FillMergeHead), so the
+// record names that head from then on and a later start of the same change reads GitHub no more.
 func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12})
 	r.pulls[12] = startMergedGitHubHead
-	head, err := r.runner.startMergedHead(context.Background(), r.issue,
-		record.StartAt{Bookmark: startMergedBranch, Base: "main"})
+	at := record.StartAt{Bookmark: startMergedBranch, Base: "main"}
+	head, err := r.runner.startMergedHead(context.Background(), r.issue, at)
 	if err != nil || head != startMergedGitHubHead {
 		t.Fatalf("startMergedHead = %q, %v; want GitHub's merged head %s of pull request #12", head, err, startMergedGitHubHead)
 	}
 	if !r.readPull {
 		t.Fatal("startMergedHead read no pull request from GitHub, want it to read #12")
+	}
+	var recorded *record.Issue
+	if err := store.TransactWith(context.Background(), r.runner.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = r.runner.records.Issue(ctx, tx, r.issue.Key)
+		return err
+	}); err != nil {
+		t.Fatalf("read back %s: %v", r.issue.Key, err)
+	}
+	if recorded.Merge.Head != startMergedGitHubHead {
+		t.Fatalf("recorded Merge.Head = %q, want GitHub's merged head %s written onto the snapshot", recorded.Merge.Head, startMergedGitHubHead)
+	}
+	r.readPull = false
+	head, err = r.runner.startMergedHead(context.Background(), *recorded, at)
+	if err != nil || head != startMergedGitHubHead {
+		t.Fatalf("second startMergedHead = %q, %v; want recorded head %s", head, err, startMergedGitHubHead)
+	}
+	if r.readPull {
+		t.Fatal("second startMergedHead read GitHub again, want it to take the head written onto the merge snapshot")
 	}
 }
 

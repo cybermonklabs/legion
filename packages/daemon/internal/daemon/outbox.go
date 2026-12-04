@@ -3653,7 +3653,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
 		// the issue's merge snapshot names now, else the merged pull request's head read from
-		// GitHub. Where none of them gives one, the role's start waits: the owning architect is
+		// GitHub, which startMergedHead writes onto the merge snapshot so the record names it from
+		// then on. Where none of them gives one, the role's start waits: the owning architect is
 		// told once which head is missing (noStartMergedHead), and the row answers a routine
 		// wait (mergedHeadWait), so no claim is created, no role starts and no task is queued.
 		// The row runs again on its backoff, and the attempt that finds a head starts the role
@@ -6552,11 +6553,14 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 // (supervise), from the first of three places that names one: the head the start was written with
 // (record.StartAt.MergedHead, rule 1); the head the issue's merge snapshot names at this attempt
 // (record.Merge.Head, rule 2), which a merge the record takes after the start was written gives;
-// and the merged pull request's head read from GitHub (mergedHeadFromGitHub, rule 3). It is ""
-// where none of them gives one, and the caller's start then waits (noStartMergedHead,
-// mergedHeadWait). The record's test is issue.Merge.Head alone, whatever issue.Merge.Number holds,
-// and the state's `why` of an issue whose next change's start waits reads the same field
-// (projection's nextChangeStartWaitReason).
+// and the merged pull request's head read from GitHub (mergedHeadFromGitHub, rule 3). When GitHub
+// answers a head, startMergedHead writes it onto the issue's merge snapshot in a transaction of
+// its own (record.Store.FillMergeHead) before answering it, so the record names the head from then
+// on: every later role start of the change reads it from the snapshot without reading GitHub
+// again, and the state's `why` reads `waiting` only while no place has given one (projection's
+// nextChangeStartWaitReason). A failed write returns its error so the row runs again on its
+// backoff, as a failed GitHub read does. It is "" where none of the three places gives a head,
+// and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at record.StartAt) (string, error) {
 	if at.MergedHead != "" {
 		return at.MergedHead, nil
@@ -6564,7 +6568,17 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 	if issue.Merge.Head != "" {
 		return issue.Merge.Head, nil
 	}
-	return r.mergedHeadFromGitHub(ctx, issue)
+	head, err := r.mergedHeadFromGitHub(ctx, issue)
+	if err != nil || head == "" {
+		return head, err
+	}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.FillMergeHead(ctx, tx, issue.Key, issue.Merge.Number, head)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("record the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+	}
+	return head, nil
 }
 
 // mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
@@ -6572,7 +6586,8 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 // merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
 // branch move reads (branchClient, github_reads' readPullRequest). It returns "" with no error
 // where the snapshot names no pull request, and the caller's start then waits (noStartMergedHead,
-// mergedHeadWait).
+// mergedHeadWait). Its caller (startMergedHead) writes any non-empty head it returns onto the
+// issue's merge snapshot (record.Store.FillMergeHead).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
 	if issue.Merge.Number == 0 {
 		return "", nil

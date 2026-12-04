@@ -3599,8 +3599,9 @@ func rowsText(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
 	return all
 }
 
-// The merge snapshot is the record of the issue's merge: one writer sets it, and nothing else of
-// the record moves it. It stands after each clear of a generation — the issue's own and its
+// The merge snapshot is the record of the issue's merge: PutMergeSnapshot writes it (save a
+// missing head, which FillMergeHead fills), and nothing else of the record moves it. It stands
+// after each clear of a generation — the issue's own and its
 // tree's — and after a whole new record of the issue, as a re-entry writes one. A snapshot of an
 // older merge changes nothing, and a later one replaces it.
 func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
@@ -3719,6 +3720,132 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 	})
 	if got.Merge.Number != 42 || got.Merge.SHA != renamed.SHA {
 		t.Fatalf("the issue's snapshot = %+v, want #42 at %s", got.Merge, renamed.SHA)
+	}
+}
+
+// FillMergeHead fills a missing head on the issue's merge snapshot alone: it sets merge_head where
+// the snapshot names that pull request number and no head, leaves every other field of the
+// snapshot as it stood and keeps the issue among the transaction's writes (IssuesWritten). Where
+// the snapshot names another number, already names a head, or does not stand, it writes nothing,
+// answers false and names no issue. An empty head or a number below 1 is refused before anything
+// is written.
+func TestFillMergeHeadGuardsTheMergeSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	mergedAt := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	filledHead := strings.Repeat("a", 40)
+	otherHead := strings.Repeat("b", 40)
+	sha := strings.Repeat("c", 40)
+
+	read := func(key string) Issue {
+		t.Helper()
+		var got *Issue
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			got, err = records.Issue(ctx, tx, key)
+			must(t, err)
+		})
+		return *got
+	}
+
+	// ACME-1 holds a snapshot for #41 with no head; ACME-2 holds no snapshot at all.
+	withSnapshot := issueFixture("ACME-1")
+	withSnapshot.Parent = nil
+	withoutSnapshot := issueFixture("ACME-2")
+	withoutSnapshot.Parent = nil
+	seed := Merge{Number: 41, SHA: sha, Base: "main", Repo: withSnapshot.Repo, MergedAt: mergedAt}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, withSnapshot))
+		must(t, records.PutIssue(ctx, tx, withoutSnapshot))
+		written, err := records.PutMergeSnapshot(ctx, tx, withSnapshot.Key, seed)
+		if err != nil || !written {
+			t.Fatalf("seed the snapshot = %t, %v, want it written", written, err)
+		}
+	})
+
+	// An empty head or a number below 1 is refused and writes nothing.
+	for _, bad := range []struct {
+		name   string
+		number int
+		head   string
+	}{
+		{"empty head", 41, ""},
+		{"zero number", 0, filledHead},
+		{"negative number", -1, filledHead},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			kept := WithIssueWrites(ctx)
+			written, err := records.FillMergeHead(kept, tx, withSnapshot.Key, bad.number, bad.head)
+			if err == nil || written {
+				t.Fatalf("FillMergeHead(%s) = %t, %v, want an error and nothing written", bad.name, written, err)
+			}
+			if got := IssuesWritten(kept); len(got) != 0 {
+				t.Fatalf("FillMergeHead(%s) kept writes %v, want none", bad.name, got)
+			}
+		})
+	}
+
+	// An issue with no snapshot writes nothing and answers false.
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(ctx)
+		written, err := records.FillMergeHead(kept, tx, withoutSnapshot.Key, 41, filledHead)
+		if err != nil || written {
+			t.Fatalf("FillMergeHead on an issue with no snapshot = %t, %v, want false, nil", written, err)
+		}
+		if got := IssuesWritten(kept); len(got) != 0 {
+			t.Fatalf("FillMergeHead on an issue with no snapshot kept writes %v, want none", got)
+		}
+	})
+	if got := read(withoutSnapshot.Key).Merge; got != (Merge{}) {
+		t.Fatalf("the issue with no snapshot holds %+v, want none", got)
+	}
+
+	// A snapshot naming another pull request writes nothing and answers false.
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(ctx)
+		written, err := records.FillMergeHead(kept, tx, withSnapshot.Key, 42, filledHead)
+		if err != nil || written {
+			t.Fatalf("FillMergeHead for another number = %t, %v, want false, nil", written, err)
+		}
+		if got := IssuesWritten(kept); len(got) != 0 {
+			t.Fatalf("FillMergeHead for another number kept writes %v, want none", got)
+		}
+	})
+	if got := read(withSnapshot.Key).Merge; got != seed {
+		t.Fatalf("the snapshot after a fill for another number = %+v, want %+v", got, seed)
+	}
+
+	// Matching number with no head writes merge_head alone, answers true and notes the issue write.
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(ctx)
+		written, err := records.FillMergeHead(kept, tx, withSnapshot.Key, 41, filledHead)
+		if err != nil || !written {
+			t.Fatalf("FillMergeHead for #41 = %t, %v, want true, nil", written, err)
+		}
+		if got := IssuesWritten(kept); len(got) != 1 || got[0] != withSnapshot.Key {
+			t.Fatalf("FillMergeHead for #41 kept writes %v, want [%s]", got, withSnapshot.Key)
+		}
+	})
+	want := seed
+	want.Head = filledHead
+	if got := read(withSnapshot.Key).Merge; got != want {
+		t.Fatalf("the snapshot after FillMergeHead = %+v, want %+v", got, want)
+	}
+
+	// A snapshot that already names a head keeps it, answers false and notes no issue write.
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(ctx)
+		written, err := records.FillMergeHead(kept, tx, withSnapshot.Key, 41, otherHead)
+		if err != nil || written {
+			t.Fatalf("FillMergeHead over a standing head = %t, %v, want false, nil", written, err)
+		}
+		if got := IssuesWritten(kept); len(got) != 0 {
+			t.Fatalf("FillMergeHead over a standing head kept writes %v, want none", got)
+		}
+	})
+	if got := read(withSnapshot.Key).Merge; got != want {
+		t.Fatalf("the snapshot after a second FillMergeHead = %+v, want %+v", got, want)
 	}
 }
 
