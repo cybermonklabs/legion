@@ -45,3 +45,10 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 - `f15`: `legion-envoy-v35.78.0`, commit `4a5720f4d293a1cd9b5a2a7e1c90e1bf5af2739f`, manifest 12, renderer 4: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f15?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.78.0 /scratch/out/stored-formats/f15`
 
 - `f16`: `legion-envoy-v35.100.0`, commit `172e85fc300ce9563a51744d92473190d55d302c`, manifest 13, renderer 4: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f16?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.100.0 /scratch/out/stored-formats/f16`
+
+## The recorded answers
+
+`<fixture>/answers.json` holds the answers of the base commit `5273c550e7a7d3c1280d9857ee3099dc906ab573` to the fixture's document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
+The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
+The answers are recorded at the base commit, in `git archive 5273c550e7a7d3c1280d9857ee3099dc906ab573 packages/envoy` with only `stored_formats_test.go` and this directory copied in, from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$' ./internal/dispatch/api/ -update-stored-formats`.
+Each `answers.json` that run writes is then copied back here.

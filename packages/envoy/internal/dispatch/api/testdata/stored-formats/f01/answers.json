@@ -1,0 +1,2149 @@
+{
+  "GET /api/v1/artifacts/{id}/changes?from=1&to=2": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "blocks": [],
+      "decision_only": false,
+      "from": 1,
+      "sections": [
+        {
+          "change": "changed",
+          "heading": "Quote",
+          "occurrence": 0
+        }
+      ],
+      "to": 2,
+      "unchanged": false
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/changes>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/changes?from=2&to=3": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "blocks": [],
+      "decision_only": false,
+      "from": 2,
+      "sections": [],
+      "to": 3,
+      "unchanged": true
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/changes>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/reviews": {
+    "body": [
+      {
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "artifact_id": "<id 1>",
+        "ask_id": null,
+        "content_sha256": "690f65b1ca3ac9fedb0264670ff2685b9e4f1d2016075e152fd9c72a71f3f4f5",
+        "content_sha256_source": "insert",
+        "created_at": "<time 1>",
+        "id": "<id 2>",
+        "kind": "person",
+        "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",
+        "state": "approved",
+        "version": 4
+      },
+      {
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "artifact_id": "<id 1>",
+        "ask_id": null,
+        "content_sha256": "690f65b1ca3ac9fedb0264670ff2685b9e4f1d2016075e152fd9c72a71f3f4f5",
+        "content_sha256_source": "insert",
+        "created_at": "<time 2>",
+        "id": "<id 3>",
+        "kind": "person",
+        "reason": null,
+        "state": "approved",
+        "version": 1
+      }
+    ],
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/reviews>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=1": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "decisions.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 0,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 0
+      },
+      "unread": [],
+      "version": 1
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=2": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "decisions.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 0,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 0
+      },
+      "unread": [],
+      "version": 2
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/spec-form?version=3": {
+    "body": {
+      "artifact_id": "<id 1>",
+      "finding_lines": [],
+      "findings": [],
+      "findings_total": 0,
+      "in_scope": false,
+      "name": "decisions.md",
+      "plays": "",
+      "refuses_approval": false,
+      "root": null,
+      "scope": "no_root",
+      "terms": [],
+      "texts": {
+        "claim": 0,
+        "definition": 0,
+        "failing_example": 0,
+        "name": 0,
+        "procedure": 0,
+        "purpose": 0,
+        "statement": 0
+      },
+      "unread": [],
+      "version": 3
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/text?as_of={the cut between versions 1 and 2}": {
+    "body": {
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n",
+      "unsettled": false,
+      "version": 1
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Dispatch-As-Of": [
+        "<time 3>"
+      ],
+      "Dispatch-As-Of-Absent": [
+        "/token"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>?include=text>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees",
+        "Dispatch-Asks"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 4>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n",
+      "named": false,
+      "number": 1,
+      "sha256": "690f65b1ca3ac9fedb0264670ff2685b9e4f1d2016075e152fd9c72a71f3f4f5",
+      "size": 560,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 4>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": false,
+      "number": 1,
+      "sha256": "690f65b1ca3ac9fedb0264670ff2685b9e4f1d2016075e152fd9c72a71f3f4f5",
+      "size": 560,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "blocks": [],
+      "created_at": "<time 4>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n",
+      "named": false,
+      "number": 1,
+      "sha256": "690f65b1ca3ac9fedb0264670ff2685b9e4f1d2016075e152fd9c72a71f3f4f5",
+      "size": 560,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/1?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"decisions-v1.md\"; filename*=UTF-8''decisions-v1.md"
+      ],
+      "Content-Length": [
+        "560"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/1>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n"
+  },
+  "GET /api/v1/artifacts/{id}/versions/2": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 5>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "named": false,
+      "number": 2,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 5>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          },
+          {
+            "content": [
+              {
+                "text": "The replacement adds this paragraph.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": false,
+      "number": 2,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "blocks": [],
+      "created_at": "<time 5>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "named": false,
+      "number": 2,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": null
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/2?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"decisions-v2.md\"; filename*=UTF-8''decisions-v2.md"
+      ],
+      "Content-Length": [
+        "598"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/2>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n"
+  },
+  "GET /api/v1/artifacts/{id}/versions/3": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 6>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "named": true,
+      "number": 3,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3 with Dispatch-Trees: 1": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "created_at": "<time 6>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "markdown_tree": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "Stored formats",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "This synthetic document holds each element its release creates, so that a later build reads it back.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Marks and links",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "text": "A paragraph with ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "strong"
+                  }
+                ],
+                "text": "strong text",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "marker": "*"
+                    },
+                    "type": "emphasis"
+                  }
+                ],
+                "text": "emphasis",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ],
+                "text": "inline code",
+                "type": "text"
+              },
+              {
+                "text": ", ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ],
+                "text": "struck text",
+                "type": "text"
+              },
+              {
+                "text": " and a ",
+                "type": "text"
+              },
+              {
+                "marks": [
+                  {
+                    "attrs": {
+                      "href": "https://example.com/stored-formats"
+                    },
+                    "type": "link"
+                  }
+                ],
+                "text": "link",
+                "type": "text"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Lists",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "A nested item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "list_item"
+                      }
+                    ],
+                    "type": "bullet_list"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "bullet_list"
+          },
+          {
+            "content": [
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The first step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              },
+              {
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "The second step",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "list_item"
+              }
+            ],
+            "type": "ordered_list"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Table",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Element",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "Kind",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_header"
+                  }
+                ],
+                "type": "table_header_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "heading",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "block",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              },
+              {
+                "content": [
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "emphasis",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  },
+                  {
+                    "attrs": {
+                      "alignment": null
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "text": "mark",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    "type": "table_cell"
+                  }
+                ],
+                "type": "table_row"
+              }
+            ],
+            "type": "table"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Code",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "attrs": {
+              "language": "go"
+            },
+            "content": [
+              {
+                "text": "func stored() string { return \"format\" }",
+                "type": "text"
+              }
+            ],
+            "type": "code_block"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "text": "Quote",
+                "type": "text"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "content": [
+              {
+                "content": [
+                  {
+                    "text": "A quoted line of synthetic text.",
+                    "type": "text"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "blockquote"
+          },
+          {
+            "content": [
+              {
+                "text": "The replacement adds this paragraph.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "type": "doc"
+      },
+      "named": true,
+      "number": 3,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3?blocks=true": {
+    "body": {
+      "authors": [
+        {
+          "id": "capture",
+          "kind": "user"
+        }
+      ],
+      "blocks": [],
+      "created_at": "<time 6>",
+      "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n",
+      "named": true,
+      "number": 3,
+      "sha256": "99da738f6da1c783c7fa4946a1a4e6440e4857f02fa3a8cc946a8705f75762d8",
+      "size": 598,
+      "summary": "Captured stored format"
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/v1/artifacts/{id}/versions/3?download=true": {
+    "header": {
+      "Cache-Control": [
+        "private, no-cache"
+      ],
+      "Content-Disposition": [
+        "attachment; filename=\"decisions.md\"; filename*=UTF-8''decisions.md"
+      ],
+      "Content-Length": [
+        "598"
+      ],
+      "Content-Type": [
+        "text/markdown; charset=utf-8"
+      ],
+      "Link": [
+        "</api/v2/artifacts/<id 1>/versions/3>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200,
+    "text": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.\n"
+  },
+  "GET /api/v1/issues/{key}/decisions": {
+    "body": {
+      "decisions": [
+        {
+          "asks": [],
+          "block_id": "<id 4>",
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "heading": "Marks and links",
+          "kept": {
+            "artifact_id": "<id 1>",
+            "block_id": "<id 4>",
+            "changed_version": 1,
+            "kept_at": "<time 7>",
+            "kept_by": "alice"
+          },
+          "kind": "agent",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 4>",
+          "replaced": false,
+          "text": "## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).",
+          "text_sha256": "be356093d3b354e4c448afba50e69de0d2bc5623ff0635905f75921359a421fd",
+          "unsure": false,
+          "waiting_review": false
+        },
+        {
+          "asks": [],
+          "block_id": "<id 5>",
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "heading": "Lists",
+          "kept": {
+            "artifact_id": "<id 1>",
+            "block_id": "<id 5>",
+            "changed_version": 1,
+            "kept_at": "<time 8>",
+            "kept_by": "alice"
+          },
+          "kind": "agent",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 5>",
+          "replaced": false,
+          "text": "## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step",
+          "text_sha256": "8422837a6dae293fbf7547270014fac5fec4ca3df126cb68652a542d10c0b4c9",
+          "unsure": false,
+          "waiting_review": false
+        },
+        {
+          "asks": [],
+          "block_id": "<id 6>",
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "heading": "Table",
+          "kept": {
+            "artifact_id": "<id 1>",
+            "block_id": "<id 6>",
+            "changed_version": 1,
+            "kept_at": "<time 9>",
+            "kept_by": "alice"
+          },
+          "kind": "agent",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 6>",
+          "replaced": false,
+          "text": "## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |",
+          "text_sha256": "0784ab342aa13882cd9dbd562ce240500adcce2390329ab297faa590ec144c57",
+          "unsure": false,
+          "waiting_review": false
+        },
+        {
+          "asks": [],
+          "block_id": "<id 7>",
+          "changed_at": "<time 4>",
+          "changed_version": 1,
+          "heading": "Code",
+          "kept": {
+            "artifact_id": "<id 1>",
+            "block_id": "<id 7>",
+            "changed_version": 1,
+            "kept_at": "<time 10>",
+            "kept_by": "alice"
+          },
+          "kind": "agent",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 7>",
+          "replaced": false,
+          "text": "## Code\n\n```go\nfunc stored() string { return \"format\" }\n```",
+          "text_sha256": "9b19fc41b6383de6fa017a458da804589c87b7859ea172b151ba390a999afa18",
+          "unsure": false,
+          "waiting_review": false
+        },
+        {
+          "asks": [],
+          "block_id": "<id 8>",
+          "changed_at": "<time 5>",
+          "changed_version": 2,
+          "heading": "Quote",
+          "kept": {
+            "artifact_id": "<id 1>",
+            "block_id": "<id 8>",
+            "changed_version": 2,
+            "kept_at": "<time 11>",
+            "kept_by": "alice"
+          },
+          "kind": "agent",
+          "links": [],
+          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 8>",
+          "replaced": false,
+          "text": "## Quote\n\n> A quoted line of synthetic text.\n\nThe replacement adds this paragraph.",
+          "text_sha256": "3ad5bda79408911edd4637033a173a3eb151a0c2c8e12f3d10ebf289e2f8699a",
+          "unsure": false,
+          "waiting_review": false
+        }
+      ],
+      "document": "dispatch://FMT-1/artifact/decisions-md",
+      "open_questions": []
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/issues/FMT-1/decisions>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 200
+  },
+  "POST /api/v1/issues/{key}/artifacts with version 1's stored text": {
+    "body": {
+      "advice": {
+        "decision_blocks": 0,
+        "issue_status": "triage",
+        "legion_managed_status": false,
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "artifact": {
+        "created_at": "<time 12>",
+        "created_by": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "id": "<id 1>",
+        "issue_key": "FMT-1",
+        "kind": "doc",
+        "name": "decisions.md",
+        "primary": false,
+        "project": "FMT",
+        "ref_key": "FMT-1/decisions-md",
+        "role": "decisions",
+        "session_id": null,
+        "slug": "decisions-md",
+        "versions": [
+          {
+            "authors": [
+              {
+                "id": "capture",
+                "kind": "user"
+              }
+            ],
+            "created_at": "<time 4>",
+            "named": false,
+            "number": 1,
+            "size": 560,
+            "summary": null
+          },
+          {
+            "authors": [
+              {
+                "id": "capture",
+                "kind": "user"
+              }
+            ],
+            "created_at": "<time 5>",
+            "named": false,
+            "number": 2,
+            "size": 598,
+            "summary": null
+          },
+          {
+            "authors": [
+              {
+                "id": "capture",
+                "kind": "user"
+              }
+            ],
+            "created_at": "<time 6>",
+            "named": true,
+            "number": 3,
+            "size": 598,
+            "summary": "Captured stored format"
+          }
+        ]
+      },
+      "version": {
+        "authors": [
+          {
+            "id": "session-0123456789abcdef",
+            "kind": "session"
+          }
+        ],
+        "created_at": "<time 1>",
+        "named": false,
+        "number": 4,
+        "size": 560,
+        "summary": null
+      }
+    },
+    "header": {
+      "Content-Type": [
+        "application/json"
+      ],
+      "Link": [
+        "</api/v2/issues/FMT-1/artifacts>; rel=\"successor-version\""
+      ],
+      "Vary": [
+        "Accept-Encoding",
+        "Dispatch-Trees"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ]
+    },
+    "status": 201
+  }
+}
