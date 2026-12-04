@@ -4592,13 +4592,9 @@ const podRoundRetry = time.Minute
 // that begins the wait (startWaitsForPodRound).
 const podRoundWaitLine = "supervise: this start waits for its pod's update round; trying it again every minute, charging nothing"
 
-// startWaitsForPodRound is a start the runtime refused because the live pod it would keep waits
-// for its update round (runtime.ErrAwaitingPodRound): the pod carries no exchange identity, under
-// dispatch_token_broker, and the deployment names no transition token for such a pod; or the pod
-// was built before the deployment defined the claim's role, so it has no launcher, Secret or
-// volume of that role (runtime.AwaitsPodUpdate), which is how a resume or a retry of such a
-// claim, launched with no start row, meets that pod. That is the pod's state, not
-// the claim's failing: charging it would fail a claim whose agent is fine for a pod that only its
+// startWaitsForPodRound handles a start that must wait for a replacement pod
+// (runtime.ErrAwaitingPodRound). That is the pod's state, not the claim's failing:
+// charging it would fail a claim whose agent is fine for a pod that only its
 // round replaces, so the same launch is started again every minute (relaunchLater) until the pod
 // it finds can run it. A round can take hours, so the wait logs one line, with the runtime's
 // refusal, which names the pod, at the refusal that begins it; waiting is whether this refusal is
