@@ -77,7 +77,7 @@ It reads the mark and `av.search` each by a unique key in its select list, as it
 Its last column, `match_search`, is the vector the row stores, which the GIN index `search_text_versions_search` holds.
 The function `search_text_versions_match` (`20261202072449`) answers a query that every stored vector whose whole vector the query matches matches too: each phrase under an even number of negations becomes the `&` of its operands, since a lexeme stored without positions answers a word but not a phrase.
 So a reader matches `match_search` through the index with that function of its query, and rechecks and ranks on `search`.
-A change of a stored `artifact_versions.search` changes the `search` the relation answers for each `'version'` row that names it: only an update of the version's `markdown` makes one, through the trigger `artifact_versions_search`.
+A change of a stored `artifact_versions.search` changes the `search` the relation answers for each `'version'` row that names it, whether it is an update of the version's `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger.
 Each first sweep of the pass logs at ERROR the rows marked `'version'` whose spec vector is gone or changed size since the pass compared them.
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message.
 `store.TextVersionsAt` gives `store.TextVersions`, the relation of the version of each item that held at a cut, only for a cut at or before the reach.
