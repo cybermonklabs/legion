@@ -145,32 +145,50 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 
 // The quiet window starts when the settlement writes the notice, not when its transaction began:
 // a settlement that waited on its locks longer than the quiet time still commits a notice that is
-// not due yet, so the card never goes out before the document has been quiet that long.
+// not due yet, so the card never goes out before the document has been quiet that long. The
+// test's hook holds the settlement a second after its version write, inside its transaction, and
+// then reads the database's clock_timestamp() on another connection, which takes no lock. The
+// settlement writes the notice after the hook returns, and its own clock_timestamp() is read
+// later on the same server's clock, so the notice must be due no earlier than the hook's reading
+// plus the quiet time, exactly: the two readings share one clock, so the row needs no margin for
+// a second one. A window counted from the transaction's start ends at least the whole wait sooner.
+// The row compares due_at with no now() of the database's: a read's now() is a later transaction's
+// start, so requiring the notice due after it holds the commit and the read to within the quiet
+// time on the wall clock, which a loaded machine can overrun. The quiet time is a minute so that
+// the sweep right after the settlement cannot find the notice due on a loaded machine either.
 func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t *testing.T) {
 	t.Parallel()
+	const quiet = time.Minute
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	service.editNoticeQuiet = 500 * time.Millisecond
+	service.editNoticeQuiet = quiet
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
+	var waited time.Time
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID {
 			// The settlement's transaction began before this wait, as it begins before the owner
 			// and advisory locks a busy document makes it wait on.
 			time.Sleep(time.Second)
+			if err := service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&waited); err != nil {
+				return fmt.Errorf("read the database's clock after the wait: %w", err)
+			}
 		}
 		return nil
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	service.afterSettleVersionWrite = nil
+	if waited.IsZero() {
+		t.Fatal("alice's settlement never read the database's clock after its wait")
+	}
 	row, open := readEditNotice(t, service, artifactID)
 	if !open {
 		t.Fatal("alice's settled edit opened no edit notice")
 	}
-	if !row.dueAt.After(row.now) {
-		t.Fatalf("the notice was due at %v, %v before it could be read, want it still inside its quiet window", row.dueAt, row.now.Sub(row.dueAt))
+	if earliest := waited.Add(quiet); row.dueAt.Before(earliest) {
+		t.Fatalf("the notice is due at %v, %v before the database's clock after the settlement's wait, %v, plus the quiet time %v; want it due no earlier", row.dueAt, earliest.Sub(row.dueAt), waited, quiet)
 	}
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
 		t.Fatalf("a sweep right after the settlement = %d sent, %v; want none sent", sent, err)
