@@ -225,15 +225,17 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 // just expired, and a write made on it would land nowhere, leaving a row that reads as a pass
 // that vanished -- the one state that must mean a process died.
 func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
-	// Not parallel: this is the real-timer deadline control. Its 2 s bound uses
-	// context.WithTimeout, and the pass must read the first head inside it.
+	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	first, second := head(1), head(2)
 	h.github.setCheckRuns(gitHubRepository, first.sha, atHead(gitHubRepository, first.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 	h.listHeads(first, second)
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
-	h.reconciler.PassTimeout = 2 * time.Second
+	h.reconciler.PassTimeout = Interval
+	// The pass reads the first head and stalls on the second; the stand-in ends the fake bound
+	// once that held request lands, after checkedPassClock confirms it was armed at PassTimeout.
+	h.boundEndsAtTheStall()
 	h.github.stall(runsOf(second), time.Minute)
 
 	h.pass()

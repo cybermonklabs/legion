@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -246,8 +247,8 @@ func newHarnessOn(t *testing.T, verdict, uri string) *harness {
 // after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that makes
 // it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with nothing
 // driving the loop would wait for ever on a race it lost.
-func (h *harness) openWriter() func() (Writer, error) {
-	requests := cistore.NewVerifyWatch(logging.New("writer"))
+func (h *harness) openWriter(watchOptions ...kvwatch.Option) func() (Writer, error) {
+	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), h.ciClock.Now))
 	return func() (Writer, error) {

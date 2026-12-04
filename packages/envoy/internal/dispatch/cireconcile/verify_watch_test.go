@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -192,6 +195,65 @@ func TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted(t *testing.T)
 	})
 }
 
+// watchWaits stands in for time.AfterFunc in a VerifyWatch's watcher (kvwatch.WithAfterFunc,
+// kvwatch.WithScanIdleAfterFunc): it keeps every wait the watcher arms without starting a real
+// timer, so a test fires the waits it expects and no other wait runs behind it. Scan idle waits go
+// through idleAfter so waits holds only the watcher's stream probes and re-reads.
+type watchWaits struct {
+	mu    sync.Mutex
+	waits []*watchWait
+}
+
+// watchWait is one wait a watchWaits kept, which the test fires itself.
+type watchWait struct {
+	delay   time.Duration
+	fire    func()
+	stopped atomic.Bool
+}
+
+func (w *watchWait) Stop() bool {
+	return !w.stopped.Swap(true)
+}
+
+func (w *watchWaits) options() []kvwatch.Option {
+	return []kvwatch.Option{
+		kvwatch.WithAfterFunc(w.after),
+		kvwatch.WithScanIdleAfterFunc(w.idleAfter),
+	}
+}
+
+func (w *watchWaits) after(d time.Duration, fire func()) kvwatch.Timer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wait := &watchWait{delay: d, fire: fire}
+	w.waits = append(w.waits, wait)
+	return wait
+}
+
+func (w *watchWaits) idleAfter(time.Duration, func()) kvwatch.Timer {
+	return &watchWait{}
+}
+
+// armed returns the newest unstopped wait armed with delay, failing the test when none is pending.
+func (w *watchWaits) armed(t *testing.T, what string, delay time.Duration) *watchWait {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := len(w.waits) - 1; i >= 0; i-- {
+		if w.waits[i].delay == delay && !w.waits[i].stopped.Load() {
+			return w.waits[i]
+		}
+	}
+	var pending []time.Duration
+	for _, wait := range w.waits {
+		if !wait.stopped.Load() {
+			pending = append(pending, wait.delay)
+		}
+	}
+	t.Fatalf("the verify watch armed no %s (%s); armed waits: %v", what, delay, pending)
+	return nil
+}
+
 // After the bucket is deleted and created again, the listing answers the new bucket's requests,
 // each under the new stream's identity, and none of the old bucket's; an answer to a request read
 // in the old bucket is refused by MarkVerified, whose revision would number the new bucket's
@@ -199,6 +261,8 @@ func TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted(t *testing.T)
 func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
+	var waits watchWaits
+	h.reconciler.Open = h.openWriter(waits.options()...)
 	old := verifyHead(1)
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
@@ -215,12 +279,18 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 		t.Fatalf("the bucket created again kept the old stream's identity %d", stream)
 	}
 
-	got := testwait.Until(t, "a listing of the new bucket's request under its stream alone", func() (listed, bool) {
-		got := h.listing()
-		return got, got.holds(fresh, revision) && !got.holdsHead(old) &&
-			!slices.ContainsFunc(got.Requests, func(request contracts.CIVerifyRequest) bool { return request.Stream != stream })
-	})
-	if len(got.Requests) != 1 {
+	// Drive the watcher's stream probe (2 s), then the re-read backoff wait it arms for the
+	// recreated bucket (5 s), before listing so no listing blocks waiting for the re-read to begin.
+	waits.armed(t, "stream probe", 2*time.Second).fire()
+	waits.armed(t, "re-read of the recreated bucket", 5*time.Second).fire()
+
+	got := h.listing()
+	if got.Err != nil {
+		t.Fatalf("list the new bucket's verify requests: %v", got.Err)
+	}
+	if !got.holds(fresh, revision) || got.holdsHead(old) ||
+		slices.ContainsFunc(got.Requests, func(request contracts.CIVerifyRequest) bool { return request.Stream != stream }) ||
+		len(got.Requests) != 1 {
 		t.Fatalf("the new bucket's listing is %+v, want its one request", got)
 	}
 
