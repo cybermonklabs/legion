@@ -970,6 +970,12 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
 	s.writeAuthenticationError(refused, r, err)
+	if refused.body.Len() == 0 {
+		// Nothing was written: err is errDatabaseUnavailable met in the handler, which writeHandlerError
+		// leaves to the layer outside it (answerStoreMissing), and addChangedToRefusals gives that
+		// answer changed [] as it gives every layer's.
+		return
+	}
 	var body errorBody
 	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
 		// A server fault: writeHandlerError answers it 500 {code, error}, so it recurses once.

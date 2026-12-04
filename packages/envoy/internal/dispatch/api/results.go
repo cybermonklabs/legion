@@ -898,7 +898,7 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 // requireIssueExists is the read route's 404 for an issue nobody has.
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return errDatabaseUnavailable
 	}
 	var exists bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {

@@ -134,7 +134,7 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return model.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return model.Deploy{}, false, errDatabaseUnavailable
 	}
 	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, s.deps.Events, model.Deploy{
 		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
@@ -183,7 +183,7 @@ func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []
 		return "", nil, err
 	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return "", nil, errDatabaseUnavailable
 	}
 	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
 	return repo, deploys, err

@@ -134,7 +134,22 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+// writeHandlerError answers err for r, as one function every route's error goes through.
+//
+// An error that is errDatabaseUnavailable, the store helpers' sentinel, is answered by the scope
+// it is met in. A handler that meets it writes nothing: it notes the missing store on its request
+// (apirefusal.NoteStoreMissing) and the layer outside its scope answers 503 DATABASE_UNAVAILABLE
+// (answerStoreMissing), a write no route declares. A layer that meets it, such as the issue
+// upload's closed-issue check, or a caller that has no handler scope or no slot for the note (a
+// handler a test calls directly), writes that answer itself.
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errDatabaseUnavailable) {
+		if r != nil && apirefusal.InHandlerScope(r.Context()) && apirefusal.NoteStoreMissing(r.Context()) {
+			return
+		}
+		writeDatabaseUnavailable(w, r)
+		return
+	}
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)

@@ -1300,7 +1300,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// The route's own handler is the innermost layer: it runs in its handler scope, which holds its
+	// refusals to the codes its row declares (apiRoute.refusalPolicy), and just inside the layer
+	// that answers a store it did not find, so that answer is a layer's write (answerStoreMissing).
+	// Both sit inside the upload's spool and the keyed layer, so a 503 for a missing store releases
+	// the key a keyed write claimed, as any 5xx does.
+	handler := answerStoreMissing(route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2883,9 +2888,17 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
+// errDatabaseUnavailable is the error every store helper returns for a server built with no
+// store (begin, readyPool, refuseOwnerBeforeResolving, readCommentRoutes, requireIssueExists,
+// recordDeploy, currentDeploysIn). A handler returns it as it returns any other error, and
+// writeHandlerError leaves the answer to the layer outside the handler (answerStoreMissing), which
+// writes 503 DATABASE_UNAVAILABLE: that code is no route's own refusal, so no handler writes it.
+// No deployment builds a server without a store.
+var errDatabaseUnavailable = errors.New("database unavailable")
+
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2898,7 +2911,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+		return nil, errDatabaseUnavailable
 	}
 	return s.deps.Store.Pool, nil
 }

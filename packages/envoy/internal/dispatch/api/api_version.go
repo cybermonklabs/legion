@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // apiVersion is the version of the API a route is mounted under, which decides the name and the
@@ -32,22 +34,30 @@ type mount struct {
 	name  string
 }
 
-// withMountedRoute serves handler with route and its version on the request's context. register
-// wraps the routes it mounts in it, outermost (routeHandler), so the layers of the route and its
-// handler answer for one version and read one route.
+// withMountedRoute serves handler with route and its version on the request's context, and with
+// the policy of the codes the route's refusals may carry (apiRoute.refusalPolicy), made once when
+// the route is mounted. register wraps the routes it mounts in it, outermost (routeHandler), so
+// the layers of the route and its handler answer for one version, read one route and are held to
+// one policy.
 func withMountedRoute(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern}, handler)
+	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern}, route.refusalPolicy(), handler)
 }
 
 // withAPIVersion serves handler with version on the request's context and no route, as a test
-// serves a handler of its own under one version.
+// serves a handler of its own under one version. Its refusals are held to no policy.
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: version}, handler)
+	return withMount(&mount{version: version}, nil, handler)
 }
 
-func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
+// withMount serves handler with served on the request's context, and policy on it where there is
+// one (apirefusal.WithRoutePolicy).
+func withMount(served *mount, policy *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), mountKey{}, served)))
+		ctx := context.WithValue(r.Context(), mountKey{}, served)
+		if policy != nil {
+			ctx = apirefusal.WithRoutePolicy(ctx, policy)
+		}
+		handler(w, r.WithContext(ctx))
 	}
 }
 
