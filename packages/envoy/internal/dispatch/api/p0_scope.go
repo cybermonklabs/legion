@@ -400,7 +400,7 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
 // is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
 // or the writer's session is parent's architect. For the architect exception, the session is
-// the one in parent's own issue_role_holders row with the role architect, which the Legion
+// the one in parent's own issue_role_session_holders row with the role architect, which the Legion
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on

@@ -1,6 +1,6 @@
 package api
 
-// v2_role_holders.go names an issue's role holders under /api/v2. The routes #4228 added to
+// v2_role_holders.go names an issue's role holders under /api/v2. The routes added to
 // /api/v1 before /api/v2's change merged (testdata/v1-only-routes.txt) are answered at
 // /api/v2/issues/{key}/role-holder-set, a singleton of the issue whose PUT replaces it whole. A
 // singleton that holds a set is named the singular of the plural /api/v1 named it by, and -set
@@ -16,7 +16,7 @@ package api
 // getIssueRoleHolderSessionSet). It is named by the same rule: role-holder-set qualified by the
 // session the set is keyed on, singular and -set, distinct from role-holder-set a release-before
 // reader already knows. The Legion daemon publishes there, so an old server that does not serve the
-// route answers it with its router's 404 NOT_FOUND, a wait, rather than a coded 400 that the old
+// route answers it with its router's 404 NO_ROUTE, a wait, rather than a coded 400 that the old
 // role-holder-set handler would answer the claim members or two sessions of one role with.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.

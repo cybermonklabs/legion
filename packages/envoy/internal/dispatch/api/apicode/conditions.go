@@ -217,7 +217,8 @@ var (
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
-	// a session that is no session id, a role or a session named twice.
+	// a session that is no session id, a session or a claim named twice, or a role named twice
+	// where the route folds to one session per role.
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 

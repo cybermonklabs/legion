@@ -45,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, on a "+
 			"project a write has marked, whose fold already records what this write's credential would record, "+
 			"answers that set and writes nothing. A body without holders, a session that is not a session id or is "+
-			"over %d bytes, a role, a session or a claim named twice, a claim that is not of the issue and an empty "+
+			"over %d bytes, a session or a claim named twice, a claim that is not of the issue and an empty "+
 			"session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),

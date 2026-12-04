@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,6 +54,20 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
 		ready: readyRoleHolders, window: storetest.XidWindowOf(4,
+			"the clear of both role-holder tables and the mark of the project, the insert of the new set and "+
+				"its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"),
+	},
+	// The role-holder-set and role-holder-session-set routes write as the /api/v1 route does, through
+	// putIssueRoleHoldersFrom, so each holds its writes and the COMMIT to the window and no read.
+	{
+		name: "the role-holder-set route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)",
+		ready: readyRoleHolderSet, window: storetest.XidWindowOf(4,
+			"the clear of both role-holder tables and the mark of the project, the insert of the new set and "+
+				"its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"),
+	},
+	{
+		name: "the role-holder-session-set route", route: "PUT /api/v2/issues/{key}/role-holder-session-set (putIssueRoleHolderSessionSet)",
+		ready: readyRoleHolderSessionSet, window: storetest.XidWindowOf(4,
 			"the clear of both role-holder tables and the mark of the project, the insert of the new set and "+
 				"its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"),
 	},
@@ -166,6 +181,55 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the batch deleting the issue's links and inserting the twenty it names, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
+}
+
+// readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set. The route writes as PUT
+// /api/v1/issues/{key}/role-holders does (putIssueRoleHoldersFrom), its no-op read of the pool
+// outside the transaction, so the window holds its writes and the COMMIT alone.
+func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Role holder set")
+	project, _, _ := strings.Cut(fixture.issueKey, "-")
+	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+fixture.issueKey+"/role-holder-set",
+			map[string]any{"holders": []issueRoleHolder{{Role: "tester", Session: session}}, "actor": daemonSessionOf(project)})
+	}
+	if seeded := publish(fixture.handler, "ses-a"); seeded.Code != http.StatusOK {
+		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())
+	}
+	return fixture.routeWrite(t, "the issue's role holders",
+		func(handler http.Handler) *httptest.ResponseRecorder { return publish(handler, "ses-b") },
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			requireHeldRole(t, fixture.database, fixture.issueKey, "ses-b", "tester")
+		})
+}
+
+// readyRoleHolderSessionSet drives PUT /api/v2/issues/{key}/role-holder-session-set, the by-session
+// route, which writes as the others do (putIssueRoleHoldersFrom).
+func readyRoleHolderSessionSet(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Role holder session set")
+	project, _, _ := strings.Cut(fixture.issueKey, "-")
+	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+fixture.issueKey+"/role-holder-session-set",
+			map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "tester", Session: session}}, "actor": daemonSessionOf(project)})
+	}
+	if seeded := publish(fixture.handler, "ses-a"); seeded.Code != http.StatusOK {
+		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())
+	}
+	return fixture.routeWrite(t, "the issue's role holders",
+		func(handler http.Handler) *httptest.ResponseRecorder { return publish(handler, "ses-b") },
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			requireHeldRole(t, fixture.database, fixture.issueKey, "ses-b", "tester")
+		})
 }
 
 // readyIssueReopen drives PATCH /api/v1/issues/{key} reopening a closed issue whose close
