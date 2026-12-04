@@ -557,8 +557,10 @@ const (
 	// stopped.
 	roomWaitCap = 2 * time.Minute
 	// roomWaitMargin is what roomWait leaves of the test binary's deadline for the failed test's
-	// cleanups, which hold the document service's Shutdown, bounded by ShutdownDrainBudget (9 s):
-	// they took at most 85 ms after a wait that timed out, over every test that uses roomWait.
+	// cleanups, which hold the document service's Shutdown: its drain ends at the test's give-up
+	// (newTestServiceOnTo), where this margin begins, or ShutdownDrainBudget (9 s) after it began
+	// for a service built another way. They took at most 85 ms after a wait that timed out, over
+	// every test that uses roomWait.
 	roomWaitMargin = 30 * time.Second
 )
 

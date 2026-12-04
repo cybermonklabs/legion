@@ -107,6 +107,10 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		// The cleanup's drain ends where the test's waits give up, not ShutdownDrainBudget's 9 s
+		// after it began: an append a loaded runner is slow to land is no fault. A row about the
+		// budget calls Shutdown itself, which keeps the budget, or builds its own service.
+		service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
