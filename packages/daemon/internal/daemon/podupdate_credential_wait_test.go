@@ -1,11 +1,12 @@
 package daemon
 
 // A launcher of an image before the credential wait starts a child at once, as the App its slot's
-// gh files hold, so a start that gives the slot's claim another role waits on its row (the
-// outbox's reroleWaitsForCredential). The image drains: the old launcher alone is no drift that
-// opens a round, and the pod keeps working until its release. Only such a waiting start opens the
-// pod's update round, at once, over a reason of runtime.DriftCredentialWait (waitingStartDrift),
-// so a deployment with no idle release, whose release never comes, still ends the wait.
+// gh files hold, and a launcher of an image before role-init by the start's role readies a child by
+// its slot, so a start that gives the slot's claim another role waits on its row (the outbox's
+// reroleWaitsForCredential). The image drains: the old launcher alone is no drift that opens a
+// round, and the pod keeps working until its release. Only such a waiting start opens the pod's
+// update round, at once, over a reason of runtime.DriftCredentialWait (waitingStartDrift), so a
+// deployment with no idle release, whose release never comes, still ends the wait.
 
 import (
 	"context"

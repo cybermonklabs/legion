@@ -6146,7 +6146,8 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // pods.StartWaitsForPodPrefix otherwise. It is the one telling of every wait of a start on its pod
 // by the start's own fence: the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
 // runtime.DriftRoles), the start gives its claim another role in a slot whose launcher was built
-// before the credential wait (reroleWaitsForCredential, runtime.DriftCredentialWait), or the pod
+// before the credential wait or before role-init by the start's role (reroleWaitsForCredential,
+// runtime.DriftCredentialWait), or the pod
 // refused the launch of the start's claim (runtime.ErrAwaitsPodUpdate, the outbox's supervise
 // start). A claim the pod refused keeps that pod as the one its launch waits on
 // (supervise.Claim.AwaitsPod), so for that wait the walk owns the pod while the refusal stands.
@@ -6204,7 +6205,8 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod made as made says, by the start's own fence (podWaitPrefix), and nil where nothing is told.
 // The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, a
-// launcher before the credential wait, and a launch the pod refused. The issue's claims are read as
+// launcher before the credential wait or before role-init by the start's role, and a launch the pod
+// refused. The issue's claims are read as
 // the walk groups them
 // (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
 // and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
@@ -6307,7 +6309,8 @@ func refusingPod(err error) string {
 // pod of issue under a deployment with no idle release: the pod, the waiting role, how it was
 // made (made: what it was built without, runtime.PodLacks' answer in podMade's words, naming the
 // slot of the claim's agent where that is what it lacks, or that it was built before its launchers
-// waited for a new role's credential), what is true now, and that the pod's disk can hold work a
+// waited for a new role's credential and readied a child by its start's role), what is true now,
+// and that the pod's disk can hold work a
 // role did not push. It tells nobody to take the pod away.
 func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+

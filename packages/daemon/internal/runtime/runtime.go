@@ -137,8 +137,9 @@ type Runtime interface {
 	// push. The daemon opens an update round only where a reason is of a kind that breaks
 	// (DriftReasons.Breaks), or of a kind a start waits on (DriftKind.StartWaits,
 	// DriftReasons.OpensRound): a role the place was built without whose start or claim needs it,
-	// or a slot whose launcher was built before the credential wait where a start that gives its
-	// claim another role waits (IssuePodRoles): the round asks each role of that place to do the
+	// or a slot whose launcher was built before the credential wait or before role-init by the
+	// start's role where a start that gives its claim another role waits (IssuePodRoles): the round
+	// asks each role of that place to do the
 	// steps of its update message (supervise.UpdateTask) and answer (api's claims/ready-for-update),
 	// and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
@@ -273,8 +274,8 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for each
 // kind a start waits on (DriftKind.StartWaits): a role the pod was built without whose start or
 // claim waits for the pod (DriftRoles), and a slot whose launcher was built before the credential
-// wait where a start that gives that slot's claim another role waits for the pod
-// (DriftCredentialWait). Those kinds drain, so their reasons carry no mark. A round
+// wait or before role-init by the start's role where a start that gives that slot's claim another
+// role waits for the pod (DriftCredentialWait). Those kinds drain, so their reasons carry no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -465,23 +466,28 @@ type IssuePodReader interface {
 // that role's own resources, and a launch that replaced it would end every role in it and delete
 // the issue's disk with everything a role did not push. Or the slot's launcher is of an image
 // before the credential wait, and the launch would start the slot as another App than its gh files
-// hold: that launcher starts a child at once, as the App the files held. The launch writes nothing
+// hold: that launcher starts a child at once, as the App the files held. Or the slot's launcher is
+// of an image before role-init by the start's role, and the launch would start the slot as another
+// role than the one it is named for: that launcher readies the child's workspace by the slot, so a
+// reviewer's start in another slot gets no clone of its own, and another role's start in the
+// reviewer's slot leaves the reviews directory uncovered. The launch writes nothing
 // and answers this, naming the pod: for a pod built without the slot or the role, AwaitsPodUpdate,
 // which is also an AwaitingPodRound, and the supervisor charges it nothing, tries it again every
 // minute and keeps that pod on the claim (supervise's startWaitsForPodRound); for a launcher before
-// the credential wait, PodRefusal, and the supervisor charges it nothing, keeps that pod on the
-// claim too, and keeps the claim suspended, trying no launch of it, while that pod stands
-// (supervise's podRefused). The pod's update round, which asks each role in it to push first and
+// the credential wait or before that role-init, PodRefusal, and the supervisor charges it nothing,
+// keeps that pod on the claim too, and keeps the claim suspended, trying no launch of it, while that
+// pod stands (supervise's podRefused). The pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles).
 var ErrAwaitsPodUpdate = errors.New("the issue's pod cannot run this launch, and only its update round or its release replaces it")
 
 // PodRefusal is a launch refused with ErrAwaitsPodUpdate that names Pod, the uid of the issue's
 // live pod that cannot run it, and is no AwaitingPodRound: the pod's launcher of the claim's slot
-// was built before the credential wait, so the supervisor tries no launch of the claim while that
-// pod stands (supervise's podRefused, podStillRefuses) and the daemon queues the claim's start,
-// whose wait on its row opens the pod's round (internal/daemon's reroleWaitsForCredential). Its
-// text is Reason followed by the sentinel's.
+// was built before the credential wait, or before role-init by the start's role, so the supervisor
+// tries no launch of the claim while that pod stands (supervise's podRefused, podStillRefuses) and
+// the daemon queues the claim's start, whose wait on its row opens the pod's round
+// (internal/daemon's reroleWaitsForCredential). Its text is Reason, which names the cause,
+// followed by the sentinel's.
 //
 // Locator is that pod as an AwaitingPodRound's Pod names it: the locator a process of the refused
 // claim in the pod would have had. The claim records no process while it is refused, so its
@@ -576,13 +582,14 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 // pod: PodLacks is what the pod was built without of a launch whose claim runs in slot on a step
 // of role (PodLacks, the package rule), and that pod's uid, so a replacement between two reads
 // cannot pair an old pod's missing names with another pod's uid. SlotWaitsForCredential is
-// whether the launcher of slot in the issue's live pod starts a child only once the slot's gh
-// files hold the start's credential, with that pod's uid where it does not: a launcher of an image
-// before that wait, which a start that gives the slot's claim another role waits out until the
-// pod's update round, which that waiting start opens (DriftCredentialWait, internal/daemon's
-// waitingStartDrift), or its release. SlotWaitsForCredential refuses a slot no claim token of the
-// issue carries, which no launcher of it can serve. A runtime with no pods (tmux) does not
-// implement it.
+// whether the launcher of slot in the issue's live pod said both that it starts a child only once
+// the slot's gh files hold the start's credential and that its role-init readies a child by the
+// start's role, with that pod's uid where it did not: a launcher of an image before the credential
+// wait, or before that role-init, which a start that gives the slot's claim another role waits out
+// until the pod's update round, which that waiting start opens (DriftCredentialWait,
+// internal/daemon's waitingStartDrift), or its release. SlotWaitsForCredential refuses a slot no
+// claim token of the issue carries, which no launcher of it can serve. A runtime with no pods
+// (tmux) does not implement it.
 type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 	SlotWaitsForCredential(issue string, slot claim.Agent) (pod string, waits bool, err error)

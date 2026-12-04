@@ -636,8 +636,9 @@ type Claim struct {
 	// launch try was refused because that pod waits for its update round
 	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
 	// deployment defined the claim's role, runtime.AwaitsPodUpdate), or because the pod's launcher
-	// of its slot was built before the credential wait, which leaves the claim suspended
-	// (runtime.PodRefusal, podRefused), and the claim records no process (Locator is nil) until a
+	// of its slot was built before the credential wait or before role-init by the start's role,
+	// which leaves the claim suspended (runtime.PodRefusal, podRefused), and the claim records no
+	// process (Locator is nil) until a
 	// later try starts one. It is memory only, as ProcessGone is: Machine.Claim and View report
 	// it, the daemon's pod-update sweep reads it off the machine of each claim that records no
 	// process (Machine.AwaitsPod), and the store never writes or reads it. A daemon restart
@@ -4204,8 +4205,9 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // (startWaitsForStore), as is one the runtime refused for want of its pod's update round
 // (startWaitsForPodRound): a pod with no exchange identity, or one built without the slot of the
 // claim or the role of its step (runtime.AwaitsPodUpdate). Nor is a launch the runtime refuses
-// because the launcher of the claim's slot was built before the credential wait
-// (runtime.PodRefusal): it is charged nothing, keeps its refusal as the claim's last start
+// because the launcher of the claim's slot was built before the credential wait or before role-init
+// by the start's role (runtime.PodRefusal): it is charged nothing, keeps its refusal as the claim's
+// last start
 // failure, and leaves the claim suspended for the daemon, no launch of it tried while that pod
 // stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). A
 // launch that fails stops the process it

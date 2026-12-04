@@ -975,11 +975,15 @@ func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack
 }
 
 // SlotWaitsForCredential satisfies runtime.IssuePodRoles: the uid of the issue's pod whose
-// launcher of slot is connected and said in its hello no credential wait (launchers.credentialWaits),
-// and false; "" and true where that launcher waits, or where no launcher of the slot is connected.
-// It refuses a slot no claim token of the issue carries (claim.AgentToken), and a project no token
-// spells: no launcher serves such a slot, and an answer that it waits would let a re-role into it
-// start with no credential wait. It reads the launchers this runtime accepted and makes no API call.
+// launcher of slot is connected and did not say in its hello both that it waits for a start's
+// credential and that its role-init readies a child by the start's role (launchers.credentialWaits),
+// and false; "" and true where that launcher said both, or where no launcher of the slot is
+// connected. A launcher that lacks either member cannot start the slot's claim in another role: it
+// would start the child at once as the App the slot's gh files held, or ready the workspace of the
+// slot's role. It refuses a slot no claim token of the issue carries (claim.AgentToken), and a
+// project no token spells: no launcher serves such a slot, and an answer that it waits would let a
+// re-role into it start with no credential wait. It reads the launchers this runtime accepted and
+// makes no API call.
 func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string, bool, error) {
 	project, err := claim.ProjectToken(r.project)
 	if err != nil {

@@ -11,7 +11,7 @@ That session's transcript can hold a GitHub token of the earlier role's App that
 The release before this one names each column of `claims` it reads and writes, so it neither reads nor writes `role_change`, and every row it inserts takes null.
 A daemon of this release reads and writes the column with every claim, so it fails every read and write of a claim once the way back has dropped it: every daemon on the database rolls back together.
 
-This release also writes a new key of a supervise start, `refusedPod`, the uid of the issue pod whose refusal of a claim's launch queued the start: a pod whose launcher of the claim's slot was built before the credential wait refused a launch that would start the slot as another App.
+This release also writes a new key of a supervise start, `refusedPod`, the uid of the issue pod whose refusal of a claim's launch queued the start: a pod whose launcher of the claim's slot was built before the credential wait or before role-init by the start's role refused a launch that would start the slot as another App or another role.
 An earlier release refuses a queued row that carries it.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes `refusedPod` off each queued supervise row, drops `claims.role_change` and deletes the migration's version row, so the roll-forward's `Migrate` runs this file again and adds the column, null on every row.

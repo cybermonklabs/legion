@@ -65,8 +65,9 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // A pod held for either would stand idle for all that time.
 //
 // A start that waits for the pod because the pod lacks the slot of its claim or the role of its
-// step, or because its claim's slot runs a launcher from before the credential wait
-// (pods.StartWaitsForPodSQL, which tests the row's awaits_pod_since and never its last error).
+// step, or because its claim's slot runs a launcher from before the credential wait or before
+// role-init by the start's role (pods.StartWaitsForPodSQL, which tests the row's awaits_pod_since
+// and never its last error).
 // Such a start is no delivery the pod waits for, and only its update round or its release lets it
 // start; the view's StartsWaitingForPod lists the roles of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds

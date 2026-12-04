@@ -25,8 +25,9 @@ import (
 // (workflow.RetroAgentRole), whatever role the start names (startRole).
 //
 // A re-role waits first, with nothing of the claim changed, where the claim's slot in the issue's
-// live pod runs a launcher of an image before the credential wait (reroleWaitsForCredential). It
-// then asks a claim that still runs a process to suspend, and is a wait (wait.ErrWaiting) until it
+// live pod runs a launcher of an image before the credential wait or before role-init by the
+// start's role (reroleWaitsForCredential). It then asks a claim that still runs a process to
+// suspend, and is a wait (wait.ErrWaiting) until it
 // runs nothing. It judges the start's standing again under the machine's lock, and work the record
 // no longer asks of the claim there is supervise.ErrStepLeft with nothing of the claim's role
 // changed: the outbox's start then finishes the row without acting, since the start of the step
@@ -216,21 +217,24 @@ func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what str
 
 // reroleWaitsForCredential is the fence the start of an entry, a look or the retro after a close
 // that re-roles its claim, token, into role carries where the claim's slot in the issue's live pod
-// runs a launcher of an image before the credential wait (runtime.IssuePodRoles'
-// SlotWaitsForCredential): that launcher starts a child at once, though the re-role has just written
-// the new role's credential into the slot (the sandbox runtime's writeLaunchCredential), so the
-// child would act as the App its gh files held, the earlier role's, until the next refresh and the
-// kubelet's sync. It answers a wait, told as every wait of a start on its pod by the start's own
-// fence is (podWaitPrefix, with the pod made before launchersWaitedForCredential), which is
-// runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on its own
-// backoff with nothing of the claim changed. The wait is what opens the pod's update round: the
-// image of that launcher drains, so the pod is no drift that opens a round until such a start waits
-// here, and the sweep then opens the round over the pod at once (waitingStartDrift,
-// runtime.DriftCredentialWait), whose replacement, or the pod's release, brings launchers that
-// wait. A runtime with no pods answers nothing, and a start that re-roles nothing never asks. A slot
-// with no launcher connected answers that it waits, which is what a daemon that has just restarted
-// reads of every slot. A claim whose token names no slot (claim.Token.Slot), and a slot the runtime
-// refuses, is refused: no launcher serves it, so no answer that it waits can stand.
+// runs a launcher of an image before the credential wait or before role-init by the start's role
+// (runtime.IssuePodRoles' SlotWaitsForCredential): a launcher before the credential wait starts a
+// child at once, though the re-role has just written the new role's credential into the slot (the
+// sandbox runtime's writeLaunchCredential), so the child would act as the App its gh files held,
+// the earlier role's, until the next refresh and the kubelet's sync; and a launcher before
+// role-init by the start's role readies every child's workspace by its slot, so a reviewer's start
+// in another slot gets no clone of its own and another role's start in the reviewer's slot leaves
+// the reviews directory uncovered. It answers a wait, told as every wait of a start on its pod by
+// the start's own fence is (podWaitPrefix, with the pod made before launchersWaitedForCredential),
+// which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on
+// its own backoff with nothing of the claim changed. The wait is what opens the pod's update round:
+// the image of that launcher drains, so the pod is no drift that opens a round until such a start
+// waits here, and the sweep then opens the round over the pod at once (waitingStartDrift,
+// runtime.DriftCredentialWait), whose replacement, or the pod's release, brings launchers that say
+// both. A runtime with no pods answers nothing, and a start that re-roles nothing never asks. A
+// slot with no launcher connected answers that it waits, which is what a daemon that has just
+// restarted reads of every slot. A claim whose token names no slot (claim.Token.Slot), and a slot
+// the runtime refuses, is refused: no launcher serves it, so no answer that it waits can stand.
 func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {

@@ -40,7 +40,7 @@ var implementerWaits = pods.StartWaitsForPodPrefix + "implementer of " + podUpda
 // implementer's claim, re-roled onto it, in a pod whose launchers predate the credential wait, as
 // the outbox's reroleWaitsForCredential writes it: the pod holds the slot and the role.
 var testerCredentialWaits = pods.StartWaitsForPodPrefix + "tester of " + podUpdateIssue + ", in the pod " + podUpdatePod +
-	" built before its launchers waited for a new role's credential: " + runtime.ErrAwaitsPodUpdate.Error()
+	" built before " + launchersWaitedForCredential + ": " + runtime.ErrAwaitsPodUpdate.Error()
 
 // podBuiltBeforeChecker is the pod-update rig over roles whose issue pod, podUpdatePod, the runtime
 // says was built without the checker (runtime.IssuePodRoles).
@@ -160,7 +160,7 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 			want: "start of checker waits for pod " + podUpdatePod + ", built without checker", kind: runtime.DriftRoles},
 		{name: "a re-role that waits for its slot's launcher", drift: func(r *podUpdateRig) {
 			r.startWaitsClaim(claim.RoleTester, r.tokens[claim.RoleImplementer], testerCredentialWaits, true)
-		}, want: "start of tester in the slot implementer waits for pod " + podUpdatePod + ", built before its launchers waited for a new role's credential",
+		}, want: "start of tester in the slot implementer waits for pod " + podUpdatePod + ", built before " + launchersWaitedForCredential,
 			kind: runtime.DriftCredentialWait},
 		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
 			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})

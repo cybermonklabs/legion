@@ -1109,8 +1109,9 @@ type Issue struct {
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step; the start
-	// gives its claim another role in a slot whose launcher was built before the credential wait; or
-	// the pod refused the launch of the start's claim. Each is named by its role and the token of the
+	// gives its claim another role in a slot whose launcher was built before the credential wait or
+	// before role-init by the start's role; or the pod refused the launch of the start's claim. Each
+	// is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
 	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists
 	// already, a resume's or a retry's, is under `workers` too. Absent where none waits, and absent

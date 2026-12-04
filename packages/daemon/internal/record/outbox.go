@@ -1212,8 +1212,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
 // of the start's claim or before the deployment defined the role of its step (the outbox's
 // roleWaitsForItsPod), or one whose launcher of the slot of a claim the start gives another role
-// starts a child before its gh files hold the new role's credential (reroleWaitsForCredential),
-// where something holds back what
+// starts a child before its gh files hold the new role's credential or readies a child by its slot
+// (reroleWaitsForCredential), where something holds back what
 // would end that wait: the idle rule keeps the pod because a suspension the operator or the
 // controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
 // that hold); or no claim records the pod, no update round is open over it and no pause's hold

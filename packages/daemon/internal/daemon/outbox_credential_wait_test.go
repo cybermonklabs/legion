@@ -20,21 +20,23 @@ import (
 )
 
 // A re-role writes the new role's credential into its claim's slot of the live pod and starts the
-// generation once the slot's launcher holds it (the sandbox runtime's writeLaunchCredential). A
-// launcher of an image before that wait starts the child at once, acting as the App its gh files
-// held, the earlier role's, until the next refresh and the kubelet's sync. So the start of the
-// tester's entry for key a's agent, `…-implementer`, whose stored role is the implementer, waits on
-// its row where the pod's launcher of the slot `implementer` said no credential wait
-// (podRolesRuntime.oldLaunchers): the error is a wait and runtime.ErrAwaitsPodUpdate, its text
-// begins with pods.StartWaitsForPodPrefix and names the pod and why it waits, the claim keeps the
-// implementer's role, and the runtime is asked no launch. That wait is what opens the pod's update
-// round (waitingStartDrift, runtime.DriftCredentialWait), since the launcher's image alone drains,
-// and the round, or the pod's release, replaces the pod with launchers that wait
+// generation once the slot's launcher holds it (the sandbox runtime's writeLaunchCredential), and
+// the launcher's role-init readies the child's workspace by the start's role. A launcher of an
+// image before the credential wait starts the child at once, acting as the App its gh files held,
+// the earlier role's, until the next refresh and the kubelet's sync; a launcher of an image before
+// role-init by the start's role readies every child by its slot. So the start of the tester's entry
+// for key a's agent, `…-implementer`, whose stored role is the implementer, waits on its row where
+// the pod's launcher of the slot `implementer` lacks either member (podRolesRuntime.oldLaunchers):
+// the error is a wait and runtime.ErrAwaitsPodUpdate, its text begins with
+// pods.StartWaitsForPodPrefix and names the pod and why it waits, the claim keeps the implementer's
+// role, and the runtime is asked no launch. That wait is what opens the pod's update round
+// (waitingStartDrift, runtime.DriftCredentialWait), since the launcher's image alone drains, and
+// the round, or the pod's release, replaces the pod with launchers that say both
 // (TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun).
 //
-// The control is the same start where that launcher waits: the claim takes the tester's role and
-// is resumed. A start that re-roles nothing — the implementer's own entry — is not held by the
-// launcher that makes no wait.
+// The control is the same start where that launcher said both members: the claim takes the tester's
+// role and is resumed. A start that re-roles nothing — the implementer's own entry — is not held by
+// a launcher that lacks either member.
 func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -126,7 +128,7 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Fatalf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
 			}
-			want := pods.StartWaitsForPodPrefix + "tester of LEGION-208, in the pod pod-1 built before its launchers waited for a new role's credential"
+			want := pods.StartWaitsForPodPrefix + "tester of LEGION-208, in the pod pod-1 built before " + launchersWaitedForCredential
 			if !strings.HasPrefix(err.Error(), want) {
 				t.Errorf("the wait reads %q, want it to begin %q", err, want)
 			}
@@ -135,6 +137,132 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 			}
 			if got := machine.Claim().State; got != supervise.StateSuspended {
 				t.Errorf("the claim is %s, want it suspended, running nothing", got)
+			}
+		})
+	}
+}
+
+// A re-role between two roles of the same App — here key b's agent `…-tester` moving from the
+// tester's step to the reviewer's — still waits and opens the pod's update round where the runtime
+// answers that the slot's launcher lacks either hello member (here a launcher that waits for the
+// credential and lacks startRoleInit, which the sandbox runtime answers false for in
+// SlotWaitsForCredential): the daemon reads only that answer, holds the start on its row with the
+// claim still on the tester's role, and the sweep's waitingStartDrift reads one reason of
+// runtime.DriftCredentialWait that opens the round and breaks nothing. Control: where the runtime
+// answers that the slot's launcher said both members, the claim takes the reviewer's role and is
+// resumed.
+func TestAReroleBetweenRolesOfOneAppWaitsForTheRoundUntilTheSlotReadiesByTheStartsRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		ready    bool
+		wantRole claim.Role
+	}{
+		{name: "the slot's launcher lacks startRoleInit", wantRole: claim.RoleTester},
+		{name: "control: the slot's launcher said both credentialWait and startRoleInit", ready: true, wantRole: claim.RoleReviewer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
+			putOutboxIssue(t, pool, records, issue)
+			keyed := mustClaimToken(t, issue.Key, claim.RoleTester)
+			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
+			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			oldLaunchers := map[claim.Agent]string{claim.Agent(claim.RoleTester): "pod-1"}
+			if tc.ready {
+				oldLaunchers = nil
+			}
+			sup.deps.Runtime = podRolesRuntime{Runtime: rt, oldLaunchers: oldLaunchers}
+			st := outboxTreeStore(t, pool, issue.Tree)
+			sup.deps.Store, sup.store = st, st
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleTester, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatalf("create the claim of key b: %v", err)
+			}
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: keyed, Exempt: true}); err != nil {
+				t.Fatalf("spawn key b's agent: %v", err)
+			}
+			launch := machine.Claim().Generation
+			if err := machine.Handle(ctx, supervise.RequestRegister{Claim: keyed, Generation: launch, Session: "ses-b", SessionFile: "/tmp/b.jsonl"}); err != nil {
+				t.Fatalf("register key b's agent: %v", err)
+			}
+			if err := machine.Handle(ctx, supervise.RequestReady{Claim: keyed, Generation: launch, Session: "ses-b"}); err != nil {
+				t.Fatalf("ready key b's agent: %v", err)
+			}
+			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: keyed, By: supervise.SuspendedByDaemon, Reason: "its step ended"}); err != nil {
+				t.Fatalf("suspend key b's agent: %v", err)
+			}
+			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
+				t.Fatal(err)
+			}
+			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+				trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), idleReleases: true,
+				now: time.Now,
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				},
+			}
+			launches := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn"))
+
+			named, err := record.SuperviseClaimNamed("legion", issue.Key, claim.RoleReviewer, keyed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Claim: named,
+				Phase: phase.Reviewing, Entry: 2, Task: "Review it.", Generation: 1}, time.Now())
+			start.ID = 73
+			err = runner.execute(ctx, start)
+			asked := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn")) - launches
+			if got := machine.Claim().Role; got != tc.wantRole {
+				t.Errorf("after the start the claim holds the role %s, want %s", got, tc.wantRole)
+			}
+			if tc.ready {
+				if err != nil || asked != 1 {
+					t.Fatalf("the start = %v with %d launches asked, want it to launch the claim once", err, asked)
+				}
+				return
+			}
+			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Fatalf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
+			}
+			wantPrefix := pods.StartWaitsForPodPrefix + "reviewer of LEGION-208, in the pod pod-1 built before " + launchersWaitedForCredential
+			if !strings.HasPrefix(err.Error(), wantPrefix) {
+				t.Errorf("the wait reads %q, want it to begin %q", err, wantPrefix)
+			}
+			if asked != 0 {
+				t.Errorf("the runtime was asked %d launches, want none while the slot's launcher lacks startRoleInit", asked)
+			}
+			if got := machine.Claim().State; got != supervise.StateSuspended {
+				t.Errorf("the claim is %s, want it suspended, running nothing", got)
+			}
+			retried := retriedAfter(start, err, time.Now())
+			if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
+				values ($1, $2, $3, 2, now() + interval '1 day', $4, now())`, string(retried.Kind), retried.Issue, retried.Payload, retried.LastError); err != nil {
+				t.Fatalf("store the waiting start row: %v", err)
+			}
+			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
+				runtime: sup.deps.Runtime, supervisor: sup}
+			waiting, err := s.startsWaitingForPod(ctx)
+			if err != nil {
+				t.Fatalf("read the starts that wait for their pod: %v", err)
+			}
+			claims, err := sup.Claims(ctx)
+			if err != nil {
+				t.Fatalf("read the claims: %v", err)
+			}
+			drift := s.groupDrift(ctx, issue.Key, claims, "pod-1", waiting[issue.Key])
+			want := runtime.DriftReasons{{Kind: runtime.DriftCredentialWait,
+				Text: credentialWaitReason(claim.RoleReviewer, claim.Agent(claim.RoleTester), "pod-1")}}
+			if drift.reading != podRead || !slices.Equal(drift.reasons, want) || !drift.reasons.OpensRound() || drift.reasons.Breaks() {
+				t.Errorf("the sweep reads the pod as %+v, want the reasons %+v, which open a round and break nothing", drift, want)
 			}
 		})
 	}

@@ -4,8 +4,9 @@ package api
 // (api.OperatorClaim: `GET /legion/v1/operator/claims` and every operator route that answers a
 // claim) gains `unrecordedRefusal`, `{since, attempts, error}`, while a fact of a launch of the
 // claim that its issue's pod refused (runtime.PodRefusal: the pod's launcher of the claim's slot
-// was built before the credential wait) has not been taken by the daemon's store: the refusal's
-// report, which tells the issue and the controller and queues the claim's start, or its re-check
+// was built before the credential wait or before role-init by the start's role) has not been taken
+// by the daemon's store: the refusal's report, which tells the issue and the controller and queues
+// the claim's start, or its re-check
 // at the end of a start row (supervise.Claim.UnrecordedRefusal). `since` is when the oldest such
 // fact's first try failed, `attempts` how many of its tries have failed, and `error` its last
 // try's error; the key is absent while no such fact fails. `legion claims list` prints it as the

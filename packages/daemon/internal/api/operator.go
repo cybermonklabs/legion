@@ -184,8 +184,9 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 // claim is (startUnderWay), never with the 500 of a launch that failed, and its task goes to the
 // claim that waits. A claim that records no such pod does not wait — the store refused the
 // claim's write and the machine was built again over its row — and the error is the answer. So is
-// a launch refused because the launcher of the claim's slot was built before the credential wait
-// (runtime.PodRefusal), which is no wait for the round, though the claim keeps that pod as the one
+// a launch refused because the launcher of the claim's slot was built before the credential wait or
+// before role-init by the start's role (runtime.PodRefusal), which is no wait for the round, though
+// the claim keeps that pod as the one
 // its launch waits on: the machine suspends the claim (supervise's podRefused), and the daemon
 // queues the start that brings it back once another pod stands (workflow's podRefusedLaunch).
 func waitsForPodRound(m *supervise.Machine, err error) bool {

@@ -103,6 +103,13 @@ type launcherSession struct {
 	// image before that wait says nothing: a start that gives its slot's claim another role waits
 	// for the pod's update round (Runtime.SlotWaitsForCredential).
 	credentialWait bool
+	// startRoleInit is whether this launcher's hello said its role-init readies a child's workspace
+	// by the start's role, not by its slot (shimwire.LauncherHello.StartRoleInit). A launcher of an
+	// image before it says nothing and readies every child by its slot's name, so a launch into it
+	// of the reviewer in another slot, or of another role in the reviewer's slot, is refused
+	// (relaunch, readiesOtherWorkspace), and a start that gives its slot's claim another role waits
+	// for the pod's update round (Runtime.SlotWaitsForCredential).
+	startRoleInit bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -133,7 +140,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, startRoleInit: hello.StartRoleInit}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -276,10 +283,13 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 }
 
 // credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from, and
-// whether its hello said it starts a child only once the slot's gh files hold the start's
-// credential (launcherSession.credentialWait). It answers "" and true where no launcher of the
-// slot is connected, as for every slot right after a daemon restart, though a pod the release
-// before built may still stand: the launch itself then reaches the launcher and reads its hello.
+// whether its hello said both that it starts a child only once the slot's gh files hold the start's
+// credential (launcherSession.credentialWait) and that its role-init readies a child by the start's
+// role (launcherSession.startRoleInit): a launcher that lacks either cannot start the slot's claim
+// in another role, as the App the slot's gh files held or in the workspace of the slot's role. It
+// answers "" and true where no launcher of the slot is connected, as for every slot right after a
+// daemon restart, though a pod the release before built may still stand: the launch itself then
+// reaches the launcher and reads its hello.
 func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
@@ -292,7 +302,7 @@ func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
 	if session.closed {
 		return "", true
 	}
-	return session.podUID, session.credentialWait
+	return session.podUID, session.credentialWait && session.startRoleInit
 }
 
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it

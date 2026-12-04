@@ -4253,7 +4253,8 @@ type Store interface {
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
 // claim runs in or the role of its step, or because it gives its claim another role in a slot whose
-// launcher was built before the credential wait, and when that wait began: the oldest
+// launcher was built before the credential wait or before role-init by the start's role, and when
+// that wait began: the oldest
 // awaits_pod_since of the rows that wait with that role and claim (Store.StartsWaitingForPodSince). Role is the role of
 // the step; Token is the claim the start acts on (SuperviseRequest.ClaimOf), the claim its row names or the role's
 // own, which the served state names it by; Slot is the slot that claim runs in (claim.Token.Slot), a

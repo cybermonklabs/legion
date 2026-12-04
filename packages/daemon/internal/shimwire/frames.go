@@ -222,6 +222,12 @@ type LauncherHello struct {
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
 	CredentialWait bool `json:"credentialWait,omitempty"`
+	// StartRoleInit says this launcher's role-init readies a child's workspace by the role of its
+	// start (the generation's LEGION_ROLE), not by the slot it runs in (Role): the reviewer's own
+	// clone for a reviewer's start, and the cover of the volume's reviews directory for every other
+	// role's, so a keyed agent's later step in another role's slot gets its own role's workspace. A
+	// launcher of an image before it readies a child's workspace by its slot and sends no member.
+	StartRoleInit bool `json:"startRoleInit,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the

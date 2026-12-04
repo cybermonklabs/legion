@@ -26,9 +26,9 @@ import (
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
 // deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
-// oldLaunchers names each slot whose launcher in the pod of that uid said in its hello no
-// credential wait, as a launcher of an image before that wait says it, until a replacement takes
-// that pod (replaced); nil is a pod whose launchers all wait. It also answers
+// oldLaunchers names each slot whose launcher in the pod of that uid lacked credentialWait or
+// startRoleInit in its hello, as a launcher of an image before either says it, until a replacement
+// takes that pod (replaced); nil is a pod whose launchers said both. It also answers
 // runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the slots the
 // issue's plan names; nil answers nothing, which every sweep test that sets no slots reads.
 type podRolesRuntime struct {
@@ -60,9 +60,9 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 	return pod, lack
 }
 
-// SlotWaitsForCredential answers the pod's uid and no wait for a slot of oldLaunchers while its
-// pod stands, and otherwise that the launcher waits for a start's credential, as the Sandbox
-// runtime answers a launcher of this release and a slot with no launcher connected: the pod that
+// SlotWaitsForCredential answers the pod's uid and false for a slot of oldLaunchers while its
+// pod stands, and otherwise true, as the Sandbox runtime answers a launcher of this release (which
+// says both credentialWait and startRoleInit) and a slot with no launcher connected: the pod that
 // replaces an old one is built by this release.
 func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
 	pod, old := r.oldLaunchers[slot]

@@ -32,7 +32,8 @@ import (
 // The roles can keep working under the drift of a round the project's controller asked for, and
 // of a round the walk opened only for a start or a claim of a role the pod was built without
 // (runtime.DriftRoles), or for a start that waits on a slot whose launcher was built before the
-// credential wait (runtime.DriftCredentialWait), each a kind that drains and that a start waits
+// credential wait or before role-init by the start's role (runtime.DriftCredentialWait), each a
+// kind that drains and that a start waits
 // on: every role the pod was built with keeps working in it, and only the waiting start cannot run
 // until the pod is replaced.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
@@ -304,7 +305,8 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // not be made (failed). It names the pod, what the read found or why it failed, the state of each
 // claim of the issue, what the round was opened for, that the daemon pushes and saves nothing, that
 // the daemon opens a round of its own over the pod for a drift that breaks it, and for a role that
-// must start and that the pod lacks, or whose slot's launcher was built before the credential wait,
+// must start and that the pod lacks, or whose slot's launcher was built before the credential wait
+// or before role-init by the start's role,
 // again only after a role of the issue starts or runs a turn, an hour after a read that failed, or
 // once the pod moves, where that role waited before this read, while a role that begins to wait
 // after it opens the round at once (podKeepStands), that the project's controller can still ask for

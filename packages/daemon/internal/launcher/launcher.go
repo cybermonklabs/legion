@@ -408,8 +408,11 @@ func (m *manager) logf(format string, args ...any) {
 // hello names the launcher's leak-check pin and whether this process has installed it, so the
 // daemon pushes the check only to a launcher that still needs it. It also says that this launcher
 // looks a session named by its id alone up in the session table (resumesBySession, which start's
-// lookup serves), and that it reads the issue workspace (readsWorkspace, readWorkspace): the
-// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. The
+// lookup serves), that it reads the issue workspace (readsWorkspace, readWorkspace), that it starts
+// a child only once its gh files hold the credential a start names (credentialWait), and that its
+// role-init readies a child's workspace by the start's role (startRoleInit, roleWorkspace): the
+// daemon names a session that way, asks for the read, names a credential, or starts the reviewer
+// in another slot or another role in the reviewer's slot, only of a launcher whose hello said so. The
 // acknowledgement is logged as one line, so a launcher the daemon accepted reads apart from one
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
@@ -429,7 +432,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true,
+		ResumesBySession: true, ReadsWorkspace: true, StartRoleInit: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
