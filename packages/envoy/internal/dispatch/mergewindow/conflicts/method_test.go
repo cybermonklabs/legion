@@ -587,6 +587,10 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 
 	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
 	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() {
+		conflicts.WaitMaintenance(changedHandler)
+		conflicts.WaitMaintenance(unchangedHandler)
+	})
 	changedServer := httptest.NewServer(changedHandler)
 	defer changedServer.Close()
 	unchangedServer := httptest.NewServer(unchangedHandler)
@@ -595,8 +599,9 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
 
 	// First request lands m_apart and m_moved, exercises Step 2 + Step 3 against stale
-	// protected p12 (creating and caching its squash commit), and triggers maintenance
-	// (clearing kept landings and kept step-2 merges and deleting loose objects).
+	// protected p12 (creating and caching its squash commit), and starts maintenance passes
+	// (clearing kept landings and kept step-2 merges and deleting loose objects) beside its
+	// comparisons.
 	req1 := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{
 		{Head: o.SHA("m_apart"), Protected: o.SHA("p12")},
 		{Head: o.SHA("m_moved"), Protected: o.SHA("p11")},
@@ -633,6 +638,20 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 	if beforeAfter1 < 1 {
 		t.Fatalf("BeforeMisses after req1 = %d, want >= 1", beforeAfter1)
 	}
+
+	// A pass runs beside the comparisons, and one that falls due while another runs starts none,
+	// so req1's comparisons may have kept their landings after its last pass cleared them. Let
+	// every pass end, start one after req1's comparisons with a forward-merge answer, which counts
+	// as work and keeps no landing, and let it end too.
+	conflicts.WaitMaintenance(changedHandler)
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("the forward-merge answer that starts a pass: %+v", f.Answers[0])
+	}
+	conflicts.WaitMaintenance(changedHandler)
 
 	runAndCompare(req2)
 	landingAfter2 := conflicts.LandingMisses(changedHandler)

@@ -1,11 +1,14 @@
 package conflicts
 
 import (
+	"maps"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 )
 
-// SetMaintainEvery makes each repository run a maintenance pass after every n fetches,
+// SetMaintainEvery makes each repository start a maintenance pass after every n fetches,
 // comparisons and forward-merge answers until t ends. A test that calls it stays serial:
 // maintainEvery is the package's.
 func SetMaintainEvery(t testing.TB, n int64) {
@@ -22,6 +25,41 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	old := keepFetchedRefs
 	keepFetchedRefs = n
 	t.Cleanup(func() { keepFetchedRefs = old })
+}
+
+// WaitMaintenance waits for every maintenance pass that runs in a repository of h to end.
+func WaitMaintenance(h http.Handler) {
+	wh := h.(*handler)
+	wh.reposMu.Lock()
+	repos := slices.Collect(maps.Values(wh.repos))
+	wh.reposMu.Unlock()
+	for _, r := range repos {
+		r.maintenance.Wait()
+	}
+}
+
+// PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,
+// until release is called or t ends. A pass that stops sends on reached, when reached has room.
+// A test that calls it stays serial: the pause is the package's.
+func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	stopped := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	old := repackPause
+	repackPause = func() {
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+	t.Cleanup(func() {
+		release()
+		repackPause = old
+	})
+	return stopped, release
 }
 
 // sumRepos adds count over every repository h holds.
