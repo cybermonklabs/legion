@@ -1209,8 +1209,8 @@ test.each(
     const theirs = attribute === "title" ? "Their title" : "Their description.\n";
     patch.mockImplementation(dispatch.write);
     priorities.mockImplementation(dispatch.read);
+    const { handle } = await editors.named("Description");
     if (attribute === "title") {
-      await editors.named("Description");
       const title = await openTitle(user);
       await onFakeClock(async () => {
         for (const end of ends) {
@@ -1221,7 +1221,6 @@ test.each(
         await stopTheLateWrite(client);
       });
     } else {
-      const { handle } = await editors.named("Description");
       await onFakeClock(async () => {
         for (const end of ends) {
           handle.view.focus();
