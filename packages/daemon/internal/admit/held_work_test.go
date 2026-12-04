@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -56,17 +55,6 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 			}
 		}
 	})
-}
-
-// stopByOwner is the owner's stop_task of task a of key, the fact the route applies: the task's
-// running step ends stopped, and key is held for its stopped task.
-func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
-	t.Helper()
-	stop := intake.TaskStopped{Issue: key, Task: "a", By: ownersArchitect(t, finishedRoot), Generation: issue(t, pool, key).Generation}
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "stop-"+key, stop, engine, admission)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("the owner's stop of task a of %s = %+v, %v; want it taken", key, result.Refusal, err)
-	}
 }
 
 // holdForChildren holds key, whose plan holds task a at its retro, for the open issue heldBeneath

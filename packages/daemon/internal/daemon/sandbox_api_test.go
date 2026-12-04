@@ -591,19 +591,6 @@ func (a *issueSandboxAPI) mode(name string) string {
 	return mode
 }
 
-// label is the Sandbox's label key, "" once the API no longer has it.
-func (a *issueSandboxAPI) label(name, key string) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	object, ok := a.objects["sandboxes"][name]
-	if !ok {
-		return ""
-	}
-	labels, _ := object["metadata"].(map[string]any)["labels"].(map[string]any)
-	value, _ := labels[key].(string)
-	return value
-}
-
 // uid is the Sandbox's uid, "" once the API no longer has it.
 func (a *issueSandboxAPI) uid(name string) string {
 	a.mu.Lock()

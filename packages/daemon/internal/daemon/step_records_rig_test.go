@@ -693,16 +693,6 @@ func (r *stepRecordsRig) person(method, path string, body any, want int, into an
 	}
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
-func (r *stepRecordsRig) personMoves(status, kind string) {
-	r.t.Helper()
-	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
-}
-
 // relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,
 // as Dispatch answered that write (moved), carrying the issue's title, parent and labels. The
 // daemon's consumer reads it as it reads any issue event.

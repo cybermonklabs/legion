@@ -209,7 +209,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			}
 			return issues, slots, facts
 		}
-		issues, slots, facts := read()
+		issues, slots, _ := read()
 		// Every issue that no longer needs its slot gives it back before the line is read, as the
 		// real pass does (admit's releaseSlots): an issue out of Legion's work, or past a phase that
 		// keeps a slot, and the line offers a slot to no issue already holding one.
@@ -225,7 +225,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 				t.Fatalf("release the slot of %s: %v", slot.Issue, err)
 			}
 		}
-		issues, slots, facts = read()
+		issues, slots, facts := read()
 		mirrored, err := store.DispatchIssues(scoped, tx, "LEGION")
 		if err != nil {
 			t.Fatalf("list the mirror: %v", err)
