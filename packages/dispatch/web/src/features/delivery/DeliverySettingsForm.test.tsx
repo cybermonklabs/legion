@@ -6,17 +6,18 @@ import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -727,30 +728,46 @@ test("a record that arrives while the save is out keeps a list's trailing line b
 });
 
 // A save the reader stopped may have been made: the form says so, and that its button sends what
-// the fields hold then, rather than a failure it cannot know of.
+// the fields hold then, rather than a failure it cannot know of. The form reads its record on the
+// real clock, so that read has answered before the clock is held for the save.
 test("a save the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockRejectedValue(
-    new NetworkError("/api/v2/settings/delivery", new TypeError("Failed to fetch"))
-  );
+  serve("get", "/api/v2/settings/delivery", record);
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("put", "/api/v2/settings/delivery", "failed fetch");
   const queryClient = renderForm();
   try {
     await screen.findByDisplayValue("acme/widgets");
-    await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
+    jest.useFakeTimers();
+    await userOnFakeClock().click(screen.getByRole("button", { name: "Save delivery settings" }));
     await stopTheLateWrite(queryClient);
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the delivery settings", "saved", {
-        anew: "Save delivery settings sends what the form holds now.",
+      "Dispatch has not confirmed the delivery settings: it may have been saved. Save delivery settings sends what the form holds now."
+    );
+    expect(
+      received({ method: "put", route: "/api/v2/settings/delivery" })[0],
+      "the save never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: {
+          deploy_repo: "acme/widgets",
+          deploy_workflow_path: ".github/workflows/deploy.yml",
+          excluded_repos: ["acme/dojo", "acme/widgets-smoke"],
+          population_authors: ["octocat", "octocat-agent[bot]"],
+          pr_checks_rollup_job_name: null,
+          pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
+          production_job_names: ["widgets-release / widgets-release", "release / release"],
+          production_apply_step_name: null,
+          staging_apply_job_name: null,
+          staging_e2e_job_name: null,
+        },
+        idempotencyKey: expect.any(String),
       })
     );
   } finally {
     realClock();
     cleanup();
     queryClient.clear();
-    getDeliverySettings.mockRestore();
-    putDeliverySettings.mockRestore();
   }
 });
 
