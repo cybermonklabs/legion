@@ -19,7 +19,7 @@
 -- pass updates a replaced issue version once, when it narrows it. Its "a version of an unchanged
 -- item equals that column" still holds of the rows, since an unchanged item's version is its latest,
 -- which the pass never narrows; a narrowed row's search equals no item's column. An issue's spec
--- vector cannot go from under a 'version' row: a primary document keeps is_primary for good and
+-- version cannot go from under a 'version' row: a primary document keeps is_primary for good and
 -- cannot be removed. A version's stored vector changes where its markdown is updated, which the
 -- trigger artifact_versions_search follows, or where the vector is written past that trigger.
 --
