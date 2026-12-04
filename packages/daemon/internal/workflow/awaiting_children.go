@@ -264,7 +264,7 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // leaves (childrenHolding); the restart of a stopped task at its first step reads it alone
 // (restartTask), since that start is raised from held whatever place the stop stood at.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
-	if !record.OpenChildHolds(to) || (pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase) {
+	if !record.OpenChildHolds(to) || record.IssueMerged(pr) {
 		return nil, nil
 	}
 	return e.childrenOpen(ctx, tx, issue, nil)
@@ -467,7 +467,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		return false, nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil || (pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase) {
+	if err != nil || record.IssueMerged(pr) {
 		return false, err
 	}
 	w, err := e.walk(ctx, tx, issue)
@@ -646,7 +646,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	back.Phase, back.Hold, back.ChildrenWait = held.Start, nil, nil
 	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
 	// the parent, which returns as an unmerged parent does.
-	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
+	merged := record.IssueMerged(pr)
 	rebuilt := !merged && record.ReturnsPastImplementing(held.Start)
 	if rebuilt {
 		back.Phase = record.ReturnStep(w.steps(), held.Start)
@@ -787,7 +787,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	}
 	var named []string
 	for _, key := range children {
-		if pr, ok := prs[key]; ok && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase {
+		if pr, ok := prs[key]; ok && record.IssueMerged(&pr) {
 			named = append(named, fmt.Sprintf("%s (pull request #%d)", key, pr.Number))
 		}
 	}

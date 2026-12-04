@@ -4073,11 +4073,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// that have run. The owners are the roles of the member's steps that take work, read with
 		// the member (workflow.PromotedOwners).
 		owners := workflow.PromotedOwners(member)
-		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a
-		// merged root stands in merging for as long as the rest of its tree runs, or, merged into
-		// another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing,
-		// until a person closes it, and giving its merger that phase's task again at every
-		// promotion would hand it work the merge has already done. It is read here, where the
+		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a root
+		// whose pull request merged into another issue's branch stands in merging, since that merge
+		// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and
+		// giving its merger that phase's task again at every promotion would hand it work the merge
+		// has already done. It is read here, where the
 		// owners are decided, rather than beside the start below, so the member's other roles come
 		// back as they do for any phase with no owner.
 		if len(owners) > 0 {

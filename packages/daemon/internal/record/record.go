@@ -2304,6 +2304,13 @@ func LetsImplementationMove(pr *PullRequest) bool {
 	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
+// IssueMerged reports whether pr records the issue's own merge: merged, and not into another
+// issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
+// request recorded is no merge. Every reader that asks whether the issue's work merged asks it.
+func IssueMerged(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+}
+
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
 // into its base without a conflict, decoded from GitHub's nullable `mergeable` field
 // (daemon.readIssuePullRequest). "" (the zero value) means the record holds no verdict for its

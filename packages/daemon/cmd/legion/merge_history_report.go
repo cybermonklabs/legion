@@ -150,8 +150,10 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 // it was read against (censusHeaderOf), and a resume refuses a file of another project, database or
 // selection (loadCensusProgress). It judges each merged candidate's base over the row's default
 // branch as the daemon's merge read does, with a workflow engine of the configuration's repository
-// renames (daemon.CensusRead.Engine), whose reads take the record's rows as this release's schema
-// holds them: on the release before's, a merged candidate whose base is not that branch fails its
+// renames (daemon.CensusRead.Engine) over the project's scope of the record (daemon.ProjectRecords),
+// as the daemon reads it, so a branch of another project's issue is no issue's branch. Its reads
+// take the record's rows as this release's schema holds them: on a database older than
+// 20261203030000_merged_into_issue_base, a merged candidate whose base is not that branch fails its
 // judgment, which ends the run with its lines UNKNOWN rather than a guess. It writes nothing to the
 // database: the reads take the database's one merge read slot, the judge reads in a read-only
 // transaction, and none applies a fact.
@@ -187,7 +189,7 @@ func readMergeCandidates(ctx context.Context, configPath, project string, repos 
 		Tokens:    appauth.New(cfg.GitHubApps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
-		Engine:    workflow.New(record.NewStore(), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil),
+		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil),
 		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
 		Save: func(progress daemon.CensusProgress) error {

@@ -392,8 +392,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	switch {
 	case start.StackedMerge != nil:
 		fmt.Fprintf(task, " Pull request #%d merged into `%s`, so the daemon starts no worker for that phase. "+
-			"This merge closes nothing and moves no phase, so the root stays in merging. "+
-			"A person closes the root issue. `close_root` refuses it once its phase has started.",
+			"This merge closes nothing and moves no phase, so the root stays in merging. "+endRootWords,
 			start.StackedMerge.Number, start.StackedMerge.Base)
 		return
 	case start.PhaseFinished:

@@ -328,7 +328,7 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	merged := make(map[string]bool, len(members))
 	for _, member := range members {
 		pr := requests[member.Key]
-		merged[member.Key] = pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+		merged[member.Key] = IssueMerged(&pr)
 	}
 	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged}, nil
 }

@@ -1134,7 +1134,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 		return false, err
 	}
 	row, ok := rows[issue.Key]
-	return ok && row.State == record.PullRequestMerged && !row.MergedIntoIssueBase, nil
+	return ok && record.IssueMerged(&row), nil
 }
 
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that

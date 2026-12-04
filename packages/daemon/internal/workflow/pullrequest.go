@@ -236,7 +236,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
 	// the issue, so the issue waits on no merge of it, and a later pull request from its branch is
 	// recorded as any other.
-	if recorded != nil && recorded.State == record.PullRequestMerged && !recorded.MergedIntoIssueBase && recorded.Number != fact.Number &&
+	if record.IssueMerged(recorded) && recorded.Number != fact.Number &&
 		(awaitsMerge(*issue) || issue.Phase == phase.Verifying) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",
 			"issue", issue.Key, "merged", recorded.Number, "opened", fact.Number)
@@ -765,7 +765,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return reason + " A person closes the root issue. `close_root` refuses it once its phase has started."
+		return reason + " " + endRootWords
 	}
 	return reason + " " + endChildWords
 }

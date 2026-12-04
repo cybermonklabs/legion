@@ -416,8 +416,11 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 // Engine.OtherIssueBase), over each issue's default branch. ACME-20's clock names #21, which GitHub
 // answers merged on ACME-20's branch into legion/ACME-0, the branch of ACME-0's pull request #60 in
 // the record: no merge of ACME-20, which ends unread. ACME-21's clock names #22, merged into main,
-// which answers. ACME-0's merged row makes it ANSWERED, so it is no candidate issue. The judge reads
-// the record and writes nothing.
+// which answers. ACME-22's clock names #23, merged into legion/OTHER-0, the branch of a pull request
+// of OTHER-0, an issue of another project: the daemon reads the record through its own project's
+// scope, where that issue is none, so that merge is ACME-22's and answers, as the daemon's merge read
+// judges it and as both migrations' backfills judge a base of another project. ACME-0's merged row
+// makes it ANSWERED, so it is no candidate issue. The judge reads the record and writes nothing.
 func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -429,6 +432,10 @@ func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 		historyClock("ACME-20", repo, 21),
 		historyIssue("ACME-21", "ACME", repo, "done", "todo"),
 		historyClock("ACME-21", repo, 22),
+		historyIssue("OTHER-0", "OTHER", repo, "done", "done"),
+		historyPullRequest("OTHER-0", repo, 70, "merged"),
+		historyIssue("ACME-22", "ACME", repo, "done", "todo"),
+		historyClock("ACME-22", repo, 23),
 		`update issues set default_branch = 'main', github_repo = '`+repo+`'`,
 	)
 	standIns := newCensusStandIns(t)
@@ -438,19 +445,25 @@ func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 	}
 	standIns.setPull("/repos/acme/widgets/pulls/21", merged(21, "legion/ACME-20", "legion/ACME-0"))
 	standIns.setPull("/repos/acme/widgets/pulls/22", merged(22, "legion/ACME-21", "main"))
+	standIns.setPull("/repos/acme/widgets/pulls/23", merged(23, "legion/ACME-22", "legion/OTHER-0"))
 	config := candidateConfig(t, dsn, standIns.dispatch.URL)
 	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
 	rows := testdb.TableRows(t, st.Pool())
 
-	read := runCensus(t, "--config", config, "--project", "ACME", "--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
-	if read.code != 0 {
-		t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
+	// One pass sends at most eight GET attempts and the three issues need nine (links, results and
+	// one candidate each), so a second run resumes from the progress file to finish the third.
+	var read census
+	for range 2 {
+		read = runCensus(t, "--config", config, "--project", "ACME", "--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
+		if read.code != 0 {
+			t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
+		}
 	}
-	if got, want := read.read("read_PARTIAL"), map[string]string{"candidates": "2", "answering": "1", "unread": "1", "unfinished": "0",
+	if got, want := read.read("read_PARTIAL"), map[string]string{"candidates": "3", "answering": "2", "unread": "1", "unfinished": "0",
 		"unfinished_active": "0", "unfinished_wait": "0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the census read the PARTIAL issues as %v, want %v: #21 merged into legion/ACME-0, which is no merge of ACME-20:\n%s", got, want, read.stdout)
+		t.Fatalf("the census read the PARTIAL issues as %v, want %v: #21 merged into legion/ACME-0, which is no merge of ACME-20, and #23 into another project's issue's branch, which is ACME-22's:\n%s", got, want, read.stdout)
 	}
-	for _, path := range []string{"/repos/acme/widgets/pulls/21", "/repos/acme/widgets/pulls/22"} {
+	for _, path := range []string{"/repos/acme/widgets/pulls/21", "/repos/acme/widgets/pulls/22", "/repos/acme/widgets/pulls/23"} {
 		if n := standIns.count(path); n != 1 {
 			t.Fatalf("the census asked %s %d times, want once", path, n)
 		}
