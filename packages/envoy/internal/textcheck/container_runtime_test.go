@@ -52,6 +52,20 @@ const containerModule = "github.com/testcontainers/testcontainers-go"
 var dockerDriver = regexp.MustCompile(
 	`exec\.Command(Context)?\([^\n]*` + `"docker"` + `|NewDockerClient` + `WithOpts`)
 
+// dockerDriverAllowlist are the files, by their path from packages/envoy, that may drive docker by
+// hand, each with why. internal/dispatchstack's image provider starts each stack's Postgres of
+// Dispatch's browser harness as a docker run, in place of packages/dispatch/e2e/harness-postgres.ts's
+// image provider: it runs where DISPATCH_E2E_PG_IMAGE names an image, or where nothing names a
+// Postgres at all (dispatch:local), on CI runners and developers' machines with Docker, never in an
+// agent's sandbox. It cannot reach the runtime through testcontainers-go, since cmd/dispatch-stack
+// is a command binary, which .github/scripts/testcontainers_links.py holds to linking none, so it
+// drives the docker CLI. Its test runs that provider against the image, skipping where there is no
+// Docker outside CI.
+var dockerDriverAllowlist = map[string]string{
+	"internal/dispatchstack/postgres.go":      "the browser harness launcher's image provider (docker run, wait, logs, rm)",
+	"internal/dispatchstack/postgres_test.go": "TestTheImageProviderServesAStackDatabaseOnASocket checks for Docker and for the container's removal",
+}
+
 // No package of this module outside the rigs above imports a container runtime directly or drives
 // docker by hand: Envoy's agents have no container runtime, and a test that needs one cannot run
 // where they do. This pins those two ways to get one — a direct import of testcontainers by a file
@@ -230,12 +244,14 @@ func importersUnder(t *testing.T, root string) ([]containerImport, int) {
 }
 
 // dockerDriverFiles lists every Go file under packages/envoy that drives a container runtime
-// itself, by its path from there, and how many it read. The nested infra module is left out: its
-// pulumilive lane runs a real stack of containers on a host that has a runtime, which is the one
-// place in this tree that legitimately drives Docker.
+// itself, by its path from there, but those dockerDriverAllowlist allows, and how many it read. An
+// allowed file that no longer drives one is listed too, to be taken out of the allowlist. The
+// nested infra module is left out: its pulumilive lane runs a real stack of containers on a host
+// that has a runtime, which is the one place in this tree that legitimately drives Docker.
 func dockerDriverFiles(t *testing.T) ([]string, int) {
 	t.Helper()
 	var drivers []string
+	allowed := map[string]bool{}
 	read := 0
 	err := filepath.WalkDir(envoyRoot, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -260,6 +276,10 @@ func dockerDriverFiles(t *testing.T) ([]string, int) {
 			if err != nil {
 				return err
 			}
+			if _, ok := dockerDriverAllowlist[filepath.ToSlash(relative)]; ok {
+				allowed[filepath.ToSlash(relative)] = true
+				return nil
+			}
 			drivers = append(drivers, filepath.ToSlash(relative))
 		}
 		return nil
@@ -267,5 +287,11 @@ func dockerDriverFiles(t *testing.T) ([]string, int) {
 	if err != nil {
 		t.Fatalf("walk %s: %v", envoyRoot, err)
 	}
+	for file := range dockerDriverAllowlist {
+		if !allowed[file] {
+			drivers = append(drivers, file+": allowed to drive docker, but drives none any more; take it out of dockerDriverAllowlist")
+		}
+	}
+	slices.Sort(drivers)
 	return drivers, read
 }

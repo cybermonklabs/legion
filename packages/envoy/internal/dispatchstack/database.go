@@ -1,0 +1,53 @@
+package dispatchstack
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+// stackDatabaseName is the database each stack's own server holds, named the same in each: the
+// stacks are separate clusters, and nothing outside a stack reads it.
+const stackDatabaseName = "dispatch_e2e"
+
+// createStackDatabase creates the database name on admin's server for a stack's Dispatch: the
+// bare database (createDatabase) and then the vector extension in it, which Dispatch's migration
+// 0072 needs and which only a superuser may create where the server's template holds none. Every
+// Dispatch database of a stack is made here and nowhere else: the binaries provider's template,
+// the image provider's database, a row's own database and dispatch:local's. A database a stack
+// starts from something other than an empty one (a clone of a named data shape) is a change to
+// this function alone.
+func createStackDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
+	if err := createDatabase(ctx, admin, name); err != nil {
+		return err
+	}
+	config := admin.Config().Copy()
+	config.Database = name
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return fmt.Errorf("connect to the new database %s: %w", pgx.Identifier{name}.Sanitize(), err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "create extension if not exists vector"); err != nil {
+		return fmt.Errorf("create the vector extension in %s: %w", pgx.Identifier{name}.Sanitize(), err)
+	}
+	return nil
+}
+
+// createDatabase creates the database name on admin's server, empty: a copy of template1's files
+// (docs/testing.md, "A database a Go test creates"), with JIT off for every session on it, as
+// production's database runs. name is quoted, so it is taken as it is spelled. The real broker's
+// database is made here, and not by createStackDatabase, since it is no Dispatch database.
+func createDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
+	quoted := pgx.Identifier{name}.Sanitize()
+	if _, err := admin.Exec(ctx, "create database "+quoted+" strategy file_copy"); err != nil {
+		return fmt.Errorf("create the database %s: %w", quoted, err)
+	}
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(quoted)); err != nil {
+		return fmt.Errorf("turn JIT off in the database %s: %w", quoted, err)
+	}
+	return nil
+}

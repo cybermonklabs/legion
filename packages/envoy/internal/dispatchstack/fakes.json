@@ -1,0 +1,43 @@
+{
+  "about": "The products' fakes the Dispatch browser harness's launcher serves (internal/dispatchstack/fakes.go), each with the contract test that holds it to its product. Paths are from the repository's root; each command runs from dir, with each variable of env set to what it names, and runs the contract test, not skips it. TestEachFakeTheLauncherStartsHasItsContractTest holds this file to the launcher's registry, and the census of packages/dispatch prints it.",
+  "fakes": [
+    {
+      "product": "envoy",
+      "fake": "packages/envoy/listenerfake",
+      "contractTestFile": "packages/envoy/cmd/listener/fake_listener_contract_test.go",
+      "test": "TestTheFakeListenerAnswersAsTheListenerDoes",
+      "dir": "packages/envoy",
+      "env": {},
+      "command": "go test -count=1 -run '^TestTheFakeListenerAnswersAsTheListenerDoes$' ./cmd/listener/"
+    },
+    {
+      "product": "github",
+      "fake": "packages/envoy/internal/githubtest",
+      "contractTestFile": "packages/envoy/internal/githubtest/contract_test.go",
+      "test": "TestDispatchsGitHubClientReadsEachAnswerOfTheFake",
+      "dir": "packages/envoy",
+      "env": {},
+      "command": "go test -count=1 -run '^TestDispatchsGitHubClientReadsEachAnswerOfTheFake$' ./internal/githubtest/"
+    },
+    {
+      "product": "broker",
+      "fake": "packages/envoy/cipherfake",
+      "contractTestFile": "packages/envoy/cipherfake/conformance_test.go",
+      "test": "TestTheFakeAnswersAsTheBrokerDoes",
+      "dir": "packages/envoy",
+      "env": {
+        "BROKER_TEST_DATABASE_URL": "the URL of a Postgres server whose login may create databases, where the real broker the fake is compared with keeps its store; unset, the test skips"
+      },
+      "command": "go test -count=1 -run '^TestTheFakeAnswersAsTheBrokerDoes$' ./cipherfake/"
+    },
+    {
+      "product": "embedder",
+      "fake": "packages/envoy/internal/dispatch/embed/embedtest",
+      "contractTestFile": "packages/envoy/internal/dispatch/embed/bedrock_fake_contract_test.go",
+      "test": "TestTheBedrockServerAnswersAsTheClientReads",
+      "dir": "packages/envoy",
+      "env": {},
+      "command": "go test -count=1 -run '^TestTheBedrockServerAnswersAsTheClientReads$' ./internal/dispatch/embed/"
+    }
+  ]
+}

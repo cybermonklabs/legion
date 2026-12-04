@@ -1,0 +1,441 @@
+{
+  "about": "The harness's switches, one row per environment: the launcher's parse (internal/dispatchstack/settings.go, TestSwitchesParseAsTheCorpusSays) and the TypeScript switch modules of packages/dispatch/e2e (harness-processes.ts, harness-signin.ts, harness-broker.ts, harness-real-broker.ts, harness-embedder.ts, harness-ports.ts, local-instance-support.ts's databaseUrlRefusal) are both held to it. env is the whole environment of the row: a variable it leaves out is unset, and \"\" is set and empty, which some switches read apart. stacks is the run's number of stacks, 1 where it is left out. A row has want or refusal. want names some members of the parse, each with its value: the members of the launcher's Settings by their JSON names, and deployed, usesFakeBroker, usesRealBroker and usesFakeEmbedder, the switches the TypeScript modules export; a member a row leaves out is not checked. refusal is text the refusal holds: the parse, or the run's refusal of its stacks, must refuse the row saying it.",
+  "rows": [
+    {
+      "name": "nothing set is one dev-sign-in process with the fake broker and no embedder",
+      "env": {},
+      "want": {
+        "databaseUrl": "",
+        "processes": 1,
+        "signIn": "dev",
+        "embedder": "off",
+        "broker": "fake",
+        "brokerUrl": "",
+        "baseUrl": "",
+        "deployed": false,
+        "usesFakeBroker": true,
+        "usesRealBroker": true,
+        "usesFakeEmbedder": false,
+        "pgImage": "",
+        "pgBin": "",
+        "pgStallDir": "",
+        "natsUrls": null,
+        "fileStoreEndpoint": "",
+        "fileStoreBucket": "",
+        "specRoots": "STE-1",
+        "settleDelay": "250ms",
+        "markWait": "250ms",
+        "unrecordedMarkTtl": "4s",
+        "listenerTakeoverWindow": "500ms",
+        "deliveryReconcileInterval": "",
+        "embedderOff": "1",
+        "passedOn": {},
+        "ports": {}
+      }
+    },
+    {
+      "name": "one process named or empty is one process",
+      "env": { "DISPATCH_E2E_PROCESSES": "1" },
+      "want": { "processes": 1 }
+    },
+    {
+      "name": "an empty process count is one process",
+      "env": { "DISPATCH_E2E_PROCESSES": "" },
+      "want": { "processes": 1 }
+    },
+    {
+      "name": "two processes start no real broker",
+      "env": { "DISPATCH_E2E_PROCESSES": "2" },
+      "want": { "processes": 2, "usesFakeBroker": true, "usesRealBroker": false }
+    },
+    {
+      "name": "three processes are refused",
+      "env": { "DISPATCH_E2E_PROCESSES": "3" },
+      "refusal": "DISPATCH_E2E_PROCESSES must be \"1\", \"2\" or unset"
+    },
+    {
+      "name": "a process count with a space is refused",
+      "env": { "DISPATCH_E2E_PROCESSES": " 2" },
+      "refusal": "DISPATCH_E2E_PROCESSES must be"
+    },
+    {
+      "name": "an empty sign-in is dev sign-in",
+      "env": { "DISPATCH_E2E_SIGNIN": "" },
+      "want": { "signIn": "dev" }
+    },
+    {
+      "name": "oidc sign-in with two processes",
+      "env": { "DISPATCH_E2E_SIGNIN": "oidc", "DISPATCH_E2E_PROCESSES": "2" },
+      "want": { "signIn": "oidc", "processes": 2 }
+    },
+    {
+      "name": "oidc sign-in with one process is refused",
+      "env": { "DISPATCH_E2E_SIGNIN": "oidc" },
+      "refusal": "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2"
+    },
+    {
+      "name": "another sign-in is refused",
+      "env": { "DISPATCH_E2E_SIGNIN": "saml" },
+      "refusal": "DISPATCH_E2E_SIGNIN must be \"oidc\" or unset"
+    },
+    {
+      "name": "the dev embedder builds an embedder under dev sign-in",
+      "env": { "DISPATCH_E2E_EMBEDDER": "1" },
+      "want": { "embedder": "dev", "embedderOff": "0", "usesFakeEmbedder": false }
+    },
+    {
+      "name": "the dev embedder under oidc sign-in builds none",
+      "env": { "DISPATCH_E2E_EMBEDDER": "1", "DISPATCH_E2E_SIGNIN": "oidc", "DISPATCH_E2E_PROCESSES": "2" },
+      "want": { "embedder": "dev", "embedderOff": "1" }
+    },
+    {
+      "name": "the fake embedder",
+      "env": { "DISPATCH_E2E_EMBEDDER": "fake" },
+      "want": { "embedder": "fake", "embedderOff": "0", "usesFakeEmbedder": true }
+    },
+    {
+      "name": "an empty embedder is none",
+      "env": { "DISPATCH_E2E_EMBEDDER": "" },
+      "want": { "embedder": "off", "embedderOff": "1" }
+    },
+    {
+      "name": "a caller's embedder-off setting is kept",
+      "env": { "DISPATCH_TEST_EMBEDDER_OFF": "0" },
+      "want": { "embedder": "off", "embedderOff": "0" }
+    },
+    {
+      "name": "another embedder is refused",
+      "env": { "DISPATCH_E2E_EMBEDDER": "bedrock" },
+      "refusal": "DISPATCH_E2E_EMBEDDER must be \"1\", \"fake\" or unset"
+    },
+    {
+      "name": "a deployed run starts no fake broker, real broker or fake embedder",
+      "env": { "PLAYWRIGHT_BASE_URL": "https://dispatch.example.com", "DISPATCH_E2E_EMBEDDER": "fake" },
+      "want": {
+        "baseUrl": "https://dispatch.example.com",
+        "deployed": true,
+        "broker": "fake",
+        "usesFakeBroker": false,
+        "usesRealBroker": false,
+        "usesFakeEmbedder": false
+      }
+    },
+    {
+      "name": "a deployed run's address must be a URL",
+      "env": { "PLAYWRIGHT_BASE_URL": "dispatch.example.com" },
+      "refusal": "PLAYWRIGHT_BASE_URL must be an http:// or https:// URL"
+    },
+    {
+      "name": "an empty broker switch is no broker",
+      "env": { "DISPATCH_E2E_AGENT_SECRETS_URL": "" },
+      "want": { "broker": "none", "usesFakeBroker": false, "usesRealBroker": false }
+    },
+    {
+      "name": "a broker the caller runs, with its account token",
+      "env": {
+        "DISPATCH_E2E_AGENT_SECRETS_URL": "http://127.0.0.1:8200",
+        "DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/run/secrets/broker-token"
+      },
+      "want": {
+        "broker": "external",
+        "brokerUrl": "http://127.0.0.1:8200",
+        "brokerAccountTokenFile": "/run/secrets/broker-token",
+        "usesFakeBroker": false,
+        "usesRealBroker": false
+      }
+    },
+    {
+      "name": "a broker the caller runs needs its account token",
+      "env": { "DISPATCH_E2E_AGENT_SECRETS_URL": "http://127.0.0.1:8200" },
+      "refusal": "DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE must accompany DISPATCH_E2E_AGENT_SECRETS_URL"
+    },
+    {
+      "name": "a broker switch that is no URL is refused",
+      "env": {
+        "DISPATCH_E2E_AGENT_SECRETS_URL": "broker.internal",
+        "DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/run/secrets/broker-token"
+      },
+      "refusal": "DISPATCH_E2E_AGENT_SECRETS_URL must be an http:// or https:// URL"
+    },
+    {
+      "name": "empty spec roots name no root",
+      "env": { "DISPATCH_E2E_SPEC_ROOTS": "" },
+      "want": { "specRoots": "" }
+    },
+    {
+      "name": "spec roots as given",
+      "env": { "DISPATCH_E2E_SPEC_ROOTS": "ABC-1,DEF-2" },
+      "want": { "specRoots": "ABC-1,DEF-2" }
+    },
+    {
+      "name": "a caller's server settings are kept, and an empty one takes the harness's",
+      "env": {
+        "DISPATCH_TEST_SETTLE_DELAY": "1s",
+        "DISPATCH_TEST_MARK_WAIT": "",
+        "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s"
+      },
+      "want": { "settleDelay": "1s", "markWait": "250ms", "deliveryReconcileInterval": "2s" }
+    },
+    {
+      "name": "a passed-on setting set empty is passed on empty",
+      "env": { "DISPATCH_PARENT_STATUS_RULE": "", "DISPATCH_SERVED_ORIGINS": "https://a.example.test" },
+      "want": { "passedOn": { "DISPATCH_PARENT_STATUS_RULE": "", "DISPATCH_SERVED_ORIGINS": "https://a.example.test" } }
+    },
+    {
+      "name": "a front door for one server",
+      "env": { "DISPATCH_E2E_SERVER_URL": "https://a.example.test" },
+      "want": { "serverUrl": "https://a.example.test" }
+    },
+    {
+      "name": "a front door is refused for two processes",
+      "env": { "DISPATCH_E2E_SERVER_URL": "https://a.example.test", "DISPATCH_E2E_PROCESSES": "2" },
+      "refusal": "DISPATCH_E2E_SERVER_URL names one server's front door"
+    },
+    {
+      "name": "a port in canonical decimal",
+      "env": { "FAKE_ENVOY_PORT": "8777", "DISPATCH_E2E_PORT": "65535" },
+      "want": { "ports": { "FAKE_ENVOY_PORT": 8777, "DISPATCH_E2E_PORT": 65535 } }
+    },
+    {
+      "name": "an empty port is a port the OS chooses",
+      "env": { "FAKE_ENVOY_PORT": "" },
+      "want": { "ports": {} }
+    },
+    {
+      "name": "a port with a leading zero is refused",
+      "env": { "FAKE_ENVOY_PORT": "08777" },
+      "refusal": "FAKE_ENVOY_PORT must be a port number, not \"08777\""
+    },
+    {
+      "name": "port 0 is refused",
+      "env": { "FAKE_GITHUB_PORT": "0" },
+      "refusal": "FAKE_GITHUB_PORT must be a port number"
+    },
+    {
+      "name": "a port in exponent form is refused",
+      "env": { "DISPATCH_E2E_PORT": "1e4" },
+      "refusal": "DISPATCH_E2E_PORT must be a port number"
+    },
+    {
+      "name": "a port in hexadecimal is refused",
+      "env": { "PLAIN_HTTP_PORT": "0x2249" },
+      "refusal": "PLAIN_HTTP_PORT must be a port number"
+    },
+    {
+      "name": "a port past 65535 is refused",
+      "env": { "FAKE_BROKER_PORT": "65536" },
+      "refusal": "FAKE_BROKER_PORT must be a port number"
+    },
+    {
+      "name": "a malformed port is refused even where its listener does not start",
+      "env": { "DISPATCH_E2E_PORT_A": "-1" },
+      "refusal": "DISPATCH_E2E_PORT_A must be a port number"
+    },
+    {
+      "name": "two listeners that start may not share a port",
+      "env": { "FAKE_ENVOY_PORT": "8777", "FAKE_GITHUB_PORT": "8777" },
+      "refusal": "FAKE_ENVOY_PORT and FAKE_GITHUB_PORT name port 8777"
+    },
+    {
+      "name": "Dispatch A's port is no collision with one process",
+      "env": { "DISPATCH_E2E_PORT": "8777", "DISPATCH_E2E_PORT_A": "8777" },
+      "want": { "ports": { "DISPATCH_E2E_PORT": 8777, "DISPATCH_E2E_PORT_A": 8777 } }
+    },
+    {
+      "name": "Dispatch A's and B's ports collide with two processes",
+      "env": { "DISPATCH_E2E_PROCESSES": "2", "DISPATCH_E2E_PORT_A": "9001", "DISPATCH_E2E_PORT_B": "9001" },
+      "refusal": "DISPATCH_E2E_PORT_A and DISPATCH_E2E_PORT_B name port 9001"
+    },
+    {
+      "name": "the fake embedder's port is no collision without it",
+      "env": { "FAKE_EMBEDDER_PORT": "8777", "FAKE_ENVOY_PORT": "8777" },
+      "want": { "ports": { "FAKE_EMBEDDER_PORT": 8777, "FAKE_ENVOY_PORT": 8777 } }
+    },
+    {
+      "name": "the fake embedder's port collides with it",
+      "env": { "DISPATCH_E2E_EMBEDDER": "fake", "FAKE_EMBEDDER_PORT": "8777", "FAKE_ENVOY_PORT": "8777" },
+      "refusal": "FAKE_EMBEDDER_PORT and FAKE_ENVOY_PORT name port 8777"
+    },
+    {
+      "name": "the real broker's port collides when it starts",
+      "env": { "REAL_BROKER_PORT": "8777", "PLAIN_HTTP_PORT": "8777" },
+      "refusal": "PLAIN_HTTP_PORT and REAL_BROKER_PORT name port 8777"
+    },
+    {
+      "name": "the real broker's port is no collision when it does not start",
+      "env": { "DISPATCH_E2E_AGENT_SECRETS_URL": "", "REAL_BROKER_PORT": "8777", "PLAIN_HTTP_PORT": "8777" },
+      "want": { "ports": { "REAL_BROKER_PORT": 8777, "PLAIN_HTTP_PORT": 8777 } }
+    },
+    {
+      "name": "the sign-in issuer's port is refused when it starts",
+      "env": { "DISPATCH_E2E_SIGNIN": "oidc", "DISPATCH_E2E_PROCESSES": "2", "DISPATCH_E2E_SIGNIN_ISSUER_PORT": "9100" },
+      "refusal": "unset DISPATCH_E2E_SIGNIN_ISSUER_PORT"
+    },
+    {
+      "name": "the real broker's issuer port is refused when it starts",
+      "env": { "DEV_OIDC_ISSUER_PORT": "9100" },
+      "refusal": "unset DEV_OIDC_ISSUER_PORT"
+    },
+    {
+      "name": "a loopback database URL",
+      "env": { "DATABASE_URL": "postgres://postgres@127.0.0.1:55439/dispatch_local?sslmode=disable" },
+      "want": { "databaseUrl": "postgres://postgres@127.0.0.1:55439/dispatch_local?sslmode=disable" }
+    },
+    {
+      "name": "localhost in capitals",
+      "env": { "DATABASE_URL": "postgres://u@LOCALHOST/d" },
+      "want": { "databaseUrl": "postgres://u@LOCALHOST/d" }
+    },
+    {
+      "name": "IPv6 loopback",
+      "env": { "DATABASE_URL": "postgres://u@[::1]:5432/d" },
+      "want": { "databaseUrl": "postgres://u@[::1]:5432/d" }
+    },
+    {
+      "name": "a socket directory as the host parameter",
+      "env": { "DATABASE_URL": "postgres:///d?host=/var/run/postgresql" },
+      "want": { "databaseUrl": "postgres:///d?host=/var/run/postgresql" }
+    },
+    {
+      "name": "a percent-encoded socket directory as the host",
+      "env": { "DATABASE_URL": "postgresql://%2Fvar%2Frun%2Fpostgresql/d" },
+      "want": { "databaseUrl": "postgresql://%2Fvar%2Frun%2Fpostgresql/d" }
+    },
+    {
+      "name": "libpq's default socket",
+      "env": { "DATABASE_URL": "postgres:///d" },
+      "want": { "databaseUrl": "postgres:///d" }
+    },
+    {
+      "name": "a remote database host is refused",
+      "env": { "DATABASE_URL": "postgres://u@db.example.com/x" },
+      "refusal": "not db.example.com"
+    },
+    {
+      "name": "a remote host parameter is refused over a loopback authority",
+      "env": { "DATABASE_URL": "postgres://u@127.0.0.1/x?host=db.example.com" },
+      "refusal": "not db.example.com"
+    },
+    {
+      "name": "a remote host in a host list is refused",
+      "env": { "DATABASE_URL": "postgres:///d?host=127.0.0.1,db.example.com" },
+      "refusal": "not db.example.com"
+    },
+    {
+      "name": "a host list in the authority is no single URL",
+      "env": { "DATABASE_URL": "postgres://u@127.0.0.1:5432,db.example.com:5432/d" },
+      "refusal": "a single postgres:// URL"
+    },
+    {
+      "name": "a key=value string is no URL",
+      "env": { "DATABASE_URL": "host=db.example.com dbname=d" },
+      "refusal": "a single postgres:// URL"
+    },
+    {
+      "name": "the Postgres binaries, trimmed",
+      "env": { "DISPATCH_E2E_PG_BIN": " /usr/lib/postgresql/18/bin " },
+      "want": { "pgBin": "/usr/lib/postgresql/18/bin", "pgImage": "" }
+    },
+    {
+      "name": "a Postgres image",
+      "env": { "DISPATCH_E2E_PG_IMAGE": "example.invalid/postgres@sha256:0" },
+      "want": { "pgImage": "example.invalid/postgres@sha256:0", "pgBin": "" }
+    },
+    {
+      "name": "both a Postgres image and binaries are refused",
+      "env": { "DISPATCH_E2E_PG_IMAGE": "example.invalid/postgres@sha256:0", "DISPATCH_E2E_PG_BIN": "/usr/lib/postgresql/18/bin" },
+      "refusal": "DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_BIN both name a Postgres"
+    },
+    {
+      "name": "a stall directory",
+      "env": { "DISPATCH_E2E_PG_STALL_DIR": "/var/tmp/dispatch-stall" },
+      "want": { "pgStallDir": "/var/tmp/dispatch-stall" }
+    },
+    {
+      "name": "a relative stall directory is refused",
+      "env": { "DISPATCH_E2E_PG_STALL_DIR": "stall" },
+      "refusal": "is not an absolute path"
+    },
+    {
+      "name": "a stall directory with a space is refused",
+      "env": { "DISPATCH_E2E_PG_STALL_DIR": "/var/tmp/dispatch stall" },
+      "refusal": "holds whitespace"
+    },
+    {
+      "name": "a stall directory with a colon is refused",
+      "env": { "DISPATCH_E2E_PG_STALL_DIR": "/var/tmp/dispatch:stall" },
+      "refusal": "or a colon"
+    },
+    {
+      "name": "a bus the caller runs",
+      "env": { "DISPATCH_E2E_NATS_URLS": "nats://127.0.0.1:4222, nats://127.0.0.1:4223" },
+      "want": { "natsUrls": ["nats://127.0.0.1:4222", "nats://127.0.0.1:4223"] }
+    },
+    {
+      "name": "a bus list with an empty member is refused",
+      "env": { "DISPATCH_E2E_NATS_URLS": "nats://127.0.0.1:4222,,nats://127.0.0.1:4223" },
+      "refusal": "DISPATCH_E2E_NATS_URLS must be the bus's URLs"
+    },
+    {
+      "name": "a file store, its trailing slash dropped",
+      "env": { "DISPATCH_E2E_FILE_STORE_ENDPOINT": "http://127.0.0.1:9000/", "DISPATCH_E2E_FILE_STORE_BUCKET": "uploads" },
+      "want": { "fileStoreEndpoint": "http://127.0.0.1:9000", "fileStoreBucket": "uploads" }
+    },
+    {
+      "name": "a file store needs its bucket",
+      "env": { "DISPATCH_E2E_FILE_STORE_ENDPOINT": "http://127.0.0.1:9000" },
+      "refusal": "DISPATCH_E2E_FILE_STORE_BUCKET must accompany DISPATCH_E2E_FILE_STORE_ENDPOINT"
+    },
+    {
+      "name": "web dists and server binaries as given",
+      "env": {
+        "DISPATCH_E2E_SERVER_WEB_DIST": "../dispatch/web/dist",
+        "DISPATCH_E2E_WEB_DIST_B": "out/b/web",
+        "DISPATCH_E2E_SERVER_BIN": "out/a/dispatchd",
+        "DISPATCH_E2E_BINARY_B": "out/b/envoy-dispatch"
+      },
+      "want": {
+        "webDist": "../dispatch/web/dist",
+        "webDistB": "out/b/web",
+        "serverBin": "out/a/dispatchd",
+        "binaryB": "out/b/envoy-dispatch"
+      }
+    },
+    {
+      "name": "two stacks with nothing one stack owns",
+      "stacks": 2,
+      "env": { "DISPATCH_E2E_PG_BIN": "/usr/lib/postgresql/18/bin", "DISPATCH_E2E_PROCESSES": "1" },
+      "want": { "pgBin": "/usr/lib/postgresql/18/bin", "processes": 1 }
+    },
+    {
+      "name": "two stacks may not share a database",
+      "stacks": 2,
+      "env": { "DATABASE_URL": "postgres://u@127.0.0.1/d" },
+      "refusal": "DATABASE_URL must not be set"
+    },
+    {
+      "name": "two stacks may not share a bus",
+      "stacks": 2,
+      "env": { "DISPATCH_E2E_NATS_URLS": "nats://127.0.0.1:4222" },
+      "refusal": "DISPATCH_E2E_NATS_URLS must not be set"
+    },
+    {
+      "name": "two stacks may not run two processes",
+      "stacks": 2,
+      "env": { "DISPATCH_E2E_PROCESSES": "2" },
+      "refusal": "DISPATCH_E2E_PROCESSES must not be set"
+    },
+    {
+      "name": "two stacks may not test one deployed server",
+      "stacks": 2,
+      "env": { "PLAYWRIGHT_BASE_URL": "https://dispatch.example.com" },
+      "refusal": "PLAYWRIGHT_BASE_URL must not be set"
+    },
+    {
+      "name": "two stacks may not share a port",
+      "stacks": 2,
+      "env": { "FAKE_ENVOY_PORT": "8777" },
+      "refusal": "FAKE_ENVOY_PORT must not be set"
+    }
+  ]
+}
