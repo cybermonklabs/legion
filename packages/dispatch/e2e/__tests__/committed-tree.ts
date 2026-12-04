@@ -1,7 +1,7 @@
-/** The small repository a census row builds and commits: `check-programs.test.ts` and
- *  `census-names.test.ts` each write the few files a row's claim needs and run their census over
- *  it. `bun test` collects only files with a `test` or `spec` token in their names, so this module
- *  runs nowhere of its own. */
+/** The small repository a census row builds and commits: `check-programs.test.ts`,
+ *  `census-names.test.ts` and `census-structure.test.ts` each write the few files a row's claim
+ *  needs and run their census over it. `bun test` collects only files with a `test` or `spec`
+ *  token in their names, so this module runs nowhere of its own. */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

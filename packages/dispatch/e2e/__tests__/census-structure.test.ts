@@ -1,15 +1,20 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { type CensusResult, runCensus } from "../../web/scripts/census/census";
+import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/census/census";
+import { rowLimit, runBounded } from "./bounded-subprocess";
+import { committed } from "./committed-tree";
 
 // The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
 // files each row writes, each of which answers a fixed result: the rows hold what the runner does
-// with the groups it finds and the results they give, and the `names` group's own rows
+// with the groups it finds and the results they give. CS7 runs the command over its own groups,
+// for what it does with its arguments before any group runs, and the `names` group's own rows
 // (`census-names.test.ts`) hold the command as CI runs it.
 
+const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-structure");
 
 /** A group file named `name` whose run answers `result`, with the repository it was handed as
@@ -129,3 +134,72 @@ test("CS5: a group that reports a hit fails", async () => {
     ],
   });
 });
+
+// `CensusHit` is the type the groups build their hits in (the runner contract's clause 1), so a
+// result whose hits are written in it is a group's result. Two hits, so the order is read too.
+test("CS6: a group's hits, each a CensusHit, print their path and detail in their order", async () => {
+  const hits: CensusHit[] = [
+    { path: "web/src/b.ts", detail: "the first hit" },
+    { path: "web/src/a.ts", detail: "the second hit" },
+  ];
+  const typed: CensusResult = { filesRead: 2, hits, counts: {} };
+  expect(await census(directory({ typed }), [])).toEqual({
+    code: 1,
+    lines: [
+      "group typed",
+      "files read: 2",
+      "hit web/src/b.ts: the first hit",
+      "hit web/src/a.ts: the second hit",
+      "count root <repo>: 1",
+    ],
+  });
+});
+
+/** The census command with the arguments `args`, run in the repository `repo`: its exit status
+ *  and the lines it printed. It prints nothing on stderr. */
+async function command(
+  repo: string,
+  args: readonly string[]
+): Promise<{ code: number; lines: string[] }> {
+  const { code, stderr, stdout } = await runBounded({
+    argv: [process.execPath, script, ...args],
+    bound: "short",
+    cwd: repo,
+    from: import.meta.url,
+  });
+  expect(stderr).toBe("");
+  return { code, lines: stdout.trimEnd().split("\n") };
+}
+
+// The repository holds no group directory, so the groups each run lists are those beside
+// `census.ts`, whichever groups are there. The name with no group file lists them through the
+// runner, and each malformed flag through the command's own listing, so the two lists agree where
+// the command hands the runner the directory it lists. The `--group` with no name follows one
+// that names a group, which does not run.
+test(
+  "CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1",
+  async () => {
+    const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
+    const unknown = await command(repo, ["--group", "nope"]);
+    const groups = /^UNKNOWN: no census group named nope; the groups are: (.+)$/.exec(
+      unknown.lines.join("\n")
+    )?.[1];
+    expect(unknown).toEqual({
+      code: 1,
+      lines: [`UNKNOWN: no census group named nope; the groups are: ${groups}`],
+    });
+    expect(groups?.split(", ")).toContain("names");
+    const malformed = (fault: string) => ({
+      code: 2,
+      lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${groups}`],
+    });
+    expect(await command(repo, ["--group", "names", "--group"])).toEqual(
+      malformed("Option '--group <value>' argument missing")
+    );
+    expect(await command(repo, ["--group="])).toEqual(
+      malformed("Option '--group <value>' argument is empty")
+    );
+    expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
+  },
+  rowLimit("short", "short", "short", "short")
+);
