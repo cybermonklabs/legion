@@ -1,6 +1,7 @@
 // Package sandbox runs each issue in one Agent Sandbox (agents.x-k8s.io/v1beta1 Sandbox,
 // kubernetes-sigs/agent-sandbox v1.0.3). Its pod's one container, `roles`, runs one launcher that
-// serves all six workflow roles, each role's generation in namespaces of its own (`legion launcher
+// serves every role of the issue (Legion's six workflow roles, then each role the deployment
+// defines), each role's generation in namespaces of its own (`legion launcher
 // role-init`), and the roles share the issue's workspace and network. The project controller
 // (`controller: daemon`) runs in a Sandbox of its own whose pod has the controller's launcher
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
@@ -92,9 +93,12 @@ type Runtime struct {
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	// deploymentApps is the App each role the deployment defines acts as (Options.DeploymentApps),
-	// which a pod's Apps are read over (podAppRoles), set once in configureProber and only read
-	// after.
+	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
+	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
+	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
+	// in configureProber and only read after, and no package variable holds either: two runtimes
+	// of one process keep their own.
+	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
@@ -132,6 +136,9 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// launchedMu guards slotFences and the state of each entry.
+	launchedMu sync.Mutex
+	slotFences map[slotKey]*slotFence
 	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
@@ -159,10 +166,15 @@ type Runtime struct {
 	// gitHubRefresh is how often the gh refresher start runs ticks: Options.GitHubRefreshInterval,
 	// or gitHubRefreshInterval where that is zero.
 	gitHubRefresh time.Duration
-	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher is
-	// handed on the answer to each hello (LauncherResolver), nil for a deployment that turned the
-	// issue pods' guard off.
+	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher whose
+	// hello says that its guard acts again after a give-up is handed on the answer to each hello
+	// (LauncherResolver), nil for a deployment that turned the issue pods' guard off.
 	memoryGuard *shimwire.LauncherMemoryGuard
+	// earlierMemoryGuard is what an issue pod's launcher whose hello does not say so is handed,
+	// which configureProber builds from memoryGuard: nil where memoryGuard is, memoryGuard itself
+	// where the deployment sets the issue pods' act share (Options.IssuePodsActPercentSet), and
+	// else memoryGuard at shimwire.MemoryGuardIssueEarlierActDefault.
+	earlierMemoryGuard *shimwire.LauncherMemoryGuard
 	// controllerMemoryGuard is Options.ControllerMemoryGuard: the memory guard settings the
 	// launcher of the controller's pod is handed on the answer to each hello (LauncherResolver),
 	// nil for a deployment that turned that pod's guard off.
@@ -491,7 +503,8 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	if err := CheckPod(opts.Pod, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+	issueRoles := issueRolesOf(opts.DeploymentApps)
+	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
@@ -501,8 +514,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	for role, files := range opts.RoleConfigFiles {
-		if !slices.Contains(roleConfigRoles, role) {
-			return refuse("Oh My Pi overlays for %q, which is not a Legion role", role)
+		if role != claim.RoleController && !slices.Contains(issueRoles, role) {
+			return refuse("Oh My Pi overlays for %q, which is no role of an issue pod or the controller", role)
 		}
 		for _, file := range files {
 			if !filepath.IsAbs(file) || strings.Contains(file, ":") {
@@ -517,29 +530,40 @@ func configureProber(opts Options) (*Runtime, error) {
 			}
 		}
 	}
+	// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+	// is handed MemoryGuard's settings, at the earlier launchers' act share where the deployment
+	// sets none of its own: such a guard reads nothing after a give-up while the reading stays at
+	// or above the mark, where at the issue pods' default a busy pod rests.
+	earlierMemoryGuard := opts.MemoryGuard
+	if earlierMemoryGuard != nil && !opts.IssuePodsActPercentSet {
+		earlier := *earlierMemoryGuard
+		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
+		earlierMemoryGuard = &earlier
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, deploymentApps: opts.DeploymentApps,
+		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
-		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
+		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
-		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
+		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -565,9 +589,13 @@ func configureProber(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// roleConfigRoles are the roles Options.RoleConfigFiles may name, in the workflow's order: every
-// issue role, then the controller.
-var roleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+// issueRolesOf are the roles of an issue pod under a deployment that defines the roles of
+// deployed: Legion's six, then each role of deployed, in the one order Legion lists an issue's
+// roles (claim.InRoleOrder), so every reader of the list and every pod built from it sees the same
+// order whatever order the map gives.
+func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
+	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
+}
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
 // repository cache's), is not a reservation, or nil when it is one: cpu and memory each limited and
@@ -749,12 +777,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; and a failed launch's suspension of its Sandbox (suspendFailedLaunch), whose one
-// request is the suspension patch, which waits an overloaded server out for no longer than this:
-// its record of the daemon's end reads the pod store alone, so no read of the pod shares the bound.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }
@@ -1025,6 +1051,12 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 	}
 }
 
+// launcherOf is the launcher that serves slot, named as a role in the pod template.
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
+
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {
@@ -1248,17 +1280,19 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set its working copy's author (the shared `jj metaedit
-// --update-author`, run in the pod's own workspace on the issue's volume) over the claim's
-// connection. The recorded process must still be the claim's running pod: the connection is its.
-// That is the one rule for a request a role's shim answers in the issue's workspace
-// (runningProcessConn), and each of its refusals opens with "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
+// copy on the issue's volume), over the claim's connection. The recorded process must still be the
+// claim's running pod: the connection is its. That is the one rule for a request a role's shim
+// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
+// "adopt <claim>'s working copy". This release's shim refuses a task's branch, and its daemon sends
+// none (shimwire.AdoptWorkingCopy).
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.slowCommandTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
@@ -1623,11 +1657,11 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	err := r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy, Preconditions: &fence})
 	switch {
 	case err == nil:
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case apierrors.IsConflict(err):
 		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",

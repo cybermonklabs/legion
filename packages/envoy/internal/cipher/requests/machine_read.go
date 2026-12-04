@@ -20,11 +20,13 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
@@ -454,7 +456,8 @@ func (m *Machine) Values(ctx context.Context, grantID, enrollmentID string, call
 
 // values is Values, and with narrowing, a release body's github_app field, ValuesNarrowed
 // (github_app.go): the grant's one name is minted as narrowedServed hands it over, outside the
-// airlock, and answered under the name of the stored secret it is a profile of.
+// airlock, and answered under the name of the stored secret it is a profile of. An App's JSON
+// Web Token is never handed to the session; only the proxy puts it into an upstream call.
 func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
 	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, ErrGrantNotLive
@@ -490,6 +493,10 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 			// the placeholders airlockRelease mints for the slots the split found.
 			splits[released.name] = released.split
 			continue
+		}
+		if released.gitHubValue == githubname.ValueApp {
+			m.giveBack(ctx, read)
+			return Release{}, fmt.Errorf("release %s: only Cipher's proxy puts the App's JSON Web Token into a call", released.name)
 		}
 		if narrowing != nil {
 			values[asked] = released.value
@@ -1818,6 +1825,20 @@ func (m *Machine) RecordKind(ctx context.Context, recordID string) (string, erro
 	var kind string
 	err := m.Store.Pool.QueryRow(ctx, `select kind from credential_requests where id=$1`, recordID).Scan(&kind)
 	return kind, err
+}
+
+// RelayedRecordKind reads the kind for a relayed decision. The broker's own approval page
+// uses RecordKind instead, since that page does not decide box-approve requests.
+func (m *Machine) RelayedRecordKind(ctx context.Context, recordID string) (string, error) {
+	kind, err := m.RecordKind(ctx, recordID)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return kind, err
+	}
+	var found bool
+	if err := m.Store.Pool.QueryRow(ctx, `select true from person_signin_approve_requests where id=$1`, recordID).Scan(&found); err != nil {
+		return "", err
+	}
+	return wire.KindPersonSignInApprove, nil
 }
 
 // JudgeHolds reports whether the model judge holds the request of a credential-request record now:

@@ -105,6 +105,7 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 // waits 1.4 s for its slot: counted from its slot it would be answered at 2.1 s, after the server
 // had given up on it.
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -129,6 +130,7 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 // it is refused inside the budget instead of waiting for the slot. Without the wait's deadline it
 // would wait the three seconds, past the two its client's connect allows.
 func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -157,6 +159,7 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 // Started, its 200 ms introspection would be cancelled and named; it is refused naming the wait
 // instead, and the broker is never asked about its token.
 func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -209,6 +212,7 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 // (report), so it is in the log whether a tick's line or that last one carried it, and the test
 // waits on no tick of the reporter.
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting, package variables a replica reads
 	withDecisionSlots(t, 1)
 	withWaitingBound(t, 2)
 	keys := testnats.NewCalloutKeys(t)
@@ -272,6 +276,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 // zero here, so the replica drops every request it is sent; of two, both are counted and the
 // first alone is logged.
 func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T) {
+	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	withWaitingBound(t, 0)
 	withRefusingBound(t, 0)
 	withLiveness(t, 20*time.Millisecond, 10*time.Second)
@@ -338,6 +343,7 @@ func holdDeliveries(t *testing.T) (target *atomic.Pointer[Service], entered <-ch
 // is released only after Close has begun. A replica that unsubscribed instead would drop the two
 // buffered ones, whose clients would then wait out the hub's authorization timeout.
 func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -381,6 +387,7 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 // out of the group before the hub returns, so every connection after the release is admitted at
 // once by the other replica.
 func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -461,6 +468,7 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 // hub has restarted and the replica has reconnected; once the drain ends, every connection is
 // admitted at once by the other replica.
 func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -543,6 +551,7 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 // first this replica has from that hub, so it shows the replica none of that time (hubClock), and
 // it is decided rather than dropped as one the hub had given up on.
 func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -598,6 +607,7 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 // may be off this broker's clock (ciphertoken.ProofClockSkew), so the live request's proof is
 // accepted.
 func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	for name, skew := range map[string]time.Duration{
 		"the broker 3 s ahead of the hub": 3 * time.Second,
 		"the broker 30 s behind the hub":  -30 * time.Second,
@@ -672,6 +682,7 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // are zero here, so the limit is one request; delivery of the first is held, and the two sent
 // behind it find the limit full.
 func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
+	// Not parallel: holdDeliveries writes holdDelivery; withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	withWaitingBound(t, 0)
 	withRefusingBound(t, 0)
 	withLiveness(t, 20*time.Millisecond, 10*time.Second)

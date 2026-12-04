@@ -11,6 +11,8 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { statusGlyphElement } from "../../components/status-glyph";
+import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
 import {
   fetchReferenceHref,
@@ -21,6 +23,7 @@ import {
 import { RecordIssue } from "../refs/role-holders";
 import {
   type DispatchReferenceRoute,
+  issueOfRoute,
   parseNodeReference,
   referenceHref,
   shortForm,
@@ -70,12 +73,13 @@ interface ResolvedReference {
 }
 
 /** What one reference's target answered: its current name where its words are its address
- *  (`title`), where they point at it by other words, a bare key or a `#id` (`pointer`), and
- *  whether Dispatch answered that it exists with no name of its own - a session it holds a
- *  record of that the registry does not name. */
+ *  (`title`), where they point at it by other words, a bare key or a `#id` (`pointer`), an
+ *  issue's status, and whether Dispatch answered that it exists with no name of its own - a
+ *  session it holds a record of that the registry does not name. */
 interface ReferenceName {
   readonly title: string | undefined;
   readonly pointer: string | undefined;
+  readonly status: string | undefined;
   readonly known: boolean;
 }
 
@@ -94,7 +98,7 @@ function ReferenceTitle({
   route: DispatchReferenceRoute;
 }): null {
   const target = useReferenceTarget(route, { text: false });
-  const { known } = target;
+  const { known, status } = target;
   // The editor titles a reference standing as its own words alone, which reads by the naming
   // rule (`useReferenceLabel`), by whether those words are its address.
   const { text: title } = useReferenceLabel(route, target, true);
@@ -102,34 +106,46 @@ function ReferenceTitle({
   useEffect(() => {
     onName(
       reference,
-      title === undefined && pointer === undefined && !known ? undefined : { known, pointer, title }
+      title === undefined && pointer === undefined && !known
+        ? undefined
+        : { known, pointer, status, title }
     );
-  }, [known, onName, pointer, reference, title]);
+  }, [known, onName, pointer, reference, status, title]);
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
 }
 
-/** The title the editor draws over `resolved`, or undefined while it draws none. An issue reads
- *  as its key and title, and a mention as a rendered body draws one (`@legion/contracts`'s
- *  `mentionDrawn`): the mention sign and the party's name. A target Dispatch answered exists
- *  with no title of its own - a session it holds a record of that the registry does not name -
- *  is drawn as a link in the words of its reference, as a comment draws it, and its mention as
- *  the sign and the session's short form, so its author's words never pass for a current name;
- *  every other target is drawn once its title answers, and never without one. */
+/** What the editor draws over `resolved`, or undefined while it draws nothing. An issue - its
+ *  own address or a tab of its page (`issueOfRoute`) - reads as its status mark and its key, as a
+ *  rendered body draws it (`RefLink`), with its key, its status's words and its title as its
+ *  accessible name (`issueReferenceName`), and a mention as a rendered body draws one
+ *  (`@legion/contracts`'s `mentionDrawn`): the mention sign and the party's name. A target Dispatch
+ *  answered exists with no title of its own - a session it holds a record of that the registry does
+ *  not name - is drawn as a link in the words of its reference, as a comment draws it, and its
+ *  mention as the sign and the session's short form, so its author's words never pass for a current
+ *  name; every other target is drawn once its title answers, and never without one. */
 function drawnTitle(
   { address, mention, reference, route }: ResolvedReference,
   name: ReferenceName | undefined
-): string | undefined {
+): Pick<ReferenceTarget, "label" | "status" | "title"> | undefined {
   const title = name?.title;
   if (mention) {
-    return name === undefined ? undefined : mentionDrawn(name, shortForm(route));
+    const drawn = name === undefined ? undefined : mentionDrawn(name, shortForm(route));
+    return drawn === undefined ? undefined : { title: drawn };
+  }
+  const key = issueOfRoute(route);
+  if (key !== undefined) {
+    const status = name?.status;
+    return title === undefined || status === undefined
+      ? undefined
+      : { label: issueReferenceName(key, status, title), status, title: key };
   }
   const drawn = address ? title : name?.pointer;
   if (drawn !== undefined) {
-    return route.kind === "issue" ? `${route.key} ${drawn}` : drawn;
+    return { title: drawn };
   }
-  return name?.known === true ? reference : undefined;
+  return name?.known === true ? { title: reference } : undefined;
 }
 
 /**
@@ -167,6 +183,7 @@ export function DocumentReferences({
       if (
         now?.title === name?.title &&
         now?.pointer === name?.pointer &&
+        now?.status === name?.status &&
         now?.known === name?.known
       ) {
         return current;
@@ -251,24 +268,23 @@ export function DocumentReferences({
       (mention ? answers.mentions : answers.targets).set(key, null);
     }
     for (const one of resolved) {
-      const title = drawnTitle(one, names[one.reference]);
-      if (title === undefined) {
+      const drawn = drawnTitle(one, names[one.reference]);
+      if (drawn === undefined) {
         continue;
       }
       const { length, reference, route } = one;
       (one.mention ? answers.mentions : answers.targets).set(one.words, {
+        ...drawn,
         // A person opens no page, so their name is drawn as words and no link (R5).
         href: route.kind === "person" ? undefined : reference,
         length,
-        title,
-        titleKey: route.kind === "issue" ? route.key : undefined,
       });
     }
     return answers;
   }, [names, offered, resolved]);
 
   const references: EditorReferences = useMemo(
-    () => ({ mentions, onKeys, scan, targets }),
+    () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, scan, targets]
   );
   useEffect(() => {
