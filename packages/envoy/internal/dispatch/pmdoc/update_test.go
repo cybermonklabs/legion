@@ -1,18 +1,7 @@
 package pmdoc
 
-//ci:reads packages/envoy/internal/dispatch/pmdoc/gen/** genScript bun run gen/<script> (imports @legion/proof-editor)
-//ci:reads packages/proof-editor/** genScript bun run gen/<script> (imports @legion/proof-editor)
-//ci:reads packages/contracts/src/** genScript bun run gen/<script> (imports @legion/proof-editor)
-//ci:reads package.json genScript bun run gen/<script> (imports @legion/proof-editor)
-//ci:reads bun.lock genScript bun run gen/<script> (imports @legion/proof-editor)
-//ci:reads patches/** genScript bun run gen/<script> (imports @legion/proof-editor)
-
 import (
 	"bytes"
-	"encoding/base64"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -196,59 +185,6 @@ func hasMark(node *Node, markType string) bool {
 	return false
 }
 
-func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
-	t.Helper()
-	output := genResult(t, "decode.ts", base64.StdEncoding.EncodeToString(update))
-	t.Log("y-prosemirror decoded with decode.ts")
-
-	decoded, err := FromJSON(output)
-	if err != nil {
-		t.Fatalf("decode.ts output: %v\n%s", err, output)
-	}
-	return decoded
-}
-
-// genResult runs gen/<script> with args and, last, a file to write its result to, and returns what
-// the script wrote there. A gen script hands its result back in a file, never on stdout, which a
-// Bun script can cut short while exiting 0
-// (docs/solutions/testing/bun-console-log-drops-what-a-full-non-blocking-pipe-cannot-take-and-exits-0.md),
-// so anything it prints to stdout fails the test rather than going unread, as does exiting 0
-// without creating the file. A file the script created and left empty passes that check; the
-// test's own check of the result is what fails on it.
-func genResult(t *testing.T, script string, args ...string) []byte {
-	t.Helper()
-	if _, err := exec.LookPath("bun"); err != nil {
-		if os.Getenv("CI") == "" {
-			t.Skipf("bun is not on PATH; %s is required in CI", script)
-		}
-		t.Fatalf("bun is required in CI: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "result")
-	cmd := genScript(script, append(args, out)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%s: %v\nstderr:\n%s", script, err, stderr.Bytes())
-	}
-	if len(stdout) > 0 {
-		t.Fatalf("%s printed %d bytes to stdout, which nothing reads: a gen script writes its result to the file it is given\nstderr:\n%s", script, len(stdout), stderr.Bytes())
-	}
-	result, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("%s exited 0 without writing its result to the file it is given: %v\nstderr:\n%s", script, err, stderr.Bytes())
-	}
-	return result
-}
-
-// genScript is the command that runs gen/<script> with args, as every test that reads the
-// browser editor's engine runs it.
-func genScript(script string, args ...string) *exec.Cmd {
-	cmd := exec.Command("bun", append([]string{"run", script}, args...)...)
-	cmd.Dir = "gen"
-	return cmd
-}
-
 // Every null attribute Go writes into the live document survives the browser editor: loaded as its
 // sync plugin loads it, with a header cell, a body cell and a code block typed into and an image's
 // alt text edited, written back as that plugin writes them, the document reads back with each
@@ -258,7 +194,7 @@ func genScript(script string, args ...string) *exec.Cmd {
 // unless the read gives "" back as null (liveNulls).
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
-	written, err := Parse("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n")
+	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n", counterBlockIDs())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +207,7 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	update := genResult(t, "edit-blocks.ts", base64.StdEncoding.EncodeToString(crdt.EncodeStateAsUpdateV1(doc, nil)))
+	update := editWithYProsemirror(t, crdt.EncodeStateAsUpdateV1(doc, nil))
 	edited := crdt.New()
 	if err := crdt.ApplyUpdateV1(edited, update, nil); err != nil {
 		t.Fatal(err)
@@ -374,15 +310,16 @@ func firstNodeOfType(node *Node, nodeType string) *Node {
 
 func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 	t.Parallel()
-	seed, err := Parse("A **B**\n")
+	ids := counterBlockIDs()
+	seed, err := ParseWithBlockIDs("A **B**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := Parse("A **XB**\n")
+	want, err := ParseWithBlockIDs("A **XB**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, seed)
@@ -414,15 +351,16 @@ func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 
 func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 	t.Parallel()
-	seed, err := Parse("😀 before **marked**\n")
+	ids := counterBlockIDs()
+	seed, err := ParseWithBlockIDs("😀 before **marked**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := Parse("😀 after **marked**\n")
+	want, err := ParseWithBlockIDs("😀 after **marked**\n", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, seed)
@@ -456,15 +394,16 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 		"text a split pair already damaged": {was: "\uFFFD\uFFFD PIPE", now: "\U0001F4CA PIPE"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			seed, err := Parse(test.was + "\n")
+			ids := counterBlockIDs()
+			seed, err := ParseWithBlockIDs(test.was+"\n", ids)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := Parse(test.now + "\n")
+			want, err := ParseWithBlockIDs(test.now+"\n", ids)
 			if err != nil {
 				t.Fatal(err)
 			}
-			doc := crdt.New()
+			doc := crdt.New(crdt.WithClientID(1))
 			frag := doc.GetXmlFragment("prosemirror")
 			for _, tree := range []*Node{seed, want} {
 				doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, frag, tree) })
@@ -527,7 +466,7 @@ func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 		{Type: "text", Text: "brown", Marks: []Mark{bob, alice}},
 		{Type: "text", Text: " fox", Marks: []Mark{alice}},
 	}}}}
-	doc := crdt.New()
+	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	var err error
 	doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, frag, want) })
