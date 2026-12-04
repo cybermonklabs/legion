@@ -30,9 +30,9 @@ import (
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: messagePublish for both routes in the listener, and a function of
-// the test's own where a test stands in for an answer of the stream's, as keptRolePublish is for
-// a keep.
+// acknowledgement: messagePublish for the send route, bus.Client.PublishAckOnWithHeader bound to
+// the transport the publish route chose, and a function of the test's own where a test stands in
+// for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
