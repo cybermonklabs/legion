@@ -1,3 +1,1 @@
-packages/dispatch/web/src/features/issue-page/IssuePresets.test.tsx	before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)
-packages/dispatch/web/src/features/issue-page/node-references/NodeReferences.test.tsx	a code block that quotes the row is named by its code's first line, drawn as code with its address as typed
 packages/dispatch/web/src/features/refs/MarkdownBody.test.tsx	a body drawn with chips keeps the punctuation after a chip against it, on its line	#3924

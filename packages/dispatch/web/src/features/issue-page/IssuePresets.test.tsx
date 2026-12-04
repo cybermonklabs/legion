@@ -409,18 +409,23 @@ test("with no signals the one control and its menu draw every view named alone, 
   }
 });
 
-/** The room `control` holds for its signal (`data-preset-signal`): whether it is hidden from
- *  assistive technology, the words it holds, and its class, which sizes it; null where the
- *  control holds none. */
-function signalRoom(
-  control: Element
-): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
+/** The room `control` holds for its signal (`data-preset-signal`): the element, whether it is
+ *  hidden from assistive technology, the words it holds, and the class token that reserves its
+ *  width (a `min-w-[…]`, `IssuePresets`'s `SIGNAL_ROOM`), undefined where it reserves none; null
+ *  where the control holds none. */
+function signalRoom(control: Element): {
+  readonly element: Element;
+  readonly hidden: string | null;
+  readonly width: string | undefined;
+  readonly words: string;
+} | null {
   const room = control.querySelector("[data-preset-signal]");
   return room === null
     ? null
     : {
-        className: room.className,
+        element: room,
         hidden: room.getAttribute("aria-hidden"),
+        width: [...room.classList].find((token) => token.startsWith("min-w-[")),
         words: room.textContent ?? "",
       };
 }
@@ -479,7 +484,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
                   ] as const
               ),
             ];
-      const classes = new Map<string, string>();
+      const widths = new Map<string, string>();
       for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
         const room = signalRoom(control);
         if (!isFilter(preset)) {
@@ -494,8 +499,8 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
           "true"
         );
         expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
-        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
-        classes.set(what, room?.className ?? "");
+        expect(room?.width, `${what}'s room reserves no width`).toBeDefined();
+        widths.set(what, room?.width ?? "");
       }
 
       view.rerender(drawn(SIGNALS));
@@ -510,9 +515,9 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
           continue;
         }
         expect(
-          room?.className,
-          `${what}'s room changed its class when the counts arrived, so its width may change`
-        ).toBe(classes.get(what));
+          room?.element,
+          `${what}'s room dropped the width it reserved when the counts arrived, so its width may change`
+        ).toHaveClass(widths.get(what) ?? "");
         expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
         expect(
           control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
