@@ -164,8 +164,6 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 			leases.deliveryIntakes, err = delivery.ReserveIntakeLeases(callers)
 		case jobLegionIntake:
 			leases.legionIntake, err = legion.ReserveLeases(callers)
-		case jobKeywordFill:
-			leases.jobs[id], err = textversions.ReserveLeases(callers)
 		default:
 			leases.jobs[id], err = callers.ForAll(job.callers...)
 		}
@@ -228,14 +226,14 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 	var attrs [12]slog.Attr // roles, up to eight configurable pool sizes, and three totals/identifiers
 	fields := append(attrs[:0], slog.String("roles", boot.Roles.String()))
 	defaults := store.DefaultPoolSizes(boot.Roles)
-	pools := poolSizeSettings(&defaults)
-	for i, override := range poolSizeSettings(&boot.PoolSizes) {
-		size := *override.size
+	pools := defaults.Settings()
+	for i, override := range boot.PoolSizes.Settings() {
+		size := *override.Size
 		if size == nil {
-			size = *pools[i].size
+			size = *pools[i].Size
 		}
 		if size != nil {
-			fields = append(fields, slog.Int(override.logKey, *size))
+			fields = append(fields, slog.Int(override.LogKey, *size))
 		}
 	}
 	fields = append(fields,

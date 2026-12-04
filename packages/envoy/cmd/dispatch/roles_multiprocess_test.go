@@ -682,9 +682,9 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		if fields["shared"] != strconv.Itoa(size) || fields["connections"] != strconv.Itoa(wantDemand) {
 			t.Errorf("worker %s logged %v, want shared=%d connections=%d", id, fields, size, wantDemand)
 		}
-		for _, row := range poolSizeSettings(&defaults) {
-			if row.setting != "DISPATCH_POOL_SIZE_SHARED" && *row.size != nil && fields[row.logKey] != strconv.Itoa(**row.size) {
-				t.Errorf("worker %s logged %s=%q, want default %d", id, row.logKey, fields[row.logKey], **row.size)
+		for _, row := range defaults.Settings() {
+			if row.Setting != "DISPATCH_POOL_SIZE_SHARED" && *row.Size != nil && fields[row.LogKey] != strconv.Itoa(**row.Size) {
+				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
 		textversionstest.SeedProject(t, database)
@@ -761,10 +761,10 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	roleRegistryInstance(t, database, p)
 	fields := roleLogFields(t, p, roleBootLog)
 	var sizes store.PoolSizes
-	for _, setting := range poolSizeSettings(&sizes) {
-		want := env[setting.setting]
-		if want == "" || fields[setting.logKey] != want {
-			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.logKey, fields[setting.logKey], setting.setting, want)
+	for _, setting := range sizes.Settings() {
+		want := env[setting.Setting]
+		if want == "" || fields[setting.LogKey] != want {
+			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.LogKey, fields[setting.LogKey], setting.Setting, want)
 		}
 	}
 	// A pool sized below what one of its callers holds at once makes that caller wait on itself

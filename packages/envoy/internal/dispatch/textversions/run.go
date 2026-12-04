@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // holdOptions are the fill's hold's TTL, renewal and margin: the delivery intakes' own
@@ -40,22 +39,15 @@ const (
 // for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
 const StandbyRetryBound = standbyRetry
 
-// The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
-// releases its hold and runs its batches and its reads one at a time, and the hold's renewal
-// goroutine, which renews the hold beside them.
+// The fill's goroutine takes and releases its hold and runs its batches and reads one at a time.
+// The renewal goroutine renews the hold while the fill runs.
 const (
 	fillCaller        = "search text versions fill"
 	fillRenewalCaller = "search text versions fill hold renewal"
 )
 
-// LeaseCallers returns the fill and renewal callers reserved by ReserveLeases.
+// LeaseCallers returns the names boot reserves for the fill and its hold renewal.
 func LeaseCallers() []string { return []string{fillCaller, fillRenewalCaller} }
-
-// ReserveLeases reserves the fill and renewal's connections and returns the
-// lazy lease pool they use.
-func ReserveLeases(callers *store.LeaseCallers) (*store.LeasePool, error) {
-	return callers.ForAll(LeaseCallers()...)
-}
 
 // Leases is the pool surface used to hold, renew, and write fill batches.
 type Leases interface {
@@ -66,8 +58,7 @@ type Leases interface {
 // Config is what a serving process runs the fill with (Run).
 type Config struct {
 	// Leases is the lease pool the fill takes its hold on, renews it on and writes its batches
-	// through (ReserveLeases): on a pool of its own, a batch waits for no request and a renewal
-	// waits for no batch.
+	// through. A batch waits for no request and a renewal waits for no batch.
 	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon

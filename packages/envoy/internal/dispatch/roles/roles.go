@@ -3,6 +3,7 @@ package roles
 
 import (
 	"fmt"
+	"iter"
 	"strings"
 )
 
@@ -43,9 +44,21 @@ func Parse(value string) (Set, error) {
 	if value == "" || value == allName {
 		return All, nil
 	}
+	set, _, err := ParseWords(strings.SplitSeq(value, ","))
+	return set, err
+}
 
+// ParseWords reads a nonempty list of distinct, case-sensitive role words.
+// The second result is the rejected word's zero-based index, or -1 if no word was rejected.
+func ParseWords(words iter.Seq[string]) (Set, int, error) {
 	var set Set
-	for word := range strings.SplitSeq(value, ",") {
+	var firstIsAll bool
+	index := -1
+	for word := range words {
+		index++
+		if firstIsAll {
+			return 0, 0, fmt.Errorf("role %q must appear alone", allName)
+		}
 		var role Role
 		switch word {
 		case apiName:
@@ -55,18 +68,26 @@ func Parse(value string) (Set, error) {
 		case workerName:
 			role = Worker
 		case allName:
-			return 0, fmt.Errorf("role %q must appear alone", word)
+			if index != 0 {
+				return 0, index, fmt.Errorf("role %q must appear alone", word)
+			}
+			firstIsAll = true
+			set = All
+			continue
 		case "":
-			return 0, fmt.Errorf("empty role %q", word)
+			return 0, index, fmt.Errorf("empty role %q", word)
 		default:
-			return 0, fmt.Errorf("unknown role %q", word)
+			return 0, index, fmt.Errorf("unknown role %q", word)
 		}
 		if set.Has(role) {
-			return 0, fmt.Errorf("repeated role %q", word)
+			return 0, index, fmt.Errorf("repeated role %q", word)
 		}
 		set |= Set(role)
 	}
-	return set, nil
+	if index < 0 {
+		return 0, -1, fmt.Errorf("roles must contain at least one role word")
+	}
+	return set, -1, nil
 }
 
 // Has reports whether the set contains role.

@@ -34,10 +34,9 @@ const dispatchType = "envoy-infra:gcp:Dispatch"
 const (
 	defaultDispatchDatabaseVersion = "POSTGRES_18"
 	// defaultDispatchDatabaseTier is the Cloud SQL tier when databaseTier is unset: 4 vCPU and
-	// 15 GB. dispatchRoleConnections sums the peak connection counts across the component's
-	// role entries for the connection-budget check (dispatch://INFRA-7287). It does not size
-	// Cloud SQL yet: a consumer sets databaseTier to fit its workloads within max_connections
-	// less PostgreSQL's three superuser-reserved slots.
+	// 15 GB. Only tests read the sum of peak connection counts from dispatchRoleConnections.
+	// Set databaseTier to fit all workloads within max_connections less PostgreSQL's three
+	// superuser-reserved slots.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
 	defaultDispatchReplicas     = 1

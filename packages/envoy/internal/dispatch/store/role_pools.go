@@ -36,6 +36,7 @@ type PoolRow struct {
 	Floor        int
 	Field        string
 
+	logKey          string
 	applicationName string
 }
 
@@ -65,21 +66,21 @@ const (
 // statements of its pass take a second, so at one connection the step waits on itself and every
 // other caller of the pool waits behind it.
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", ""},
-	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", healthApplicationName},
-	registryPool:           {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "dispatch-registry"},
-	horizonPool:            {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "dispatch-horizon"},
-	roomsPool:              {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", roomsApplicationName},
-	roomAppendsPool:        {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", roomAppendsApplicationName},
-	compactionPool:         {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", compactionApplicationName},
-	leasesPool:             {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "dispatch-leases"},
-	outboxPool:             {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "dispatch-outbox"},
-	textTreesPool:          {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "dispatch-text-trees"},
-	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", ListenerApplicationPrefix},
-	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", RoomSyncSenderApplicationPrefix},
-	relayListener:          {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", RelayListenerApplicationName},
-	deliveryHubListener:    {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", DeliveryHubListenerApplicationName},
-	outboxListener:         {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", OutboxListenerApplicationName},
+	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
+	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
+	registryPool:           {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
+	horizonPool:            {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
+	roomsPool:              {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
+	roomAppendsPool:        {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
+	compactionPool:         {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},
+	leasesPool:             {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
+	outboxPool:             {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
+	textTreesPool:          {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
+	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
+	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
+	relayListener:          {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
+	deliveryHubListener:    {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
+	outboxListener:         {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
 }
 
 // PoolTable returns a copy of the production connection budget's inventory.
@@ -129,6 +130,28 @@ func LeaseCallersFor(set roles.Set) int {
 // PoolSizes overrides the sizes of configurable pools. Nil leaves a size at its default.
 type PoolSizes struct {
 	Shared, Rooms, RoomAppends, Compaction, EventHorizon, Outbox, TextTrees, Leases *int
+}
+
+// PoolSizeSetting gives a configurable pool's setting, boot log key and size override.
+type PoolSizeSetting struct {
+	Setting string
+	LogKey  string
+	Size    **int
+}
+
+// poolSizeOrder preserves the order in which boot reads and logs the settings.
+var poolSizeOrder = [...]poolKind{
+	sharedPool, roomsPool, roomAppendsPool, compactionPool, horizonPool, outboxPool, textTreesPool, leasesPool,
+}
+
+// Settings returns the configurable pools in boot order, with pointers into s.
+func (s *PoolSizes) Settings() [len(poolSizeOrder)]PoolSizeSetting {
+	var settings [len(poolSizeOrder)]PoolSizeSetting
+	for i, kind := range poolSizeOrder {
+		row := &poolTable[kind]
+		settings[i] = PoolSizeSetting{row.Setting, row.logKey, s.field(kind)}
+	}
+	return settings
 }
 
 func (s *PoolSizes) field(kind poolKind) **int {

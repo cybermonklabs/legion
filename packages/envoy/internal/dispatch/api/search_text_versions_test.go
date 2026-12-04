@@ -624,15 +624,15 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
 }
 
-// reserveKeywordFillLeases reserves the keyword fill's connections of pool's lease pool, as the
-// server reserves them (textversions.ReserveLeases), and answers the pool.
+// reserveKeywordFillLeases reserves both callers the server declares for the keyword fill
+// and returns their lease pool.
 func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.LeasePool {
 	t.Helper()
 	callers, err := pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	leases, err := textversions.ReserveLeases(callers)
+	leases, err := callers.ForAll(textversions.LeaseCallers()...)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's leases: %v", err)
 	}

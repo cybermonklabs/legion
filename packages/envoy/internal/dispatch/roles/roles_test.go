@@ -60,6 +60,39 @@ func TestParseTakesEachRoleSetAndRefusesEveryOtherValue(t *testing.T) {
 	}
 }
 
+func TestParseWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		words []string
+		want  Set
+		index int
+		err   string
+	}{
+		{"empty list", nil, 0, -1, "roles must contain at least one role word"},
+		{"all alone", []string{"all"}, All, -1, ""},
+		{"all first", []string{"all", "worker"}, 0, 0, `role "all" must appear alone`},
+		{"all later", []string{"api", "all"}, 0, 1, `role "all" must appear alone`},
+		{"all repeated", []string{"all", "all"}, 0, 0, `role "all" must appear alone`},
+		{"distinct", []string{"rooms", "api"}, Of(Rooms, API), -1, ""},
+		{"repeated", []string{"worker", "worker"}, 0, 1, `repeated role "worker"`},
+		{"empty word", []string{"api", ""}, 0, 1, `empty role ""`},
+		{"unknown", []string{"api", "web"}, 0, 1, `unknown role "web"`},
+		{"comma in word", []string{"api,rooms"}, 0, 0, `unknown role "api,rooms"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, index, err := ParseWords(slices.Values(tc.words))
+			var message string
+			if err != nil {
+				message = err.Error()
+			}
+			if got != tc.want || index != tc.index || message != tc.err {
+				t.Errorf("ParseWords(%q) = %q, %d, %v; want %q, %d, %q", tc.words, got, index, err, tc.want, tc.index, tc.err)
+			}
+		})
+	}
+}
+
 func TestASetPrintsItsRolesInOneOrder(t *testing.T) {
 	t.Parallel()
 	var empty Set

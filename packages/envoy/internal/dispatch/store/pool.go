@@ -266,7 +266,7 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 // blocked writer is all it takes to starve everything else: with four writers parked on one
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
-// The default is 64, up from 16 since 2026-10-27: a
+// The default is 64: a
 // request takes a connection per statement one after another (an issue read once took six
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),

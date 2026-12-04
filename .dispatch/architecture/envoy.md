@@ -20,8 +20,8 @@ The delivery hub and event stream relay open their listeners only while subscrib
 `dispatchRoleConnectionTerms` counts each entry's pools and dedicated connections at its configured sizes, once per peak pod.
 Peak pods are the fixed replica count or the autoscaler's maximum under `Recreate`, including a held replacement.
 Under `RollingUpdate`, count that many new pods, that many terminating pods and one surge pod.
-`dispatchRoleConnections` sums the entries' peak connection counts for the connection-budget check in dispatch://INFRA-7287.
-The component does not use this total to size Cloud SQL yet.
+`dispatchRoleConnections` sums the entries' peak connection counts, and nothing outside the tests reads that sum.
+A consumer sets `databaseTier` to fit its workloads within `max_connections` less PostgreSQL's three superuser-reserved slots.
 
 The address Pulumi downloads the `envoy-infra` plugin from is stamped in at build time, from the repository the release ran in: `release-envoy-infra.yaml` derives it with `.github/scripts/repo-paths.sh plugin_download_url` and builds the plugin with `-ldflags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=<that URL>'`, so the schema the plugin serves points at the releases of whatever repository published it, and the job's smoke test compares `pluginDownloadURL` against the same derived value rather than a literal. That is why `provider.go` holds `downloadURL` as a `var` and no longer a `const` — `-X` writes a variable and never a constant — with today's `https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}` as its default, which a build carrying no such flag, a developer's and the package's own tests', serves unchanged; the `${VERSION}` in it is Pulumi's placeholder, filled in at install, and nothing on the way through may expand it.
 

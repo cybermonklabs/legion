@@ -2020,16 +2020,19 @@ Every change this build writes still notifies `dispatch_doc_changed`, which the 
 **Each process has its own Postgres connection budget.**
 With `DISPATCH_ROLES=all` and the default sizes, each process opens at most 64 + 34 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 125 connections to Postgres (`store.ConnectionsPerProcess`).
 The configurable pools have defaults and minimum sizes; see [Roles](#roles) for their settings and the budget for each role set.
+The shared pool keeps the connection configuration's `application_name`.
+Separate pools and the event relay, delivery hub, outbox and test hooks listeners add that configured name, if any, before their own, joined by `/`: `application_name=X` in `DATABASE_URL` gives `X/dispatch-rooms`, for example, and no configured name gives `dispatch-rooms`.
+The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>` without that prefix.
 
 | Pool | Default connections with all roles | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
 | Leases (`store.LeasePoolSize`) | 34 | Leased loops, durable intakes, the keyword fill and the boot's one-time parent status fix, by default one connection per caller that can be inside a lease or hold statement at once (`store.LeaseCallers`). |
-| Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
-| Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
-| Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
+| Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates. |
+| Rooms (`RoomsPoolSize`) | 4 | Document loads. |
+| Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`). |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
+| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
@@ -2085,23 +2088,23 @@ The keyword fill and its two lease callers (the fill and its hold renewal) stay 
 The pool and listener inventory is `store.PoolTable()`; a process counts each row once if any selected role uses it.
 The floor is the smallest accepted configured size; a dash means that the size is fixed.
 
-| Pool or listener | Roles | Default connections | Floor | Setting |
-| --- | --- | ---: | ---: | --- |
-| Shared | Any | 64 | 2 | `DISPATCH_POOL_SIZE_SHARED` |
-| Health | Any | 1 | — | — |
-| Registry | Any | 1 | — | — |
-| Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` |
-| Rooms | Any | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` |
-| Room appends | Any | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` |
-| Compaction | Any | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` |
-| Lease | Any | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` |
-| Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` |
-| Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` |
-| Shared listener hub | Any | 1 | — | — |
-| Room-sync sender | Any | 1 | — | — |
-| Event relay listener | `api` | 1 | — | — |
-| Delivery hub listener | `api` | 1 | — | — |
-| Outbox listener | `worker` | 1 | — | — |
+| Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
+| --- | --- | ---: | ---: | --- | --- |
+| Shared | Any | 64 | 2 | `DISPATCH_POOL_SIZE_SHARED` | Configured name, if any |
+| Health | Any | 1 | — | — | `dispatch-health` |
+| Registry | Any | 1 | — | — | `dispatch-registry` |
+| Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Rooms | Any | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
+| Room appends | Any | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
+| Compaction | Any | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
+| Lease | Any | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
+| Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
+| Shared listener hub | Any | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
+| Room-sync sender | Any | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
+| Event relay listener | `api` | 1 | — | — | `dispatch-relay` |
+| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
+| Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 | Role set | Default connection budget | Lease callers |
 | --- | ---: | ---: |

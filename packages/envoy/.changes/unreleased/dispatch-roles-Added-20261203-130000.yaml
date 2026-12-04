@@ -23,6 +23,16 @@ body: |-
   `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with
   its replica count or a HorizontalPodAutoscaler. It counts each entry's pods at one time by its
   own demand.
+  The separate pools for leases, event horizon, outbox, display tree fill and registry use
+  `dispatch-leases`, `dispatch-horizon`, `dispatch-outbox`, `dispatch-text-trees` and
+  `dispatch-registry`, respectively. The event relay, delivery hub and outbox LISTEN connections
+  use `dispatch-relay`, `dispatch-delivery-hub` and `dispatch-outbox-listen`; the test hooks
+  listener uses `dispatch-test-hooks`. Each named separate pool and each of these listeners puts
+  the `application_name` that `DATABASE_URL` gives before its own name, joined with `/` (for
+  example `X/dispatch-rooms`), and uses its bare name when `DATABASE_URL` gives none. The
+  shared pool keeps `DATABASE_URL`'s name. The room-sync listener
+  (`dispatch-listener <process id>`) and sender (`dispatch-sender <process id>`) keep their
+  process-specific names unchanged.
 time: 2026-12-03T13:00:00Z
 custom:
     Issue: INFRA-7369

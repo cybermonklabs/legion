@@ -183,17 +183,32 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
+// These pairs state which field each setting must configure, independently of the store table.
+var poolSizeFields = [...]struct {
+	setting string
+	field   func(*store.PoolSizes) **int
+}{
+	{"DISPATCH_POOL_SIZE_SHARED", func(s *store.PoolSizes) **int { return &s.Shared }},
+	{"DISPATCH_POOL_SIZE_ROOMS", func(s *store.PoolSizes) **int { return &s.Rooms }},
+	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *store.PoolSizes) **int { return &s.RoomAppends }},
+	{"DISPATCH_POOL_SIZE_COMPACTION", func(s *store.PoolSizes) **int { return &s.Compaction }},
+	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *store.PoolSizes) **int { return &s.EventHorizon }},
+	{"DISPATCH_POOL_SIZE_OUTBOX", func(s *store.PoolSizes) **int { return &s.Outbox }},
+	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *store.PoolSizes) **int { return &s.TextTrees }},
+	{"DISPATCH_POOL_SIZE_LEASES", func(s *store.PoolSizes) **int { return &s.Leases }},
+}
+
 func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
 	t.Parallel()
 	unset := resolveWith(t, nil)
-	for _, row := range poolSizeSettings(&unset.PoolSizes) {
+	for _, row := range poolSizeFields {
 		t.Run(row.setting, func(t *testing.T) {
-			if got := *row.size; got != nil {
+			if got := *row.field(&unset.PoolSizes); got != nil {
 				t.Errorf("unset = %d, want no override", *got)
 			}
 			boot := resolveWith(t, map[string]string{row.setting: "81"})
-			for _, field := range poolSizeSettings(&boot.PoolSizes) {
-				got := *field.size
+			for _, field := range poolSizeFields {
+				got := *field.field(&boot.PoolSizes)
 				if field.setting == row.setting {
 					if got == nil || *got != 81 {
 						t.Errorf("%s=81 did not configure its pool's size", row.setting)
@@ -2702,10 +2717,10 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// whose two process boots run beside the package's other tests.
 		},
 	}
-	for index, row := range poolSizeSettings(&store.PoolSizes{}) {
+	for _, row := range poolSizeFields {
 		cases[row.setting] = func(t *testing.T) {
 			boot := resolveWith(t, map[string]string{row.setting: "89"})
-			if n := *poolSizeSettings(&boot.PoolSizes)[index].size; n == nil || *n != 89 {
+			if n := *row.field(&boot.PoolSizes); n == nil || *n != 89 {
 				t.Errorf("%s did not reach its pool size", row.setting)
 			}
 		}

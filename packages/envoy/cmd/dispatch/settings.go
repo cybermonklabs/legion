@@ -305,41 +305,20 @@ var settings = []setting{
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait. Set only with `DISPATCH_TEST_HOOKS=1`."},
 }
 
-func poolSizeSettings(sizes *store.PoolSizes) [8]struct {
-	setting string
-	logKey  string
-	size    **int
-} {
-	return [8]struct {
-		setting string
-		logKey  string
-		size    **int
-	}{
-		{"DISPATCH_POOL_SIZE_SHARED", "shared", &sizes.Shared},
-		{"DISPATCH_POOL_SIZE_ROOMS", "rooms", &sizes.Rooms},
-		{"DISPATCH_POOL_SIZE_ROOM_APPENDS", "room_appends", &sizes.RoomAppends},
-		{"DISPATCH_POOL_SIZE_COMPACTION", "compaction", &sizes.Compaction},
-		{"DISPATCH_POOL_SIZE_EVENT_HORIZON", "event_horizon", &sizes.EventHorizon},
-		{"DISPATCH_POOL_SIZE_OUTBOX", "outbox", &sizes.Outbox},
-		{"DISPATCH_POOL_SIZE_TEXT_TREES", "text_trees", &sizes.TextTrees},
-		{"DISPATCH_POOL_SIZE_LEASES", "leases", &sizes.Leases},
-	}
-}
-
 func readPoolSizes(env settingValues) (store.PoolSizes, error) {
 	var sizes store.PoolSizes
-	for _, pool := range poolSizeSettings(&sizes) {
-		if _, set := env.lookup(pool.setting); !set {
+	for _, pool := range sizes.Settings() {
+		if _, set := env.lookup(pool.Setting); !set {
 			continue
 		}
-		n, err := positiveSetting(env, pool.setting)
+		n, err := positiveSetting(env, pool.Setting)
 		if err != nil {
 			return store.PoolSizes{}, err
 		}
 		if n == 0 {
-			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.setting)
+			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.Setting)
 		}
-		*pool.size = new(n)
+		*pool.Size = new(n)
 	}
 	return sizes, nil
 }

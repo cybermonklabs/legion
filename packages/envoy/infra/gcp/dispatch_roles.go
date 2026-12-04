@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"slices"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
@@ -84,9 +85,15 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 		case s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeWindowName(s):
 			return nil, refuse("name is reserved for another workload")
 		}
-		mask, err := dispatchRoleMask(entry.Roles)
+		mask, badWord, err := roles.ParseWords(slices.Values(entry.Roles))
 		if err != nil {
-			return nil, refuse("%v", err)
+			if badWord < 0 {
+				return nil, refuse("%v", err)
+			}
+			if entry.Roles[badWord] == "" {
+				return nil, refuse("roles[%d]: empty role word", badWord)
+			}
+			return nil, refuse("roles[%d]: %v", badWord, err)
 		}
 		r := dispatchRole{name: entry.Name, roles: mask, autoscaler: entry.Autoscaler}
 		switch {
@@ -155,38 +162,6 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 		}
 	}
 	return resolved, nil
-}
-
-func dispatchRoleMask(words []string) (roles.Set, error) {
-	if len(words) == 0 {
-		return 0, fmt.Errorf("roles must contain at least one role word")
-	}
-	var mask roles.Set
-	for i, word := range words {
-		var role roles.Role
-		switch word {
-		case "api":
-			role = roles.API
-		case "rooms":
-			role = roles.Rooms
-		case "worker":
-			role = roles.Worker
-		case "all":
-			if len(words) != 1 {
-				return 0, fmt.Errorf("roles[%d]: role %q must appear alone", i, word)
-			}
-			return roles.All, nil
-		case "":
-			return 0, fmt.Errorf("roles[%d]: empty role word", i)
-		default:
-			return 0, fmt.Errorf("roles[%d]: unknown role %q", i, word)
-		}
-		if mask.Has(role) {
-			return 0, fmt.Errorf("roles[%d]: repeated role %q", i, word)
-		}
-		mask |= roles.Set(role)
-	}
-	return mask, nil
 }
 
 // dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
