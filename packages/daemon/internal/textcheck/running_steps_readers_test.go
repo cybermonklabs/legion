@@ -147,6 +147,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// ownSteps), every step of the issue where no one task holds the branch.
 	{file: "internal/workflow/wake.go", fn: "settlementWakeRoles"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The same open steps, each of whose released agents the settlement wakes, the agent the plan
+	// names for its task's step (taskStepWorker).
+	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
 	// The owner's acceptance the settled pull request's task stands at, which a CI settlement wakes its
 	// owner for; any task's, where no one task holds the pull request's branch.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{

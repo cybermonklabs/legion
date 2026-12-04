@@ -630,45 +630,54 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
-	// The claim a role's wake brings back is the claim of the worker on that role's step
-	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
-	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
+	// The claim a role's wake brings back is the claim of the worker on each of that role's steps the
+	// settlement reaches (taskStepWorker, over one read of the issue's phases rows and one of the plan
+	// of its run): for a plan of several tasks the agent the plan names for that task's step, else
+	// the claim the role's phases row names, which for the architect, whose row runs no step, is its
+	// own. A claim that works two of the steps is woken once.
 	workers, err := e.workersOf(ctx, tx, *issue)
 	if err != nil {
 		return nil, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	steps := ownSteps(OpenStepsOf(reached), task)
 	var woke, asked []claim.Token
 	for _, role := range roles {
-		worker, err := workers.of(role)
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(asked, worker) {
-			continue
-		}
-		asked = append(asked, worker)
-		// Workers must serve the current run. Acceptance belongs to the issue's own
-		// architect, whose claim need not serve the accepting task's generation.
-		released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
-		if err != nil {
-			return nil, err
-		}
-		if !found || !released.Released() || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
-			continue
-		}
-		// The role is the settlement's to tell only when this call is what woke it: a wake another
-		// pass took is already bringing the pod back with a task of its own, and a claim this
-		// settlement did not wake is told as any live role is (tellChecks).
-		detail := settlementDetail(fact)
-		if role == claim.RoleArchitect {
-			detail = acceptanceSettled(fact, pr.Number, issue.Key)
-		}
-		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
-		if err != nil {
-			return nil, err
-		}
-		if woken {
-			woke = append(woke, worker)
+		for _, of := range tasksOfRole(steps, role) {
+			worker, err := taskStepWorker(*issue, stored, of, role, workers)
+			if err != nil {
+				return nil, err
+			}
+			if slices.Contains(asked, worker) {
+				continue
+			}
+			asked = append(asked, worker)
+			// Workers must serve the current run. Acceptance belongs to the issue's own
+			// architect, whose claim need not serve the accepting task's generation.
+			released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
+			if err != nil {
+				return nil, err
+			}
+			if !found || !released.Released() || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
+				continue
+			}
+			// The role is the settlement's to tell only when this call is what woke it: a wake another
+			// pass took is already bringing the pod back with a task of its own, and a claim this
+			// settlement did not wake is told as any live role is (tellChecks).
+			detail := settlementDetail(fact)
+			if role == claim.RoleArchitect {
+				detail = acceptanceSettled(fact, pr.Number, issue.Key)
+			}
+			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
+			if err != nil {
+				return nil, err
+			}
+			if woken {
+				woke = append(woke, worker)
+			}
 		}
 	}
 	return woke, nil
@@ -693,6 +702,22 @@ func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role 
 		roles = append(roles, claim.RoleArchitect)
 	}
 	return roles
+}
+
+// tasksOfRole is the task of each of steps whose role is role, in their order, and the one task ""
+// where none is: a role the settlement wakes with no step of its own there, the owning architect,
+// is read on the issue (settlementWakeRoles).
+func tasksOfRole(steps []record.RunningStep, role claim.Role) []string {
+	var tasks []string
+	for _, step := range steps {
+		if step.Role == role {
+			tasks = append(tasks, step.Task)
+		}
+	}
+	if len(tasks) == 0 {
+		return []string{""}
+	}
+	return tasks
 }
 
 // taskAtAcceptance says whether a step of task of issue (ownSteps, every step of issue for task "")
