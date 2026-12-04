@@ -13,6 +13,13 @@
  *  `test.describe`. `titlesOf` names the test that encloses a node by those calls, and
  *  `constValue` reads the value of the `const` a name binds, by the scopes around the name.
  *
+ *  A shell file is read line by line (`shellParts`): a `#` that starts a word outside quotes
+ *  drops the rest of its line, a line that ends in a backslash, `&&`, `||` or `|`, or leaves a
+ *  quote or a `$(…)` open, runs on into the next, and the body of a here-document is set apart as
+ *  data, which holds no command and no comment. `commandsOf` names what each command of a line
+ *  runs, past the assignments and the `env`, `exec`, `command`, `nohup`, `time` and `timeout`
+ *  before it, and inside each `$(…)` of the line too.
+ *
  *  Nothing here reads the disk, the environment or git: each helper is pure over its arguments.
  */
 
@@ -78,6 +85,11 @@ function extensionOf(path: string): string {
 /** Whether a path is a code file: its extension is one of ts tsx js jsx mjs cjs mts cts, in any case. */
 export function isCodeFile(path: string): boolean {
   return codeExtensions.has(extensionOf(path));
+}
+
+/** Whether a path is a shell file: its extension is `sh`, in any case. */
+export function isShellFile(path: string): boolean {
+  return extensionOf(path) === "sh";
 }
 
 /** A code file's syntax tree, with parent links, read with the script kind its extension gives. */
@@ -317,6 +329,17 @@ export function isTestCall(call: ts.CallExpression): boolean {
   return declares(call, isTestChain);
 }
 
+/** Whether a call names a test whatever its body is: its callee is `test`, `it` or one of their
+ *  modifiers, as `isTestCall` reads them, and its first argument, the title, is no function. It
+ *  takes a test whose body is a name (`test(title, body, 90_000)`), which `isTestCall` does not,
+ *  and so it is for a rule that reads a test's own arguments, not the body it encloses. */
+export function namesTest(call: ts.CallExpression): boolean {
+  const [title] = call.arguments;
+  if (title === undefined || isFunction(title)) return false;
+  const chain = chainOf(call.expression);
+  return chain !== undefined && isTestChain(chain);
+}
+
 /** Whether a call declares a describe: `describe` or `test.describe`, or one of their modifiers,
  *  with a title first and a function after it. */
 export function isDescribeCall(call: ts.CallExpression): boolean {
@@ -375,4 +398,372 @@ export function titlesOf(node: ts.Node): string | undefined {
   }
   if (test === undefined && describes.length === 0) return undefined;
   return oneLine([...describes, ...(test === undefined ? [] : [test])].join(" > "));
+}
+
+/** One part of a shell file as `shellParts` reads it. */
+export type ShellPart = {
+  /** The line the part starts on, counted from 1. */
+  readonly line: number;
+  /** A command line's text, or a here-document's body as its lines stand in the file. */
+  readonly text: string;
+  /** Whether the part is a here-document's body: the data between `<<WORD` and `WORD`. */
+  readonly heredoc: boolean;
+};
+
+/** What a command line can leave open at the end of a physical line: a quote (`'`, `$'` or `"`),
+ *  a `$(…)`, a `$((…))`, a parenthesis or a backquote. */
+type ShellOpen =
+  | "single"
+  | "ansi"
+  | "double"
+  | "substitution"
+  | "arithmetic"
+  | "parenthesis"
+  | "backquote";
+
+/** A here-document's operator and its word: `<<SQL`, `<<'SQL'`, `<<"SQL"`, `<<\SQL`, `<<-SQL`. */
+const heredocOperator = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([\w.-]+))/;
+
+/** Whether the character at `at` starts a word, where a `#` starts a comment. */
+function startsWord(line: string, at: number): boolean {
+  return at === 0 || /[\s;&|()<>]/.test(line.charAt(at - 1));
+}
+
+/** A shell file's command lines and here-document bodies, in the order their first lines stand in
+ *  the file. A `#` that starts a word outside quotes drops the rest of its line. A line that ends
+ *  in a backslash runs on into the next with the backslash and its newline dropped, as the shell
+ *  joins them; a line that leaves a quote, a `$(…)`, a `$((…))`, a parenthesis or a backquote open,
+ *  or that ends in `&&`, `||` or `|`, runs on with its newline kept. The body of a here-document
+ *  (`<<WORD`, not the here-string `<<<`) is a part of its own, read as data: no comment is dropped
+ *  from it and no quote in it opens. */
+export function shellParts(text: string): ShellPart[] {
+  const lines = text.split("\n");
+  const parts: ShellPart[] = [];
+  const open: ShellOpen[] = [];
+  let command = "";
+  let commandLine: number | undefined;
+  let index = 0;
+  while (index < lines.length) {
+    const physical = lines[index] ?? "";
+    index += 1;
+    commandLine ??= index;
+    const bodies: { delimiter: string; tabs: boolean }[] = [];
+    let continued = false;
+    for (let at = 0; at < physical.length; at += 1) {
+      const char = physical.charAt(at);
+      const next = physical.charAt(at + 1);
+      const top = open.at(-1);
+      if (top === "single" || top === "ansi") {
+        const escaped = top === "ansi" && char === "\\";
+        command += escaped ? physical.slice(at, at + 2) : char;
+        if (escaped) at += 1;
+        else if (char === "'") open.pop();
+        continue;
+      }
+      if (char === "\\") {
+        if (at === physical.length - 1) {
+          continued = true;
+          break;
+        }
+        command += physical.slice(at, at + 2);
+        at += 1;
+        continue;
+      }
+      if (char === "$" && next === "(") {
+        const arithmetic = physical.charAt(at + 2) === "(";
+        open.push(arithmetic ? "arithmetic" : "substitution");
+        command += arithmetic ? "$((" : "$(";
+        at += arithmetic ? 2 : 1;
+        continue;
+      }
+      if (char === "`") {
+        if (top === "backquote") open.pop();
+        else open.push("backquote");
+        command += char;
+        continue;
+      }
+      if (top === "double") {
+        command += char;
+        if (char === '"') open.pop();
+        continue;
+      }
+      // Code: the file's top level, or inside a `$(…)`, a `$((…))`, a parenthesis or a backquote.
+      if (char === "#" && startsWord(physical, at)) break;
+      if (char === "<" && physical.startsWith("<<<", at)) {
+        command += "<<<"; // A here-string, which reads the word after it and no lines.
+        at += 2;
+        continue;
+      }
+      const heredoc =
+        char === "<" && top !== "arithmetic" ? heredocOperator.exec(physical.slice(at)) : null;
+      if (heredoc !== null) {
+        const delimiter = heredoc[2] ?? heredoc[3] ?? heredoc[4] ?? "";
+        bodies.push({ delimiter, tabs: heredoc[1] === "-" });
+        command += heredoc[0];
+        at += heredoc[0].length - 1;
+        continue;
+      }
+      if (char === "$" && next === "'") {
+        open.push("ansi");
+        command += "$'";
+        at += 1;
+        continue;
+      }
+      command += char;
+      if (char === "'") open.push("single");
+      else if (char === '"') open.push("double");
+      else if (char === "(") open.push("parenthesis");
+      else if (char === ")" && top === "arithmetic" && next === ")") {
+        open.pop();
+        command += next;
+        at += 1;
+      } else if (char === ")" && (top === "substitution" || top === "parenthesis")) open.pop();
+    }
+    // A here-document's body starts on the line after its operator's.
+    for (const body of bodies) {
+      const start = index + 1;
+      const held: string[] = [];
+      while (index < lines.length) {
+        const line = lines[index] ?? "";
+        index += 1;
+        if ((body.tabs ? line.replace(/^\t+/, "") : line) === body.delimiter) break;
+        held.push(line);
+      }
+      parts.push({ line: start, text: held.join("\n"), heredoc: true });
+    }
+    if (continued) continue;
+    // A line left inside a quote or a bracket, or ending in `&&`, `||` or `|`, runs on.
+    if (open.length > 0 || /(?:&&|\|\|?)\s*$/.test(command)) {
+      command += "\n";
+      continue;
+    }
+    if (command.trim() !== "") parts.push({ line: commandLine, text: command, heredoc: false });
+    command = "";
+    commandLine = undefined;
+  }
+  if (command.trim() !== "" && commandLine !== undefined) {
+    parts.push({ line: commandLine, text: command, heredoc: false });
+  }
+  return parts.sort((one, other) => one.line - other.line);
+}
+
+/** The index after the bracket that closes one opened just before `from`, past quotes. */
+function closing(text: string, from: number, open: string, close: string): number {
+  let depth = 1;
+  let at = from;
+  while (at < text.length) {
+    const char = text.charAt(at);
+    at += 1;
+    if (char === "\\") at += 1;
+    else if (char === "'" || char === '"') {
+      // A quote runs to its closing mark; inside `"…"` a backslash escapes the next character.
+      while (at < text.length && text.charAt(at) !== char) {
+        at += char === '"' && text.charAt(at) === "\\" ? 2 : 1;
+      }
+      at += 1;
+    } else if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return at;
+    }
+  }
+  return text.length;
+}
+
+/** The simple commands of a command line, each as its words with their quotes taken off, those
+ *  inside each `$(…)` and backquote of the line among them. A `$(…)`, a backquote and a `$((…))`
+ *  or `${…}` stand in the word that holds them as a mark, not as their text. */
+function simpleCommands(line: string): string[][] {
+  const commands: string[][] = [];
+  let at = 0;
+  const readCommands = (closer: ")" | "`" | undefined): void => {
+    let words: string[] = [];
+    let word: string | undefined;
+    let depth = 0;
+    const add = (text: string): void => {
+      word = (word ?? "") + text;
+    };
+    const endWord = (): void => {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    };
+    const endCommand = (): void => {
+      endWord();
+      if (words.length > 0) commands.push(words);
+      words = [];
+    };
+    while (at < line.length) {
+      const char = line.charAt(at);
+      const next = line.charAt(at + 1);
+      at += 1;
+      if (char === closer && (closer === "`" || depth === 0)) break;
+      if (char === " " || char === "\t") endWord();
+      else if (char === "\n" || char === ";") endCommand();
+      else if (
+        (char === "&" || char === "|") &&
+        (word?.endsWith(">") || word?.endsWith("<") || (char === "&" && next === ">"))
+      ) {
+        add(char); // A redirection: `>&2`, `2>&1`, `&>file`, `>|file`.
+      } else if (char === "&" || char === "|") endCommand();
+      else if (char === "(" && word?.endsWith("=")) {
+        const end = closing(line, at, "(", ")"); // An array: `names=(a b)`.
+        add(line.slice(at - 1, end));
+        at = end;
+      } else if (char === "(") {
+        depth += 1;
+        endCommand();
+      } else if (char === ")") {
+        depth = Math.max(0, depth - 1);
+        endCommand();
+      } else if (char === "\\") {
+        add(next);
+        at += 1;
+      } else if (char === "'") {
+        const end = line.indexOf("'", at);
+        add(line.slice(at, end === -1 ? line.length : end));
+        at = end === -1 ? line.length : end + 1;
+      } else if (char === '"') add(readDouble());
+      else if (char === "$" && next === "'") add(readAnsi());
+      else if (char === "$" && (next === "(" || next === "{")) add(readExpansion());
+      else if (char === "`") {
+        readCommands("`");
+        add("`…`");
+      } else if (char === "#" && word === undefined) {
+        const end = line.indexOf("\n", at);
+        at = end === -1 ? line.length : end;
+      } else add(char);
+    }
+    endCommand();
+  };
+  // Each reader below starts just after the character that opens what it reads.
+  const readExpansion = (): string => {
+    const start = at - 1;
+    if (line.charAt(at) === "{" || line.charAt(at + 1) === "(") {
+      const end =
+        line.charAt(at) === "{" ? closing(line, at + 1, "{", "}") : closing(line, at + 1, "(", ")");
+      at = end;
+      return line.slice(start, end);
+    }
+    at += 1;
+    readCommands(")");
+    return "$(…)";
+  };
+  const readDouble = (): string => {
+    let text = "";
+    while (at < line.length) {
+      const char = line.charAt(at);
+      at += 1;
+      if (char === '"') break;
+      if (char === "\\") {
+        text += line.charAt(at);
+        at += 1;
+      } else if (char === "$" && (line.charAt(at) === "(" || line.charAt(at) === "{")) {
+        text += readExpansion();
+      } else if (char === "`") {
+        readCommands("`");
+        text += "`…`";
+      } else text += char;
+    }
+    return text;
+  };
+  const readAnsi = (): string => {
+    let text = "";
+    at += 1;
+    while (at < line.length && line.charAt(at) !== "'") {
+      text += line.charAt(at) === "\\" ? line.slice(at, at + 2) : line.charAt(at);
+      at += line.charAt(at) === "\\" ? 2 : 1;
+    }
+    at += 1;
+    return text;
+  };
+  readCommands(undefined);
+  return commands;
+}
+
+/** A command as `commandOf` names it: what it runs, with the path before that name dropped
+ *  (`/usr/bin/psql` runs `psql`), and the words after it. */
+export type ShellCommand = {
+  readonly name: string;
+  readonly args: readonly (string | undefined)[];
+};
+
+const reservedWords = new Set([
+  "!",
+  "{",
+  "}",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "while",
+  "until",
+  "do",
+]);
+const assignmentWord = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+const redirectionWord = /^(?:\d+|&)?[<>]/;
+/** A redirection whose target is the next word: `>`, `2>`, `<<`, `&>`. */
+const redirectionAlone = /^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)$/;
+/** The commands that run the command after them, each with its options that take a value. */
+const prefixCommands = new Map<string, ReadonlySet<string>>([
+  ["env", new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])],
+  ["exec", new Set(["-a"])],
+  ["command", new Set()],
+  ["nohup", new Set()],
+  ["time", new Set()],
+  ["timeout", new Set(["-s", "--signal", "-k", "--kill-after"])],
+]);
+
+/** The index of the word a prefix command runs: the first after its options, or for `timeout`
+ *  the one after its duration. `command -v` and `command -V` look a name up and run nothing. */
+function afterPrefix(
+  name: string,
+  options: ReadonlySet<string>,
+  words: readonly (string | undefined)[],
+  from: number
+): number {
+  let at = from;
+  while (at < words.length) {
+    const word = words[at];
+    if (word === undefined || !word.startsWith("-")) break;
+    if (name === "command" && /^-\w*[vV]/.test(word)) return words.length;
+    at += word !== "--" && options.has(word) ? 2 : 1;
+    if (word === "--") break;
+  }
+  return name === "timeout" ? at + 1 : at;
+}
+
+/** The command that a simple command's words run: the first word that is no reserved word
+ *  (`if`, `then`, `do`, `{`, `!` and the rest), no assignment and no redirection, past each
+ *  prefix command (`env` with its options and assignments, `exec`, `command`, `nohup`, `time`,
+ *  `timeout` with its duration) before it. A word that is not known, as an element of an argv
+ *  that is no literal, is `undefined`; where it stands at the command, nothing is named. */
+export function commandOf(words: readonly (string | undefined)[]): ShellCommand | undefined {
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at];
+    if (word === undefined) return undefined;
+    if (reservedWords.has(word) || assignmentWord.test(word)) {
+      at += 1;
+      continue;
+    }
+    if (redirectionWord.test(word)) {
+      at += redirectionAlone.test(word) ? 2 : 1;
+      continue;
+    }
+    const name = word.slice(word.lastIndexOf("/") + 1);
+    const options = prefixCommands.get(name);
+    if (options === undefined) return { name, args: words.slice(at + 1) };
+    at = afterPrefix(name, options, words, at + 1);
+  }
+  return undefined;
+}
+
+/** The commands a command line of `shellParts` runs, in order, named by `commandOf`: each simple
+ *  command between `;`, `&&`, `||`, `|`, `&`, a newline or a parenthesis, and each inside a
+ *  `$(…)` or a backquote of the line. */
+export function commandsOf(line: string): ShellCommand[] {
+  return simpleCommands(line).flatMap((words) => {
+    const command = commandOf(words);
+    return command === undefined ? [] : [command];
+  });
 }
