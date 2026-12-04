@@ -277,16 +277,20 @@ export function stoppedStatusChangeNote(): string {
   });
 }
 
-/** What the question says of a chosen write that did not land, where the rule was not the
- *  reason — or once the question has closed, for any refusal including a later step's
- *  `PARENT_STATUS_CONFLICT`. One the reader stopped may have been made, so the issues are read
- *  again. */
-function writeRefusal(client: QueryClient, error: unknown): string {
+/** What a chosen write that did not land comes to (`ChosenLanding`), with what the question says
+ *  of it (`reason`) where the rule was not the reason — or once the question has closed, for any
+ *  refusal including a later step's `PARENT_STATUS_CONFLICT`. One the reader stopped is told
+ *  apart (`stopped`): it may have been made, so what it came to is not known, and the issues are
+ *  read again. */
+function writeRefusal(
+  client: QueryClient,
+  error: unknown
+): Exclude<ChosenLanding, { kind: "landed" }> {
   if (error instanceof SendStoppedError) {
     landStatusChange(client, null);
-    return stoppedStatusChangeNote();
+    return { kind: "stopped", reason: stoppedStatusChangeNote() };
   }
-  return apiErrorMessage(error, "Could not change the status.");
+  return { kind: "refused", reason: apiErrorMessage(error, "Could not change the status.") };
 }
 
 /** How a move ends as its question closes: as `writing` while a chosen write is out, carrying its
@@ -571,13 +575,7 @@ export function useParentStatusMove(): ParentStatusMove {
       (error: unknown): ChosenLanding => {
         const changed = error instanceof ApiError ? (error.changed ?? []) : [];
         readChangedAgain(client, changed);
-        const reason = writeRefusal(client, error);
-        // A stop is told apart from every other end that did not land: the change may have been
-        // made, so what it came to is not known.
-        const notLanded: ChosenLanding =
-          error instanceof SendStoppedError
-            ? { kind: "stopped", reason }
-            : { kind: "refused", reason };
+        const notLanded = writeRefusal(client, error);
         if (settle.current === asked) {
           chosen.current = undefined;
           if (isParentStatusConflict(error)) {
@@ -604,7 +602,7 @@ export function useParentStatusMove(): ParentStatusMove {
               : {
                   ...current,
                   changed: [...current.changed, ...changed],
-                  refusal: reason,
+                  refusal: notLanded.reason,
                   writing: undefined,
                 }
           );

@@ -434,7 +434,8 @@ export function useBoardMoves(
         void markGivenUpPlace(queryClient, { change, key }, landing, () => mounted.current).catch(
           (cause: unknown) => {
             if (cause instanceof PlaceNotKept && signedInLogin(queryClient) === login) {
-              // The landing settled before the mark's turn. The note of a stop, which
+              // The mark's turn comes first, and its refusal is made once the landing has settled:
+              // `markGivenUpPlace` waits on it (`landing.then`). The note of a stop, which
               // `givePlaceUp` put on the line then, stays there before the mark's words.
               void landing.then((end) =>
                 setError(end.kind === "stopped" ? `${end.reason} ${cause.message}` : cause.message)

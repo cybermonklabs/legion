@@ -1280,19 +1280,19 @@ test("parent-status-choice: a drop whose question was still open when the page r
 });
 
 // While a rollout or a rollback serves two builds, a reload can land on a build of the page that
-// knows only plain writes, as this row's reload does, and such a build drops a kept write of a
-// kind it does not know unmade (`Writes.resume`). A drop's chosen status change is a plain
-// write, which every build makes again, and only the place's mark (`boardPlaceWrite`,
-// board-place.ts) is a kind of its own, so the change survives that reload and lands, and only
-// the mark's words are lost. Here the reader drops a parent's card into Backlog on the flat board,
-// chooses Move them with it and presses Escape while the change is held at the route, which makes
-// the mark; the page reloads into a build that knows only plain writes (`"write"`), which the
-// row makes of the reload by renaming every kept write of another kind to a kind no build knows as
-// the load begins (`reloadIntoAnOlderBuild`); the load draws the
-// board again and makes the change again; the route lets it through, and it lands. The status
-// assertion fails where the chosen change is a kind of its own that such a build drops unmade
-// along with the mark, so that nothing goes again; the count of chosen changes sent after it says
-// that the change that landed is the one the reload took up.
+// knows only plain writes, and such a build drops a kept write of a kind it does not know unmade
+// (`Writes.resume`). A drop's chosen status change is a plain write, which every build makes
+// again, and only the place's mark (`boardPlaceWrite`, board-place.ts) is a kind of its own, so
+// the change survives that reload and lands, and only the mark's words are lost. Here the reader
+// drops a parent's card into Backlog on the flat board, chooses Move them with it and presses
+// Escape while the change is held at the route, which makes the mark; the page reloads into a
+// build that knows only plain writes (`"write"`), which the row makes of the reload by renaming
+// every kept write of another kind to a kind no build knows as the load begins
+// (`reloadIntoAnOlderBuild`); the load draws the board again and makes the change again; the route
+// lets it through, and it lands. The status assertion fails where the chosen change is a kind of
+// its own that such a build drops unmade along with the mark, so that nothing goes again; the
+// count of chosen changes sent after it says that the change that landed is the one the reload
+// took up.
 // SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
 // question's dry runs, a reload with the chosen change held at the route, and its landing.
 test("parent-status-choice: a drop whose chosen change is out when the page reloads into a build that does not know the not-kept mark's kind still makes the change", async ({
