@@ -1355,8 +1355,15 @@ What holds a reading to a quiet machine is the run being one worker wide.
 `e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
 since four workers on one machine make a second of wall clock unmeasurable.
 `e2e/large-document-cost.e2e.ts` checks the same worker count directly.
-Set `LARGE_DOCUMENT_PROFILE=<directory>` to save one Chromium CPU profile per phase and the
-press timestamps that locate the slowest presses in those profiles.
+Before the app phases, it measures 50 presses in a bare 10,000-paragraph `contenteditable` at
+2× in a 1440×900 viewport, 4× in a 390×844 viewport, and at the app phase's own setting.
+It prints the median, 75th percentile and slowest press of every phase, plus Event Timing for
+the bare pages, which have no pass threshold.
+For diagnostic app runs, set `LARGE_DOCUMENT_CPU_RATE` and `LARGE_DOCUMENT_VIEWPORT` (for
+example, `2` and `1440x900`); otherwise the row uses 4× and the project viewport.
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save one Chromium CPU profile per phase, the
+press timestamps that locate the slowest presses, and the measured tab's request counts by
+method and URL path (including the query string).
 `e2e/agent-workspace-timing.e2e.ts` takes that one worker from the command that runs it.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is

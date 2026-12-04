@@ -1005,12 +1005,12 @@ that budget plus the maxima above of every step without one, which summed to 137
 The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and one of its
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
-same budget and second attempt as there, and the pull is counted at that 355 s. The job's
-budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
-137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
-or 17 min 48 s, rounded up to 18 minutes.
-The browser step's own budget is unchanged, and it still
-fires first.
+same budget and second attempt as there, and the pull is counted at that 355 s. With
+`large-document-cost.e2e.ts` added to `chromium-alone` (below, raising the browser step's budget
+from 180 s to 600 s), the job's budget counts the browser step (600 s), four bounded artifact
+attempts (120 s each), and 137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget.
+The total is 1,488 s, or 24 min 48 s, rounded up to 25 minutes. The browser step's own budget
+still fires first.
 
 ## The bus leg, chromium-bus
 
@@ -1146,10 +1146,10 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 3`, is the 3 minutes the job's head derives from the sharded head's own
-run, and the containerised reading taken on sha256:ba003193 does not move it: the most
-this step took over the nine legs the job's head lists is 69 s, well under
-webkit-alone's 141 s there, so the pooled maximum the rule reads is still 141 s.
+The step's budget, `timeout-minutes: 10`, adds `large-document-cost.e2e.ts` to the pooled 141 s
+maximum above: on a 4-CPU AMD EPYC node (`infra-7750-cost-row-lv4js`) the row took 282 s plus
+about 60 s for its bare-floor readings, giving 141 + 342 = 483 s, and 483 x 1.15 = 556 s -> 10 min
+(600 s). This will be updated from the CI runner's own reading once the leg runs at the final size.
 
 ## Why the alone job's blob upload is always
 

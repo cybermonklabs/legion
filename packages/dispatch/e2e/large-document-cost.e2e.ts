@@ -3,7 +3,15 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type CDPSession, expect, type Page, test } from "@playwright/test";
+import {
+  type Browser,
+  type CDPSession,
+  expect,
+  type Page,
+  type Request,
+  test,
+  type ViewportSize,
+} from "@playwright/test";
 import { createComment, createIssue, createProject, listComments } from "./api";
 import { connectedDot } from "./editor";
 import { sql } from "./psql";
@@ -20,14 +28,17 @@ const REMOTE_KEYS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
 const TYPED_KEYS = 50;
 const REMOTE_ARRIVAL_TIMEOUT_MS = 10_000;
 const SCROLL_STEPS = 50;
+const DEFAULT_CPU_THROTTLE_RATE = 4;
 const PRESS_BUDGET_MS = 200;
 const OPEN_TIMEOUT_MS = 45_000;
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
+const FLOOR_EDITOR = "div[contenteditable]";
 
 let artifactToWaitOut: string | undefined;
 
 type Phase = "typing" | "remote burst" | "scroll";
+type MeasuredPhase = Phase | "floor";
 
 type Press = {
   key: string;
@@ -52,7 +63,7 @@ type PhaseResult = {
 declare global {
   interface Window {
     __largeDocumentCost: {
-      start: (phase: Phase) => void;
+      start: (phase: MeasuredPhase) => void;
       arm: (key: string, text: string) => void;
       painted: () => Promise<void>;
       arrivalCount: () => number;
@@ -131,10 +142,10 @@ async function openEditableSpec(page: Page, key: string) {
   expect(shape).toEqual({ blocks: BLOCKS, last: paragraph(BLOCKS - 1) });
 }
 
-function installMeasurement(page: Page) {
+function installMeasurement(page: Page, selector = EDITOR) {
   return page.addInitScript(
     ({ selector, remoteBlock, remoteKeys }) => {
-      let phase: Phase | undefined;
+      let phase: MeasuredPhase | undefined;
       let editor: Element;
       let start = 0;
       let presses: Press[] = [];
@@ -308,16 +319,16 @@ function installMeasurement(page: Page) {
         },
       };
     },
-    { selector: EDITOR, remoteBlock: REMOTE_BLOCK, remoteKeys: REMOTE_KEYS }
+    { selector, remoteBlock: REMOTE_BLOCK, remoteKeys: REMOTE_KEYS }
   );
 }
 
-async function placeCaretAtEnd(page: Page, index: number, text: string) {
-  await page.locator(EDITOR).evaluate(
+async function placeCaretAtEnd(page: Page, index: number, text?: string, selector = EDITOR) {
+  await page.locator(selector).evaluate(
     (node, { index, text }) => {
       const editor = node as HTMLElement;
       const block = editor.children.item(index);
-      if (!block || block.textContent !== text)
+      if (!block || (text !== undefined && block.textContent !== text))
         throw new Error(`block ${index + 1} does not hold ${text}`);
       editor.focus({ preventScroll: true });
       block.scrollIntoView({ block: "center", behavior: "instant" });
@@ -339,6 +350,10 @@ async function press(page: Page, key: string, previous: string) {
     previous,
   });
   await page.keyboard.press(key);
+  await waitForPaint(page, key);
+}
+
+async function waitForPaint(page: Page, key: string) {
   await page.evaluate(async (key) => {
     const { promise, reject } = Promise.withResolvers<never>();
     const timer = setTimeout(() => reject(new Error(`no painted frame for ${key}`)), 4_000);
@@ -352,6 +367,89 @@ async function press(page: Page, key: string, previous: string) {
 
 function localKey(index: number): string {
   return LOCAL_KEYS.charAt(index % LOCAL_KEYS.length);
+}
+
+function measurementSettings(): { rate: number; viewport?: ViewportSize } {
+  const rate = Number(process.env.LARGE_DOCUMENT_CPU_RATE ?? DEFAULT_CPU_THROTTLE_RATE);
+  if (!Number.isFinite(rate) || rate < 1) {
+    throw new Error("LARGE_DOCUMENT_CPU_RATE must be a finite slowdown of at least 1");
+  }
+  const size = process.env.LARGE_DOCUMENT_VIEWPORT;
+  if (size === undefined) return { rate };
+  const match = /^([1-9]\d*)x([1-9]\d*)$/.exec(size);
+  if (match === null) throw new Error("LARGE_DOCUMENT_VIEWPORT must be WIDTHxHEIGHT in pixels");
+  return { rate, viewport: { height: Number(match[2]), width: Number(match[1]) } };
+}
+
+function quantiles(sorted: number[]): { median: number; p75: number; slowest: number } {
+  sorted.sort((a, b) => a - b);
+  if (sorted.length === 0) return { median: Number.NaN, p75: Number.NaN, slowest: Number.NaN };
+  const middle = Math.floor(sorted.length / 2);
+  return {
+    median: sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle],
+    p75: sorted[Math.ceil(sorted.length * 0.75) - 1],
+    slowest: sorted[sorted.length - 1],
+  };
+}
+
+/** The same input-to-paint sampler, without the app or ProseMirror in the page. */
+async function measureFloor(
+  browser: Browser,
+  rate: number,
+  viewport?: ViewportSize
+): Promise<void> {
+  const page = await browser.newPage(viewport === undefined ? {} : { viewport });
+  try {
+    await installMeasurement(page, FLOOR_EDITOR);
+    const html =
+      '<!doctype html><meta name="viewport" content="width=device-width"><style>p{margin:0 0 12px}</style><div contenteditable></div>';
+    await page.goto(`data:text/html,${encodeURIComponent(html)}`);
+    await page.locator(FLOOR_EDITOR).evaluate(
+      (editor, paragraphs) => {
+        const fragment = document.createDocumentFragment();
+        for (const text of paragraphs) {
+          const block = document.createElement("p");
+          block.textContent = text;
+          fragment.append(block);
+        }
+        editor.append(fragment);
+      },
+      Array.from({ length: BLOCKS }, (_, index) => paragraph(index))
+    );
+    await placeCaretAtEnd(page, TYPING_BLOCK, undefined, FLOOR_EDITOR);
+    const { height, width } = await page.evaluate(() => ({
+      height: window.innerHeight,
+      width: window.innerWidth,
+    }));
+    const cpu = await page.context().newCDPSession(page);
+    try {
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate });
+      await page.evaluate(() => window.__largeDocumentCost.start("floor"));
+      for (let index = 0; index < TYPED_KEYS; index++) {
+        const key = localKey(index);
+        await page.keyboard.press(key);
+        await waitForPaint(page, key);
+      }
+      const { presses } = await page.evaluate(() => window.__largeDocumentCost.finish());
+      const { median, p75, slowest } = quantiles(presses.map(({ duration }) => duration));
+      const eventDurations = presses.flatMap(({ eventDuration }) =>
+        eventDuration > 0 ? [eventDuration] : []
+      );
+      const events = quantiles(eventDurations);
+      const eventTiming =
+        eventDurations.length > 0
+          ? `Event Timing p75 ${events.p75.toFixed(1)} ms, slowest ${events.slowest.toFixed(1)} ms`
+          : "Event Timing p75 not observed, slowest not observed";
+      console.log(
+        `large document floor ${rate}x ${width}x${height}: ${presses.length} presses; p75 ${p75.toFixed(1)} ms; slowest ${slowest.toFixed(1)} ms; median ${median.toFixed(1)} ms; ${eventTiming}`
+      );
+    } finally {
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+      await cpu.detach();
+    }
+  } finally {
+    await page.close();
+  }
 }
 
 async function typeLocally(page: Page) {
@@ -532,10 +630,17 @@ async function timePhase(
 ) {
   let navigationStart: number | undefined;
   let profileStart: number | undefined;
+  const requests = new Map<string, number>();
+  const countRequest = (request: Request) => {
+    const url = new URL(request.url());
+    const key = `${request.method()} ${url.pathname}${url.search}`;
+    requests.set(key, (requests.get(key) ?? 0) + 1);
+  };
   if (profileDir) {
     const { metrics } = await cpu.send("Performance.getMetrics");
     navigationStart = metrics.find(({ name }) => name === "NavigationStart")?.value;
     await cpu.send("Profiler.start");
+    page.on("request", countRequest);
   }
   let keys: string[];
   let result: PhaseResult;
@@ -545,6 +650,13 @@ async function timePhase(
     result = await page.evaluate(() => window.__largeDocumentCost.finish());
   } finally {
     if (profileDir) {
+      page.off("request", countRequest);
+      const counts = Object.fromEntries([...requests].sort(([a], [b]) => a.localeCompare(b)));
+      console.log(`large document ${phase}: requests ${JSON.stringify(counts)}`);
+      await writeFile(
+        join(profileDir, `${phase.replace(" ", "-")}.requests.json`),
+        JSON.stringify(counts, null, 2)
+      );
       const { profile } = await cpu.send("Profiler.stop");
       profileStart = profile.startTime;
       await writeFile(
@@ -561,8 +673,9 @@ async function timePhase(
   const slowestMs = slowest?.duration ?? 0;
   const longestTask = Math.max(0, ...longTasks);
   const totalTasks = longTasks.reduce((sum, duration) => sum + duration, 0);
+  const { median, p75 } = quantiles(presses.map(({ duration }) => duration));
   console.log(
-    `large document ${phase}: ${presses.length} presses; slowest ${slowestMs.toFixed(1)} ms; long tasks ${longTasks.length}, longest ${longestTask.toFixed(1)} ms, total ${totalTasks.toFixed(1)} ms`
+    `large document ${phase}: ${presses.length} presses; slowest ${slowestMs.toFixed(1)} ms; long tasks ${longTasks.length}, longest ${longestTask.toFixed(1)} ms, total ${totalTasks.toFixed(1)} ms; p75 ${p75.toFixed(1)} ms; median ${median.toFixed(1)} ms`
   );
   if (profileDir && slowest) {
     const at =
@@ -665,13 +778,18 @@ test.afterEach(async () => {
   await waitForIndexing(artifactId);
 });
 
-// SLOW(>=2s): writes 100 real comment marks, then times three phases with the renderer slowed 4x.
+// SLOW(>=2s): measures Chromium's floor, writes 100 marks, then times three app phases at 4x.
 test("a large marked document answers every press within 200 ms", async ({ browser }) => {
   test.setTimeout(450_000 + SERVER_DONE_TIMEOUT_MS);
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
+  const { rate, viewport } = measurementSettings();
+  await measureFloor(browser, 2, { height: 900, width: 1440 });
+  await measureFloor(browser, 4, { height: 844, width: 390 });
+  await measureFloor(browser, rate, viewport);
+  const pageOptions = viewport === undefined ? {} : { viewport };
   await resetDatabase();
   const { issue, marks } = await seedDocument();
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(browser, "alice", pageOptions);
   try {
     const page = await alice.newPage();
     await installMeasurement(page);
@@ -689,14 +807,14 @@ test("a large marked document answers every press within 200 ms", async ({ brows
     );
     const profileDir = process.env.LARGE_DOCUMENT_PROFILE;
     if (profileDir) await mkdir(profileDir, { recursive: true });
-    const bob = await asUser(browser, "bob");
+    const bob = await asUser(browser, "bob", pageOptions);
     try {
       const peer = await bob.newPage();
       await openEditableSpec(peer, issue.key);
       await placeCaretAtEnd(peer, REMOTE_BLOCK, paragraph(REMOTE_BLOCK));
       await page.bringToFront();
       const cpu = await alice.newCDPSession(page);
-      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+      await cpu.send("Emulation.setCPUThrottlingRate", { rate });
       try {
         if (profileDir) {
           await cpu.send("Performance.enable");
