@@ -113,7 +113,7 @@ So a job's ceiling stands above each of its steps' retry arithmetic, and above e
 A step that holds a build or other unretried work beside its calls counts that work in its own figure, the work plus its calls' ladders, as the step rule above gives it.
 Where such a step is a job's slowest, the first sum adds 1500 s to that step's figure once, for everything else the job runs, and never the work again: a measured term that held the work is not added on top of a figure that already holds it.
 That job's key is at least 1500 s plus its slowest step's figure, its sum before rounding, at the next whole minute strictly above the sum, whatever its measured term; the second sum, which holds that step's rounded limit, still applies, and it is what makes the job outlast the step's own limit.
-A Kind row's proof step holds its script's measured work beside its ladders and is its job's slowest, so it is such a step; `.github/ci-notes/e2e.md` derives those three keys.
+A Kind row's proof step holds its script's measured work beside its ladders and is its job's slowest, so it is such a step; `.github/ci-notes/e2e.md` derives the four Kind rows' keys.
 A measured term that held the work may instead be added to that step's calls alone where that sum is the larger, since it too counts the work once, as .github/ci-notes/ci-caches.md#the-notices-jobs-budget does.
 Each job key is derived by hand from the arithmetic this note gives, and dispatch://INFRA-6158 adds the check that holds them to those two floors; the measured term is a figure a person derives and a reviewer reads.
 Twenty-two job keys stood below their own derivation while only the first of those two floors was checked (dispatch://INFRA-1545).
@@ -418,7 +418,7 @@ The rig is two jobs' since round 63: download-retry-images builds the Envoy and 
 Each build's proxy runs ci-fault-proxy.py with `--coalesce-outage-gap <G>`: the first request of a listed host opens an outage that answers 504 for 60 s, a host first reached while it is open joins it, a host first reached less than G s after it ended is passed on, and the first host reached G s or more after it ended opens the next outage, however late in the build that comes.
 A call that meets listed hosts one after another meets one outage, as a real outage is, where a window per host (round 63) spent its ladder on each in turn.
 G is 190 s for the Envoy image, 290 for the held-port image, 380 for the browser image and 230 for the worker image: 80 s, the inline retry's last sleep, plus the longest single attempt of a retried call in that arm's own builds, rounded up to the next whole 10 s.
-Every RUN line of a Dockerfile that reaches a listed host is meant to meet a fault in some run of its arm, which is why the browser image is built in two runs and the worker image in five, and the lines no run faulted at the head the note names are stated: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage.
+Every RUN line of a Dockerfile that reaches a listed host is meant to meet a fault in some run of its arm, which is why the browser image is built in two runs and the worker image in six, and the lines no run faulted at the head the note names are stated: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage.
 Each report prints, beside the requests its proxy passed on by host, the requests it faulted by host, with the second each host's first request came after the proxy started, and the outages the proxy opened and the hosts it left within G.
 Each report also reads its build's own log, BuildKit's plain progress, which `build` keeps beside the job log, and the rig builds the committed Dockerfiles themselves, never a copy of them:
 each inline retry() prints `retry: <what>: attempt <k> of 5 failed` on stderr for each attempt that fails, from an echo in the one definition of it each of those Dockerfiles writes, and the report prints each call that failed an attempt with the last attempt it reached.
@@ -501,8 +501,8 @@ the run it creates holds zero jobs and concludes failure at once, so every requi
 What this repository measured is a bracket around GitHub's own threshold rather than the threshold itself:
 a run STARTED at 501,500 bytes (run 42710088044) and STARTED NOTHING at 525,100 (run 42739729814).
 So the gate sits below a size GitHub was seen to tolerate, deliberately, and the margin between 500,000 and 501,500 is not somewhere to spend.
-`ci.yaml` reached 500,593 bytes merged with main during dispatch://INFRA-1545 and took three of its own jobs red with it, which is why the background behind that file's budgets lives in this note:
-a step's own priced sentence stays beside its key, where the reader of that step needs it, and the measurements, run ids and reasoning behind it are here.
+`ci.yaml` reached 500,593 bytes merged with main during dispatch://INFRA-1545 and took three of its own jobs red with it, which is why the background behind the budgets of that file and of the job workflows it calls lives in notes:
+`ci.yaml`'s priced sentences are in `.github/ci-notes/ci.md`, in the sections its `# why:` lines name, and a job workflow keeps a step's own priced sentence beside its key, where the reader of that step needs it, with the measurements, run ids and reasoning behind it in this note or in `.github/ci-notes/<workflow>.md`.
 
 ## The tool-fallback job's budget, part by part
 

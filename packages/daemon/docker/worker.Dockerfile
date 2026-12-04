@@ -1122,9 +1122,9 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # starting 150 s after the first; the base's busybox carries the `timeout` the loop bounds an
 # attempt with. The `apk add` takes 420 s an attempt, as go-base's does and for its reason: under
 # `--no-cache` each attempt reads Alpine's index again and then fetches the packages. Each of the
-# three downloads, musl's release and Ubuntu's two source files, takes 300 s an attempt, the
-# bound its curl held alone. A download in the loop retries each file on its own, and the bytes
-# are checked against their pinned digests after it.
+# three downloads, musl's release and Ubuntu's two source files, takes 300 s an attempt. A
+# download in the loop retries each file on its own, and the bytes are checked against their
+# pinned digests after it.
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018

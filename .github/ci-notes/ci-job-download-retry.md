@@ -69,11 +69,11 @@ images jobs as the third term above says:
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
   azure-cli wheels' four, 21.5 s; the WebKit download's three, 8.1 s; and 7.3 s across the rest.
   The other four are the tar stage's `apk add`, musl's release and Ubuntu's two tar source files,
-  which main's #6765 added after that job. No faulted build of this head has measured them yet,
-  so each is charged four failed attempts of 1 s: the stage's `apk add` failed its one attempt
-  in 0.753 s on a 504 for Alpine's index in job 143681402394, which 1 s rounds up, and a curl
-  attempt that met the proxy's 504 failed in 0.142 s in job 143681402503 (toolchain 4/7's uv
-  download). That is 4 x 4 x 1 = 16 s, and 338 + 16 = 354 s.
+  which main's #6697 added after that job. Each is charged four failed attempts of 1 s: the
+  stage's `apk add` failed an attempt in 0.753 s on a 504 for Alpine's index in job
+  143681402394, which 1 s rounds up, and a curl attempt that met the proxy's 504 failed in
+  0.142 s in job 143681402503 (toolchain 4/7's uv download). That is 4 x 4 x 1 = 16 s, and
+  338 + 16 = 354 s.
   1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
@@ -140,7 +140,7 @@ a runner job of its own, shown as download-retry-images-worker and -worker-2 to 
 The section above says why one job cannot hold this build with the others (dispatch://INFRA-1545,
 round 63). The rig, the coalesced outages, the price each report holds the build to and what each
 run faults are download-retry-images', and the `# why:` above the report step names the key. THE
-FIVE WORKER RUNS below says which hosts each run lists and why run 1 lists every host, and THE
+SIX WORKER RUNS below says which hosts each run lists and why run 1 lists every host, and THE
 STATED LIMIT says which RUN lines no run faults.
 
 It pulls no base image in a step of its own: BuildKit pulls the worker Dockerfile's FROM images
@@ -234,7 +234,7 @@ what each arm faults, not a price: the budgets count retried calls.
   authelia.com's go-get page sends the go command (the Envoy arm's proxy passed both), and
   www.gonum.org is where gonum.org's does. pkg.go.dev is the one the go.dev entry faulted in job
   138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
-  #6765 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
+  #6697 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
   launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
   runs 2 to 6 the clusters THE SIX WORKER RUNS names.
 - The Envoy image, 24 hosts: registry.npmjs.org; deb.debian.org; proxy.golang.org,
@@ -283,10 +283,8 @@ playwright.download.prss.microsoft.com (playwright.dev, microsoft.com). windows.
 host here no retry stands behind: `az version` reads the newest azure-cli versions from
 azcliprod.blob.core.windows.net and exits 0 without them, as the Dockerfile's toolchain step
 says, so a build that meets the fault there passes. Three kinds more, each behind a retry too
-(round 61): go-base's `apk add --no-cache git` and the tar stage's `apk add`, which read Alpine's
-index and their packages from dl-cdn.alpinelinux.org (alpinelinux.org), with the tar stage's two
-downloads after its `apk add`, musl's release from musl.libc.org and Ubuntu's two tar source files
-from launchpad.net and launchpadlibrarian.net; the corepack shims' default Yarn, 1.22.22, which Node
+(round 61): go-base's `apk add --no-cache git`, which reads Alpine's index and its packages from
+dl-cdn.alpinelinux.org (alpinelinux.org); the corepack shims' default Yarn, 1.22.22, which Node
 24.22.1's corepack 0.36.0 fetches from registry.yarnpkg.com under COREPACK_DEFAULT_TO_LATEST=0
 (its default pnpm, 11.24.0, comes from the npm registry); and the module hosts a go command falls
 through `|direct` to after a proxy error. Those are the go-get page of each module path's host
@@ -299,8 +297,11 @@ golang.org already hold cloud.google.com and google.golang.org; and, since go-ba
 the repositories those pages name off github.com and go.googlesource.com: gitlab.com,
 modernc.org's, and the ones codeberg.org, git.sr.ht, dmitri.shuralyov.com and gopkg.in serve
 themselves. The go-notices stage's go-licenses report reads the same pages unretried, and a page
-it cannot read leaves only that module's license URL unknown, which the notices do not print. And
-Oh My Pi's model catalog, which images job 138228770096 showed passing (round 62):
+it cannot read leaves only that module's license URL unknown, which the notices do not print. The
+tar stage's three fetching RUNs retry too: its `apk add` reads Alpine's index and its packages
+from dl-cdn.alpinelinux.org, as go-base's does, and its two downloads after it are musl's release
+from musl.libc.org and Ubuntu's two tar source files from launchpad.net and launchpadlibrarian.net.
+And Oh My Pi's model catalog, which images job 138228770096 showed passing (round 62):
 api.commandcode.ai (commandcode.ai), api.kilo.ai (kilo.ai), api.venice.ai (venice.ai),
 catalog.stencil.so (stencil.so), coding-intl.dashscope.aliyuncs.com (aliyuncs.com),
 hyper.charm.land (charm.land) and zenmux.ai. They are Oh My Pi's background model refresh in the
