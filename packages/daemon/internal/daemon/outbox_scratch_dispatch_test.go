@@ -643,7 +643,8 @@ func (d *scratchDispatch) start() {
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	// No name of the test process's environment that starts DISPATCH_, ENVOY_ or NATS_ reaches the
-	// scratch server, as run-server.sh drops them: a Legion pane exports DISPATCH_URL and friends.
+	// scratch server, as the browser harness's launcher drops them (packages/envoy/internal/
+	// dispatchstack, sweptPrefixes): a Legion pane exports DISPATCH_URL and friends.
 	// Nor does HOME, which is the server's own below, or XDG_CONFIG_HOME, which every Legion pane
 	// is given: Dispatch reads the user envoy.json under it at every boot and ends the boot on one
 	// that does not load, so the user envoy.json it looks for is under its own HOME, a fresh

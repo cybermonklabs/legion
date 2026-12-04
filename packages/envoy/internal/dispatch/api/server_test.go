@@ -345,7 +345,8 @@ type testServerOptions struct {
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
-	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
+	// (DISPATCH_TEST_ROSTER_UNCACHED=1, internal/dispatchstack/dispatch.go). False is the
+	// deployment's stored copy.
 	listenerRosterUncached bool
 }
 

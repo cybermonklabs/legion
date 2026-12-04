@@ -54,11 +54,11 @@ var dockerDriver = regexp.MustCompile(
 
 // dockerDriverAllowlist are the files, by their path from packages/envoy, that may drive docker by
 // hand, each with why. internal/dispatchstack's image provider starts each stack's Postgres of
-// Dispatch's browser harness as a docker run, in place of packages/dispatch/e2e/harness-postgres.ts's
-// image provider: it runs where DISPATCH_E2E_PG_IMAGE names an image, or where nothing names a
-// Postgres at all (dispatch:local), on CI runners and developers' machines with Docker, never in an
-// agent's sandbox. It cannot reach the runtime through testcontainers-go, since cmd/dispatch-stack
-// is a command binary, which .github/scripts/testcontainers_links.py holds to linking none, so it
+// Dispatch's browser harness as a docker run: it runs where DISPATCH_E2E_PG_IMAGE names an image,
+// or where nothing names a Postgres at all (dispatch:local), on CI runners and developers'
+// machines with Docker, never in an agent's sandbox. It cannot reach the runtime through
+// testcontainers-go, since cmd/dispatch-stack is a command binary, which
+// .github/scripts/testcontainers_links.py holds to linking none, so it
 // drives the docker CLI. Its test runs that provider against the image, skipping where there is no
 // Docker outside CI.
 var dockerDriverAllowlist = map[string]string{

@@ -893,7 +893,7 @@ async function headerAcrossATick(
   browser: Browser,
   hasTouch: boolean
 ): Promise<{ after: number; before: number }> {
-  const session = (id: string, title: string): FakeSession => ({
+  const session = (id: string, title: string): SessionSeed => ({
     capabilities: ["aside", "btw"],
     dir: `/workspaces/${id}`,
     machine_id: "build-host",
