@@ -186,7 +186,12 @@ var listenerSignals = []struct {
 		filters: [][2]string{
 			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
 		},
-		description: "An Envoy listener found a KV bucket it copies missing (`listener KV bucket is missing`, the line's `bucket` names it, at ERROR; for `envoy_known_sessions`, which a listener serves without, the WARN `listener KV bucket is missing; the listener serves without it ...` or the known-session store's WARN `the known-session bucket is not open ...` whose `error` says the bucket is missing, each logged once per start, so the alarm for that bucket clears after its period while the bucket is still missing: read the log group and `/healthz`'s `missing_buckets`). No listener creates a bucket, since a bucket created again under a running listener loses every write the deleted bucket acknowledged. Until it is back, every write that needs a bucket other than `envoy_known_sessions` answers 503, and `/healthz` answers 200 `degraded` with `missing_buckets`; a start waits at its gate, serving no route, and its `/healthz` answers 503 `waiting`, which the container health check reads as unhealthy. Make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, which needs no listener stopped, by the runbook (cybermonklabs/legion packages/envoy/infra/README.md#envoy-infra-buckets). Read /ecs/envoy-listener for the bucket.",
+		description: "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
+			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
+			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
+			"the alarm clears after one five-minute period even if it is still missing. " +
+			"Run `envoy-infra buckets create` with `--break-glass` as described in " +
+			"packages/envoy/infra/README.md#envoy-infra-buckets. Read /ecs/envoy-listener for the bucket.",
 	},
 }
 
@@ -435,6 +440,21 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 		}
 	}
 	require.Equal(t, 7, alarms)
+}
+
+// PutMetricAlarm rejects an AlarmDescription longer than 1,024 characters; Pulumi mocks accept
+// any length, so this row checks every rendered alarm description against CloudWatch's limit.
+func TestWebhookListenerAlarmDescriptionsFitCloudWatchLimit(t *testing.T) {
+	const limit = 1024
+	longLogGroup := "/ecs/" + strings.Repeat("a", 123)
+	maxLogGroup := "/ecs/" + strings.Repeat("a", 507)
+	for _, signal := range rendering.ListenerLogSignals {
+		name := signal.AlarmName("listener")
+		require.LessOrEqual(t, len(signal.Description(longLogGroup)), limit, "%s's description", name)
+		if name == "listener-bucket-missing" {
+			require.LessOrEqual(t, len(signal.Description(maxLogGroup)), limit, "%s's description with the longest log group", name)
+		}
+	}
 }
 
 // natsUrls may be known only in the apply, so core.ListenerConfig.Env refuses a bad one there and
