@@ -2969,6 +2969,11 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * The daemon refuses the implementer's completion of implementing, and records nothing, when the
+ * open pull request on its task's branch is against another branch than the task's base, for a
+ * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
+ * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
+ * are held to no base.
  * `verdict` is `pass`
  * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string

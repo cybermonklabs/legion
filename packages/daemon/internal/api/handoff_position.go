@@ -38,6 +38,14 @@ import (
 // completion is of no task of the plan, and of no phase of it. Of an issue with no plan rows, task
 // and taskState are "", branch the issue's own and the pull request the issue's own row, as before
 // tasks.
+//
+// base is the branch the completing task's pull request must be against where that is a need's
+// branch or the task's join branch (record.StoredPlan.BaseOf): the base of a task that needs other
+// tasks, implements, and does not merge. It is "" for every other task, whose base is the
+// repository's default branch, and for an issue with no plan rows: the one task of a plan of one,
+// and a task that needs none, may open its pull request against the branch of another issue, as a
+// stacked change does (the implementer's completion, implementationPullRequest, reads no base for
+// them).
 type completionPosition struct {
 	issue          *record.Issue
 	recorded       *record.Issue
@@ -47,6 +55,7 @@ type completionPosition struct {
 	task           string
 	noStep         bool
 	branch         string
+	base           string
 	pass           int
 	at             record.TaskPlace
 	steps          []record.PlanStep
@@ -109,6 +118,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				merging, merges := stored.MergingTask()
 				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
 				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+				base, err := stored.BaseOf(*issue, task.Task)
+				if err != nil {
+					return err
+				}
+				if base != issue.DefaultBranch {
+					pos.base = base
+				}
 				// A completion of a plan of several tasks is keyed and judged where its task
 				// stands, by the rule the workflow reads its copy of the issue for that task with
 				// (record.StandingOfTask), on the line that task walks, read from the plan as the

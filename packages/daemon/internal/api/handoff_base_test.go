@@ -1,0 +1,218 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// baseGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
+// list of the open pull requests on the branch the read asks for, which lists the pull request
+// open holds for that branch, its head and its base branches of acme/widgets itself, and none for
+// any other branch. A test changes open between calls.
+type baseGitHub struct {
+	mu   sync.Mutex
+	open map[string]openPull
+}
+
+// openPull is one open pull request of baseGitHub: its number and the branch it is against.
+type openPull struct {
+	number int
+	base   string
+}
+
+// newBaseGitHub serves a baseGitHub that lists nothing, and answers the harness's view of it.
+func newBaseGitHub(t *testing.T) (*baseGitHub, *handoffGitHub) {
+	t.Helper()
+	g := &baseGitHub{open: map[string]openPull{}}
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, branch, _ := strings.Cut(r.URL.Query().Get("head"), ":")
+		g.mu.Lock()
+		pull, ok := g.open[branch]
+		g.mu.Unlock()
+		if !ok {
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		key, _ := claim.BranchIssue(branch)
+		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","html_url":"https://github.com/acme/widgets/pull/%d","body":"Dispatch: %s",`+
+			`"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":"2026-11-22T06:00:00Z"}]`,
+			pull.number, pull.number, key, branch, headSHA, pull.base)
+	}})
+	return g, &handoffGitHub{url: url}
+}
+
+// opens makes pull the open pull request on branch.
+func (g *baseGitHub) opens(branch string, pull openPull) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open[branch] = pull
+}
+
+// seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
+// implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
+// merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
+// and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
+// implementer's step while z waits. The step of completing is of the agent implementer, which the
+// implementer's claim of the issue runs (record.Issue.StepOfAgent); each other step is of an agent
+// of its own. So the base of c's pull request is b's branch, d's is its join branch
+// legion/<KEY>.d.join, and a's and b's are the default branch (record.StoredPlan.BaseOf).
+func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
+	t.Helper()
+	ctx, records := context.Background(), record.NewStore()
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for i, task := range []struct {
+		id    string
+		needs []string
+	}{{"a", nil}, {"b", nil}, {"c", []string{"b"}}, {"d", []string{"a", "c"}}, {"z", []string{"d"}}} {
+		agent := claim.Agent(fmt.Sprintf("implementer-%d", i+2))
+		if task.id == completing {
+			agent = "implementer"
+		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs, State: record.TaskWaiting})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: agent})
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b", "c", "d"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, key, 1, task); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+// completeImplementing is the completion of implementing of key's implementer, live on the
+// issue, with a handoff record of its own.
+func completeImplementing(t *testing.T, h *harness, key string) func() *httptest.ResponseRecorder {
+	t.Helper()
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	written := implementer.writeHandoff("implement", 1)
+	return func() *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
+	}
+}
+
+// An implementer's completion of a task whose base is a need's branch or its join branch is held to
+// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
+// so its base is its join branch. With GitHub's open pull request on the task's branch against the
+// default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
+// and the command that sets it, and nothing is applied. The same completion with that pull request
+// against the task's base is applied, as a completion of that task, after the open of the pull
+// request the read found.
+//
+// The fault it catches is a task's work in a pull request against a base the plan does not give,
+// which its review reads with work that is not the task's (its control: the completion read with
+// no base check, `if position.base != "" && pull.Base.Ref != position.base {` made `if false {`,
+// under which the first completion is applied).
+func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task, key, branch, base string
+		number                        int
+	}{
+		{"a task with one need", "c", "LEGION-212", "legion/LEGION-212.c", "legion/LEGION-212.b", 7},
+		{"a task with several needs", "d", "LEGION-213", "legion/LEGION-213.d", "legion/LEGION-213.d.join", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github, served := newBaseGitHub(t)
+			h, facts := newHandoffHarness(t, served, nil, nil)
+			seedIssueAt(t, h, tc.key, phase.Implementing)
+			seedTasksOfBases(t, h, tc.key, tc.task)
+			github.opens(tc.branch, openPull{number: tc.number, base: "main"})
+			complete := completeImplementing(t, h, tc.key)
+
+			refusedSaying(t, complete(), http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
+				"pull request #%d on %s is against main, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
+				tc.number, tc.branch, tc.task, tc.base, tc.number, tc.base))
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the refused completion applied %#v, want nothing", got)
+			}
+
+			github.opens(tc.branch, openPull{number: tc.number, base: tc.base})
+			completion(t, complete())
+			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer {
+				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s", fact, tc.task)
+			}
+			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number || opened.Branch != tc.branch {
+				t.Fatalf("the first fact applied = %#v, want #%d opened on %s", facts.recorded()[0], tc.number, tc.branch)
+			}
+		})
+	}
+}
+
+// The one task of a plan, and a task that needs none, may open its pull request against the
+// branch of another issue, as a stacked change does today: neither has a need's branch or a join
+// branch for its base, so its implementer's completion reads no base (departure 2 of the plan of
+// INFRA-4113). The one task a of a plan of one, with its open pull request on legion/LEGION-214
+// against legion/LEGION-300, completes as on main, a completion of task a; task b of a plan of
+// several, which needs nothing, with its open pull request on legion/LEGION-215.b against
+// legion/LEGION-300, completes too, a completion of task b.
+//
+// The fault it catches is the refusal of line B's 5cfe3463843 for every plan with rows (its control:
+// the position's base read for every task, `if base != issue.DefaultBranch {` made `if true {`,
+// under which the one task of a plan is refused, its base being the default branch).
+func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
+	t.Parallel()
+	t.Run("the one task of a plan", func(t *testing.T) {
+		t.Parallel()
+		github, served := newBaseGitHub(t)
+		h, facts := newHandoffHarness(t, served, nil, nil)
+		const key = "LEGION-214"
+		seedIssueAt(t, h, key, phase.Implementing)
+		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 1})
+		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
+
+		completion(t, completeImplementing(t, h, key)())
+		if fact := lastCompletion(t, facts); fact.Role != claim.RoleImplementer || fact.Task != "a" {
+			t.Fatalf("the completion applied %+v, want the implementer's completion of the issue's one task a", fact)
+		}
+	})
+
+	t.Run("a task that needs none", func(t *testing.T) {
+		t.Parallel()
+		github, served := newBaseGitHub(t)
+		h, facts := newHandoffHarness(t, served, nil, nil)
+		const key = "LEGION-215"
+		seedIssueAt(t, h, key, phase.Implementing)
+		seedTasksOfBases(t, h, key, "b")
+		github.opens("legion/LEGION-215.b", openPull{number: 10, base: "legion/LEGION-300"})
+
+		completion(t, completeImplementing(t, h, key)())
+		if fact := lastCompletion(t, facts); fact.Role != claim.RoleImplementer || fact.Task != "b" {
+			t.Fatalf("the completion applied %+v, want the implementer's completion of task b", fact)
+		}
+	})
+}
