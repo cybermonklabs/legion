@@ -88,6 +88,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
 		{"c-unread-link", false, true, (*deliveryRankProof).linkDuringRead},
 		{"c-unread-holder", false, true, (*deliveryRankProof).holderDuringRead},
+		{"c-unread-waiting", false, true, (*deliveryRankProof).waitingDuringRead},
 		{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
 		{"c-compat-first-read", false, true, (*deliveryRankProof).firstRead},
 		{"c-compat-old-dispatch", true, false, (*deliveryRankProof).oldDispatch},
