@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A text read of a document a room holds (`GET /text`, and the text an ask reads) no longer answers
+  the stored version's text and token while a browser's commit is in the room but not yet counted
+  among the room's unstored updates. Before, from the commit until the room's update observer had
+  drained and classified it, the read answered the version from before the edit while a read of the
+  room already showed the edit, so a client that had seen the edit and wrote with the token it was
+  then given had its write refused as one over a changed document (409 PRECONDITION_FAILED).
+time: 2026-12-02T16:10:00Z
+custom:
+    Issue: INFRA-7443

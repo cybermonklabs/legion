@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestQuoteAnchorWritesServerMark(t *testing.T) {
@@ -221,6 +224,29 @@ func browserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.St
 		return documentService
 	})
 	return documentService, handler, database, served
+}
+
+// browserDocumentServiceOn is browserDocumentService on settles (docs.Deps.Clock), a fake clock
+// only the test moves, for a test whose verdict no wall-clock bound of the service may decide:
+// every timer and bound Deps.Clock names ends only where the test moves settles past it, an
+// issue's settlement budget (SettleIssueDocuments) among them. The settle window stays an hour,
+// beyond awaitSettledOn's reach (documentSettleReach), so no move of settles runs a settlement a
+// write armed. The cleanup shuts the service down through the shared wait (docstest.Shutdown), on
+// a context that ends where that wait gives up (testwait.Context): Shutdown's drain budget
+// (docs.ShutdownDrainBudget) runs on settles, which nothing moves at the cleanup, so that give-up
+// is its one bound there.
+func browserDocumentServiceOn(t *testing.T, settles *clocktest.Fake) (*docs.Service, http.Handler, *store.Store) {
+	t.Helper()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{
+			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
+			Identity: headerIdentity(database), Clock: settles,
+		})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
+		return documentService
+	})
+	return documentService, handler, database
 }
 
 // writeBrowserDocument stands in for a browser editor that turns the live document into

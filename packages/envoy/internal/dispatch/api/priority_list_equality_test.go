@@ -129,8 +129,8 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
 // wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
 // server's collation, where webapp does not sort first: there the pair cannot show an array sorted
-// in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
-// empty, as settleSpeedCorpus does every table.
+// in byte order. It then settles the corpus again (settleSpeedCorpus), since seedListCorpus settled
+// the tables it writes while they were empty.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
 	var weighsPunctuationLast bool
@@ -169,10 +169,7 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 			t.Fatalf("write the corpus's component attachments: %v", err)
 		}
 	}
-	if _, err := corpus.database.Pool.Exec(context.Background(),
-		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members"); err != nil {
-		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
-	}
+	settleSpeedCorpus(t, corpus.database)
 }
 
 // listAnswer is one listing answer: the bytes the route writes for it, its issues' keys in

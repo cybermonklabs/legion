@@ -64,9 +64,12 @@ const (
 	// already at the stored head and closes nothing.
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentQueryChannel carries one process's question about a room to every other member,
-	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
-	documentQueryChannel  = "dispatch_doc_query"
-	documentAnswerChannel = "dispatch_doc_answer"
+	// and documentAnswerChannel carries their answers, one or more parts per answer.
+	// documentUnstoredChannel reports that a member's flush wait ran out. Older builds do not
+	// listen on it; room_query.go has the wire formats of all three channels.
+	documentQueryChannel    = "dispatch_doc_query"
+	documentAnswerChannel   = "dispatch_doc_answer"
+	documentUnstoredChannel = "dispatch_doc_unstored"
 )
 
 // ListenerApplicationPrefix and roomSyncSenderApplicationPrefix begin the application_name of a
@@ -207,7 +210,10 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: r.service.recheckRemovedRooms,
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
-		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
+		{channels: []roomSyncChannel{
+			{name: documentAnswerChannel, notified: r.service.roomQueries.answer},
+			{name: documentUnstoredChannel, notified: r.service.roomQueries.unstored},
+		}},
 	}
 }
 

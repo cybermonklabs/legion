@@ -162,10 +162,9 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// production's settle delay: the spec's first settlement, which indexes the decision the close
 	// withdraws, runs at once (settleNow), and no settlement of the close's own write runs before
 	// the cleanup's, which the test needs none of. The same clock runs that process's wait for the
-	// other process's answers to a room query (room_query.go), which nothing moves: each query the
-	// close asks of the browser's process is answered, by a room that holds nothing unstored when
-	// it is asked (the flush before the withdrawal takes the document's lock), or once the
-	// keystroke its append was holding has landed after the close's commit.
+	// other process's answers to a room query (room_query.go). The browser's process either
+	// answers the flush or, once its own wait runs out, answers that its updates are not stored.
+	// Either answer ends the close's wait without moving the fake clock.
 	settles := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {

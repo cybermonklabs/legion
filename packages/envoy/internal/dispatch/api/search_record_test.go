@@ -1351,40 +1351,43 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 	}
 }
 
-// A search whose meaning statement its bound ended falls back to one keyword read
+// A search whose meaning statement Postgres cancels falls back to one keyword read
 // (runMeaningSearchWithFallback), and its record says so whatever that read finds: the fifth
 // fallback reason, meaning_timeout, the word its answer's degraded uses; no vector set, since no
 // vector answered it; and the steps statement, the meaning statement, timed_out, then
 // keyword_fallback, the keyword read, with that read's own outcome. A read that finds hits answers
 // them, 200 and degraded meaning_timeout, and the record's status is ok; one that finds none
-// answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
-// embeddings is held (holdMeaningStatements) under a shortened bound (endSearchStatementsAt), so
-// its meaning statement is ended rather than answered, and the keyword read, which reads no
-// embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
-// meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
+// answers 503 SEARCH_TIMEOUT, and the record's status is timed_out.
+//
+// Each search holds embeddings so the meaning statement waits on that lock. With no hedge,
+// a 100 ms statement timeout ends the meaning statement before the keyword read starts with
+// its own allowance. With a hedge, the keyword read runs beside the meaning statement under
+// what is left of its bound. A loaded machine can use up what is left of 100 ms, so that case
+// keeps production's bound and cancels the meaning statement itself once the keyword read
+// has returned. Postgres reports both cancellations as SQLSTATE 57014 (searchStatementEnded).
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
-	const bound = 100 * time.Millisecond
-	endSearchStatementsAt(t, bound)
-	for _, server := range []struct {
-		name       string
-		hedgeAfter time.Duration
-	}{
-		{name: "on a server with no hedge"},
-		// The hedge starts the keyword read a quarter of the way into the held meaning statement.
-		{name: "on a server that hedges", hedgeAfter: bound / 4},
-	} {
-		t.Run(server.name, func(t *testing.T) {
-			requireTheKeywordFallbackRecorded(t, bound, server.hedgeAfter)
-		})
-	}
+	t.Run("on a server with no hedge", func(t *testing.T) {
+		const bound = 100 * time.Millisecond
+		endSearchStatementsAt(t, bound)
+		requireTheKeywordFallbackRecorded(t, bound, 0)
+	})
+	t.Run("on a server that hedges", func(t *testing.T) {
+		requireTheKeywordFallbackRecorded(t, SearchStatementBound, 10*time.Millisecond)
+	})
 }
 
-// requireTheKeywordFallbackRecorded is TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback
-// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound.
+// requireTheKeywordFallbackRecorded checks the same records whether the bound ends the meaning
+// statement (hedgeAfter is zero) or the test cancels it after the hedge's keyword read returns.
 func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Duration) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
+	options := testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter}
+	var keywordReturned chan struct{}
+	if hedgeAfter > 0 {
+		keywordReturned = make(chan struct{}, 1)
+		options.afterHedgedKeywordRead = func() { keywordReturned <- struct{}{} }
+	}
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, storedSearchRecord) {
 		t.Helper()
@@ -1392,7 +1395,13 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 		request := aliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode())
 		request.Header.Set("User-Agent", agent)
 		before := time.Now()
-		answer := searchBeforeTheBinaryDeadline(t, handler, request)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- serveSearch(handler, request) }()
+		if keywordReturned != nil {
+			testwait.Receive(t, "the hedged keyword read to return", keywordReturned)
+			cancelHeldMeaningStatement(t, database)
+		}
+		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()
 		served.detached.wait()
@@ -1454,6 +1463,39 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 		requireSearchTimedOut(t, answer, bound, issue.Key)
 		requireRecord(t, record, searchOutcomeTimedOut, http.StatusServiceUnavailable, fellBack)
 	})
+}
+
+// cancelHeldMeaningStatement cancels the reader blocked on this test's embeddings table.
+// The caller keeps the lock held until the search answers, so releasing it cannot let the
+// meaning statement answer before Postgres processes the cancellation.
+func cancelHeldMeaningStatement(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pid := testwait.Until(t, "the meaning statement to wait on embeddings", func() (int32, bool) {
+		var waiters []int32
+		if err := database.Pool.QueryRow(ctx, `
+			select array(
+				select pid from pg_locks
+				where database = (select oid from pg_database where datname = current_database())
+				  and relation = 'embeddings'::regclass and mode = 'AccessShareLock'
+				  and not granted and cardinality(pg_blocking_pids(pid)) > 0
+			)`).Scan(&waiters); err != nil {
+			t.Fatalf("read the backends waiting on embeddings: %v", err)
+		}
+		switch len(waiters) {
+		case 0:
+			return 0, false
+		case 1:
+			return waiters[0], true
+		default:
+			t.Fatalf("found multiple readers waiting on embeddings: %v", waiters)
+			return 0, false
+		}
+	})
+	var canceled bool
+	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, pid).Scan(&canceled); err != nil || !canceled {
+		t.Fatalf("cancel the meaning statement on backend %d: canceled %t, %v", pid, canceled, err)
+	}
 }
 
 // searchKeywordFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:

@@ -763,14 +763,13 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	first.rosters.ttl = pastTheRun
 	_, second := secondRouteStatusServer(t, first)
 
-	older := make(chan routeRoster, 1)
-	go func() { older <- readRoster(t, first, context.Background()) }()
+	older := startRosterRead(first)
 	awaitCalls(t, &calls, 1)
 	if got := sreReach(readRoster(t, second, context.Background())); got != "live ses-sre" {
 		t.Fatalf("the second server's own fetch reads %s, want live ses-sre", got)
 	}
 	release()
-	if got := sreReach(testwait.Receive(t, "the read waiting on the older fetch to return", older)); got != "live ses-sre" {
+	if got := sreReach(receiveRoster(t, "the read waiting on the older fetch to return", older)); got != "live ses-sre" {
 		t.Fatalf("the read waiting on the older fetch reads %s, want the newer stored live ses-sre", got)
 	}
 	if got := sreReach(readRoster(t, first, context.Background())); got != "live ses-sre" {

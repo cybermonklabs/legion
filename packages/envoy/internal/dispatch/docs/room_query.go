@@ -24,40 +24,42 @@ import (
 // waits for the answers (plan D7): whether it holds the room; to make every update its room
 // applied durable (flush); or to hand over the updates its room holds that the store does not
 // hold yet, and who is connected to it there (share). They travel, as the rest of room sync does,
-// through Postgres alone: a query on documentQueryChannel and each member's answer on
-// documentAnswerChannel, both sent through the process's NOTIFY sender (roomSyncSender), so a
-// request inside a transaction of the shared pool asks and hears back at once, not at its commit.
+// through Postgres alone: queries on documentQueryChannel, answers on documentAnswerChannel,
+// and notices that a flush could not finish on documentUnstoredChannel. Each goes through the
+// process's NOTIFY sender (roomSyncSender), so a request inside a transaction of the shared pool
+// asks and hears back without waiting for its commit.
 //
 // Wire format, one JSON object per notification:
 //
 //	query:  {"id": query id, "s": asking process id, "room": artifact id, "kind": "holds"|"flush"|"share"}
 //	answer: {"id": query id, "p": answering process id, "holds": bool, "actors": [actor, ...],
 //	         "updates": base64 of a Yjs update, "too_large": bool, "part": n, "last": bool}
+//	unstored: {"id": query id, "p": answering process id}
 //
-// Every member but the asker answers every query (roomSyncMembers): a member holding no resident
-// room of the document answers {"holds": false} at once, or {"holds": true} to a "holds" query
-// while a room of it is still loading there. A "flush" asks the member's room for its pending
-// appends at once, so a batch of its keystrokes lingering for more of them goes rather than
-// waiting its linger out (askRoomAppends), and is answered only once every update the member's
-// room applied before the query arrived has left its room's unstored updates - appended, or
-// dropped with a room that failed, whose browsers send it again (roomInstance.unstored) - so
-// the asker reads the store knowing it holds them. A "share" is answered at once, appending
-// nothing, with "updates": the merge of the member's unstored updates, the one whose append is
-// under way included, since an update stays listed until its append has returned
-// (StoreUpdateContext). One over roomShareLimit answers "too_large" and no updates. A share's
-// answer carries "actors" as well, the distinct actors connected to the member's room, which is
-// what names a lost write's participants (lostedit.go); a holds or a flush answer carries none,
-// since no asker of those reads them. An answer whose notification would pass
+// Every member but the asker responds (roomSyncMembers): a member holding no resident room of the
+// document answers {"holds": false} at once, or {"holds": true} to a "holds" query while a room of
+// it is still loading there. A "flush" asks the member's room for its pending appends at once, so a
+// batch of its keystrokes goes rather than waiting for more (askRoomAppends). A member answers on
+// documentAnswerChannel once every update its room applied before the query arrived has left its
+// room's unstored updates: appended, or dropped with a room that failed, whose browsers send it
+// again (roomInstance.unstored). If its wait runs out first, it sends an unstored notice instead.
+// A "share" is answered at once, appending nothing, with "updates": the merge of the member's
+// unstored updates, the one whose append is under way included, since an update stays listed until
+// its append has returned (StoreUpdateContext). One over roomShareLimit answers "too_large" and no
+// updates. A share's answer carries "actors" as well, the distinct actors connected to the member's
+// room, which is what names a lost write's participants (lostedit.go); a holds or a flush answer
+// carries none, since no asker of those reads them. An answer whose notification would pass
 // roomSyncPayloadLimit is split into parts numbered from 0, actors and then the base64 of the
 // updates spread across them in order, the last part flagged "last"; the asker puts them back
 // together before it reads the answer.
 //
-// The asker waits for every member's whole answer for at most roomQueryWait, then goes on with
-// what it has and logs a WARN naming the members that did not answer: a member on an older build,
-// one that just died, or one whose flush could not finish in time. Nothing an asker decides needs
-// every answer to be safe: a flush that was not answered leaves the asker reading the store as it
-// stands, which every process's catch-up and the append gate keep correct (plan D3), and a share
-// that was not answered judges a write's loss without that member's in-flight updates.
+// The asker waits at most roomQueryWait for a whole answer or unstored notice from each member,
+// and logs which members did not answer in time and which sent an unstored notice. It counts both
+// as unanswered. Nothing an asker decides needs every answer to be safe: a flush that was not
+// answered leaves the asker reading the store as it stands, which every process's catch-up and the
+// append gate keep correct (plan D3), and a share that was not answered judges a write's loss
+// without that member's in-flight updates. Older builds do not read or send unstored notices, so
+// a flush that could not finish still costs the asker's wait when either process is on one.
 
 // The kinds of room query (see above).
 const (
@@ -96,6 +98,11 @@ type roomAnswerPart struct {
 	Last     bool          `json:"last"`
 }
 
+type roomUnstoredNotice struct {
+	ID      string `json:"id"`
+	Process string `json:"p"`
+}
+
 type roomAnswer struct {
 	process  string
 	holds    bool
@@ -125,10 +132,13 @@ func (r *roomQueries) answerWait() time.Duration {
 	return cmp.Or(r.wait, roomQueryWait)
 }
 
+// pendingRoomQuery keeps a member in waiting until its whole answer or unstored notice arrives.
+// An unstored member no longer blocks done, but counts as unanswered to the caller.
 type pendingRoomQuery struct {
-	waiting map[string]*roomAnswerParts
-	answers []roomAnswer
-	done    chan struct{}
+	waiting  map[string]*roomAnswerParts
+	unstored map[string]struct{}
+	answers  []roomAnswer
+	done     chan struct{}
 }
 
 type roomAnswerParts struct {
@@ -175,18 +185,18 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
 }
 
-// askMembers is ask, and also answers the members it read, this process among them while its
-// listener is connected, and names each other member whose whole answer did not arrive
-// (unanswered), for a caller that may not go on without every answer (holdRoomForRebuild).
-// A query this process could not send, or whose answers it could not hear - its own listener is
-// not connected, so it is no member - is logged and answered by nobody, so every other member is
-// unanswered; only a failed read of the members, which leaves a transaction q belongs to aborted,
-// is an error.
+// askMembers is ask, and also returns the members it read, this process among them while its
+// listener is connected. It waits for a whole answer or an unstored notice from each other
+// member, up to answerWait. Members whose whole answers did not arrive, including those that sent
+// an unstored notice, are returned as unanswered for a caller that needs every answer
+// (holdRoomForRebuild). A query this process could not send or whose answers it could not hear
+// because its listener is disconnected is logged, with every other member returned as unanswered.
+// A failed read of the members or a context that ends while waiting is an error.
 //
 // A flush is never sent while q's connection holds room's advisory lock: every member's append
-// waits for that lock, so no member could answer before the wait ran out. A caller that asks for a
-// flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
-// and the flush is skipped.
+// waits for that lock, so no member with an append waiting on it could flush in time. A caller
+// that asks for a flush holding it is a mistake in this package's lock order (see joinLiveWrite),
+// logged at ERROR, and the flush is skipped.
 func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
 	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
@@ -244,11 +254,23 @@ func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind stri
 	r.mu.Lock()
 	answers = pending.answers
 	missing := slices.Collect(maps.Keys(pending.waiting))
+	unstored := slices.Collect(maps.Keys(pending.unstored))
 	r.mu.Unlock()
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		r.service.log().Warn("dispatch: other processes did not answer a document room query in time; going on without them",
 			"room", room, "kind", kind, "members", missing, "waited", r.service.clock.Now().Sub(started))
+	}
+	unanswered = missing
+	if len(unstored) > 0 {
+		slices.Sort(unstored)
+		r.service.log().Warn("dispatch: other processes answered that their document room updates were not stored; going on without them",
+			"room", room, "kind", kind, "members", unstored)
+		unanswered = unstored
+		if len(missing) > 0 {
+			unanswered = slices.Concat(missing, unstored)
+			slices.Sort(unanswered)
+		}
 	}
 	for _, answer := range answers {
 		if answer.tooLarge {
@@ -256,13 +278,13 @@ func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind stri
 				"room", room, "process", answer.process, "limit_bytes", roomShareLimit)
 		}
 	}
-	return answers, members, missing, nil
+	return answers, members, unanswered, nil
 }
 
 // answer is documentAnswerChannel's handler, on room sync's answer lane: it files one part of a
-// member's answer under the query this process is waiting on, and closes that query's wait once
-// every member's answer is whole. A part for a query nobody waits on any more, or from a process
-// not asked, is dropped.
+// member's answer under the query this process is waiting on and ends the wait once no member
+// remains in waiting. A part for a query nobody waits on any more, or from a process no longer
+// in waiting, is dropped.
 func (r *roomQueries) answer(_ context.Context, payload string) {
 	var part roomAnswerPart
 	if err := json.Unmarshal([]byte(payload), &part); err != nil || part.ID == "" || part.Part < 0 {
@@ -298,6 +320,30 @@ func (r *roomQueries) answer(_ context.Context, payload string) {
 	}
 }
 
+// unstored is documentUnstoredChannel's handler, on the same lane as answer. It ends the wait
+// for a member but records that it did not give a whole answer.
+func (r *roomQueries) unstored(_ context.Context, payload string) {
+	var notice roomUnstoredNotice
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil || notice.ID == "" || notice.Process == "" {
+		r.service.log().Debug("dispatch: drop a document room unstored notice that does not parse", "error", err)
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pending := r.pending[notice.ID]
+	if pending == nil || pending.waiting[notice.Process] == nil {
+		return
+	}
+	delete(pending.waiting, notice.Process)
+	if pending.unstored == nil {
+		pending.unstored = make(map[string]struct{})
+	}
+	pending.unstored[notice.Process] = struct{}{}
+	if len(pending.waiting) == 0 {
+		close(pending.done)
+	}
+}
+
 func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 	answer := roomAnswer{}
 	var updates strings.Builder
@@ -324,10 +370,11 @@ func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 
 // query is documentQueryChannel's handler, on room sync's query lane. This process's own queries
 // are dropped. A holds or share query is answered here; a flush waits for the room's appends on a
-// goroutine of its own, bounded by answerWait on the service's clock, so a slow flush never
-// holds up the next query. A holds query is answered for a room still loading as for a resident
-// one (roomHeld): a load has read the history a rebuild would replace (holdRoomForRebuild). A room
-// still loading has no document to flush or share from, so those kinds answer it as none.
+// goroutine of its own, so a slow flush never holds up the next query. If answerWait on the
+// service's clock runs out first, it sends an unstored notice instead, unless the context has
+// ended or the service is stopping. A holds query is answered for a room still loading as for a
+// resident one (roomHeld): a load has read the history a rebuild would replace (holdRoomForRebuild).
+// A room still loading has no document to flush or share from, so those kinds answer it as none.
 func (r *roomQueries) query(ctx context.Context, payload string) {
 	var query roomQuery
 	if err := json.Unmarshal([]byte(payload), &query); err != nil || query.ID == "" || query.Room == "" {
@@ -368,7 +415,11 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 			flushed, cancel := s.clock.WithTimeout(ctx, r.answerWait())
 			defer cancel()
 			if err := awaitStored(flushed, s.instanceOf(live), classes); err != nil {
-				r.service.log().Warn("dispatch: a document room's updates were not stored in time to answer another process's flush; it is left unanswered",
+				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && !s.stopping.Load() && !s.shuttingDown(query.Room) {
+					r.sendUnstored(ctx, query, len(classes))
+					return
+				}
+				r.service.log().Warn("dispatch: a document room's updates were not stored before this process stopped waiting to answer another process's flush; it is left unanswered",
 					"room", query.Room, "asker", query.Sender, "waiting", len(classes), "error", err)
 				return
 			}
@@ -399,6 +450,28 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 			return
 		}
 	}
+}
+
+// sendUnstored reports that a flush wait ran out, using a fresh send timeout on the service's
+// clock and a channel separate from the one that carries whole answers.
+func (r *roomQueries) sendUnstored(ctx context.Context, query roomQuery, waiting int) {
+	s := r.service
+	payload, err := json.Marshal(roomUnstoredNotice{ID: query.ID, Process: s.processID})
+	if err != nil {
+		s.log().Error("dispatch: encode a document room unstored notice", "room", query.Room, "error", err)
+		return
+	}
+	sending, cancel := s.clock.WithTimeout(ctx, roomSyncSendTimeout)
+	defer cancel()
+	if err := s.roomSyncSender.Notify(sending, documentUnstoredChannel, string(payload)); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.log().Warn("dispatch: send an unstored notice for another process's document room flush",
+				"room", query.Room, "asker", query.Sender, "error", err)
+		}
+		return
+	}
+	s.log().Warn("dispatch: a document room's updates were not stored in time; answered the other process's flush with an unstored notice",
+		"room", query.Room, "asker", query.Sender, "waiting", waiting)
 }
 
 // roomAnswerPayloads packs answer with actors and updates (base64) into the fewest notification
