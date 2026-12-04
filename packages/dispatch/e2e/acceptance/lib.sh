@@ -6,8 +6,9 @@
 # A file that sources this only for `dispatch_request`, like `outside-agent-lib.sh`, defines no
 # `usage` and calls neither function.
 
-# dispatch_request OUT URL [options]: write the answer's body to OUT, print the write-out format
-# on stdout (default %{http_code}, 000 if no answer came), and return curl's status.
+# dispatch_request OUT URL [options]: write the answer's body to OUT, pass through the write-out
+# bytes on stdout, and return curl's status. The default format is %{http_code}; on failure with
+# that format, print 000 if curl printed nothing.
 # Choose exactly one credential: --bearer-file FILE, --cookie-file FILE with --origin URL, or
 # --no-credential. A header file holds the whole Authorization or Cookie header and is passed
 # by reference, never by value.
@@ -78,8 +79,27 @@ dispatch_request() {
     if [ -n "$stderr" ]; then
       exec 3>"$stderr" || return
     fi
-    curl "${args[@]}" -w "$write_out" -- "$url" 2>&3 3>&- </dev/null
-  } 3>&2
+
+    local written='' status=0
+    if [ "$write_out" = '%{http_code}' ]; then
+      # Capture bytes without stripping trailing newlines or calling curl in a subshell.
+      written=$(mktemp "${TMPDIR:-/tmp}/dispatch-request.XXXXXX") || return
+      if ! exec 4>"$written"; then
+        rm -f -- "$written" || :
+        return 1
+      fi
+    fi
+    curl "${args[@]}" -w "$write_out" -- "$url" >&4 2>&3 4>&- 3>&- </dev/null || status=$?
+    if [ -n "$written" ]; then
+      if [ -s "$written" ]; then
+        cat -- "$written" || :
+      elif [ "$status" -ne 0 ]; then
+        printf '%s' 000 || :
+      fi
+      rm -f -- "$written" || :
+    fi
+    return "$status"
+  } 3>&2 4>&1
 }
 
 # require_env NAME…: refuses the first named environment variable that is unset or empty.
