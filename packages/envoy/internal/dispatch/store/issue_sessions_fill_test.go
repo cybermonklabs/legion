@@ -2,13 +2,58 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type issueSessionKey struct {
 	issue   string
 	session string
+}
+
+// Exported test-only aliases and helpers for external store_test tests in this package directory
+// (which import events and storetest without creating an import cycle in package store).
+type IssueSessionKey = issueSessionKey
+
+func NewIssueSessionKeyForTest(issue, session string) IssueSessionKey {
+	return issueSessionKey{issue: issue, session: session}
+}
+
+func OpenMigratedTestStoreForTest(t *testing.T, version int) *Store {
+	t.Helper()
+	return openMigratedTestStore(t, version)
+}
+
+func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
+	t.Helper()
+	return migrationBefore(t, issueSessionsTable)
+}
+
+func LatestMigrationVersionForTest() int {
+	return latestVersion
+}
+
+func ReadIssueSessionsForTest(t *testing.T, ctx context.Context, s *Store) map[IssueSessionKey]time.Time {
+	t.Helper()
+	return readIssueSessions(t, ctx, s)
+}
+
+func ReadMainIssueSessionsForTest(t *testing.T, ctx context.Context, s *Store) map[IssueSessionKey]time.Time {
+	t.Helper()
+	return readMainIssueSessions(t, ctx, s)
+}
+
+func RequireSameIssueSessionsForTest(t *testing.T, what string, got, want map[IssueSessionKey]time.Time) {
+	t.Helper()
+	requireSameIssueSessions(t, what, got, want)
 }
 
 // readIssueSessions reads every row of issue_sessions into a map keyed by (issue_key, session_id).
@@ -77,6 +122,67 @@ func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSess
 			t.Fatalf("%s: pair %+v first_at = %s, want %s", what, k, gotAt, wantAt)
 		}
 	}
+}
+
+// sameIssueSessions reports whether got and want hold the exact same (issue_key, session_id)
+// pairs and first_at instants, and describes the first difference when they do not.
+func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
+	if len(got) != len(want) {
+		return false, fmt.Sprintf("got %d pairs %v, want %d pairs %v", len(got), got, len(want), want)
+	}
+	for k, wantAt := range want {
+		gotAt, ok := got[k]
+		if !ok {
+			return false, fmt.Sprintf("missing pair %+v (want %s)", k, wantAt)
+		}
+		if !gotAt.Equal(wantAt) {
+			return false, fmt.Sprintf("pair %+v first_at = %s, want %s", k, gotAt, wantAt)
+		}
+	}
+	return true, ""
+}
+
+func SameIssueSessionsForTest(got, want map[IssueSessionKey]time.Time) (bool, string) {
+	return sameIssueSessions(got, want)
+}
+
+// waitingBehindHolderQuery matches storetest.WaitForLockWaiters's recursive CTE (storetest cannot
+// be imported from package store without cycling).
+const waitingBehindHolderQuery = `
+	with recursive waiting(pid) as (
+		select pid from pg_locks
+		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+		union
+		select blocked.pid from pg_locks blocked, waiting
+		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
+	)
+`
+
+func waitForLockWaiters(t *testing.T, holder pgx.Tx, want int) int {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
+		var count int
+		if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select count(*) from waiting`).Scan(&count); err != nil {
+			t.Fatalf("inspect database locks: %v", err)
+		}
+		return count, count >= want
+	})
+}
+
+func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the held lock", pid), func() (bool, bool) {
+		var queued bool
+		if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
+			t.Fatalf("inspect database locks for pid %d: %v", pid, err)
+		}
+		return queued, queued
+	})
+}
+
+func isPGCode(err error, code string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
 // TestTheFillResumesAndFinishesOnce seeds pre-trigger events on a database migrated through the
@@ -215,4 +321,526 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 		t.Fatalf("second FillIssueSessions wrote %d rows, want 0", again)
 	}
 	requireSameIssueSessions(t, "issue_sessions after second fill", readIssueSessions(t, ctx, database), want)
+}
+
+// TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime verifies both interleavings between
+// store.FillIssueSessions and a concurrent UPDATE of a pair's only event from 09:00 to 10:00:
+//
+//   - Order (i): the update (with events_issue_sessions_updated set immediate) holds its ROW
+//     EXCLUSIVE lock on issue_sessions while a fill batch's nowait fails with 55P03 and retries;
+//     once the update commits, the fill runs and leaves 10:00.
+//   - Order (ii): a fill batch stalls after its work and before its commit (a helper holds
+//     issue_sessions_fill for update) while the update's trigger waits for it; once the batch
+//     commits, the update's trigger recomputes 10:00.
+//
+// Negative control: running the batch statement with no table lock in order (i) reads 09:00 under
+// its snapshot, blocks on the pair's row that the update locked, and once the update commits
+// overwrites 10:00 with 09:00, failing the comparison against main's group by.
+func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
+	t.Parallel()
+	t0900 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	t1000 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	pair := issueSessionKey{issue: "UPD-1", session: "ses_1"}
+
+	seedPreTrigger := func(t *testing.T) *Store {
+		t.Helper()
+		ctx := testwait.Context(t)
+		db := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
+		if _, err := db.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('UPD', 'Upd', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('UPD-1', 'UPD', 1, 'UPD-1', '{"kind":"user","id":"alice"}', 'a');
+		`); err != nil {
+			t.Fatalf("seed project/issue: %v", err)
+		}
+		if _, err := db.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('UPD-1', 1, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1)
+		`, t0900); err != nil {
+			t.Fatalf("seed pre-trigger event: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("migrate to head: %v", err)
+		}
+		db.IssueSessionsFillRows = 2
+		return db
+	}
+
+	t.Run("order_i_update_holds_row_exclusive_while_fill_retries", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := seedPreTrigger(t)
+
+		updater, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin updater: %v", err)
+		}
+		defer updater.Rollback(context.Background())
+		if _, err := updater.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
+			t.Fatalf("set constraints immediate: %v", err)
+		}
+		if _, err := updater.Exec(ctx, `update events set created_at = $1 where issue_key = 'UPD-1' and seq = 1`, t1000); err != nil {
+			t.Fatalf("update event to 10:00: %v", err)
+		}
+
+		// While updater holds ROW EXCLUSIVE on issue_sessions, a fill batch's nowait fails (55P03).
+		_, _, locked, err := db.tryFillIssueSessionsBatch(ctx, db.IssueSessionsFillRows)
+		if err != nil {
+			t.Fatalf("tryFillIssueSessionsBatch while updater open: %v", err)
+		}
+		if locked {
+			t.Fatal("tryFillIssueSessionsBatch acquired table lock while updater held ROW EXCLUSIVE")
+		}
+
+		// Start the real FillIssueSessions in the background: it retries on 55P03 while updater
+		// holds the lock and runs once updater commits.
+		fillDone := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := db.FillIssueSessions(ctx)
+			fillDone <- err
+		})
+		defer wg.Wait()
+
+		// Confirm FillIssueSessions has not finished while updater is still open.
+		select {
+		case err := <-fillDone:
+			t.Fatalf("FillIssueSessions finished before updater committed: err=%v", err)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		if err := updater.Commit(ctx); err != nil {
+			t.Fatalf("commit updater: %v", err)
+		}
+		if err := testwait.Receive(t, "FillIssueSessions after updater commit", fillDone); err != nil {
+			t.Fatalf("FillIssueSessions: %v", err)
+		}
+
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		requireSameIssueSessions(t, "order (i) after fill", got, want)
+		if !got[pair].Equal(t1000) {
+			t.Fatalf("order (i): first_at = %s, want %s", got[pair], t1000)
+		}
+	})
+
+	t.Run("order_ii_batch_stalls_before_commit_while_update_trigger_waits", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := seedPreTrigger(t)
+
+		// Hold the progress row for update so batch 1 stalls at its cursor update after doing its
+		// upsert work and before committing.
+		holder, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin holder: %v", err)
+		}
+		defer holder.Rollback(context.Background())
+		var dummyIssue *string
+		var dummySeq *int32
+		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
+			t.Fatalf("lock progress row: %v", err)
+		}
+
+		fillDone := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := db.FillIssueSessions(ctx)
+			fillDone <- err
+		})
+		defer wg.Wait()
+
+		waitForLockWaiters(t, holder, 1)
+
+		updater, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin updater: %v", err)
+		}
+		defer updater.Rollback(context.Background())
+		var updaterPID int32
+		if err := updater.QueryRow(ctx, `select pg_backend_pid()`).Scan(&updaterPID); err != nil {
+			t.Fatalf("updater pid: %v", err)
+		}
+		if _, err := updater.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
+			t.Fatalf("set constraints immediate: %v", err)
+		}
+
+		updateDone := make(chan error, 1)
+		wg.Go(func() {
+			_, err := updater.Exec(ctx, `update events set created_at = $1 where issue_key = 'UPD-1' and seq = 1`, t1000)
+			updateDone <- err
+		})
+
+		waitForLockWaiters(t, holder, 2)
+		waitForPIDQueuedBehind(t, holder, updaterPID)
+
+		// Release the progress row so batch 1 commits and releases EXCLUSIVE on issue_sessions.
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("release progress row: %v", err)
+		}
+		if err := testwait.Receive(t, "updater after batch 1 commit", updateDone); err != nil {
+			t.Fatalf("update event to 10:00: %v", err)
+		}
+		if err := updater.Commit(ctx); err != nil {
+			t.Fatalf("commit updater: %v", err)
+		}
+		if err := testwait.Receive(t, "FillIssueSessions completion", fillDone); err != nil {
+			t.Fatalf("FillIssueSessions: %v", err)
+		}
+
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		requireSameIssueSessions(t, "order (ii) after fill", got, want)
+		if !got[pair].Equal(t1000) {
+			t.Fatalf("order (ii): first_at = %s, want %s", got[pair], t1000)
+		}
+	})
+
+	t.Run("control_batch_without_table_lock_overwrites_1000_with_0900", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := seedPreTrigger(t)
+
+		updater, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin updater: %v", err)
+		}
+		defer updater.Rollback(context.Background())
+		if _, err := updater.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
+			t.Fatalf("set constraints immediate: %v", err)
+		}
+		if _, err := updater.Exec(ctx, `update events set created_at = $1 where issue_key = 'UPD-1' and seq = 1`, t1000); err != nil {
+			t.Fatalf("update event to 10:00: %v", err)
+		}
+
+		// Negative control: run the batch statement with no EXCLUSIVE table lock on issue_sessions.
+		// Its snapshot sees 09:00 from events, blocks on the pair's row that updater locked, and
+		// once updater commits writes 09:00 over 10:00.
+		ctrlTx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin control batch: %v", err)
+		}
+		defer ctrlTx.Rollback(context.Background())
+		ctrlDone := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			var written int64
+			var lastIssue *string
+			var lastSeq *int32
+			err := ctrlTx.QueryRow(ctx, fillIssueSessionsFirstBatchQuery, db.IssueSessionsFillRows).Scan(&written, &lastIssue, &lastSeq)
+			ctrlDone <- err
+		})
+		defer wg.Wait()
+
+		waitForLockWaiters(t, updater, 1)
+
+		if err := updater.Commit(ctx); err != nil {
+			t.Fatalf("commit updater: %v", err)
+		}
+		if err := testwait.Receive(t, "control batch statement", ctrlDone); err != nil {
+			t.Fatalf("control batch query: %v", err)
+		}
+		if err := ctrlTx.Commit(ctx); err != nil {
+			t.Fatalf("commit control batch: %v", err)
+		}
+
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
+		if ok {
+			t.Fatalf("control without table lock unexpectedly matched main's group by (%v); expected stale 09:00 to overwrite 10:00", got)
+		}
+		if !got[pair].Equal(t0900) || !want[pair].Equal(t1000) {
+			t.Fatalf("control got %s want %s; expected control to leave 09:00 against main's 10:00", got[pair], want[pair])
+		}
+		t.Logf("negative control failed as required (no table lock on batch): %s", diff)
+	})
+}
+
+// TestTheTriggersWaitForAFillBatch verifies:
+//
+//   - (i) while a fill batch holds its locks (ACCESS SHARE on events, EXCLUSIVE on issue_sessions),
+//     an insert, an update and a delete of a session event each wait at their trigger for
+//     RowExclusiveLock on issue_sessions, and a truncate of events waits for AccessExclusiveLock on
+//     events before its trigger runs; verified from pg_locks (relation::regclass, mode, not granted)
+//     beside waitForLockWaiters.
+//   - (ii) while a writer's trigger waits for a batch, and while a writer's trigger holds its lock,
+//     a second batch's `lock table issue_sessions in exclusive mode nowait` fails with 55P03.
+//   - (iii) reads of issue_sessions (ACCESS SHARE) run while a batch holds EXCLUSIVE.
+//
+// Negative control: a batch taking issue_sessions in ROW EXCLUSIVE mode lets the insert, update
+// and delete triggers run beside it without waiting.
+func TestTheTriggersWaitForAFillBatch(t *testing.T) {
+	t.Parallel()
+	t0900 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	t0905 := t0900.Add(5 * time.Minute)
+	t0910 := t0900.Add(10 * time.Minute)
+
+	seedPreTrigger := func(t *testing.T) *Store {
+		t.Helper()
+		ctx := testwait.Context(t)
+		db := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
+		if _, err := db.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('TRG', 'Trig', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('TRG-1', 'TRG', 1, 'TRG-1', '{"kind":"user","id":"alice"}', 'a');
+		`); err != nil {
+			t.Fatalf("seed project/issue: %v", err)
+		}
+		if _, err := db.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+				('TRG-1', 1, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1),
+				('TRG-1', 2, 'comment.created', '{"kind":"session","id":"ses_2"}'::jsonb, '{}', false, $2)
+		`, t0900, t0905); err != nil {
+			t.Fatalf("seed pre-trigger events: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("migrate to head: %v", err)
+		}
+		db.IssueSessionsFillRows = 1
+		return db
+	}
+
+	readWaitingLock := func(t *testing.T, tx pgx.Tx, pid int32) (rel, mode string) {
+		t.Helper()
+		if err := tx.QueryRow(context.Background(), `
+			select relation::regclass::text, mode
+			  from pg_locks
+			 where pid = $1 and not granted and relation is not null
+			 limit 1
+		`, pid).Scan(&rel, &mode); err != nil {
+			t.Fatalf("read waiting pg_locks row for pid %d: %v", pid, err)
+		}
+		return rel, mode
+	}
+
+	assertNowaitRefused := func(t *testing.T, ctx context.Context, db *Store, why string) {
+		t.Helper()
+		probe, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin 55P03 probe (%s): %v", why, err)
+		}
+		defer probe.Rollback(context.Background())
+		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
+		if !isPGCode(err, "55P03") {
+			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
+		}
+	}
+
+	t.Run("triggers_wait_for_batch_reads_run_and_nowait_refuses", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := seedPreTrigger(t)
+
+		// Stall batch 1 of the real FillIssueSessions by holding issue_sessions_fill for update.
+		holder, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin holder: %v", err)
+		}
+		defer holder.Rollback(context.Background())
+		var dummyIssue *string
+		var dummySeq *int32
+		if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&dummyIssue, &dummySeq); err != nil {
+			t.Fatalf("lock progress row: %v", err)
+		}
+
+		fillDone := make(chan error, 1)
+		var fillWG sync.WaitGroup
+		fillWG.Go(func() {
+			_, err := db.FillIssueSessions(ctx)
+			fillDone <- err
+		})
+		defer fillWG.Wait()
+
+		// Wait for batch 1 to take ACCESS SHARE on events and EXCLUSIVE on issue_sessions and stall
+		// on holder's row lock on issue_sessions_fill.
+		waitForLockWaiters(t, holder, 1)
+
+		// (iii) Reads of issue_sessions (ACCESS SHARE) run while the batch holds EXCLUSIVE.
+		if _, err := db.Pool.Exec(ctx, `select count(*) from issue_sessions`); err != nil {
+			t.Fatalf("ACCESS SHARE read of issue_sessions while batch holds EXCLUSIVE: %v", err)
+		}
+
+		// (i) Each trigger waits for the expected relation and lock mode.
+		cases := []struct {
+			name     string
+			setupSQL string
+			stmtSQL  string
+			args     []any
+			wantRel  string
+			wantMode string
+			keepOpen bool
+		}{
+			{
+				name:     "update_trigger",
+				setupSQL: `set constraints events_issue_sessions_updated immediate`,
+				stmtSQL:  `update events set created_at = $1 where issue_key = 'TRG-1' and seq = 1`,
+				args:     []any{t0910},
+				wantRel:  "issue_sessions",
+				wantMode: "RowExclusiveLock",
+			},
+			{
+				name:     "delete_trigger",
+				setupSQL: `set constraints events_issue_sessions_deleted immediate`,
+				stmtSQL:  `delete from events where issue_key = 'TRG-1' and seq = 2`,
+				wantRel:  "issue_sessions",
+				wantMode: "RowExclusiveLock",
+			},
+			{
+				name:     "truncate_events",
+				stmtSQL:  `truncate events`,
+				wantRel:  "events",
+				wantMode: "AccessExclusiveLock",
+			},
+			{
+				name:     "insert_trigger",
+				setupSQL: `set constraints events_issue_sessions_inserted immediate`,
+				stmtSQL:  `insert into events (issue_key, seq, type, actor, payload, notify, created_at) values ('TRG-1', 3, 'comment.created', '{"kind":"session","id":"ses_3"}'::jsonb, '{}', false, $1)`,
+				args:     []any{t0910},
+				wantRel:  "issue_sessions",
+				wantMode: "RowExclusiveLock",
+				keepOpen: true,
+			},
+		}
+
+		var keptWriter pgx.Tx
+		var keptDone chan error
+		var keptWG sync.WaitGroup
+		defer func() {
+			if keptWriter != nil {
+				_ = keptWriter.Rollback(context.Background())
+			}
+			keptWG.Wait()
+		}()
+
+		for _, tc := range cases {
+			wCtx, wCancel := context.WithCancel(ctx)
+			wTx, err := db.Pool.Begin(wCtx)
+			if err != nil {
+				wCancel()
+				t.Fatalf("%s: begin: %v", tc.name, err)
+			}
+			var wPID int32
+			if err := wTx.QueryRow(wCtx, `select pg_backend_pid()`).Scan(&wPID); err != nil {
+				_ = wTx.Rollback(context.Background())
+				wCancel()
+				t.Fatalf("%s: pid: %v", tc.name, err)
+			}
+			if tc.setupSQL != "" {
+				if _, err := wTx.Exec(wCtx, tc.setupSQL); err != nil {
+					_ = wTx.Rollback(context.Background())
+					wCancel()
+					t.Fatalf("%s: setup: %v", tc.name, err)
+				}
+			}
+			done := make(chan error, 1)
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				_, err := wTx.Exec(wCtx, tc.stmtSQL, tc.args...)
+				done <- err
+			})
+
+			waitForLockWaiters(t, holder, 2)
+			waitForPIDQueuedBehind(t, holder, wPID)
+			gotRel, gotMode := readWaitingLock(t, holder, wPID)
+			if gotRel != tc.wantRel || gotMode != tc.wantMode {
+				wCancel()
+				wg.Wait()
+				_ = wTx.Rollback(context.Background())
+				t.Fatalf("%s: waiting lock = (%s, %s), want (%s, %s)", tc.name, gotRel, gotMode, tc.wantRel, tc.wantMode)
+			}
+
+			if tc.keepOpen {
+				// (ii) While a writer's trigger waits for batch 1, a second batch's nowait fails with 55P03.
+				assertNowaitRefused(t, ctx, db, "while writer waits for batch 1")
+				keptWriter = wTx
+				keptDone = done
+				keptWG.Go(func() {
+					wg.Wait()
+					wCancel()
+				})
+				break
+			}
+
+			// Cancel and roll back this waiter before moving to the next case.
+			wCancel()
+			<-done
+			wg.Wait()
+			_ = wTx.Rollback(context.Background())
+			testwait.Until(t, tc.name+" waiter to clear", func() (int, bool) {
+				var count int
+				if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select count(*) from waiting`).Scan(&count); err != nil {
+					t.Fatalf("count waiters after cancel: %v", err)
+				}
+				return count, count == 1
+			})
+		}
+
+		// Release batch 1: batch 1 commits and Postgres grants ROW EXCLUSIVE to the waiting insert
+		// writer, whose statement now completes while its transaction stays open.
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("release holder: %v", err)
+		}
+		if err := testwait.Receive(t, "insert writer after batch 1 commits", keptDone); err != nil {
+			t.Fatalf("insert writer after batch 1 commits: %v", err)
+		}
+
+		// (ii) While the writer's trigger holds ROW EXCLUSIVE on issue_sessions, a second batch's
+		// `lock table issue_sessions in exclusive mode nowait` fails with 55P03.
+		assertNowaitRefused(t, ctx, db, "while writer holds ROW EXCLUSIVE after batch 1")
+
+		if err := keptWriter.Commit(ctx); err != nil {
+			t.Fatalf("commit insert writer: %v", err)
+		}
+		keptWriter = nil
+
+		if err := testwait.Receive(t, "FillIssueSessions completion", fillDone); err != nil {
+			t.Fatalf("FillIssueSessions: %v", err)
+		}
+		requireSameIssueSessions(t, "after triggers and fill", readIssueSessions(t, ctx, db), readMainIssueSessions(t, ctx, db))
+	})
+
+	t.Run("control_row_exclusive_batch_lets_triggers_run_beside_it", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		db := seedPreTrigger(t)
+
+		// Negative control: a batch taking ROW EXCLUSIVE instead of EXCLUSIVE on issue_sessions
+		// does NOT block the insert, update or delete triggers, letting all three run beside it.
+		ctrlBatch, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin control batch: %v", err)
+		}
+		defer ctrlBatch.Rollback(context.Background())
+		if _, err := ctrlBatch.Exec(ctx, `lock table issue_sessions in row exclusive mode nowait`); err != nil {
+			t.Fatalf("control batch row exclusive lock: %v", err)
+		}
+
+		runBeside := func(name, setupSQL, stmtSQL string, args ...any) {
+			t.Helper()
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("control %s begin: %v", name, err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '200ms'`); err != nil {
+				t.Fatalf("control %s lock_timeout: %v", name, err)
+			}
+			if _, err := tx.Exec(ctx, setupSQL); err != nil {
+				t.Fatalf("control %s setup: %v", name, err)
+			}
+			if _, err := tx.Exec(ctx, stmtSQL, args...); err != nil {
+				t.Fatalf("control %s unexpectedly waited or failed beside ROW EXCLUSIVE batch: %v", name, err)
+			}
+		}
+
+		runBeside("insert", `set constraints events_issue_sessions_inserted immediate`,
+			`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values ('TRG-1', 3, 'comment.created', '{"kind":"session","id":"ses_3"}'::jsonb, '{}', false, $1)`, t0910)
+		runBeside("update", `set constraints events_issue_sessions_updated immediate`,
+			`update events set created_at = $1 where issue_key = 'TRG-1' and seq = 1`, t0910)
+		runBeside("delete", `set constraints events_issue_sessions_deleted immediate`,
+			`delete from events where issue_key = 'TRG-1' and seq = 2`)
+
+		t.Logf("negative control failed as required (ROW EXCLUSIVE batch): insert, update and delete triggers all ran beside the batch without waiting")
+	})
 }
