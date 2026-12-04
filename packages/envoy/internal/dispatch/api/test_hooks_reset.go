@@ -398,8 +398,11 @@ const resetElapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phas
 //     all with NOWAIT; when one is held, the try lets go of every lock it took, which a rolled-back
 //     exception block does for an advisory lock as for a table's, and the next try first waits for
 //     that one lock while it holds none, so its wait closes no cycle with a server request or a
-//     sweep, whichever order that takes its locks in. The wait has no bound of its own
-//     (lock_timeout 0): the request's context is its bound.
+//     sweep, whichever order that takes its locks in. Each wait for a held lock is bounded at
+//     100 ms (lock_timeout), and retries on lock_not_available with the request's context as the
+//     overall bound, so a reader queued behind the reset's ACCESS EXCLUSIVE request waits at most
+//     100 ms a try; lock_timeout returns to 0 once the loop holds every lock, before the delete
+//     passes.
 //  3. The delete passes. Each probes every emptied table and deletes those holding rows in one
 //     statement, whose NO ACTION foreign keys are checked at its end. A delete fires row triggers
 //     that write into tables already emptied (the delivery tables' change log, the search queues,
@@ -452,7 +455,9 @@ DECLARE
   locked regclass[];
   target regclass;
   contended regclass;
+  last_contended regclass;
   change_log_refused boolean := false;
+  last_change_log_refused boolean := false;
   holders text;
   probe text;
   holding regclass[];
@@ -504,13 +509,16 @@ BEGIN
       SELECT to_regclass(format('public.%I', listed)) FROM unnest(in_place) listed)) rel
     WHERE rel IS NOT NULL;
 
+  PERFORM set_config('lock_timeout', '100ms', true);
   LOOP
     tries := tries + 1;
     -- A failed try rolls back this block, releasing every lock it took, the advisory one too.
     BEGIN
       IF change_log_refused THEN
+        target := NULL;
         PERFORM pg_advisory_xact_lock(6900, 0);
       ELSIF contended IS NOT NULL THEN
+        target := contended;
         EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
       END IF;
       FOREACH target IN ARRAY locked LOOP
@@ -525,22 +533,30 @@ BEGIN
       contended := target;
       change_log_refused := target IS NULL;
     END;
-    -- Each granted lock on what this try met is one that refused it. A relation's oid and an
-    -- advisory key name it within its database alone.
-    SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
-             left(regexp_replace(a.query, '\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
-             coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
-      INTO holders
-      FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-      WHERE l.granted AND l.pid <> pg_backend_pid()
-        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND CASE WHEN change_log_refused
-          THEN l.locktype = 'advisory' AND l.classid = 6900 AND l.objid = 0 AND l.objsubid = 2
-          ELSE l.relation = contended END;
-    RAISE WARNING 'reset: waiting for % to lock it; held by: %',
-      coalesce(contended::text, 'the delivery change log''s lock (6900, 0)'),
-      coalesce(holders, 'a transaction that ended before this read');
+    IF contended IS DISTINCT FROM last_contended
+        OR change_log_refused <> last_change_log_refused
+        OR tries IN (1, 10, 50, 100)
+        OR tries % 500 = 0 THEN
+      -- Each granted lock on what this try met is one that refused it. A relation's oid and an
+      -- advisory key name it within its database alone.
+      SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
+               left(regexp_replace(a.query, '\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
+               coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
+        INTO holders
+        FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+        WHERE l.granted AND l.pid <> pg_backend_pid()
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND CASE WHEN change_log_refused
+            THEN l.locktype = 'advisory' AND l.classid = 6900 AND l.objid = 0 AND l.objsubid = 2
+            ELSE l.relation = contended END;
+      RAISE WARNING 'reset: waiting for % to lock it; held by: %',
+        coalesce(contended::text, 'the delivery change log''s lock (6900, 0)'),
+        coalesce(holders, 'a transaction that ended before this read');
+    END IF;
+    last_contended := contended;
+    last_change_log_refused := change_log_refused;
   END LOOP;
+  PERFORM set_config('lock_timeout', '0', true);
   RAISE LOG 'reset: lock % ms, % tries', ` + resetElapsedMs + `, tries;
   phase_start := clock_timestamp();
 

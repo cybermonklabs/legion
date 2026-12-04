@@ -1078,6 +1078,51 @@ func TestResetHookAndADeliverySettingsWriteBothFinish(t *testing.T) {
 	}
 }
 
+// A concurrent reader of a table the reset is waiting to lock completes without waiting for the
+// transaction that holds the table: each blocking wait of the reset's lock loop is bounded at
+// 100 ms (lock_timeout), so an ACCESS SHARE request queued behind the reset's ACCESS EXCLUSIVE
+// request passes once that try times out and lets go of its place in the lock queue. The negative
+// control is an unbounded LOCK TABLE (lock_timeout 0), behind which PostgreSQL queues the reader
+// for as long as the writer holds the table, so the read hits its bound.
+func TestResetHookLetsAReaderPassWhileItWaitsForATable(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	ctx := t.Context()
+	quiesceDocumentRooms(t, rig.handler)
+
+	writer, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writer: %v", err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, `lock table delivery_settings in row exclusive mode`); err != nil {
+		t.Fatalf("take delivery_settings in the writer: %v", err)
+	}
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- sendReset(rig.handler) }()
+	awaitResetWaitingFor(t, rig.database, answered, "delivery_settings")
+
+	const readBound = 2 * time.Second
+	readCtx, cancelRead := context.WithTimeout(ctx, readBound)
+	defer cancelRead()
+	var count int
+	if err := rig.database.Pool.QueryRow(readCtx, `select count(*) from delivery_settings`).Scan(&count); err != nil {
+		t.Errorf("SELECT on delivery_settings waited behind the reset past %s: %v", readBound, err)
+	}
+	select {
+	case response := <-answered:
+		t.Fatalf("the reset answered %d %s while the writer still held delivery_settings", response.Code, response.Body.String())
+	default:
+	}
+
+	if err := writer.Commit(ctx); err != nil {
+		t.Errorf("the writer's commit: %v", err)
+	}
+	requireResetAnsweredOK(t, testwait.Receive(t, "the reset's answer", answered))
+}
+
 // resetCountedTables are the tables whose rows a reset that leaves a delete trigger's row behind
 // would hold: each table a delete trigger or a deferred constraint trigger writes into.
 var resetCountedTables = []string{
