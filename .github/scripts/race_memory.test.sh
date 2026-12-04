@@ -221,7 +221,6 @@ used = len(names.encode())
 following = len(wide[len(shown)].encode()) + 2
 print("budget %s" % ("held" if used <= race_memory.NAMES_BYTES < used + following else "broken %d %d" % (used, following)))
 ')
-# 49-byte names: 40 of them with their 39 separators are 2,038 bytes, a 41st would make 2,089.
 check "it names the first tests in order" \
   "$(contains "$capped" 'tests running: TestATableOfEveryCombination/0000-N-E-P-L-N-E-P-L, TestATableOfEveryCombination/0001-')"
 check "it names as many as the budget holds and counts the rest exactly" \

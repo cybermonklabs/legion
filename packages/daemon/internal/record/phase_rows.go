@@ -15,10 +15,10 @@ import (
 // The phases table keys a row by its issue, its role and the step it runs (StepTask, StepPlace),
 // so each step a role runs keeps a row of its own, and the implementer's retro keeps one beside
 // its step's. The task stands at at, or, for a task at no act, at the place of standsIn on the
-// task's line (PlaceOn on Line(steps)), the zero place where the line holds no such phase. The
-// row is the row of one of the role's places in the task (rolePlace): its step there where the
-// step there is the role's; else its latest place before it, the retro, the implementer's, and the
-// merge, the merger's, standing after every step; else its first place after it, so a read or a
+// task's line (PlaceOn on Line(steps, merges)), the zero place where the line holds no such phase.
+// The row is the row of one of the role's places in the task (rolePlace): its step there where the
+// step there is the role's; else its latest place before it, with the retro (implementer) and the
+// merge (merger) standing after every step where merges is true; else its first place after it, so a read or a
 // write before the role's first step reaches the row of that step, which that step's entry then
 // raises. That row is the row the step's runs wrote (RowOfTheStep); else, where it does not stand
 // yet, the role's row of no step (RowOfNoStep), which stands for the step's row until the step's
@@ -29,14 +29,14 @@ import (
 // of the run it ran last, on the step that row names: the zero row of no step where the role has
 // none. An entry raises that row on the step it names, so every read, write and entry of such a
 // role lands on one row.
-func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, standsIn phase.Phase) (row PhaseRow, place int, found RowFound) {
+func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) (row PhaseRow, place int, found RowFound) {
 	if task == "" {
 		return PhaseRowOf(rows, role), 0, RowNow
 	}
 	if at.Kind == "" {
-		at, _ = PlaceOn(Line(steps), standsIn)
+		at, _ = PlaceOn(Line(steps, merges), standsIn)
 	}
-	place, ok := rolePlace(role, at, steps)
+	place, ok := rolePlace(role, at, steps, merges)
 	if !ok {
 		return PhaseRowOf(rows, role), 0, RowNow
 	}
@@ -51,8 +51,8 @@ func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, step
 // where the task stands, and need not be after the task moves on: a move back out of the retro to
 // a step of another role leaves the implementer's row here at its own step before it, and its row
 // now at the retro.
-func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, standsIn phase.Phase) PhaseRow {
-	row, _, _ := RoleRowAt(rows, role, task, at, steps, standsIn)
+func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) PhaseRow {
+	row, _, _ := RoleRowAt(rows, role, task, at, steps, merges, standsIn)
 	return row
 }
 
@@ -77,8 +77,10 @@ const (
 // StepRowOf is role's row among rows of the step at place of task (place 0 for the retro and the
 // merge), and how it was found (RowFound): the row the step's runs wrote; else the role's row of
 // no step, which stands for the step's row until the step's own row stands; else the zero row
-// stamped with role, task and place. It is the one lookup of the row of a step whose place is
-// known.
+// stamped with role, task and place. It is the lookup of the row of a step whose place is known;
+// the start's list of the tasks handed off with no pull request, which reads each task's
+// implementer's step's row among many issues' rows, states the same rule in SQL
+// (handedOffTasksSQL), so a change of the rule changes StepRowOf and handedOffTasksSQL together.
 func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseRow, RowFound) {
 	noStep := -1
 	for i, row := range rows {
@@ -97,21 +99,23 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 }
 
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
-// steps are steps: its steps, the retro, the implementer's (phase.RoleFor), and the merge, the
-// merger's; from 1 for a step, 0 for the retro and the merge (PhaseRow.StepPlace). ok is false,
-// and the place 0, where the task gives the role no place.
-func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) (int, bool) {
+// steps are steps: its steps, and where merges is true the retro, the implementer's
+// (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the retro and the merge
+// (PhaseRow.StepPlace). ok is false, and the place 0, where the task gives the role no place.
+func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (int, bool) {
 	near := nearest{rank: at.Rank()}
 	for _, step := range steps {
 		if claim.Role(step.Role) == role {
 			near.see(TaskPlace{Kind: PlaceStep, Position: step.Position})
 		}
 	}
-	if role == phase.RoleFor(phase.Retro) {
-		near.see(TaskPlace{Kind: PlaceRetro})
-	}
-	if role == phase.RoleFor(phase.Merging) {
-		near.see(TaskPlace{Kind: PlaceMerge})
+	if merges {
+		if role == phase.RoleFor(phase.Retro) {
+			near.see(TaskPlace{Kind: PlaceRetro})
+		}
+		if role == phase.RoleFor(phase.Merging) {
+			near.see(TaskPlace{Kind: PlaceMerge})
+		}
 	}
 	return near.place.Position, near.ok
 }

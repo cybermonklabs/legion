@@ -1708,21 +1708,23 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // searchQuery for a request that asked for keywords alone, keyword-degraded is searchQuery because
 // no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and meaning-as-of for searchAsOfMeaningQuery, the one meaning statement it
-// runs in place of meaningStatementFor's three. A broadened second run names its shape followed
+// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
+// searchAsOfMeaningScopedQuery. A broadened second run names its shape followed
 // by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
 // which runs no statement, names searchShapeNone.
 // A request refused before taking a meaning slot names searchShapeBusy.
 const (
-	searchShapeKeyword         = "keyword"
-	searchShapeKeywordDegraded = "keyword-degraded"
-	searchShapeMeaningEvery    = "meaning-every"
-	searchShapeMeaningScoped   = "meaning-scoped"
-	searchShapeMeaningJoined   = "meaning-joined"
-	searchShapeMeaningAsOf     = "meaning-as-of"
-	searchShapeNone            = "none"
-	searchShapeBusy            = "busy"
-	searchShapeBroadened       = "+broadened"
+	searchShapeKeyword           = "keyword"
+	searchShapeKeywordDegraded   = "keyword-degraded"
+	searchShapeMeaningEvery      = "meaning-every"
+	searchShapeMeaningScoped     = "meaning-scoped"
+	searchShapeMeaningJoined     = "meaning-joined"
+	searchShapeMeaningAsOf       = "meaning-as-of"
+	searchShapeMeaningAsOfScoped = "meaning-as-of-scoped"
+	searchShapeNone              = "none"
+	searchShapeBusy              = "busy"
+	searchShapeBroadened         = "+broadened"
 )
 
 // The values a search's request line names as search_fallback (accesslog.NoteSearchFallback),
@@ -2506,10 +2508,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // window's end is filtered, and runs the joined shape's Until form, which binds the end at $18
 // and the credential after it, a nineteenth (searchWindow). Each of them is held to the kinds
 // this search ranks, so the choice of scope and the kind parameter compose. A search at a cut
-// runs searchAsOfMeaningQuery, of one shape for each answer of searchParameters.ranksFirstAtACut
-// and held to those same kinds, with the same arguments. A search with goingScope runs none of
-// these: it runs the covered statement (goingCoveredMeaningSearch) with the scope bound after the
-// credential, a nineteenth argument, and reads no fill.
+// runs meaningStatementAtACut's statement, of one shape for each answer of
+// searchParameters.ranksFirstAtACut and held to those same kinds, with the same arguments. A
+// search with goingScope runs none of these: it runs the covered statement
+// (goingCoveredMeaningSearch) with the scope bound after the credential, a nineteenth argument,
+// and reads no fill.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
@@ -2527,8 +2530,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	var statement, shape string
 	switch {
 	case parameters.versions != nil:
-		statement = searchAsOfMeaningQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
-		shape = searchShapeMeaningAsOf
+		// The flag is read only where it can change the statement, a search naming one project,
+		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
+		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
+		statement, shape = meaningStatementAtACut(parameters, filled)
 	case parameters.goingScope != "":
 		statement = goingCoveredMeaningSearch
 		arguments = append(arguments, parameters.goingScope)
@@ -2627,6 +2632,37 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 	return statements.meaningSeveralJoined, searchShapeMeaningJoined
 }
 
+// meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
+// and the shape that names it on the search's request line (noteShape), filled being what
+// embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
+// project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose walks
+// read that project's windows alone by `x.project_key = $2`, as meaningStatementFor gives an
+// unfiltered search of the present meaningScoped. A search naming no project, and one naming a
+// project while the fill runs, take searchAsOfMeaningQuery, whose walks read every project's
+// windows: until the fill is done, `null = $2` would leave out each window it has not labelled
+// (meaningProjectScope).
+//
+// A filtered search takes the scoped statement as an unfiltered one does, where at the present it
+// takes the joined statement whatever the fill has reached. The present takes the joined one
+// because the comment arm of its other two statements applies q's three filters above its
+// candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
+// limit. No arm at a cut does that: in both statements each walk's test applies the project and
+// the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
+// walk's project predicate leaves out only windows that test refuses. So the scoped statement
+// keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
+//
+// A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
+// search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
+// /api/v2/search-results holds no history (the search handler), and every statement at a cut
+// reads $2 as one project or none. So neither statement has a several-projects form.
+func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
+	if parameters.project != "" && filled {
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+	}
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
+}
+
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
@@ -2673,7 +2709,8 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
 // the lock bound and the rollback - for every search that reads it: a project-scoped meaning
-// search narrowing by none of q's filters, and the related-item check of one project, which
+// search narrowing by none of q's filters, a project-scoped meaning search at a cut, filtered or
+// not (meaningStatementAtACut), and the related-item check of one project, which
 // narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
 // before beginMeaningScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment

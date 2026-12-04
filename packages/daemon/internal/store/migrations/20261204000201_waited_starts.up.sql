@@ -1,0 +1,65 @@
+-- 20261204000201_waited_starts.up.sql — what the start of a step that waits for its agent keeps
+-- for the start after the wait.
+--
+-- A start of a step whose agent runs a step of another task of the issue starts nothing: the step
+-- waits for its agent (plan_tasks.step_wait, 20261204000200_step_wait), and once the agent is free
+-- the settle starts it (workflow's handOnAgents). That start after the wait is the start that
+-- waited, so it raises the entry and tells the task that start would have, had the step waited for
+-- nothing. The start keeps on its task's row, in the transaction that finds the step waiting
+-- (record.WaitedStart, record's KeepWaitedStart, workflow's Engine.start), what it would have
+-- raised and told: why it was given (plan_tasks.start_reason, which 20261204000200 adds) and
+--
+--   - plan_tasks.step_wait_from, the phase the start moved the issue from, which its entry names
+--     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
+--     merging raised names that phase whether or not its step waited, and the admission pass leaves
+--     its start alone (workflow's acceptedEntry);
+--   - plan_tasks.start_report, what the start tells between where the work stands and its reason:
+--     the report of the step before it (its handoff, its commit, its verdict) and the task's pull
+--     request, as the move read them (workflow's startReport), so the tester after a wait still reads
+--     which handoff and which head to test, and a move back's step reads the report that sent the
+--     work back;
+--   - plan_tasks.start_task, a task the start tells as written in place of one composed: the task
+--     the return out of awaiting_children hands its start, the task the wait held with the children
+--     that merged during it (workflow's ReturnFromChildren);
+--   - plan_tasks.start_moved_back, whether the start's move was a move back (phases.entry_moved_back,
+--     record.PhaseRow.EntryMovedBack): a phase re-entered by a move back asks for its work again,
+--     and the completion of the entry before it does not answer for that.
+--
+-- '' and false are a start that kept none of it, and the value of every row this migration finds:
+-- no release before this one kept a start. Every move and every stop of the task clears them
+-- (record's MoveTask and StopTask), with plan_tasks.start_reason, and a carry that carries its run
+-- copies them with the wait (record's CarryPlan). Only a plan of several tasks, which register_plan
+-- refuses, holds a step that waits, so only such a plan keeps a start. It changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned, through psql
+-- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows of every project that shares the
+-- database. It drops the four columns and deletes this migration's row. Each statement runs again
+-- with no error, where the columns are gone and where plan_tasks itself is gone (the way back of
+-- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
+-- too.
+--
+-- The release before this one is the release before 20261204000200_step_wait too, since the two
+-- migrations ship in one release, so a rollback to it runs both ways back, newest first: this
+-- one, then that of 20261204000200_step_wait. That release names each column of plan_tasks in
+-- every statement it runs (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
+-- the four, nor any column 20261204000200 adds, so it boots and writes a task with the columns in
+-- place, each at its default, and boots after each transaction too. But it neither writes nor
+-- clears them, so a value written before the rollback would stand through every move that release
+-- makes and be read by this release after a roll forward. With the columns of both dropped and
+-- both rows deleted, store.apply runs both files again at the roll forward, which adds the columns
+-- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
+-- for its agent at the rollback reads under the release before as a running step whose start is
+-- due, and it starts with no phase its move left, no report and no move back.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,
+--   drop column if exists start_task, drop column if exists start_moved_back;
+-- delete from schema_version where version = 20261204000201;
+-- commit;
+alter table plan_tasks
+  add column step_wait_from text not null default '',
+  add column start_report text not null default '',
+  add column start_task text not null default '',
+  add column start_moved_back boolean not null default false;

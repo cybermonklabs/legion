@@ -365,7 +365,11 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				if want := (mergeHold{worker: claim.RolePlanner, own: tc.one}); hold != want {
 					t.Errorf("the hold decision is %+v, want %+v", hold, want)
 				}
-				if clause, err := engine.owedAskClause(ctx, tx, issue, claim.RoleImplementer); err != nil || clause == "" {
+				s, err := engine.standingScope(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer); err != nil || clause == "" {
 					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
 				}
 				return nil
@@ -1110,11 +1114,11 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 		if err != nil || pr == nil {
 			return err
 		}
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		return engine.mergeForward(ctx, tx, issue, w.Line, pr, why)
+		return engine.mergeForward(ctx, tx, issue, s.walk.Line, pr, why)
 	})
 	pr := recordedPR(t, pool, "LEGION-208")
 	if mf := pr.MergeForward; mf == nil || mf.Head != pr.HeadSHA || mf.Asked() != claim.RoleImplementer || mf.Landed != "" || mf.Why != why ||
