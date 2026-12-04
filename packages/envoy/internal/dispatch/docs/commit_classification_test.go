@@ -35,10 +35,11 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -1573,7 +1574,7 @@ func liveCommitRows() []liveCommitRow {
 			room.edit(t, formatText(ids[1], 7, 2, crdt.Attributes{"emphasis": crdt.Attributes{"marker": "*"}}))
 			offlineFragment := offline.GetXmlFragment(fragmentName)
 			var deleteErr error
-			deletion := docstest.Transact(offline, func(txn *crdt.Transaction) {
+			deletion := docspeer.Transact(offline, func(txn *crdt.Transaction) {
 				run, err := textOfBlock(offlineFragment, ids[1])
 				if err != nil {
 					deleteErr = err

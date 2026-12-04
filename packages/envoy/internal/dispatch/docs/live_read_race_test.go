@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -543,7 +544,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 					return
 				default:
 				}
-				update := docstest.Transact(peer.Doc, change)
+				update := docspeer.Transact(peer.Doc, change)
 				if update == nil {
 					continue
 				}

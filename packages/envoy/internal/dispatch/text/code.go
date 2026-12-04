@@ -56,7 +56,6 @@ const tabWidth = 4
 // per typed block than the renderer counts it.
 const maxBlockNesting = 100
 
-// leafKind is the code block the line being read stands in, if any.
 type leafKind uint8
 
 const (
@@ -316,7 +315,6 @@ func walkCodeLines(body string, sink codeSink) {
 			}
 			if body[indent] == '>' {
 				if around+1 > maxBlockNesting {
-					// A quote past the bound opens nothing: its `>` is the line's own text.
 					break
 				}
 				around++
@@ -381,8 +379,6 @@ func walkCodeLines(body string, sink codeSink) {
 			indent, column = indentEnd(body, content, end, col)
 		}
 
-		// A line opening a container of its own - a list item's marker, a `>` - interrupts the
-		// paragraph above it.
 		ends := depth > matched
 		heading := false
 		prose := false
@@ -394,8 +390,6 @@ func walkCodeLines(body string, sink codeSink) {
 			// parser measured reads there.
 			ends, heading = true, true
 		case indent >= end || thematic:
-			// A line blank past the containers it carries - a bare `>` among them - and a
-			// thematic break open nothing and end the paragraph above them.
 			ends = true
 		case column-col >= 4 && !paragraph:
 			leaf, start, last = indentedLeaf, at, next
@@ -413,7 +407,6 @@ func walkCodeLines(body string, sink codeSink) {
 				prose = true
 			}
 		default:
-			// Four columns or more under a paragraph are that paragraph's own text.
 			prose = true
 		}
 		if ends {
@@ -471,9 +464,6 @@ func matchContainers(body string, at, end int, stack []container) (matched, cont
 	return
 }
 
-// quoteContent is where the content of the block quote whose `>` stands at marker, in column
-// col, begins and the column there: past the marker and past the one space or tab that may
-// follow it, which the quote takes as its own.
 func quoteContent(body string, marker, end, col int) (int, int) {
 	past, column := marker+1, col+1
 	if past < end {
@@ -513,7 +503,6 @@ func listMarker(body string, marker, end, col int, paragraph bool) (content, col
 		}
 		past++
 	}
-	// The bullet, or the `.` or `)` an ordered marker ends with: the last byte of either.
 	listType = body[past-1]
 	width := col + past - marker
 	spaces, spacesColumn := indentEnd(body, past, end, width)
@@ -589,10 +578,6 @@ func isSetextUnderline(body string, from, end int) bool {
 	return isBlank(body, at, end)
 }
 
-// footnoteDefinition answers whether the line beginning at from, past its indentation, opens a
-// footnote definition - `[^label]:` with a label of at least one character that holds no
-// bracket, no space and no tab - and where its own content begins, past the colon and the one
-// space or tab that may follow it.
 func footnoteDefinition(body string, from, end int) (int, bool) {
 	if from+1 >= end || body[from] != '[' || body[from+1] != '^' {
 		return from, false
@@ -615,9 +600,6 @@ func footnoteDefinition(body string, from, end int) (int, bool) {
 	return at, true
 }
 
-// indentEnd is past the spaces and tabs starting at at, within [at, end), and the column there,
-// read from column col: a tab advances to the next four-column stop. It lands on end where the
-// rest of the line is blank.
 func indentEnd(body string, at, end, col int) (int, int) {
 	for at < end {
 		switch body[at] {
@@ -633,9 +615,6 @@ func indentEnd(body string, at, end, col int) (int, int) {
 	return at, col
 }
 
-// indentTo is where the spaces and tabs starting at at reach column want, and the column there:
-// the indentation a container takes off a line, the rest of it being the line's own. A tab is
-// never split, so one straddling want lands past it.
 func indentTo(body string, at, end, col, want int) (int, int) {
 	for at < end && col < want {
 		switch body[at] {
@@ -737,7 +716,6 @@ func lineBounds(body string, offset int) (end, next int) {
 	return end, end + 1
 }
 
-// isBlank reports whether [at, end) holds nothing but spaces and tabs.
 func isBlank(body string, at, end int) bool {
 	for ; at < end; at++ {
 		if body[at] != ' ' && body[at] != '\t' {
@@ -767,9 +745,6 @@ func fenceOpener(body string, at, end int) (char byte, width int, ok bool) {
 	return char, width, true
 }
 
-// closesFence reports whether a line's content at at, its own indentation read as under four
-// columns, closes a fence of char opened with width characters: a run of char at least as long,
-// and nothing after it but spaces and tabs.
 func closesFence(body string, at, end int, char byte, width int) bool {
 	past := at
 	for past < end && body[past] == char {

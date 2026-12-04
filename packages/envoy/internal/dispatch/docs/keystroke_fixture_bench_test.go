@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -217,7 +218,7 @@ func (r *keystrokeFixtureRoom) edit(b *testing.B, change func(index int) func(*c
 	latencies := make([]time.Duration, 0, keystrokeFixtureEdits)
 	for index := range keystrokeFixtureEdits {
 		time.Sleep(keystrokeFixtureGap)
-		update := docstest.Transact(r.writer.Doc, change(index))
+		update := docspeer.Transact(r.writer.Doc, change(index))
 		if update == nil {
 			b.Fatalf("edit %d changed nothing", index)
 		}
