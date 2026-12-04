@@ -657,7 +657,7 @@ The first four act on every process serving the database, whichever one the call
 A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
 `dispatchd-test openapi` writes the hooks' own OpenAPI document beside the two public ones (Routes, below).
 
-A test hook, and each `…ForTest` seam of the server's packages, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value (`cmd/dispatch/AGENTS.md`); a seam that is a plain field a test sets, such as those of the API server (`internal/dispatch/api/server.go`), is in both builds.
+A test hook, and each `…ForTest` seam of the server's packages, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value; a seam that is a plain field a test sets, such as those of the API server (`internal/dispatch/api/server.go`), is in both builds.
 Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
 CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
 The untagged vet fails if a file names a tag-only symbol without the tag.

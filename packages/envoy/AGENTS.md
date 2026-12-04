@@ -33,10 +33,6 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.
 
-- Pass `-tags testhooks` to this module's test and vet commands, joined with a suite's own tag (`-tags natslive,testhooks`).
-  The test hooks, and the seams that the `testhooks` files declare, build under that tag alone (`cmd/dispatch/AGENTS.md`); a seam that is a plain field a test sets, such as the func fields of `bus.Client` (`internal/bus/nats.go`), is in both builds.
-  CI runs two checks with no tag: `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone.
-
 - Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
