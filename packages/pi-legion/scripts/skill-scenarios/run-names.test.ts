@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { rowScenario, runFields } from "./run-names";
+import { rowScenario, runFields, SCORED_SCENARIOS } from "./run-names";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI row runs run-names.ts as a bun process of its own, a start a loaded machine stretches:
@@ -29,6 +29,22 @@ test("runFields reads each scenario's name, its case when it carries one, and a 
     case: "root-B-claude",
     label: "ctl-d",
     n: 3,
+  });
+});
+
+test("controller-p0 is a scored scenario whose run names carry the model family", () => {
+  expect(SCORED_SCENARIOS).toContain("controller-p0");
+  expect(runFields("controller-p0-claude-head-1")).toEqual({
+    scenario: "controller-p0",
+    case: "claude",
+    label: "head",
+    n: 1,
+  });
+  expect(runFields("controller-p0-gpt-base-step3-1")).toEqual({
+    scenario: "controller-p0",
+    case: "gpt",
+    label: "base-step3",
+    n: 1,
   });
 });
 
