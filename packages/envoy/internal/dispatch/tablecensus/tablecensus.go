@@ -66,9 +66,9 @@
 //
 //   - TableMsg, once for each table, at INFO: schema, table, total_bytes, heap_bytes, index_bytes,
 //     toast_bytes, live_rows and dead_rows. A table whose read failed gets its line at WARN, with
-//     error in place of those six: Postgres's message for a failed statement (a lock wait past its
-//     second reads "canceling statement due to lock timeout (SQLSTATE 55P03)"), or a text that
-//     starts "gone" for a table dropped after the list.
+//     error in place of the four byte counts: Postgres's message for a failed statement (a lock
+//     wait past its second reads "canceling statement due to lock timeout (SQLSTATE 55P03)"), or
+//     a text that starts "gone" for a table dropped after the list.
 //   - TotalMsg, once the last table's line is written: database, total_bytes, and tables, the
 //     number of table lines of the pass, its error lines included.
 //   - FailedMsg, at ERROR, for a list or total read that failed: error, which names the read. The
@@ -243,19 +243,22 @@ func (c *census) pass(ctx context.Context, due time.Time) bool {
 	return true
 }
 
-// logTable reads one table's sizes and logs its line: the sizes and the rows the list read
-// counted, or what made the read fail. A read that shutdown cut short logs nothing.
+// logTable reads one table's sizes and logs its line: the four byte counts or what made the read
+// fail, with the live and dead rows the list read counted. A read that shutdown cut short logs
+// nothing.
 func (c *census) logTable(ctx context.Context, log *slog.Logger, bounds censusstore.Bounds,
 	listed censusstore.Table) {
 	sizes, err := censusstore.ReadSizes(ctx, c.db, bounds, listed.OID)
 	switch {
 	case ctx.Err() != nil:
-	case err != nil:
+	case err != nil || sizes.Gone:
+		failure := gone
+		if err != nil {
+			failure = err.Error()
+		}
 		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.Schema),
-			slog.String("table", listed.Name), slog.String("error", err.Error()))
-	case sizes.Gone:
-		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.Schema),
-			slog.String("table", listed.Name), slog.String("error", gone))
+			slog.String("table", listed.Name), slog.String("error", failure),
+			slog.Int64("live_rows", listed.Live), slog.Int64("dead_rows", listed.Dead))
 	default:
 		log.LogAttrs(ctx, slog.LevelInfo, TableMsg, slog.String("schema", listed.Schema),
 			slog.String("table", listed.Name), slog.Int64("total_bytes", sizes.Total),

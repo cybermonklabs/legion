@@ -761,15 +761,48 @@ func lineOf(t *testing.T, s set, table string) map[string]any {
 	return line
 }
 
+// requireTheListedRows fails t unless line, the line of table, carries the live and dead rows of
+// want, the test's reading of table, and, when the line is at WARN, none of the four byte counts
+// that its error stands in place of.
+func requireTheListedRows(t *testing.T, line map[string]any, table string, want reading) {
+	t.Helper()
+	for _, count := range []struct {
+		key  string
+		want int64
+	}{{"live_rows", want.live}, {"dead_rows", want.dead}} {
+		got, found := line[count.key].(float64)
+		switch {
+		case !found:
+			t.Errorf("the line of %s carries no %s, where it should carry the %d the test reads of the table: %v",
+				table, count.key, count.want, line)
+		case int64(got) != count.want:
+			t.Errorf("the line of %s carries %s %d, and the test reads %d of the table", table, count.key, int64(got), count.want)
+		}
+	}
+	if text(line, "level") != "WARN" {
+		return
+	}
+	for _, key := range []string{"total_bytes", "heap_bytes", "index_bytes", "toast_bytes"} {
+		if value, found := line[key]; found {
+			t.Errorf("the line of %s, at WARN, carries %s %v, where its error stands in place of the four byte counts",
+				table, key, value)
+		}
+	}
+}
+
 // A census read waits a second for a lock and no longer: while another transaction holds
 // census_locked's ACCESS EXCLUSIVE lock, the census's line for it names the lock timeout and comes
 // within two seconds of the line before it, every other table gets its sized line, and an insert
 // into another table made meanwhile does not wait. The pass writes no row of any table but its
 // lease's record. A table dropped after the list read gets a line saying it is gone, in a pass of
-// its own, since a drop writes catalog rows.
+// its own, since a drop writes catalog rows. Each of the two failed lines carries its error in
+// place of the four byte counts, and keeps the live_rows and dead_rows the list read counted,
+// which the seed makes more than 0, so a line that carries 0 for them does not pass.
 //
-// Control: no-lock-timeout sets the census's lock_timeout to 0, so the census waits on
-// census_locked past the two seconds, and the test fails naming the table.
+// Controls: no-lock-timeout sets the census's lock_timeout to 0, so the census waits on
+// census_locked past the two seconds, and the test fails naming the table. A second control is an
+// edit of logTable rather than a value of controlEnv: a logTable whose WARN lines leave out
+// live_rows and dead_rows fails the test naming public.census_locked and public.census_dropped.
 //
 // It stays serial: it holds wall-clock bounds (lineGap, insertBound) that the load of tests run
 // beside it could make a correct census miss.
@@ -778,14 +811,22 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
+	// census_locked holds three live rows and census_dropped two, and each one dead row, which its
+	// update left, so the lines of their failed reads have counts other than 0 to keep.
 	seed(t, database,
 		`create table census_locked (id bigint primary key, note text)`,
+		`insert into census_locked (id, note) values (1, 'one'), (2, 'two'), (3, 'three')`,
+		`update census_locked set note = 'two again' where id = 2`,
 		`create table census_written (id bigint primary key, note text)`,
-		`create table census_dropped (id bigint primary key)`)
-	// The creates' catalog writes are counted by the backend that ran them, which flushes them
-	// only once it is idle. The holder below may take that very connection and keep it in a
-	// transaction until after the pass, so they are flushed here, while every connection is idle,
-	// or they would land after the reading taken before the pass and read as the census's.
+		`create table census_dropped (id bigint primary key, note text)`,
+		`insert into census_dropped (id, note) values (1, 'one'), (2, 'two')`,
+		`update census_dropped set note = 'two again' where id = 2`)
+	// The seed's writes, its creates' catalog rows and its tables' rows, are counted by the
+	// backend that ran them, which flushes them only once it is idle. The holder below may take
+	// that very connection and keep it in a transaction until after the pass, so they are flushed
+	// here, while every connection is idle, or they would land after the reading taken before the
+	// pass and read as the census's, and the census's list read could miss the rows the test reads
+	// of the two tables after the pass.
 	flushStatistics(t, database.Pool, leases)
 
 	holder, err := database.Pool.Begin(ctx)
@@ -885,12 +926,20 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	}
 
 	s := passSet(t, day, &log.Buffer)
-	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(readTables(t, database))))
+	read := readTables(t, database)
+	for _, table := range []string{"public.census_locked", "public.census_dropped"} {
+		if read[table].live <= 0 || read[table].dead <= 0 {
+			t.Fatalf("the test reads %d live and %d dead rows of %s, want both above 0: at 0 this test cannot tell a line that keeps the list read's counts from one that carries 0",
+				read[table].live, read[table].dead, table)
+		}
+	}
+	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(read)))
 	locked := lineOf(t, s, "public.census_locked")
 	if failure := text(locked, "error"); text(locked, "level") != "WARN" ||
 		!strings.Contains(failure, "lock timeout") || !strings.Contains(failure, "SQLSTATE 55P03") {
 		t.Errorf("the line of public.census_locked reads %v, want a WARN whose error is the lock timeout (SQLSTATE 55P03)", locked)
 	}
+	requireTheListedRows(t, locked, "public.census_locked", read["public.census_locked"])
 	lines := logtest.JSONLines(t, log.String())
 	at := slices.IndexFunc(lines, func(line map[string]any) bool {
 		return text(line, "msg") == TableMsg && tableName(line) == "public.census_locked"
@@ -927,6 +976,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	if text(dropped, "level") != "WARN" || !strings.HasPrefix(text(dropped, "error"), "gone") {
 		t.Errorf("the line of public.census_dropped, dropped after the list read, reads %v, want a WARN whose error starts \"gone\"", dropped)
 	}
+	requireTheListedRows(t, dropped, "public.census_dropped", read["public.census_dropped"])
 }
 
 // A pass names the partitioned tables and the materialized views beside the plain tables, each
