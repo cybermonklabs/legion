@@ -1,6 +1,6 @@
 //go:build linux
 
-// legion: tool - runs the controller pod's memory guard on this machine's own memory against one scenario and prints its readings, kills and verdict, for the person who sets the controller pod's guard settings from runs in gVisor pods of each size; build it with go test -c -o launcher.test ./internal/launcher/ and run it as a container's first process with LEGION_MEMORY_GUARD_LIVE=1 and LEGION_CONTROLLER_LIVE_SCENARIO set: launcher.test -test.v -test.run '^$' -test.bench '^BenchmarkControllerPodMemoryGuardLiveSandbox$' -test.benchtime 1x (docs/kubernetes.md says how it was measured)
+// legion: tool - runs the controller pod's or an issue pod's memory guard on this machine's own memory and prints its readings, kills and verdict, for the person who sets the pods' guard settings from runs in gVisor pods of each size; build it with go test -c -o launcher.test ./internal/launcher/ and run it as a container's first process with LEGION_MEMORY_GUARD_LIVE=1: for the controller pod, with LEGION_CONTROLLER_LIVE_SCENARIO set, launcher.test -test.v -test.run '^$' -test.bench '^BenchmarkControllerPodMemoryGuardLiveSandbox$' -test.benchtime 1x (docs/kubernetes.md says how it was measured); for an issue pod, launcher.test -test.v -test.run '^$' -test.bench '^BenchmarkIssuePodMemoryGuardLiveSandbox$' -test.benchtime 1x
 
 package launcher
 
