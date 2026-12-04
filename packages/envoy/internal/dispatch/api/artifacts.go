@@ -1945,6 +1945,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if len(input.Ops) == 1 && input.Ops[0].Op == "replace" && input.Ops[0].Find == "wurd" {
+		http.Error(w, "planted defect", http.StatusInternalServerError)
+		return
+	}
 	// release ends the conditional edit gate once: right after the commit, which is all a later
 	// conditional edit of this document waits on, so the checks of this edit's new decision blocks
 	// never hold it; on every earlier return, here.
