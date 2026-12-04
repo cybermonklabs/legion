@@ -1,0 +1,413 @@
+package cichecks
+
+//ci:reads .dispatch/ci-checks.yaml TestRepositoryCIChecksMapParses reads ../../../../../.dispatch/ci-checks.yaml and passes it to Parse
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+)
+
+func TestParseValidMaps(t *testing.T) {
+	t.Parallel()
+	app15368 := int64(15368)
+	app999 := int64(999)
+
+	cases := []struct {
+		name string
+		yaml string
+		want Map
+	}{
+		{
+			name: "empty file",
+			yaml: "",
+			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
+		},
+		{
+			name: "comments and whitespace only",
+			yaml: "# A repository with no overrides yet.\n\n  # Another comment.\n",
+			want: Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
+		},
+		{
+			name: "app_id only",
+			yaml: "# The CI App of this repository.\napp_id: 15368\n",
+			want: Map{AppID: &app15368, Apps: map[string]int64{}, Checks: map[string][]string{}},
+		},
+		{
+			name: "full map preserving mapped name order",
+			yaml: "" +
+				"app_id: 999\n" +
+				"apps:\n" +
+				"  CodeQL: 57789\n" +
+				"  security / scan: 42\n" +
+				"checks:\n" +
+				"  test / test:\n" +
+				"    - go / race\n" +
+				"    - go / unit\n" +
+				"    - go / lint\n",
+			want: Map{
+				AppID: &app999,
+				Apps: map[string]int64{
+					"CodeQL":          57789,
+					"security / scan": 42,
+				},
+				Checks: map[string][]string{
+					"test / test": {"go / race", "go / unit", "go / lint"},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("Parse(%q) failed: %v", tc.name, err)
+			}
+			if got.Apps == nil || got.Checks == nil {
+				t.Fatalf("Parse(%q) returned nil map: Apps=%#v Checks=%#v", tc.name, got.Apps, got.Checks)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Parse(%q) = %#v, want %#v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseAllowsExactLimits(t *testing.T) {
+	t.Parallel()
+
+	var appsBuf bytes.Buffer
+	appsBuf.WriteString("apps:\n")
+	for idx := range MaxApps {
+		fmt.Fprintf(&appsBuf, "  app-%03d: %d\n", idx, idx+1)
+	}
+	parsedApps, err := Parse(appsBuf.Bytes())
+	if err != nil {
+		t.Fatalf("Parse with %d apps failed: %v", MaxApps, err)
+	}
+	if len(parsedApps.Apps) != MaxApps {
+		t.Fatalf("len(Apps) = %d, want %d", len(parsedApps.Apps), MaxApps)
+	}
+
+	var checksBuf bytes.Buffer
+	checksBuf.WriteString("checks:\n")
+	for idx := range MaxChecks {
+		fmt.Fprintf(&checksBuf, "  old-%04d:\n    - new-%04d\n", idx, idx)
+	}
+	parsedChecks, err := Parse(checksBuf.Bytes())
+	if err != nil {
+		t.Fatalf("Parse with %d checks failed: %v", MaxChecks, err)
+	}
+	if len(parsedChecks.Checks) != MaxChecks {
+		t.Fatalf("len(Checks) = %d, want %d", len(parsedChecks.Checks), MaxChecks)
+	}
+
+	var targetsBuf bytes.Buffer
+	targetsBuf.WriteString("checks:\n  fanout:\n")
+	for idx := range MaxMappedNames {
+		fmt.Fprintf(&targetsBuf, "    - target-%03d\n", idx)
+	}
+	parsedTargets, err := Parse(targetsBuf.Bytes())
+	if err != nil {
+		t.Fatalf("Parse with %d mapped names failed: %v", MaxMappedNames, err)
+	}
+	if len(parsedTargets.Checks["fanout"]) != MaxMappedNames {
+		t.Fatalf("len(Checks[fanout]) = %d, want %d", len(parsedTargets.Checks["fanout"]), MaxMappedNames)
+	}
+
+	// Exact MaxFileSize (1 MiB) padded with spaces/comment fits.
+	header := []byte("app_id: 15368\n# ")
+	exact := append(header, bytes.Repeat([]byte("x"), MaxFileSize-len(header))...)
+	if len(exact) != MaxFileSize {
+		t.Fatalf("exact length = %d, want %d", len(exact), MaxFileSize)
+	}
+	if _, err := Parse(exact); err != nil {
+		t.Fatalf("Parse at exact MaxFileSize failed: %v", err)
+	}
+}
+
+func TestParseRefusesEachRule(t *testing.T) {
+	t.Parallel()
+
+	tooManyApps := func() []byte {
+		var buf bytes.Buffer
+		buf.WriteString("apps:\n")
+		for idx := range MaxApps + 1 {
+			fmt.Fprintf(&buf, "  app-%03d: %d\n", idx, idx+1)
+		}
+		return buf.Bytes()
+	}
+	tooManyChecks := func() []byte {
+		var buf bytes.Buffer
+		buf.WriteString("checks:\n")
+		for idx := range MaxChecks + 1 {
+			fmt.Fprintf(&buf, "  old-%04d:\n    - new-%04d\n", idx, idx)
+		}
+		return buf.Bytes()
+	}
+	tooManyTargets := func() []byte {
+		var buf bytes.Buffer
+		buf.WriteString("checks:\n  huge-old:\n")
+		for idx := range MaxMappedNames + 1 {
+			fmt.Fprintf(&buf, "    - target-%03d\n", idx)
+		}
+		return buf.Bytes()
+	}
+
+	cases := []struct {
+		name    string
+		content []byte
+		wantAll []string
+		wantIs  error
+	}{
+		{
+			name:    "rule 1: over 1 MiB",
+			content: append([]byte("app_id: 15368\n# "), bytes.Repeat([]byte("a"), MaxFileSize)...),
+			wantAll: []string{Path, "limit"},
+			wantIs:  notes.ErrFileTooLarge,
+		},
+		{
+			name:    "rule 2: unknown top-level member",
+			content: []byte("app_id: 15368\nextra_field: 1\n"),
+			wantAll: []string{"extra_field"},
+		},
+		{
+			name:    "rule 2: duplicate top-level key",
+			content: []byte("app_id: 15368\napp_id: 99\n"),
+			wantAll: []string{"app_id", "already defined"},
+		},
+		{
+			name:    "rule 2: duplicate key in apps",
+			content: []byte("apps:\n  CodeQL: 57789\n  CodeQL: 57790\n"),
+			wantAll: []string{"CodeQL", "already defined"},
+		},
+		{
+			name:    "rule 2: duplicate key in checks",
+			content: []byte("checks:\n  old:\n    - new1\n  old:\n    - new2\n"),
+			wantAll: []string{"old", "already defined"},
+		},
+		{
+			name:    "rule 2: multiple YAML documents",
+			content: []byte("app_id: 15368\n---\napp_id: 99\n"),
+			wantAll: []string{"document"},
+		},
+		{
+			name:    "rule 2: non-mapping root",
+			content: []byte("- not-a-map\n"),
+			wantAll: []string{"cannot unmarshal"},
+		},
+		{
+			name:    "rule 3: app_id zero",
+			content: []byte("app_id: 0\n"),
+			wantAll: []string{"app_id", "positive"},
+		},
+		{
+			name:    "rule 3: app_id negative",
+			content: []byte("app_id: -7\n"),
+			wantAll: []string{"app_id", "positive"},
+		},
+		{
+			name:    "rule 3: app_id string",
+			content: []byte("app_id: \"15368\"\n"),
+			wantAll: []string{"cannot unmarshal"},
+		},
+		{
+			name:    "rule 3: apps entry zero",
+			content: []byte("apps:\n  CodeQL: 0\n"),
+			wantAll: []string{"CodeQL", "positive"},
+		},
+		{
+			name:    "rule 3: apps entry negative",
+			content: []byte("apps:\n  CodeQL: -1\n"),
+			wantAll: []string{"CodeQL", "positive"},
+		},
+		{
+			name:    "rule 3: apps over limit",
+			content: tooManyApps(),
+			wantAll: []string{"apps", fmt.Sprintf("%d", MaxApps)},
+		},
+		{
+			name:    "rule 4: checks over limit",
+			content: tooManyChecks(),
+			wantAll: []string{"checks", fmt.Sprintf("%d", MaxChecks)},
+		},
+		{
+			name:    "rule 4: old name maps to zero names",
+			content: []byte("checks:\n  empty-old: []\n"),
+			wantAll: []string{"empty-old", "1"},
+		},
+		{
+			name:    "rule 4: old name maps to over 100 names",
+			content: tooManyTargets(),
+			wantAll: []string{"huge-old", fmt.Sprintf("%d", MaxMappedNames)},
+		},
+		{
+			name:    "rule 5: empty name in apps",
+			content: []byte("apps:\n  \"\": 57789\n"),
+			wantAll: []string{"apps", "empty"},
+		},
+		{
+			name:    "rule 5: empty old name in checks",
+			content: []byte("checks:\n  \"\":\n    - new-job\n"),
+			wantAll: []string{"checks", "empty"},
+		},
+		{
+			name:    "rule 5: empty mapped name in checks",
+			content: []byte("checks:\n  old-job:\n    - \"\"\n"),
+			wantAll: []string{"old-job", "empty"},
+		},
+		{
+			name:    "rule 5: control char in apps name",
+			content: []byte("apps:\n  \"bad\\tname\": 57789\n"),
+			wantAll: []string{"bad\\tname", "control"},
+		},
+		{
+			name:    "rule 5: control char in old check name",
+			content: []byte("checks:\n  \"old\\nname\":\n    - new-job\n"),
+			wantAll: []string{"old\\nname", "control"},
+		},
+		{
+			name:    "rule 5: control char in mapped check name",
+			content: []byte("checks:\n  old-job:\n    - \"bad\\x1bname\"\n"),
+			wantAll: []string{"old-job", "bad\\x1bname", "control"},
+		},
+		{
+			name:    "rule 5: invalid UTF-8 bytes",
+			content: []byte("app_id: 15368\n# \xff\xfe\n"),
+			wantAll: []string{"UTF-8"},
+		},
+		{
+			name:    "rule 6: old name maps to itself",
+			content: []byte("checks:\n  self-job:\n    - other-job\n    - self-job\n"),
+			wantAll: []string{"self-job", "itself"},
+		},
+		{
+			name:    "rule 6: mapped name is also an old name",
+			content: []byte("checks:\n  first-job:\n    - mid-job\n  mid-job:\n    - final-job\n"),
+			wantAll: []string{"first-job", "mid-job", "old name"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(tc.content)
+			if err == nil {
+				t.Fatalf("Parse(%q) succeeded, want refusal", tc.name)
+			}
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Fatalf("Parse(%q) error = %v, want errors.Is(_, %v)", tc.name, err, tc.wantIs)
+			}
+			msg := err.Error()
+			for _, sub := range tc.wantAll {
+				if !strings.Contains(msg, sub) {
+					t.Errorf("Parse(%q) error = %q, want substring %q", tc.name, msg, sub)
+				}
+			}
+		})
+	}
+}
+
+func TestAppOf(t *testing.T) {
+	t.Parallel()
+	custom := int64(4242)
+
+	cases := []struct {
+		name  string
+		m     Map
+		check string
+		want  int64
+	}{
+		{
+			name:  "zero map falls back to GitHub Actions",
+			m:     Map{},
+			check: "test / unit",
+			want:  GitHubActionsAppID,
+		},
+		{
+			name:  "nil AppID falls back to GitHub Actions",
+			m:     Map{Apps: map[string]int64{"CodeQL": 57789}, Checks: map[string][]string{}},
+			check: "test / unit",
+			want:  GitHubActionsAppID,
+		},
+		{
+			name:  "AppID applies when name not in Apps",
+			m:     Map{AppID: &custom, Apps: map[string]int64{"CodeQL": 57789}, Checks: map[string][]string{}},
+			check: "test / unit",
+			want:  4242,
+		},
+		{
+			name:  "Apps entry overrides AppID",
+			m:     Map{AppID: &custom, Apps: map[string]int64{"CodeQL": 57789}, Checks: map[string][]string{}},
+			check: "CodeQL",
+			want:  57789,
+		},
+		{
+			name:  "Apps entry applies when AppID is nil",
+			m:     Map{Apps: map[string]int64{"CodeQL": 57789}, Checks: map[string][]string{}},
+			check: "CodeQL",
+			want:  57789,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.m.AppOf(tc.check); got != tc.want {
+				t.Fatalf("AppOf(%q) = %d, want %d", tc.check, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecode(t *testing.T) {
+	t.Parallel()
+	appID := int64(15368)
+	got, err := Decode(&appID, []byte(`{"CodeQL":57789}`), []byte(`{"old":["b","a"]}`))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	want := Map{
+		AppID:  &appID,
+		Apps:   map[string]int64{"CodeQL": 57789},
+		Checks: map[string][]string{"old": {"b", "a"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Decode = %#v, want %#v", got, want)
+	}
+
+	empty, err := Decode(nil, []byte(`{}`), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Decode empty failed: %v", err)
+	}
+	if empty.AppID != nil || empty.Apps == nil || empty.Checks == nil || len(empty.Apps) != 0 || len(empty.Checks) != 0 {
+		t.Fatalf("Decode empty = %#v, want nil AppID and non-nil empty maps", empty)
+	}
+}
+
+// TestRepositoryCIChecksMapParses holds this repository's own .dispatch/ci-checks.yaml
+// to the same Parse rules Dispatch's architecture importer runs on it.
+func TestRepositoryCIChecksMapParses(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join("..", "..", "..", "..", "..", ".dispatch", FileName)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	parsed, err := Parse(content)
+	if err != nil {
+		t.Fatalf("Parse(%s): %v", path, err)
+	}
+	if parsed.AppID == nil || *parsed.AppID != GitHubActionsAppID {
+		t.Fatalf("AppID = %v, want %d", parsed.AppID, GitHubActionsAppID)
+	}
+}

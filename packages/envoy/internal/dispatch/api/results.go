@@ -357,6 +357,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return resultRequest{}, false
 	}
+	// The body's own fields are judged before the first read below, so the record and its dry run
+	// refuse alike a pass that names no negative control, and refuse it before UNKNOWN_CHECK,
+	// CHECK_PROVED_BY_CI, RESULT_COMMIT_UNKNOWN and ISSUE_CLOSED.
 	if err := input.refusal(); err != nil {
 		return refused(err)
 	}
@@ -833,7 +836,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
 // are each a non-negative number check_results keeps in an integer column, so a count past that
-// column (fitsIntegerColumn) is refused here, before the query that would fail to encode it.
+// column (fitsIntegerColumn) is refused here, before the query that would fail to encode it. A
+// pass whose negative control is empty or holds only spaces is refused last, still before
+// anything is read: the record and its dry run (readResultRequest) answer it before
+// UNKNOWN_CHECK, CHECK_PROVED_BY_CI, RESULT_COMMIT_UNKNOWN and ISSUE_CLOSED.
 func (input checkResultInput) refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(apicode.ResultInput, "check names the check block the result proves")
@@ -860,6 +866,13 @@ func (input checkResultInput) refusal() error {
 		return errorf(apicode.ResultContradicts,
 			"a pass counts no failed, skipped or excluded case; this one counts %d failed, %d skipped and %d excluded",
 			input.Failed, input.Skipped, input.Excluded)
+	}
+	// A pass that names no negative control says nothing of whether the check could fail, so no
+	// reader can tell it from the pass of a check that passes whatever the work does. A fail needs
+	// none: it is the check seen failing (dispatch://INFRA-7388/spec R1).
+	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
+		return errorf(apicode.NegativeControlRequired,
+			"a pass names its negative_control, how the check was made to fail on purpose (the break or the wrong input that turned its run red), and this pass names none: record it again with its negative_control")
 	}
 	return nil
 }

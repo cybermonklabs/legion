@@ -324,8 +324,10 @@ const noMergedBranch = ""
 const noDefaultBranchNamed = ""
 
 // answer fills in what one check compared its results with, where each of its results stands,
-// and whether a pass of it stands. The check's results are already in place, newest first,
-// each carrying its retraction where one stands against it (loadCheckResultRetractions).
+// whether a pass of it stands, and the repository its issue resolves to (repositoryOf), which a
+// client reads in place of a read of the check's issue, left out where none resolves or the
+// resolve did not answer. The check's results are already in place, newest first, each carrying
+// its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
 // question, answered against the bases, and whether the check's words moved is another,
@@ -337,6 +339,9 @@ const noDefaultBranchNamed = ""
 // same words in a new spelling. A result at the compared commit under an older wording is both,
 // and one word for both would hide which of the two a reader is looking at.
 func (c *comparisonReader) answer(ctx context.Context, check *model.CheckBlock) {
+	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+		check.Repo = *repo
+	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()

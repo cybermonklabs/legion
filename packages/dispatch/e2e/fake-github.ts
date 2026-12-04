@@ -10,6 +10,7 @@ import { harnessPorts } from "./harness-ports";
 // /__fixture/repos and read how many times the server asked for each commit's check runs
 // through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
 
+const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
 /** A pull request the GitHub link reads: its title, state and head commit, and the branch,
@@ -417,19 +418,29 @@ const server = Bun.serve({
       return Response.json({ sha });
     }
 
-    // The architecture directory's subtree at a commit
-    // (`git/trees/{sha}:.dispatch/architecture`, the ":" and "/" percent-encoded
-    // by the Go client); a repository without the directory is GitHub's 404.
+    // The .dispatch directory and its architecture subtree at a commit
+    // (`git/trees/{sha}:.dispatch` and `git/trees/{sha}:.dispatch/architecture`,
+    // the ":" and "/" percent-encoded by the Go client): the .dispatch listing
+    // names the architecture subtree, whose id is that subtree's own, and no
+    // CI checks map; a repository without the directory is GitHub's 404.
     const tree = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/trees\/([^/]+)$/);
     if (request.method === "GET" && tree !== null) {
       const repo = repos.get(`${tree[1]}/${tree[2]}`);
       const dir = decodeURIComponent(tree[3] ?? "").split(":", 2)[1];
-      if (repo === undefined || dir !== ARCHITECTURE_DIR) {
+      if (repo === undefined || (dir !== DISPATCH_DIR && dir !== ARCHITECTURE_DIR)) {
         return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const archTreeSha = `tree-${commitFor(repo)}`;
+      if (dir === DISPATCH_DIR) {
+        return Response.json({
+          sha: `dispatch-${commitFor(repo)}`,
+          truncated: false,
+          tree: [{ path: "architecture", mode: "040000", type: "tree", sha: archTreeSha }],
+        });
       }
       const files = repo.files ?? {};
       return Response.json({
-        sha: `tree-${commitFor(repo)}`,
+        sha: archTreeSha,
         truncated: false,
         tree: Object.keys(files).map((name) => ({
           path: name,

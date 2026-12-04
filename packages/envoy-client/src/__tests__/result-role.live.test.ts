@@ -31,6 +31,9 @@ const TESTER = "ses-tester";
 /** The commit every result below is recorded at. The project names no repository, so Dispatch
  *  stores a result at any commit. */
 const COMMIT = "a".repeat(40);
+/** The negative control every pass below names: Dispatch refuses a pass that names none
+ *  (`400 NEGATIVE_CONTROL_REQUIRED`). */
+const CONTROL = "Broke the check's command and watched the run fail.";
 /** The Verification document of every issue below: one check, k1, before the merge, which no CI
  *  run proves, so a session's result is what records it. */
 const VERIFICATION =
@@ -119,6 +122,8 @@ describe.skipIf(!dispatchStackEnabled)(
         "pass",
         "--commit",
         COMMIT,
+        "--negative-control",
+        CONTROL,
       ]);
 
       expect(run).toMatchObject({ code: 0 });
@@ -144,6 +149,7 @@ describe.skipIf(!dispatchStackEnabled)(
         check: "k1",
         verdict: "pass",
         commit: COMMIT,
+        negative_control: CONTROL,
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
       // A call that names no role is told why the session has none, and nothing of a named role.
@@ -173,6 +179,8 @@ describe.skipIf(!dispatchStackEnabled)(
         "pass",
         "--commit",
         COMMIT,
+        "--negative-control",
+        CONTROL,
       ]);
 
       expect(run).toMatchObject({ code: 0 });

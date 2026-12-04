@@ -110,6 +110,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
+		{Condition: apicode.NegativeControlMissing, Code: apicode.NegativeControlRequired},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},

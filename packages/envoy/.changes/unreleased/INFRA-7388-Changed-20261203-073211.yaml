@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch refuses a check result whose verdict is `pass` and whose `negative_control` is empty
+  or holds only spaces, with `400 NEGATIVE_CONTROL_REQUIRED` and a message that says the control
+  is how the check was made to fail on purpose. Each writer of a role's result refuses it alike:
+  `POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results` and the dry run of
+  each (`dispatch result --dry-run`). The refusal comes after `400 RESULT_INPUT` and
+  `400 RESULT_CONTRADICTS` and before the check is resolved, so a pass with no control earns it
+  before `400 UNKNOWN_CHECK`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN` and
+  `409 ISSUE_CLOSED`, and nothing is written. A `fail` with no control is recorded as before, and
+  so is every result stored before this release. `POST /api/v1/projects/{key}/results`, a CI
+  job's result of a check of the spec files, takes no `negative_control` and is unchanged. While
+  a release rolls, a process of the build before this one still takes a pass with no control.
+time: 2026-12-03T07:32:11Z
+custom:
+    Issue: INFRA-7388

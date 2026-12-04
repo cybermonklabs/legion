@@ -48,6 +48,9 @@ const (
 	// E, for a check of the Verification document and for whether its words moved after a result.
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
+	// E, for the repository that a check's issue resolves to.
+	reasonCheckRepository = "A migration filled each project's default repository, and the boot's rename pass writes the new name of a renamed repository into each issue's repository and each project's default, with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	// E, for whether the mark of a comment's anchor was gone.
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
@@ -94,8 +97,9 @@ const (
 // latest review and its source where the fill at boot pinned the review with no event
 // (documentFields), the place of an anchored block, and of the blocks that the text route gives,
 // the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), and whether a result of a check that reads the program's current deploy
-// counts (not_counted, reasonCurrentDeploy). The list's snippet tree of a search result is here
+// too (blockFields), whether a result of a check that reads the program's current deploy counts
+// (not_counted, reasonCurrentDeploy), and the repository that a check's issue resolves to (repo,
+// reasonCheckRepository). The list's snippet tree of a search result is here
 // for an ask hit alone, whose wording at the cut no record may give (searchFields): a past-time
 // search draws every other snippet tree from the headline of the text at the cut. A route that
 // the plan lists with no field has an empty list. A past-time answer names a member in the
@@ -201,6 +205,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/version", reasonUndatedBlockIndex},
 		{"/checks/*/sha256", reasonUndatedBlockIndex},
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
+		{"/checks/*/repo", reasonCheckRepository},
 	},
 
 	"GET /api/v1/search":         searchFields(),

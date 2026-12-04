@@ -87,7 +87,10 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 // leaves out not_counted, which the present read writes from that deploy now (markNotCounted).
 // It also leaves out, for reason E, each check's version and digest, which no record gives at
 // the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
-// which compares them.
+// which compares them, and each check's repo, the repository its issue resolves to, which the
+// read at a cut does not resolve (it makes no comparisonReader) and which no record gives at
+// every cut: a migration filled each project's default repository, and the boot's rename pass
+// rewrites stored repository names, with no event.
 func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {
@@ -95,6 +98,7 @@ func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
 		place := at(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+		leaveOut(ctx, place+"/repo")
 		if validCICheck(*check, len(check.Results) > 0) {
 			leaveOut(ctx, place+"/ci")
 		}

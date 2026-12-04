@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `CheckBlock` in `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` carries
+  the optional `repo`, the repository of the check's own issue as Dispatch's results read
+  resolves it, so the generated `CheckBlock` type gains `repo?: string`. The descriptions of
+  `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` name it, and the first
+  lists `/checks/*/repo` among the members an answer at a cut can leave out. Each check of the
+  captured results answers in `fixtures/dispatch-results` carries `repo`, as Dispatch answers it.
+  No member is removed or retyped.
+time: 2026-12-03T10:54:18Z
+custom:
+    Issue: INFRA-7388

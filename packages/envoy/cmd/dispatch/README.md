@@ -2291,6 +2291,7 @@ A process that finds it held tries again
 — a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes:
 
 - The delivery reconcile (`delivery.ReconcileInterval`) and the architecture import (`architecture.SyncInterval`) run every 5 minutes through `duty.RunJittered`, the first pass after a random delay within one interval.
+  Each architecture import, a push's import included, also takes the version of the repository's `.dispatch/ci-checks.yaml` whose blob it lists, where that blob differs from the version the repository's row of `ci_check_map_heads` names, reading the file only where `ci_check_maps`, which keeps each distinct text of it once, holds no version of that blob, and points the row at that version, which the results read resolves a check CI proves through (`.dispatch/architecture/dispatch-architecture.md` says how).
   The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start.
   Each waits the interval less up to a tenth of it after every pass (`duty.JitteredWithin`), drawn afresh every time, so no wait is longer than the interval and two processes' passes drift apart rather than ticking in step.
   Each hands its lease a period of 0.9 of its interval (`duty.LeasePeriod`), which every wait is longer than, so a lone process's pass is never refused as a period its own last pass served.
@@ -4154,6 +4155,7 @@ The lines of `delivery_pull_requests`, `delivery_runs` and `delivery_settings` w
 The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to the next line.
 It writes no other column, `updated_at` included, and appends no event.
 It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
+Nor does it write `ci_check_maps.repo` or `ci_check_map_heads.repo`: the architecture importer writes each version of a repository's CI checks map, and the row that names the version in force, under the repository's canonical name already, under the pairs this pass writes by (`refs.Renames.RepoKey`), and nothing else writes either table.
 Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
 Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
 It does write `spec_check_run_reads.repository`, the record of Dispatch's own read of a CI-results run, since the repository is part of the record's key: a read recorded under the old name is the read of the run that GitHub lists under the new one, and left behind, the run would be read again and its results written twice.
@@ -5927,7 +5929,7 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and `GET /api/v1/projects/{key}/artifacts/{slug}/blocks`: `/*/token`, `/*/embedding`, `/*/id`, `/*/table/rows/*/id`, `/*/table/rows/*/cells/*/id`, `/*/references`.
 
-- `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`.
+- `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`, `/checks/*/repo`.
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
 
@@ -5968,6 +5970,9 @@ The reasons, which `asof.AbsentFields` gives for each member:
 
 - A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
+
+- The repository a check's issue resolves to: a migration filled each project's default repository (`20261119000230_projects_default_repo`), and the boot's rename pass writes the new name of a renamed repository into `issues.repo` and `projects.default_repo` (`store.RewriteRenamedRepositories`), each with no event.
+  So the records at a cut do not always give the repository that a check's issue resolved to, and an answer at any cut leaves out each check's `repo`.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
   So every answer at a cut that gives an ask, and an event log's ask events, leave them out, whether or not the ask changed after the cut.
@@ -7603,6 +7608,11 @@ Each item below names a path with its method and identity, then its purpose.
   A branch's `merge_commit` names the merge a result there must hold.
   Each result carries `commit_stands`, where its own commit stands against those, `check_words_moved`, and `retracted` where a retraction stands against it.
 
+  - Each check carries `repo`, the repository of its own issue as the read resolves it: the issue's own repository, the nearest one above it, or its project's default, under the canonical name of the rename pairs (`comparisonReader.repositoryOf`), the repository an own basis omits.
+    So a client reads each check's repository from this answer, and reads no owner issue.
+    `repo` is left out where the issue resolves to no repository, where the resolve did not answer, and at a cut.
+    Each check of `GET /api/v2/issues/{key}/checks`, which pages the same read, carries it too.
+
   - A `before_merge` check compares results with every open or merged head attributed or linked to its issue.
     Each result can stand only at a head in its own repository.
     Required heads are selected globally, not separately for each repository, but for a check CI proves that carries `ci_repo` (below).
@@ -7733,8 +7743,14 @@ Each item below names a path with its method and identity, then its purpose.
   A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below), and an issue with no open or merged pull request head at all reads `no_head` instead.
   A merged set without an order reads unknown.
   The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
-  Of the runs named exactly as `ci_check` says, the one of the highest id decides.
-  An issue holding no such check makes no read of check runs at all.
+
+  - Of the runs named exactly as `ci_check` says, by the App whose run counts for that name, the one of the highest id decides.
+    A run counts only where its App is the one the CI checks map of the head's repository gives its name (`cichecks.Map.AppOf`): the App the map's `apps` names for it, else the map's `app_id`, else GitHub Actions, App 15368; a run of the same name by any other App proves nothing, and where it is the only run of the name the case is `absent` and the `detail` names its App.
+    The map is the version of the repository's `.dispatch/ci-checks.yaml` that its row of `ci_check_map_heads` names, the one the newest read of the file by the architecture import found among the versions `ci_check_maps` keeps, read for every repository of the read's heads in one statement, and only where a head is read (`readCIChecksMaps`); a repository with no such row reads as the empty map.
+    Where a head holds no run of the name and the map gives the name other names in its place, their runs decide the check there (`ciMappedAnswerOf`): a fail where one failed, `not_completed` where one has not concluded, `absent` naming each name with no run, no result for the first `neutral`, `skipped` or `cancelled` in the file's order, and a pass only where each passed.
+    A head that holds a run of the check's own name is decided by it, so a head made before a rename reads the same before and after the map names the new ones.
+    The rules filter the pages the read takes and ask GitHub for no page more.
+    An issue holding no such check makes no read of check runs at all.
 
   - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
     Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (`delivery.AttributedHead.NewestMergedInRepo`), and `read_failed` where those merges cannot be ordered.
@@ -7756,6 +7772,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Each passing or failing head contributes the result derived from its own run:
     `id` `ci-run:<check run id>`, `role` `ci`, `actor` `{kind: "github_app", id: <the slug of the App that made the run>}`, `session` `""`, `run` the run's name, `surface` and `negative_control` the check's, `commit_sha` the head read, `created_at` the run's `completed_at`, `observed` the conclusion, then the run's output title and summary cut together to 2,000 runes, then its URL, one a line, `check_sha256` the check's own digest, the counts 0, `screenshots` `[]`, and no `event_seq`.
+    A pass or a fail through the map derives one result: `id` `ci-run:` and the ids of the mapped runs that concluded, in the file's order, joined with `+`; `run` their names joined with ` + `; `observed` each run's name and its own observed text, each run's output cut to an equal share of the 2,000 runes; `created_at` the last of their completions; `actor` the App of the first; and the check's `ci` keeps the name the check writes as its `run`.
     It is judged as a recorded result is (`comparisonReader`), so its `commit_stands` and the check's `pass_stands` read as a recorded result's would.
 
   A check carrying `ci_check` that breaks one of those rules, or that holds a recorded result, reads as an ordinary check with its recorded results.
@@ -7777,6 +7794,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
+
+  - A `pass` whose `negative_control` is empty or holds only spaces is `400 NEGATIVE_CONTROL_REQUIRED`: the control says how the check was made to fail on purpose, and a check that was never seen to fail proves nothing by passing.
+    A `fail` with no control is recorded.
+    The refusal comes after `400 RESULT_INPUT` and `400 RESULT_CONTRADICTS` and before the check is resolved, so a pass with no control earns it before `400 UNKNOWN_CHECK`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN` and `409 ISSUE_CLOSED`.
 
   - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_holders`, `PUT /api/v1/issues/{key}/role-holders` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
     While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
@@ -7834,7 +7855,8 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/results/dry-run` (POST; cookie, trusted header, or bearer)
 
-  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
+  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 NEGATIVE_CONTROL_REQUIRED`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
+  A pass with no control earns `400 NEGATIVE_CONTROL_REQUIRED` from the dry run as from the record, before any of the refusals after it in that list.
   Otherwise it answers `200 {line}`, the line the record would answer, with the role that the session holds now, and records nothing: no row and no event.
   A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone, since the record judges them under its locks.
   The dry run is a path of its own, not a flag on the record: a release that does not serve it answers `404`, where it would drop a flag it did not know and record the result.

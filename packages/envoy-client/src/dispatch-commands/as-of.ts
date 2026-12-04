@@ -147,6 +147,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "checks/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
+  "checks/*/repo": "the repository of each check's issue",
   "query/broadened": "the broadened query",
   href: "the link of each ask hit whose document changed since",
   snippet: "the snippet of each ask hit whose wording a restore changed",

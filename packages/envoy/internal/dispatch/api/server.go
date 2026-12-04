@@ -513,6 +513,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if heartbeat == 0 {
 		heartbeat = defaultStreamHeartbeat
 	}
+	archImporter := architecture.NewImporter(input.Store, github, input.Events)
+	archImporter.Renames = input.Renames
 	deps := Deps{
 		Store:                  input.Store,
 		Identity:               input.Identity,
@@ -528,7 +530,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
-		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:           archImporter,
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames),
 		OIDC:                   input.OIDC,

@@ -326,6 +326,7 @@
     "/checks/*/compared_nothing",
     "/checks/*/compared_with",
     "/checks/*/pass_stands",
+    "/checks/*/repo",
     "/checks/*/results/*/check_words_moved",
     "/checks/*/results/*/commit_stands",
     "/checks/*/results/*/currency",

@@ -246,6 +246,7 @@ A result at another commit of the linked repository names that repository.
     {
       check: "c-linked-head",
       commit: linkedHead,
+      negative_control: "Moved the linked pull request's head and the result was left behind.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -257,6 +258,7 @@ A result at another commit of the linked repository names that repository.
     {
       check: "c-linked-other",
       commit: linkedOther,
+      negative_control: "Opened a pull request at this commit and the result stood at its head.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -325,6 +327,7 @@ A result at the head is a pass that stands.
     {
       check: "c-past",
       commit: firstHead,
+      negative_control: "Kept the head and the result stood at it.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -348,6 +351,7 @@ A result at the head is a pass that stands.
     {
       check: "c-head",
       commit: secondHead,
+      negative_control: "Moved the head again and the result was left behind.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -414,6 +418,7 @@ A retracted pass stands for nothing.
     {
       check: "c-both",
       commit: secondHead,
+      negative_control: "Retracted the fail and the remaining pass stood.",
       observed: "41 passed, 0 failed",
       role: "tester",
       verdict: "pass",
@@ -437,6 +442,7 @@ A retracted pass stands for nothing.
     {
       check: "c-retracted",
       commit: secondHead,
+      negative_control: "Left the pass alone and it stood.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",
@@ -690,6 +696,7 @@ End.
     {
       check: "c-old",
       commit: secondHead,
+      negative_control: "Broke the list and the run failed.",
       observed: "41 passed",
       role: "tester",
       verdict: "pass",

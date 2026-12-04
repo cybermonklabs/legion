@@ -310,6 +310,7 @@ var (
 	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NegativeControlRequired   = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest) // a result's pass that names no negative control (checkResultInput.refusal)
 	NotAnIssueMessage         = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer               = both("NOT_ANSWERER", http.StatusForbidden)
 	NotAuthor                 = both("NOT_AUTHOR", http.StatusForbidden)

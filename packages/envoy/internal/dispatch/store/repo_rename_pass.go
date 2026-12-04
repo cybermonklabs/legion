@@ -34,9 +34,13 @@ import (
 // repo_projects, the event log, the text of documents, comments, asks and messages, the reference
 // tables read from that text (refs, block_refs, graph_edges), architecture_snapshots.files, a
 // daemon's own readings (legion_current, legion_observations), the results of spec checks
-// (spec_check_results), github_rate_limits, whose scope names no repository, or the head
-// repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
-// .cited_issues). A row of spec_check_results is the record of one CI run, with its repository
+// (spec_check_results), github_rate_limits, whose scope names no repository, the versions of each
+// repository's CI checks map and the row that names the version in force (ci_check_maps,
+// ci_check_map_heads), or the head repository and the cited issues of a pull request's texts
+// (pull_request_texts.head_repo and .cited_issues). The architecture importer writes each row of
+// both CI checks map tables under the repository's canonical name already, under the pairs this
+// pass writes by (refs.Renames.RepoKey), and nothing else writes either table. A row of
+// spec_check_results is the record of one CI run, with its repository
 // as the run's results token named it, which the row's in-toto statement holds too: nothing
 // updates or deletes such a row, and no read selects or compares by its repository column. The
 // record of Dispatch's own read of a CI-results run (spec_check_run_reads) is written, since its

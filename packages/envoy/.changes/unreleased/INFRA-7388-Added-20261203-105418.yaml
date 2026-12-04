@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Each check of `GET /api/v1/issues/{key}/results` and of `GET /api/v2/issues/{key}/checks`
+  carries `repo`, the repository of the check's own issue as the results read resolves it: the
+  issue's own repository, the nearest one above it, or its project's default, under the
+  canonical name of the deployment's rename pairs, the repository that a basis of
+  `compared_with` leaves unnamed. The read resolves it once for each issue, with the resolve it
+  already makes for the comparison, so a client reads each check's repository from the one
+  answer and reads no owner issue. `repo` is left out where the issue resolves to no
+  repository and where the resolve did not answer. A read at a cut leaves it out and names
+  `/checks/*/repo` in `Dispatch-As-Of-Absent` (`asof.AbsentFields`): a migration filled each
+  project's default repository and the boot's rename pass rewrites stored repository names,
+  each with no event, so the records at a cut do not always give it. The member is an
+  addition: a client deployed before it reads the answer as before.
+time: 2026-12-03T10:54:18Z
+custom:
+    Issue: INFRA-7388

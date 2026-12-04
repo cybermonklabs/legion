@@ -21,7 +21,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, " +
 			"verdict pass or fail, commit 40 lowercase " +
 			"hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
-			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
+			"excluded case is 400 RESULT_CONTRADICTS. A pass whose negative_control, how the check was made to fail " +
+			"on purpose, is empty or holds only spaces is 400 NEGATIVE_CONTROL_REQUIRED, and a fail that names none " +
+			"is recorded; this refusal comes before the check is resolved, so before 400 UNKNOWN_CHECK, 409 " +
+			"CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN and 409 ISSUE_CLOSED. The commit must be held by the " +
+			"repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
 			"merged GitHub pull request " +

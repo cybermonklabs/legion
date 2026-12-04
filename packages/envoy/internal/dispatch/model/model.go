@@ -2243,11 +2243,16 @@ type CheckResultRetraction struct {
 // code, production or graph, and "" where the block names none, which reads as code. Program is
 // the deployed program it reads, its `program` as stored, "" where it names none. Serves is the
 // references the block's `serves` attribute names, each as the block writes it, in the block's
-// order, and absent on a block that names none.
+// order, and absent on a block that names none. Repo is the repository of the issue that owns the
+// check, IssueKey, as the results read resolves it: that issue's own repository, the nearest one
+// above it, or its project's default, under the canonical name of the deployment's rename pairs,
+// the repository a basis of ComparedWith names no repo for. It is absent where no repository
+// resolves for the issue, where the resolve did not answer, and in a read at a cut.
 type CheckBlock struct {
 	BlockID         string        `json:"block_id"`
 	Ref             string        `json:"ref"`
 	IssueKey        string        `json:"issue_key"`
+	Repo            string        `json:"repo,omitempty"`
 	ArtifactID      string        `json:"artifact_id"`
 	Text            string        `json:"text"`
 	TextTree        DisplayTree   `json:"text_tree,omitempty"`
@@ -2307,7 +2312,9 @@ const (
 // open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
 // there. Result is the id of the
-// result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
+// result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id, or, for a
+// check that the repository's CI checks map resolves through the runs of other names, `ci-run:`
+// and the ids of those runs in the map's order joined with `+`), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
 type CheckCI struct {

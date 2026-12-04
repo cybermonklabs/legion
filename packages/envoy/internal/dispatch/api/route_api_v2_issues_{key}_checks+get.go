@@ -72,6 +72,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
+			"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own " +
+			"repository, the nearest one above it, or its project's default, under the repository's canonical name), " +
+			"which a basis of that repository does not name, so a client reads it here in place of a read of the " +
+			"issue; repo is absent where the issue resolves to no repository and where that resolve did not answer. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,
