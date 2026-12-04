@@ -1667,7 +1667,7 @@ memory.
 
 The merge step now carries a budget of its own: its 46 s x 1.15 = 53 s, at the rule's two-minute
 floor. A listing that hangs is stopped by that budget, which names the step, before the listing's
-own bound (`e2e/__tests__/bounded-subprocess.ts`, `listing`).
+own bound (`packages/dispatch/e2e/__tests__/bounded-subprocess.ts#listing`).
 
 "Reading one, the rows" carries a budget of its own too. It calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
