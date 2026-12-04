@@ -31,6 +31,7 @@ dynamic func readIssuePriorityStanding sites=1 writes=
 dynamic func readItemBlockRows sites=1 writes=
 dynamic func readOwnerComments sites=1 writes=
 dynamic func refreshSearchTermStats sites=1 writes=
+dynamic func relatedAskStates sites=1 writes=
 dynamic func renameAcceptedVersion sites=1 writes=
 dynamic func runSuggestionRules sites=1 writes=
 dynamic func selectThreads sites=1 writes=
@@ -507,6 +508,7 @@ place func refuseParentTooDeep sites=1 writes=
 place func refuseSpecWriterOfIssueWrite sites=1 writes=
 place func refuseSpecWriterOfMovedSubtree sites=1 writes=
 place func refuseTakenExternalLinks sites=1 writes=
+place func relatedAskStates sites=1 writes=
 place func renameAcceptedVersion sites=3 writes=artifact_versions
 place func replyThreadTarget sites=1 writes=
 place func requireIssueForAdvances sites=1 writes=
