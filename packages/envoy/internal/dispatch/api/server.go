@@ -1935,10 +1935,10 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
 // the authentication already resolved and never a lookup of its own.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
-	// The caller may already be decided: a keyed write resolves before its handler
-	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
-	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
-	// the first resolution cannot answer the second.
+	// The caller may already be decided: decideBrokerToken decides a DPoP presentation before any
+	// layer runs, withViewer resolves the caller once for the request, and gateCallerRule carries
+	// the caller it admitted to every layer behind it, which is why a refusal rides along — a
+	// proof spent on the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}

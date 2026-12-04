@@ -78,7 +78,8 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 //
 //   - the caller lookup failed (optionalActor's error): the handler ran with no key, and one that
 //     resolved the caller again with a lookup that now succeeded made the write, so its resend
-//     under the key made it a second time. The layer now answers the refusal itself.
+//     under the key made it a second time. The caller gate refuses the request ahead of the keyed
+//     layer (gateCallerRule), and keyedWrites reads the caller it admitted (admittedCaller).
 //   - the declared body was past the route's limit (ContentLength): the layer answers the route's
 //     413 itself.
 //   - a body that declared no length ran past the limit as it was spooled (body.size): the same.
@@ -87,9 +88,9 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 //     first. A row that named OAuth scopes was held back by its scope gate, which resolved the
 //     caller ahead of the keyed layer and refused one it could not; every other row ran its
 //     handler and left the refusal to it, and a handler that never looks up its caller would have
-//     written with no key. The keyed layer's own refusal now holds a write back whatever its
-//     handler does, and the caller gate holds every row back ahead of it, whatever its rule
-//     (gateCallerRule).
+//     written with no key. The caller gate holds every row back from a failed lookup ahead of the
+//     keyed layer, whatever its rule (gateCallerRule), and keyedWrites reads only the caller it
+//     admitted.
 //
 // A write with no key runs unkeyed by design and is no path of this census. Each row's control is
 // a subtest of its own, so a row that fails still runs it.

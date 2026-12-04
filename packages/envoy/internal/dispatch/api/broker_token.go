@@ -29,11 +29,10 @@ import (
 
 // decideBrokerToken decides a request's DPoP presentation before its handler runs and carries
 // the decision as the caller every layer behind it resolves (resolvedCallerKey), because a DPoP
-// proof is single use: a route that resolves its caller more than once (the caller gate resolves
-// it and then an issue create's requireActor, and a keyed write resolves before its handler)
-// would present one proof twice and refuse the second as the replay it would be. The refusal is
-// carried too, so a caller is told why it was refused rather than told its sound proof was
-// spent.
+// proof is single use: a request whose layers read its caller more than once (withViewer,
+// refuseLimitedToken and gateCallerRule) would present one proof twice and refuse the second as
+// the replay it would be. The refusal is carried too, so a caller is told why it was refused
+// rather than told its sound proof was spent.
 //
 // It answers nothing itself: each route refuses a caller that does not resolve in its own way —
 // a JSON error, a closed socket — and reaches this decision through optionalActor as it always

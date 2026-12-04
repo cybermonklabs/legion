@@ -73,8 +73,9 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordHandoffInput records input as the next version of phase on the issue the path's {key}
-// names, by the bearer caller optionalActor resolved as actor, once the route has held the caller
-// to a bearer, read the phase and read the body within the handoff's own limit: the work of POST
+// names, by the bearer caller the route's caller gate admitted as actor (admittedCaller), once the
+// route has held the caller to a bearer, read the phase and read the body within the handoff's own
+// limit: the work of POST
 // /api/v1/issues/{key}/handoffs/{phase} and POST /api/v2/issues/{key}/handoffs. It answers 201 the
 // handoff without its body, or the refusal.
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {

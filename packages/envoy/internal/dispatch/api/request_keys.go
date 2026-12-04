@@ -387,9 +387,10 @@ type requestKeyClaim struct {
 type requestKeyClaimKey struct{}
 
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
-// neither verifies one bearer twice in a request nor presents one DPoP proof twice: keyedWrites
-// resolves before its handler, and decideBrokerToken decides a DPoP presentation before any of
-// them (broker_token.go).
+// neither verifies one bearer twice in a request nor presents one DPoP proof twice:
+// decideBrokerToken decides a DPoP presentation before any layer runs (broker_token.go),
+// withViewer resolves and carries the request's caller once, and gateCallerRule carries the
+// caller it admitted to every layer and handler behind it (admittedCaller).
 type resolvedCallerKey struct{}
 
 // resolvedCaller is that decision. err is the refusal where the credential did not resolve,
@@ -469,12 +470,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.refuseKeyed(w, r, route, err, nil)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		if r.ContentLength > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return

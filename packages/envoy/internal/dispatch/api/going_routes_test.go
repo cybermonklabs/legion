@@ -965,7 +965,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 // must not leave a caller a 201 and a stream that only runs out its deadline. Here the
 // request's own context already holds one of the pool's connections, which is the one thing
 // ForConcurrentRead refuses (store.ErrNestedAcquire). Its caller is resolved before the hold, as
-// keyedWrites resolves a keyed write's caller before its handler (resolvedCallerKey): resolving
+// gateCallerRule resolves a route's caller before its handler (resolvedCallerKey): resolving
 // alice reads the people table, which the held mark would refuse first, and the row would then
 // prove only the identity lookup's refusal. The same mark refuses the record too, so this row
 // cannot tell which of the two comes first: it proves that the refusal is answered as the

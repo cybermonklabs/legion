@@ -439,12 +439,11 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 // admittedCaller is the caller the route's caller gate admitted: the actor its credential resolved
 // to, and whether that is a person at a browser. The gate carries it on the request to every layer
 // behind it (resolvedCallerKey: gateCallerRule, on a row of the table and on the live socket,
-// which socketGate mounts it on), and the keyed layer carries the same caller again (keyedWrites),
-// so each layer and handler behind the gate reads the caller here and resolves no credential of
-// its own. A request that reaches it with no caller on it, or with a caller whose credential did
-// not resolve, never passed the gate: the code that reads it is mounted where no gate runs ahead of
-// it, which is the server's own fault, so it is answered 500 through writeHandlerError and ok is
-// false, never a refusal a caller could act on.
+// which socketGate mounts it on), so each layer and handler behind the gate reads the caller here
+// and resolves no credential of its own. A request that reaches it with no caller on it, or with a
+// caller whose credential did not resolve, never passed the gate: the code that reads it is mounted
+// where no gate runs ahead of it, which is the server's own fault, so it is answered 500 through
+// writeHandlerError and ok is false, never a refusal a caller could act on.
 func (s *server) admittedCaller(w http.ResponseWriter, r *http.Request) (actor model.Actor, human, ok bool) {
 	caller, carried := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
 	if !carried || caller.err != nil {
