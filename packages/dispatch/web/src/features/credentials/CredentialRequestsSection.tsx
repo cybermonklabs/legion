@@ -21,7 +21,7 @@ import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
-import { brokerPage } from "./logic/brokerPage";
+import { brokerApprovalUrl } from "./logic/brokerApprovalUrl";
 import { useMachineCodePage } from "./logic/capabilities";
 import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
@@ -91,7 +91,7 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
       </Link>
     );
   }
-  const page = brokerPage(row.approve_url);
+  const page = brokerApprovalUrl(row.approve_url);
   if (page === null) {
     return <div className={rowLineClass}>{summary}</div>;
   }

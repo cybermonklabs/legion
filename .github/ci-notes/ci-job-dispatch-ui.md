@@ -38,6 +38,12 @@ dashboard's typecheck, zsh's install and the harness lane. Both lanes still run 
 their own with the package's `test` script's commands and its `--parallel=8`, so no row runs
 under more load than it did.
 
+The "Check the baselines only shrink" step runs in `dispatch-ui` just after `bun install`.
+The "Check module rules" step runs the import checks and every structure census group in
+`dispatch-ui-harness`, after "Typecheck dispatch dashboard" and before the harness tests.
+Both steps take their base from
+[the commit the change is measured against](ci.md#the-commit-a-change-is-measured-against).
+
 What a run of the split costs and gains, read from the jobs API for each pair of jobs (the
 three attempts of run 46036413948 and run 46045442090), every reading:
 
