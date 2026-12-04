@@ -157,6 +157,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type Browser, expect, test } from "@playwright/test";
 
 import {
@@ -213,6 +214,7 @@ import {
   withViews,
 } from "./issue-page-views";
 import { expectSeedRead, type ViewsSeed, viewsSeedOnce } from "./issue-page-views-seed";
+import { sql } from "./psql";
 
 // A row of this file takes no trace. It runs for hours, and every call it makes to the page would
 // be an entry of one trace that nobody reads: a failure names its act, its build, its size and
@@ -353,6 +355,57 @@ function unmergedBase(): string[] {
 
 let written: ViewsSeed | undefined;
 
+/** The quiet time after a person's last edit of a document before the server's edit-notice duty
+ *  sends the document's sessions an `artifact.human_edited` notice (`defaultEditNoticeQuiet`,
+ *  `packages/envoy/internal/dispatch/docs/edit_notices.go`): a notice's due time is that edit's
+ *  time and this (`openEditNotice`). */
+const EDIT_NOTICE_QUIET_MS = 30_000;
+
+/** How long after the seed's last edit by a person the first round waits at most for the seed's
+ *  edit notices (Verification version 27). */
+const SEED_EDIT_NOTICES_BOUND_MS = 45_000;
+
+/**
+ * Waits until the server has sent the seed's edit notices, or until 45 s after the seed's last
+ * edit by a person, whichever comes first (Verification version 27), and returns what it found.
+ * The seed's edits of Verification and of Spec as a person (`editArtifact`, `POST
+ * /api/v1/artifacts/{id}/edits`, each written in the API's own transaction, so before
+ * `viewsSeedOnce` returns) leave a row of `document_edit_notices` each with a due time; the duty
+ * claims the row and appends the notice's event in one transaction (`sendEditNotice`), and logs
+ * "sent edit notices". So a row with a due time is a notice still to send, and none left means
+ * every notice was sent. The event makes an open page read the issue again, which on `main` builds
+ * the whole tree once more (600 ms and more, with the processor slowed four times), so a notice
+ * sent during round 1 would land in a sample of one build. A row with no due time names no person
+ * and is never sent, so it is not waited on.
+ */
+async function seedEditNoticesSent(): Promise<string> {
+  const read = async () => {
+    const [due, leftMs] = (
+      await sql(
+        `select count(*) filter (where due_at is not null), coalesce(round(extract(epoch from (max(due_at) - interval '${EDIT_NOTICE_QUIET_MS} milliseconds' + interval '${SEED_EDIT_NOTICES_BOUND_MS} milliseconds' - clock_timestamp())) * 1000), 0) from public.document_edit_notices`
+      )
+    )
+      .split("|")
+      .map(Number);
+    if (due === undefined || leftMs === undefined || Number.isNaN(due) || Number.isNaN(leftMs)) {
+      throw new Error("the read of document_edit_notices gave no count and no time");
+    }
+    return { due, leftMs };
+  };
+  const started = Date.now();
+  for (let at = await read(); ; at = await read()) {
+    const waited = Date.now() - started;
+    if (at.due === 0)
+      return `the server had sent every edit notice of the seed, after ${waited} ms`;
+    if (at.leftMs <= 0) {
+      return `${SEED_EDIT_NOTICES_BOUND_MS} ms after the seed's last edit by a person passed with ${at.due} edit notices still to send, after ${waited} ms`;
+    }
+    // The duty sends a notice only once its due time has come, so the row reads the table again
+    // every half second until then, never past the bound of Verification version 27.
+    await sleep(Math.min(500, at.leftMs));
+  }
+}
+
 test.beforeAll(async () => {
   // The whole seed of the design's part 2 through the API, waited on until each check stands as
   // seeded, as `issue-page-views.e2e.ts` writes it; a worker that finds it whole reads it in
@@ -368,6 +421,8 @@ test.beforeAll(async () => {
     );
   }
   written = await viewsSeedOnce();
+  // Verification version 27: the first round starts only once the seed's edit notices are sent.
+  console.log(`A30 seed edit notices: ${await seedEditNoticesSent()}`);
 });
 
 /**
