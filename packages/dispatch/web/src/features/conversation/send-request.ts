@@ -10,7 +10,14 @@ import type {
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  keyExpired,
+  retriesUnderItsKey,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { KEY_HOURS } from "../writes/write-words";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import type { ComposerWords } from "./composer-words";
@@ -307,10 +314,19 @@ export function movedSendNote(stopped: CarriedAddress): string {
 }
 
 /** What an earlier unconfirmed Compose send says when the editor is still at its address. */
-export function sameAddressSendNote(owner: ComposerOwner): string {
+export function sameAddressSendNote(
+  { owner, sendKey }: Pick<SentRequest, "owner" | "sendKey">,
+  refusal: Error
+): string {
   const recovery = owner.kind === "session" ? "the recipient's session" : "Pending changes";
+  const expired = refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now());
+  const resend = expired
+    ? `Its key has already expired (${KEY_HOURS} hours old or more). ` +
+      "Sending this text again makes a new message."
+    : `Send this exact text here within ${KEY_HOURS} hours of the first attempt ` +
+      "to reuse the original key. After that, sending it again makes a new message.";
   return (
-    "If you press Send here with this exact text, Compose uses the original key only while it is valid. " +
+    `${resend} If the first message arrived, the same text can be delivered twice. ` +
     `If you close this dialog without discarding, find this send in ${recovery}.`
   );
 }

@@ -2209,9 +2209,13 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
     const notice = earlierSendNotice(original);
-    expect(
-      notice.getByText(/press Send here with this exact text.*original key only while it is valid/)
-    ).toBeVisible();
+    const resend = notice.getByText(/Send this exact text here within 24 hours/);
+    expect(resend).toBeVisible();
+    expect(resend).toHaveTextContent("of the first attempt to reuse the original key.");
+    expect(resend).toHaveTextContent("After that, sending it again makes a new message.");
+    expect(resend).toHaveTextContent(
+      "If the first message arrived, the same text can be delivered twice."
+    );
     expect(
       notice.getByText(/without discarding, find this send in the recipient's session/)
     ).toBeVisible();
@@ -2352,6 +2356,69 @@ test("an expired send still warns when Compose moves to another address", async 
     dialog.restore();
     realClock();
     listIssues.mockRestore();
+    getMessageThread.mockRestore();
+    send.mockRestore();
+  }
+});
+
+test("an expired Compose send warns that the same text can be delivered twice", async () => {
+  const body = "Keep  this direct message.\n\nSecond paragraph.";
+  const original = `/aside ${body}`;
+  const newer = "Send this instead.";
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "The new message was refused" });
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw down;
+  });
+  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", original);
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    const first = send.mock.calls[0];
+    if (first === undefined) throw new Error("the original message was not attempted");
+
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(pane.getByText(new SendExpiredError().message)).toBeVisible();
+
+    const field = pane.getByRole("textbox", { name: "Comment" });
+    await user.clear(field);
+    await write(user, "Comment", newer);
+    send.mockRejectedValueOnce(refusal);
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
+    expect(send.mock.calls[1]?.[0].path).toBe(first[0].path);
+    expect(send.mock.calls[1]?.[0].body).toMatchObject({ body: newer });
+
+    const notice = earlierSendNotice(original);
+    const resend = notice.getByText(/Its key has already expired \(24 hours old or more\)\./);
+    expect(resend).toBeVisible();
+    expect(resend).toHaveTextContent("Sending this text again makes a new message.");
+    expect(resend).toHaveTextContent(
+      "If the first message arrived, the same text can be delivered twice."
+    );
+    expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    await user.clear(field);
+    await write(user, "Comment", original);
+    expect(field).toHaveValue(original);
+    send.mockResolvedValueOnce(message(planner.session_id, body, []));
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[0]).toEqual(first[0]);
+    expect(send.mock.calls[2]?.[1].key).not.toBe(first[1].key);
+  } finally {
+    dialog.restore();
+    realClock();
     getMessageThread.mockRestore();
     send.mockRestore();
   }

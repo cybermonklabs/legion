@@ -352,14 +352,15 @@ If an earlier message, model change or thinking change to the same session delay
 message, select **Stop trying** to stop the earlier request without leaving the dialog.
 Return to the original recipient and destination to see a stopped or refused send.
 Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
-send to that destination. The editor's **Retry** applies only to the send shown in the editor.
+send to that destination. **Retry** sends the text in the editor, as **Send** does.
 If you change the destination for that recipient, the editor names where each earlier unconfirmed
 message may have arrived, even after its key expires. It does not show a Dispatch refusal at
 another destination.
-If you select **Send** with the same text and destination, Compose reuses the stopped send's
-original key and request only while the key is valid. If no such send matches, Compose makes a
-new request and keeps the earlier unconfirmed sends. A resend replaces every earlier Dispatch
-refusal for that recipient at the destination you send to.
+For an unconfirmed send, Compose reuses the original key and request within 24 hours of the
+first attempt if the text and destination match. After that, sending the same text makes a
+new message. If the first message arrived, the same text can be delivered twice.
+If no send matches, Compose makes a new request and keeps the earlier unconfirmed sends.
+A resend replaces every earlier Dispatch refusal for that recipient at the destination you send to.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.

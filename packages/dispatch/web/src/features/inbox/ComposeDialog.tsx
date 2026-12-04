@@ -770,7 +770,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               )}
               {composer}
               {oneAddress !== undefined &&
-                additionalSends.map(({ draft, id, request }) =>
+                additionalSends.map(({ draft, id, refusal, request }) =>
                   sameAddress(request, oneAddress) ? (
                     <div
                       className={`space-y-1 text-sm ${textSecondaryOnSurface}`}
@@ -782,7 +782,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                         {/* The reading list's `compose-earlier-send` preserves the editor text. */}
                         {draft.draft.body}
                       </p>
-                      <p>{sameAddressSendNote(request.owner)}</p>
+                      <p>{sameAddressSendNote(request, refusal)}</p>
                     </div>
                   ) : (
                     <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
