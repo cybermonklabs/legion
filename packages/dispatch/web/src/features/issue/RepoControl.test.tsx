@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -16,6 +17,7 @@ import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
+import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -359,29 +361,19 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
 // A browser compiles the box's `pattern` as `^(?:…)$` with the `v` flag, and under that flag a
 // bare hyphen in a character class is a syntax error, which makes the browser ignore the
 // attribute and log the error. So the attribute is compiled here as a browser compiles it, and
-// held to the names the box's own check takes and refuses.
-test("RepoControl's pattern compiles as a browser compiles it", () => {
+// held to the shared table of the server's rule: the pattern checks the value as typed.
+test("RepoControl's pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
   const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
   try {
     const compiled = new RegExp(`^(?:${box().getAttribute("pattern") ?? ""})$`, "v");
-    // Names GitHub holds, which the pattern must take, and names it could hold no repository at,
-    // which the pattern must refuse: each list keeps the names the pattern got wrong.
-    const held = [
-      "acme/widgets",
-      "Sjawhar/.knives-ledger",
-      "mona-cat_octo/hello--world",
-      "artofcode-/x",
-    ];
-    const notHeld = [
-      "acme gadgets",
-      "x/..",
-      "x/.",
-      "-bad/x",
-      "own%er/x",
-      `owner/${"a".repeat(101)}`,
-    ];
-    expect(held.filter((name) => !compiled.test(name))).toEqual([]);
-    expect(notHeld.filter((name) => compiled.test(name))).toEqual([]);
+    expect(
+      GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
+    ).toEqual(
+      GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({
+        value,
+        takes: repository !== null,
+      }))
+    );
   } finally {
     unmount();
   }
@@ -451,52 +443,53 @@ test("RepoControl's line wraps, and each refusal is an item of its own beside a 
   }
 });
 
-// The box holds what is typed to GitHub's own grammar, which is what the server holds it to:
-// a name GitHub could hold no repository at reaches the box's refusal rather than a round trip,
-// and a name GitHub does hold is written whatever its case, its leading dot or its `.git`.
-test("RepoControl refuses a name GitHub could hold no repository at", async () => {
-  const patchIssue = answerIssuePatches();
-  const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
+/** Each row of the shared table as the box reads it: the box trims what is typed, as the server
+ *  trims what it is sent, so a row is read by the table's row for its trimmed value. An emptied
+ *  box is a clear, which no rule judges, so its answer is `"clear"`. */
+const answers = new Map(GITHUB_REPOSITORY_NAMES.map((row) => [row.value, row.repository]));
+const typedRows = GITHUB_REPOSITORY_NAMES.map(({ value }) => {
+  const typed = value.trim();
+  const repository = typed === "" ? ("clear" as const) : answers.get(typed);
+  if (repository === undefined) {
+    throw new Error(`the table holds no row for ${JSON.stringify(typed)}, the trim of a row`);
+  }
+  return { repository, typed, value };
+});
+
+// The box holds what is typed to the server's own rule: a value the server would refuse reaches
+// the box's refusal rather than a round trip, with what was typed still in it, and a value it
+// takes is written as it was typed, whatever its case or its `.git`.
+test.each(typedRows)("RepoControl reads $value by the server's rule", async (row) => {
+  // The repository the server stores for the row, which it answers the write with.
+  const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
+  const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issue,
+    repo: stored,
+    resolved_repo: stored ?? "acme/widgets",
+  });
+  const { queryClient, unmount, user } = renderControl({
+    repo: null,
+    resolvedRepo: "acme/widgets",
+  });
   try {
-    for (const typed of ["x/..", "x/.", "-bad/x", "own%er/x", `owner/${"a".repeat(101)}`]) {
-      await write(user, typed);
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Write the repository as owner/name."
+    await write(user, row.value);
+    if (stored === null) {
+      // Refused, or a clear of an issue that holds no repository of its own: nothing is sent.
+      expect(screen.queryByRole("alert")?.textContent ?? null).toBe(
+        row.repository === "clear" ? null : NOT_OWNER_NAME
       );
-      expect(box().value).toBe(typed);
-      expect(box()).toHaveAttribute("aria-invalid", "true");
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(box().value).toBe(row.repository === "clear" ? "" : row.value);
+      return;
     }
-    expect(patchIssue).not.toHaveBeenCalled();
-    patchIssue.mockResolvedValue({
-      ...issue,
-      repo: "sjawhar/.knives-ledger",
-      resolved_repo: "sjawhar/.knives-ledger",
-    });
-    await write(user, "Sjawhar/.knives-ledger.git");
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith(
-        "CORE-1",
-        { repo: "Sjawhar/.knives-ledger.git" },
-        keyedAttempt
-      )
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: row.typed }, keyedAttempt)
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe(stored)
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // An owner GitHub serves that its sign-up form would refuse a new account - a doubled
-    // hyphen, a hyphen at the end, a managed user's `_<shortcode>` - names a repository the
-    // server takes, so the box takes it too.
-    patchIssue.mockResolvedValue({
-      ...issue,
-      repo: "mona-cat_octo/hello--world",
-      resolved_repo: "mona-cat_octo/hello--world",
-    });
-    await write(user, "mona-cat_octo/hello--world");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith(
-        "CORE-1",
-        { repo: "mona-cat_octo/hello--world" },
-        keyedAttempt
-      )
-    );
   } finally {
     unmount();
     patchIssue.mockRestore();

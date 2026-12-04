@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -32,12 +33,7 @@ import {
   useKeyedWrite,
   useRefusalOfSubject,
 } from "../writes/useKeyedWrite";
-import {
-  ownerRepoPattern,
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsSubmitButton,
-} from "./classes";
+import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 /** A source's address: a project and one of its repositories. */
@@ -287,7 +283,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                 className={settingsMonoInput}
                 id="architecture-source-repository"
                 onChange={(event) => setRepository(event.target.value)}
-                pattern={ownerRepoPattern}
+                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
                 placeholder="owner/repo"
                 required
                 title={repository === "" ? undefined : repository}

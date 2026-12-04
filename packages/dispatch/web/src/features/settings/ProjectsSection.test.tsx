@@ -497,17 +497,16 @@ test("a default repository that is not owner/name is refused at the box and send
 });
 
 // What the box lets through, the server decides on: its refusal shows under the cell, the box
-// reads the stored default again, and Retry sends the refused value again.
+// reads the stored default again, and Retry sends the refused value again. The box holds a name
+// to the server's own rule, so the server refuses this one for what the box cannot see: the
+// credential it was sent with names one project, and the default belongs to the deployment.
 test("a default repository the server refuses shows the server's reason under the cell", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
+  const refusal =
+    "this request's credential names project CORE, and PUT /api/v1/projects/{key}/default-repository belongs to the deployment rather than to a project";
   const put = spyOn(api, "putProjectDefaultRepository")
-    .mockRejectedValueOnce(
-      new ApiError(400, {
-        code: "INVALID_PROJECT",
-        error: 'repo must be "owner/name" (got "-acme/gadgets")',
-      })
-    )
+    .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
     .mockImplementation(server.put);
   const { done } = renderOverServer(server);
   try {
@@ -516,21 +515,17 @@ test("a default repository the server refuses shows the server's reason under th
     const cell = within(coreBox.closest("td") as HTMLElement);
     await user.clear(coreBox);
     await user.click(coreBox);
-    await user.paste("-acme/gadgets");
+    await user.paste("acme/gadgets");
     await user.click(cell.getByRole("button", { name: "Save the default repository of CORE" }));
-    await waitFor(() =>
-      expect(cell.getByRole("alert")).toHaveTextContent(
-        'repo must be "owner/name" (got "-acme/gadgets")'
-      )
-    );
+    await waitFor(() => expect(cell.getByRole("alert")).toHaveTextContent(refusal));
     await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
 
     await user.click(cell.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(cell.queryByRole("alert")).not.toBeInTheDocument());
-    await waitFor(() => expect(coreBox.value).toBe("-acme/gadgets"));
+    await waitFor(() => expect(coreBox.value).toBe("acme/gadgets"));
     expect(put.mock.calls).toEqual([
-      ["CORE", { repo: "-acme/gadgets" }, keyedAttempt],
-      ["CORE", { repo: "-acme/gadgets" }, keyedAttempt],
+      ["CORE", { repo: "acme/gadgets" }, keyedAttempt],
+      ["CORE", { repo: "acme/gadgets" }, keyedAttempt],
     ]);
   } finally {
     done();

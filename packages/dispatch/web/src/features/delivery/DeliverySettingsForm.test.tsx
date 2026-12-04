@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -181,6 +182,35 @@ test("Save sends the fields trimmed and each list split into its entries", async
     cleanup();
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
+  }
+});
+
+// The deploy repository box holds the value as typed to its `pattern`, the server's own rule,
+// which the browser checks untrimmed before the form submits, and `required` refuses an empty box:
+// a repository the server would refuse is refused at the box rather than by a round trip.
+test("the deploy repository box takes exactly the repositories the server takes", async () => {
+  const user = userEvent.setup();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);
+
+  try {
+    renderForm();
+    await screen.findByRole("button", { name: "Save delivery settings" });
+    const box = field("Deploy repository");
+    const takes: { value: string; takes: boolean }[] = [];
+    for (const { value } of GITHUB_REPOSITORY_NAMES) {
+      await user.clear(box);
+      if (value !== "") await fill(user, "Deploy repository", value);
+      takes.push({ value, takes: box.validity.valid });
+    }
+    expect(takes).toEqual(
+      GITHUB_REPOSITORY_NAMES.map(({ repository, value }) => ({
+        value,
+        takes: repository !== null,
+      }))
+    );
+  } finally {
+    cleanup();
+    getDeliverySettings.mockRestore();
   }
 });
 

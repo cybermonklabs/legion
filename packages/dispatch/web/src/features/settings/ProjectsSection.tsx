@@ -1,4 +1,5 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -46,13 +47,11 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
-  ownerRepoPattern,
   settingsFieldLabel,
   settingsListText,
   settingsListTrigger,
   settingsMonoInput,
   settingsSubmitButton,
-  wholeValue,
 } from "./classes";
 
 /** Lists native projects, lets a human create one, and carries two settings of each project:
@@ -648,18 +647,13 @@ function PersonSelect({
   );
 }
 
-/** The check the default-repository cell makes before it sends. The server holds the name to
- *  GitHub's own grammar, which is stricter than `ownerRepoPattern`, and its refusal shows under
- *  the cell. */
-const ownerRepo = wholeValue(ownerRepoPattern);
-
 /** One project's default-repository cell. The text box holds the project's default repository,
  *  labelled `Default repository of <KEY>`, and an empty box reads **None**. Save sends what was
- *  typed: an `owner/name`, or `null` for an emptied box. A value that is not `owner/name` is
- *  refused at the box, with what was typed still in it, and nothing is sent. Clear, shown while
- *  the project has a default, sends `null`. Under the box is the error of this project's newest
- *  save when the server refused it. `stored` is the default the project list holds, `null` for
- *  none. */
+ *  typed: an `owner/name`, or `null` for an emptied box. A value the server would refuse is
+ *  refused at the box, by the server's own rule (`parseGitHubRepository`), with what was typed
+ *  still in it, and nothing is sent. Clear, shown while the project has a default, sends `null`.
+ *  Under the box is the error of this project's newest save when the server refused it. `stored`
+ *  is the default the project list holds, `null` for none. */
 function DefaultRepositoryCell({
   project,
   stored,
@@ -672,7 +666,7 @@ function DefaultRepositoryCell({
   /** What the reader typed since the box last showed the project's default; null while it shows
    *  it. */
   const [draft, setDraft] = useState<string | null>(null);
-  /** Whether the draft was refused here, for not being `owner/name`. */
+  /** Whether the draft was refused here, for not being an `owner/name` GitHub could hold. */
   const [refused, setRefused] = useState(false);
   const submit = (value: string | null) => {
     setDraft(null);
@@ -687,7 +681,7 @@ function DefaultRepositoryCell({
       return;
     }
     const typed = draft.trim();
-    if (typed !== "" && !ownerRepo.test(typed)) {
+    if (typed !== "" && parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return;
     }
