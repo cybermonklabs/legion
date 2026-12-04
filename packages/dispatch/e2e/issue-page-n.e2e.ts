@@ -1741,16 +1741,17 @@ async function untilCatchUpStarts(
   loaded: () => Promise<void>
 ): Promise<CountingWindow> {
   const steps = () => reads.filter((read) => read === `${ISSUE_PATH}/steps`).length;
-  for (
-    let spent = 0;
-    steps() === 0 && (await historyPanel(page).count()) === 0;
-    spent += LOAD_STEP_MS
-  ) {
+  for (let spent = 0; ; spent += LOAD_STEP_MS) {
+    // One instant's answer is what this look reads, and either answer is safe: a History not yet
+    // drawn costs one more turn, and one drawn, or a catch-up already started, ends the turns.
+    if (steps() > 0 || (await historyPanel(page).count()) > 0) break;
     expect(
       spent,
       `the History panel was not drawn within ${HISTORY_MOUNT_BOUND_MS} ms of the page's clock`
     ).toBeLessThan(HISTORY_MOUNT_BOUND_MS);
     await page.clock.runFor(LOAD_STEP_MS);
+    // Real time between turns, so the page's main thread runs what the turn fired before the next
+    // look, and the held clock never runs ahead of the page that reads it.
     await page.waitForTimeout(2 * LOAD_STEP_MS);
   }
   await runClockUntil(
@@ -1809,6 +1810,8 @@ async function untilCatchUpReadsPass(
  *  in that run to reach this process, which the page's clock cannot carry it to. */
 async function untilWindowQuiet(page: Page): Promise<void> {
   await page.clock.runFor(1_500);
+  // Real time for a request the page sent in that run to reach this process, which the page's
+  // held clock cannot carry it to: the window's reads are counted as they reach it.
   await page.waitForTimeout(500);
 }
 
