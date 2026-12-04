@@ -48,7 +48,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
               drawn={5}
               issue={ISSUE}
               items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
               onMore={() => {}}
               page={page}
               viewer="alice"
@@ -96,7 +96,7 @@ test("a stale approval draws the chip with the version approved and the newer on
             drawn={5}
             issue={ISSUE}
             items={[item]}
-            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
             onMore={() => {}}
             page="today"
             viewer="alice"

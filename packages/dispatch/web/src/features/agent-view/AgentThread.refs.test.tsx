@@ -11,12 +11,19 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type {
+  ArtifactWithTrees,
+  GraphReferences,
+  MessageRead,
+  SearchResult,
+} from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
@@ -25,7 +32,9 @@ import {
   settleRefPickerSearch,
   refPickerTest as test,
 } from "../refs/ref-picker-fixture";
+import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { AgentThread } from "./AgentThread";
+import { EMPTY_CONVERSATION } from "./conversation";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -640,4 +649,88 @@ test("a door opens in a link's address, and an agent picked there is its bare ad
   // assistant-ui leaves a space after a pick, which a link may hold before its `)`.
   await waitFor(() => expect(input.value).toBe("[the plan](dispatch://agent/planner-session "));
   expect(pane?.sent).toEqual([]);
+});
+// Stored Dispatch messages and replies carry `body_tree` from the server; the live view threads
+// that tree through `DispatchMarks` to `<MarkdownBody>` so drawing a stored reply parses nothing.
+test("a stored Dispatch reply on the live view draws from body_tree with zero engine parses", async () => {
+  const sessionId = "planner-session";
+  const userBody = "Check the **build** status.";
+  const replyBody = "The **stored** reply shipped.";
+  const userTree = displayTree(userBody);
+  const replyTree = displayTree("Drawn from the **server** tree.");
+  if (userTree === undefined || replyTree === undefined) {
+    throw new Error("the warmed engine read no tree for the test message");
+  }
+  const stored: MessageRead[] = [
+    {
+      message: {
+        author: { id: "alice@example.com", kind: "user" },
+        body: userBody,
+        body_tree: userTree,
+        broadcast_id: null,
+        created_at: "2026-11-01T10:00:00Z",
+        deliveries: [],
+        ...messageCorrectionFields(),
+        id: "m-1",
+        in_reply_to: null,
+        issue_key: null,
+        reply_block: null,
+        target: `session:${sessionId}`,
+      },
+      replies: [
+        {
+          author: { id: sessionId, kind: "session" },
+          body: replyBody,
+          body_tree: replyTree,
+          broadcast_id: null,
+          created_at: "2026-11-01T10:00:05Z",
+          deliveries: [],
+          ...messageCorrectionFields(),
+          id: "r-1",
+          in_reply_to: "m-1",
+          issue_key: null,
+          reply_block: null,
+          target: `session:${sessionId}`,
+        },
+      ],
+    },
+  ];
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
+  const parses = countEngineParses();
+  try {
+    render(
+      <MemoryRouter>
+        <AgentRuntimeThread
+          commands={undefined}
+          conversation={EMPTY_CONVERSATION}
+          empty="Nothing yet."
+          front
+          modes={[]}
+          notice={undefined}
+          onPickMode={() => {}}
+          onSend={() => {}}
+          ownSendCount={0}
+          placeholder="Message the session…"
+          replayCount={0}
+          resetKey={sessionId}
+          sendDisabled={false}
+          sends={NO_SESSION_SENDS}
+          sessionId={sessionId}
+          stored={stored}
+          viewer="alice@example.com"
+        />
+      </MemoryRouter>
+    );
+    const reply = await screen.findByTestId("agent-dispatch-reply");
+    await waitFor(() => expect(reply.querySelector("strong")?.textContent).toBe("server"));
+    expect(reply.textContent).toContain("Drawn from the server tree.");
+    const sent = screen.getByTestId("agent-message-user");
+    expect(sent.querySelector("strong")?.textContent).toBe("build");
+    expect(parses.count()).toBe(0);
+  } finally {
+    parses.restore();
+    listUsers.mockRestore();
+    listAgents.mockRestore();
+  }
 });

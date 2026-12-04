@@ -98,3 +98,44 @@ test("an open ask named from `name_tree` reads no Markdown", async () => {
     read.mockRestore();
   }
 });
+// R8 and R21: a shaped statement Dashboard's waiting list draws carries the block's display tree
+// (`text_tree`) from the batched read (`treeOf`), so the decision card draws its statement line
+// from that tree rather than parsing the excerpt.
+test("a shaped statement on Dashboard carries its block tree", async () => {
+  const issue = structuredClone(issueBody) as unknown as IssueDetails;
+  const cited = "dispatch://ACME-1/spec#b-r1";
+  const blockTree: DisplayTree = {
+    content: [
+      {
+        content: [{ text: "Every page draws from the tree.", type: "text" }],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const sources: DashboardNameSources = { references: [cited], settled: true, texts: [] };
+  const read = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map(
+      (ref): ReferenceTarget => ({
+        gone: false,
+        kind: "block",
+        name: ":::requirement{#r1}\nEvery page draws from the **tree**.\n:::",
+        ref,
+        text_tree: blockTree,
+      })
+    ),
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useDashboardNames(issue, sources), { wrapper });
+    await waitFor(() => expect(view.result.current.treeOf(cited)).toBe(blockTree));
+    expect(view.result.current.excerptOf(cited)).toBe("Every page draws from the **tree**.");
+    expect(view.result.current.treeOf("dispatch://ACME-1/spec#b-missing")).toBeUndefined();
+    view.unmount();
+  } finally {
+    read.mockRestore();
+  }
+});

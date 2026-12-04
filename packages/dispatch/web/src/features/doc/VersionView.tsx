@@ -7,6 +7,7 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { storedTextChoice } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
@@ -88,14 +89,10 @@ export function VersionView({
   // with no parse of its own. `DisplayTree` is the same JSON `DocumentJSON` describes - one
   // ProseMirror node - typed openly because a response carries whatever the server's schema
   // wrote.
-  const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
-    | DocumentJSON
-    | undefined;
-  // The version's own markdown, which draws it where no reading arrived: a pod of the build
-  // before this one answers a version without one for the length of a rollout, and a stored
-  // text with no tree is parsed rather than refused, as every other view of this change does
-  // (`MarkdownBody`, `DecisionsPanel`). Telling a reader the version could not be loaded, where
-  // the document is right there in the answer, is the one reading this view must not make.
+  const tree = isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined;
+  // The version's own markdown, beside its display tree; `features/refs/display-reading.ts`
+  // (`storedTextChoice`) decides whether the read-only editor draws the tree or imports the
+  // markdown when no tree is present.
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
   // latest version's question blocks declare the asks it names, as the server reads them.
@@ -170,24 +167,30 @@ export function VersionView({
         editor.destroy();
         return;
       }
-      // The reading where the answer carried one, and the markdown itself where it carried
-      // none. A highlight is embedded in a tree, so a version drawn from its markdown is drawn
-      // first and the editor's own reading of it is what the quote is embedded in: the reader
-      // who followed a comment's deep link into a past version sees the quote marked either
-      // way, and is told the range is gone only where the text really no longer holds it. That
-      // reading is read back for a highlight alone: a version nobody deep-linked into is drawn
-      // already, and serializing the whole document again would buy nothing.
-      if (tree === undefined) {
-        editor.setMarkdown(markdown);
+      // `features/refs/display-reading.ts` (`storedTextChoice`) chooses the display tree or the
+      // editor's own markdown import. A highlight is embedded in a tree, so a version drawn from
+      // its markdown is drawn first and the editor's own reading of it is what the quote is
+      // embedded in: the reader who followed a comment's deep link into a past version sees the
+      // quote marked either way, and is told the range is gone only where the text really no
+      // longer holds it. That reading is read back for a highlight alone: a version nobody
+      // deep-linked into is drawn already, and serializing the whole document again would buy
+      // nothing.
+      const choice = storedTextChoice(markdown, tree);
+      const chosenTree = "tree" in choice ? (choice.tree as DocumentJSON) : undefined;
+      if ("markdown" in choice) {
+        editor.setMarkdown(choice.markdown);
       }
       const embedded =
         highlighted === undefined
           ? undefined
-          : embedHighlight(tree ?? (editor.view.state.doc.toJSON() as DocumentJSON), highlighted);
+          : embedHighlight(
+              chosenTree ?? (editor.view.state.doc.toJSON() as DocumentJSON),
+              highlighted
+            );
       if (embedded !== undefined) {
         editor.setDocumentJSON(embedded);
-      } else if (tree !== undefined) {
-        editor.setDocumentJSON(tree);
+      } else if (chosenTree !== undefined) {
+        editor.setDocumentJSON(chosenTree);
       }
       // The editor's root is hidden from the moment it is created until this
       // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,

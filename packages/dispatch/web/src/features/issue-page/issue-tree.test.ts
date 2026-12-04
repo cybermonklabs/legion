@@ -1,6 +1,6 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
@@ -28,8 +28,13 @@ import type {
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
-import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  forgetStoredTextReader,
+  loadStoredTextReader,
+  storedTextParses,
+} from "../refs/display-reading";
+import * as markdownEngine from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
@@ -4060,4 +4065,89 @@ test("a result node holds the server's reading of its observed text where the re
   const stored = nodeOf(root, "res-stored");
   expect(stored?.tree).toBeUndefined();
   expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Stored words only.");
+});
+// S4: a tree with no `content` array (`{ type: "doc" }`) routes through `storedTextChoice` to the
+// Markdown fallback (`useDrawnStoredText` in `"line"` mode), projecting the first line and
+// counting one parse under `"node-line"`.
+test("a node whose tree holds no content array falls back through the reading module to its stored text's first line", () => {
+  const before = storedTextParses("node-line");
+  const line = nodeLineOf({
+    id: "c-empty-tree",
+    text: "**Bold** first line\nsecond line",
+    tree: { type: "doc" },
+    type: "comment",
+  });
+  expect(line).toBe("Bold first line");
+  expect(storedTextParses("node-line") - before).toBe(1);
+});
+
+// S21: when the Markdown engine fails to load, `useNodeLine` keeps `line` undefined (distinct from
+// `""`, which `lineOrKindWord` draws as the kind's word) with zero parses counted.
+test("useNodeLine keeps line undefined when the engine load fails", async () => {
+  const before = storedTextParses("node-line");
+  const load = Promise.withResolvers<void>();
+  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const node = {
+    id: "c-failed-engine",
+    text: "**Bold** first line\nsecond line",
+    type: "comment" as const,
+  };
+  try {
+    const hook = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+      wrapper,
+    });
+    try {
+      expect(hook.result.current.line).toBeUndefined();
+      await act(async () => {
+        load.reject(new Error("the engine's chunk did not load"));
+        await load.promise.catch(() => undefined);
+      });
+      expect(hook.result.current.line).toBeUndefined();
+      expect(storedTextParses("node-line") - before).toBe(0);
+    } finally {
+      hook.unmount();
+    }
+  } finally {
+    loaded.mockRestore();
+    warm.mockRestore();
+  }
+});
+
+// S21b: when a loaded engine refuses the text (`parse` answers `undefined`), `useDrawnStoredText`
+// answers `{ status: "refused" }` with the parse counted under `"node-line"`, and `useNodeLine`
+// keeps `line` undefined rather than `""`.
+test("useNodeLine keeps line undefined when the loaded engine refuses the text", () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the markdown engine has not loaded");
+  const text = "Unparseable **first** line\nsecond line";
+  const ownParse = engine.parse.bind(engine);
+  const parse = spyOn(engine, "parse").mockImplementation((markdown, softBreaks, rawHtml) =>
+    markdown === text ? undefined : ownParse(markdown, softBreaks, rawHtml)
+  );
+  const before = storedTextParses("node-line");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const node = {
+    id: "c-refused-engine",
+    text,
+    type: "comment" as const,
+  };
+  try {
+    const hook = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+      wrapper,
+    });
+    try {
+      expect(hook.result.current.line).toBeUndefined();
+      expect(storedTextParses("node-line") - before).toBe(1);
+    } finally {
+      hook.unmount();
+    }
+  } finally {
+    parse.mockRestore();
+  }
 });

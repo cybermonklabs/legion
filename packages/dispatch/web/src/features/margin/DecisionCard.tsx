@@ -2,13 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
 import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
   cardPaths,
   fromDecision,
-  markdownBodyBlocks,
   type StatementWords,
   withStatementTexts,
 } from "../decision-card/adapters";
@@ -23,6 +21,7 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { storedTextBlocks } from "../refs/display-reading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -30,28 +29,22 @@ import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
- *  the heading the card draws, so the text's own heading is left out of it: out of the reading,
- *  and out of the markdown where the answer carried no reading of it (`markdownBodyBlocks`, as
- *  the Decisions tab's renderer splits it). The passage is a record of the issue's
- *  `decisions.md` (`source`). */
+ *  the heading the card draws, so the text's own heading is left out of it through
+ *  `features/refs/display-reading.ts` (`storedTextBlocks`). The passage is a record of the
+ *  issue's `decisions.md` (`source`). */
 function MarginDecisionText({
   markdown,
   source,
   tree,
 }: DecisionText & { source: TextSource | undefined }): ReactNode {
   const body = useMemo(() => {
-    if (tree === undefined) {
-      return { markdown: markdownBodyBlocks(markdown).join("\n\n"), tree };
+    const read = storedTextBlocks(markdown, tree);
+    if (read.kind === "markdown") {
+      return { markdown: read.blocks.join("\n\n"), tree: undefined };
     }
-    const content = tree.content;
     return {
       markdown,
-      tree: !Array.isArray(content)
-        ? tree
-        : {
-            ...tree,
-            content: (content as DisplayTree[]).filter((node) => node.type !== "heading"),
-          },
+      tree: { ...read.tree, content: [...read.blocks] },
     };
   }, [markdown, tree]);
   return (

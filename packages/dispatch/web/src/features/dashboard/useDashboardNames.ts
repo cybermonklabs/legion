@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { DisplayTree, IssueDetails } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { useStoredTextReader } from "../refs/display-reading";
@@ -30,6 +30,9 @@ export interface DashboardNames {
    *  (`PublishedReferenceNames`), so a text drawn in the commit that publishes a reference waits
    *  on this read for it and reads it no other way. */
   readonly published: PublishedReferences;
+  /** The server's display tree of `reference`'s block excerpt (`treeContext`'s `treeOf`), or
+   *  undefined until the read answers with one. */
+  readonly treeOf: (reference: string) => DisplayTree | undefined;
 }
 
 const NO_REFERENCES: readonly string[] = [];
@@ -92,6 +95,7 @@ export function useDashboardNames(
     () => ({
       excerptOf: (reference: string) => naming?.context.excerptOf(reference) ?? "",
       published,
+      treeOf: (reference: string) => naming?.context.treeOf(reference),
     }),
     [naming, published]
   );

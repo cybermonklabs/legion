@@ -17,7 +17,6 @@ import {
 import {
   cardPaths,
   fromDecision,
-  markdownBodyBlocks,
   specBlockPath,
   withStatementTexts,
 } from "../decision-card/adapters";
@@ -29,6 +28,7 @@ import {
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
+import { storedTextBlocks } from "../refs/display-reading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
@@ -108,47 +108,36 @@ function isUnsureBlock(node: DisplayTree): boolean {
   );
 }
 
-/** The blocks of a decision whose answer carried no reading of its text: a pod of the build
- *  before this one serves none during a rolling deploy, and the markdown split the browser has
- *  always made is what draws the decision then, as every other view falls back to parsing. */
-function markdownBlocks(text: string): DecisionBlock[] {
-  return markdownBodyBlocks(text).map((markdown) => ({
-    // The block's own markdown is its text here: with no reading there is nothing to flatten.
-    // It is what the references are read from as well, because it is what the browser parsed
-    // to draw this block: a reference some other block of the decision cites is no reference
-    // of this one.
-    text: markdown,
-    references: markdown,
-    tree: undefined,
-    unsure: markdown.startsWith(UNSURE_PREFIX),
-  }));
-}
-
-/** The blocks of a decision below its heading, each marked unsure or not, taken from the tree Go
- *  read its text into: the top-level blocks of that tree are the paragraphs the markdown would
- *  have been split into, already divided, so the browser splits nothing and parses nothing. A
- *  heading is the decision's own, drawn by the card above its text, or one written inside it,
- *  which the markdown split dropped too. */
+/** The blocks of a decision below its heading, each marked unsure or not, chosen through
+ *  `features/refs/display-reading.ts` (`storedTextBlocks`): the top-level non-heading blocks of
+ *  the server's reading where present, or blank-line-split Markdown blocks otherwise. */
 function readDecisionBlocks(
   markdown: string,
   tree: DisplayTree | undefined
 ): readonly DecisionBlock[] {
-  const content = tree?.content;
-  if (tree === undefined || !Array.isArray(content)) {
-    return markdownBlocks(markdown);
-  }
-  return (content as DisplayTree[])
-    .filter((node) => node.type !== "heading")
-    .map((node) => ({
-      // What this block draws is the block alone, so its text is the words that block holds and
-      // never the whole field's markdown: the field is passed beside it as the text the
-      // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
-      // the backticks that end a key are in the markdown alone.
-      text: wordsOf(node),
-      references: markdown,
-      tree: { ...tree, content: [node] },
-      unsure: isUnsureBlock(node),
+  const read = storedTextBlocks(markdown, tree);
+  if (read.kind === "markdown") {
+    return read.blocks.map((block) => ({
+      // The block's own markdown is its text here: with no reading there is nothing to flatten.
+      // It is what the references are read from as well, because it is what the browser parsed
+      // to draw this block: a reference some other block of the decision cites is no reference
+      // of this one.
+      text: block,
+      references: block,
+      tree: undefined,
+      unsure: block.startsWith(UNSURE_PREFIX),
     }));
+  }
+  return read.blocks.map((node) => ({
+    // What this block draws is the block alone, so its text is the words that block holds and
+    // never the whole field's markdown: the field is passed beside it as the text the
+    // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
+    // the backticks that end a key are in the markdown alone.
+    text: wordsOf(node),
+    references: markdown,
+    tree: { ...read.tree, content: [node] },
+    unsure: isUnsureBlock(node),
+  }));
 }
 
 function Section({

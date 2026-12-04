@@ -2393,10 +2393,6 @@ interface UntreedRow {
  */
 const UNTREED_ROWS: readonly UntreedRow[] = [
   {
-    surface: "agent-turn-text",
-    why: "A session's live transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
-  },
-  {
     surface: "agent-turn-reasoning",
     why: "The reasoning beside a live turn, which is that same transcript.",
   },
@@ -2419,7 +2415,7 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   },
   {
     surface: "person-node-title",
-    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. A tree for it is carried to cybermonklabs/legion#4105.",
+    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. INFRA-7366 (cybermonklabs/legion#6887) adds the tree.",
   },
 ];
 
@@ -3021,7 +3017,7 @@ describe("the walk reads the dashboard's source", () => {
     const holders: Readonly<Record<string, readonly string[]>> = {
       description: ["options", "priorities"],
       label: ["options"],
-      name: ["linked_from", "links"],
+      name: ["linked_from", "links", "targets"],
     };
     const read: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
       UI_WORD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
@@ -4208,7 +4204,7 @@ describe("a mount's tree is read from its own attributes and followed through a 
         [
           "export const Row = ({ x }: Props) => (",
           "  <>",
-          '    <MarkdownBody markdown={x.text} surface="agent-turn-text" />',
+          '    <MarkdownBody markdown={x.text} surface="agent-turn-reasoning" />',
           '    <MarkdownBody markdown={x.text} surface="reply-quote" />',
           "  </>",
           ");",

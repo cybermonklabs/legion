@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
-import type { Actor } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -26,7 +26,7 @@ export interface DispatchAuthor {
  * Dispatch message, which the same message carries as `dispatch:<id>` when only the stored copy
  * is shown. `deleted` and `edited` are the marks a stored issue message carries once its author
  * corrected it: a deleted message's text is cleared, so the turn draws the deleted line in its
- * place.
+ * place. `tree` is the server's display tree (`body_tree`) for a stored Dispatch message or reply.
  */
 export interface DispatchMarks {
   readonly author?: DispatchAuthor;
@@ -34,6 +34,7 @@ export interface DispatchMarks {
   readonly dispatch?: true;
   readonly edited?: string;
   readonly model?: string;
+  readonly tree?: DisplayTree;
   readonly turn?: string;
 }
 
@@ -69,6 +70,15 @@ function readDeleted(value: unknown): PostDeletion | undefined {
   return by === null || typeof by === "object" ? (value as PostDeletion) : undefined;
 }
 
+/** The `tree` mark, when it has the shape `dispatchMetadata` wrote. Returned as the very object
+ *  the metadata holds, for the `Object.is` reason `readAuthor` gives. */
+function readTree(value: unknown): DisplayTree | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return typeof (value as Record<string, unknown>).type === "string"
+    ? (value as DisplayTree)
+    : undefined;
+}
+
 /** Reads the marks back from a message's `metadata.custom`. */
 export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): DispatchMarks {
   return {
@@ -77,6 +87,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
+    tree: readTree(custom.tree),
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
   };
 }
