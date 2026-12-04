@@ -218,6 +218,16 @@ Each item below names a script, then what it proves.
   build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
   no tags and a default-branch-only repository cache
 
+- `sandbox-patch-answers-kind.sh`
+
+  on a throwaway kind cluster with Agent Sandbox v1.0.3 and no gVisor, run as a GitHub-hosted capture on a dispatch alone, the API server's answers to the writes of the daemon's gateway-class mark on a Suspended Sandbox
+  — its stored form, three failed `test`s of a JSON patch, an admission denial, an RBAC refusal, a missing and a held name, and API Priority and Fairness's 429 — which the daemon's tests read from `packages/daemon/internal/runtime/sandbox/testdata/patch-answers/`
+
+- `gateway-class-kind.sh`
+
+  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone, the whole daemon booted from a `controller: daemon` `legion.yaml` labels its controller's pod and each P0 issue's pod `legion.dev/gateway-class: high` through eight cases of check `c-kind-mark`, replacing nothing;
+  three drivers built from scratch copies with a fault planted each fail the case they must
+
 - `cache-remake-kind.sh`
 
   on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
@@ -770,6 +780,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `EXPERIMENT_EVIDENCE_DIR`
 
+- `GATEWAY_CLASS_EVIDENCE_DIR`
+
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
 - `ISSUE_POD_START_EVIDENCE_DIR`
@@ -811,6 +823,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
 
@@ -1698,6 +1712,73 @@ What the proof stands in for lies outside the clone, as `burstable-kind.sh`'s do
 the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
 The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.
+
+## sandbox-patch-answers-kind.sh
+
+```sh
+SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh     # → "sandbox patch answers kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind     # the same, on a GitHub-hosted runner
+```
+
+A capture rather than a proof: Kubernetes' answers to the writes of the daemon's gateway-class mark, which the daemon's mark-write tests read from `packages/daemon/internal/runtime/sandbox/testdata/patch-answers/`, whose `README.md` names each file, the answers' shape and the run that captured them.
+Runs on an amd64 (x86_64) Linux host only, with `docker`, `kubectl`, `jq` and `curl` 7.68 or later;
+it always installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s `kind_sandbox_install_kind`), with Agent Sandbox v1.0.3 and no gVisor, since its one Sandbox stays Suspended and no pod runs.
+Its cluster is the lib's, `legion-patch-answers-<pid>`, deleted on any exit with every `kubectl proxy` the run starts.
+`.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`: a person runs it when the answers must be refreshed, and the `e2e` label and the nightly would gain nothing from it.
+
+Each request goes with curl through a `kubectl proxy` on a port the kernel picks.
+`forbidden` and `too-many-requests` send theirs through a proxy that impersonates their ServiceAccount (`kubectl --as`), so RBAC and API Priority and Fairness judge that account, with a ServiceAccount's groups, as they would its own token.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites`, `cluster`, `agent-sandbox` | the tools, kind and its node image, the lib's cluster, and Agent Sandbox, whose versions and the kubelet's go to `versions.txt` |
+| `create` | the ServiceAccounts `legion/no-grant` and `legion/apf-limited`, and a POST of `root-marked-sandbox.json`, answered 201 |
+| `stored-template` | a GET of the Sandbox, answered 200, Suspended and marked `high` at counter `"1"` |
+| `test-failed-seq`, `test-failed-uid`, `test-failed-resourceversion` | a JSON patch whose first op tests the counter at `"0"`, the uid at another, or the resourceVersion at the one read before a write of the Sandbox's own metadata, answered 422 |
+| `admission-denied` | the removal of the label and the counter, whose tests of the uid and the counter hold, answered 422 with a message naming a `ValidatingAdmissionPolicy` that, with its binding, refuses any change of the label; a dry run of the removal, refused, shows the policy in force first, and the policy and its binding are deleted after |
+| `forbidden` | that removal as `legion/no-grant`, which `kubectl auth can-i` says may not patch a Sandbox, answered 403 |
+| `not-found` | that removal of a Sandbox name a GET answers 404, answered 404 |
+| `already-exists` | the POST again, answered 409 `AlreadyExists` |
+| `too-many-requests` | a GET as `legion/apf-limited`, which may read Sandboxes, answered 429 with a `Retry-After` and naming the priority level a FlowSchema of precedence 50 sends the account to (Limited, rejecting, with zero nominal shares and none lent or borrowed); the GETs go in bursts of 100 at once, since a lone one may be seated, the level takes one share where ten bursts at zero meet no 429, and its objects are deleted after |
+| `suspended` | the Sandbox is still Suspended and marked, and the `legion` namespace holds no pod |
+
+Before each refused write the check reads the Sandbox and fails unless it is the run's, marked `high` at counter `"1"`, and after it fails unless the Sandbox's uid, generation and spec are as they were.
+`SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`, which must be set, keeps each answer as `<check>.json`, `root-marked-sandbox.json`, `versions.txt`, the transcript and, on a failure, what the cluster held.
+
+## gateway-class-kind.sh
+
+```sh
+bash scripts/e2e/gateway-class-kind.sh     # → "gateway class kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=gateway-class-kind     # the same, on a GitHub-hosted runner, at the branch's head
+```
+
+Check `c-kind-mark` of dispatch://INFRA-7650: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
+Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd`, `diff` and a tar that supports `--zstd`;
+it installs kind and takes its node image as `shared-clone-kind.sh` does, and its pods run the worker image of the checkout's own commit, by digest, as `shared-clone-kind.sh`'s do, so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for that script's reason.
+Its cluster is [`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s, `legion-gateway-class-<pid>`, deleted on any exit with the Postgres (the CI's pinned pgvector, `max_connections=300`, a database for each driver) and the NATS servers ([`lib/nats-image.sh`](#libnats-imagesh)'s image, one for each driver) it starts beside it on the kind network.
+
+The driver, `TestTheGatewayClassMarkLive` (`internal/daemon/gateway_class_live_test.go`, `-tags e2e`), boots the whole daemon as `legion start` does (`run`, through the package's `startDaemonLoggingFor`), from the `controller: daemon` `legion.yaml` the daemon's own loader reads (`config.Load`; `internal/daemon/gateway_class_kind_test.go` writes it), with `runtime: kubernetes` on the cluster.
+So the daemon's own Sandbox runtime makes every pod, under gVisor, and Dispatch's `issue.updated` events reach its real intake over the driver's own JetStream.
+It watches every pod and Sandbox of its namespace from before the boot, so a pod's first watch event (`ADDED`) is the pod as Agent Sandbox made it.
+It measures each change's 30 seconds from the insert of its `gateway_class` row, which the record's commit makes in its own transaction, to the pod's watch event that carries the change.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | an amd64 host, the tools, kind, and the worker image of `HEAD` by digest |
+| `drivers`, `drivers-built` | four static drivers built with `-trimpath`, in the background while the cluster comes up: the checkout's, and each negative control's from a scratch copy whose plant `sed` writes and `grep` checks, its diff printed: (a) no pod template a launch writes carries the label (`podTemplate`, which the Sandbox's create and step 1 render), step 2 writes no mark, and step 3's write-back puts back no label; (b) `WriteGatewayClass` answers written, with no patch, for a Sandbox that runs; (c) `gatewayClassOf` reads the own priority alone |
+| `cluster`, `agent-sandbox`, `gvisor`, `image` | as `shared-clone-kind.sh`'s, through the lib |
+| `store` | the Postgres on the kind network, and a database for each driver |
+| `head` | the checkout's driver in the `legion` namespace runs its eight cases, its end reads and control (d), and must print `TestTheGatewayClassMarkLive`'s own `--- PASS` line ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh)) and no failing observation: (1) the controller's Sandbox carries the label when made, and its pod at its first watch event, before it runs; (2) a P0 root fills the P0 bound of 1, a second P0 root's record commits while the bound holds it and its own row logs that it found no Sandbox, and once the operator lifts the bound its pod's first watch event carries the label, with no `gateway_class` row of it in between; a P1 root's pod carries none; (3) a running pod takes and loses the label as its own priority moves to P0 and back, first with no `resolved_priority`, as a Dispatch before INFRA-5793 sends it, then with it, each within 30 seconds; (4) a todo issue with no priority of its own, under a Dispatch parent never handed to Legion, which the daemon's admission starts as a root of its own, takes and loses the mark as the two events of `internal/intake/testdata/dispatch-resolved/resolved-only.json`, rewritten to the run's issues, resolve it to P0 from `OTHER-5` and to none, each within 30 seconds; (5) four launches at once, each held at one of the runtime's two holds (`LaunchAfterTemplate`, `LaunchBeforeRunning`) while a change of its record commits: held before step 2's last read, the pod's first watch event carries the changed mark; held after it and let go only once the change's row has logged its run, the pod carries it within 30 seconds and no line of the mark names the Sandbox after the release; (6) a promotion written on a Sandbox that a held launch leaves Suspended starts no pod, and the launch's pod carries the label at its first watch event; (7) with the daemon stopped, the label is taken off a P0 issue's template and the controller's and put on a P1 issue's, counters kept, and the daemon started again puts the three right within 2 minutes of its first `/readyz` 200; (8) under a `ValidatingAdmissionPolicy` that refuses every change of the label (CEL of `sandbox-patch-answers-kind.sh`'s, in force once a dry run is refused) a promotion leaves the pod unlabelled and the daemon's refusal line names the policy, a demotion and a promotion follow, another refused issue's Sandbox is deleted and the daemon names it gone and writes it no more, and once the policy goes the pod carries the label within 30 seconds, with one line of that write; the end: every pod it read keeps its Sandbox's uid, its uid and each container's restarts and start, the controller's claim its uid, no claim records an update round and no line names one, no Sandbox's labels, volume claim template, claim or Secret carries the key and only the controller's and P0 issues' pods do, and each line of a write of the mark names its Sandbox, its target, value, counter and cause and matches what the watch saw, as each label change has its line; control (d): a P0 pod the driver deletes comes back with a new uid, which the uid comparison reads as changed, and the label at its first watch event |
+| `controls` | the three controls' drivers at once, each in a namespace (`legion-control-<a\|b\|c>`), a database and a NATS server of its own, their output in `driver-control-<a\|b\|c>.log` |
+| `control-a`, `control-b`, `control-c` | each control's driver exits non-zero, boots its daemon (`--- PASS: …/boot`) and fails its case or cases at its failing observation (`FAILING OBSERVATION <case> <kind>: …`), which the check prints and `controls.txt` keeps: (a) cases 1 and 2 at their pods' first watch event, (b) case 3 and (c) case 4 at their 30 seconds |
+
+What the proof stands in for lies outside the mark:
+every role's agent is a sleep stub, through the boot's edit of the runtime's options (`overrides.editSandboxOptions`), with an hour's registration deadline and no idle release, since no stub registers or takes a turn;
+the boot's image probe is a stand-in (`overrides.probe`), since the cluster has no route for the agents' models the real probe resolves;
+the App tokens are placeholders, the providers Secret holds placeholders, Dispatch is the package's board answering each issue on `octocat/Hello-World`, GitHub and the shared leak check are stand-ins in the driver, and Envoy's listener is the package's `noticeListener`.
+The loader, the daemon's boot, intake, record, outbox and Sandbox runtime, Agent Sandbox's controller, the repository cache, the init containers and gVisor are the real ones.
+`gateway_class_kind_test.go`, untagged, loads the proof's `legion.yaml` with `config.Load` on every `go test`, holds the providers Secret to its key, and holds the boot to applying the proof's edit after its own wiring and to its probe stand-in.
+`GATEWAY_CLASS_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, `build.log`, `run.txt` on a hosted run, `observed.txt` (the checkout's driver's `observe` lines), `controls.txt`, each driver's output (`driver-<name>.log`) and the cluster's objects after it (`cluster-<name>.txt`), and, for each driver, a directory holding its `legion.yaml`, the daemon's log (`daemon.log`), every pod and Sandbox watch event (`pod-events.jsonl`, `sandbox-events.jsonl`), its observations and failing observations (`observations.txt`), the `gateway_class` rows it saw (`gateway-rows.tsv`) and, for the checkout's, the state at its end (`state-end.json`); on a failure, what the `legion` namespace held (`cluster-at-failure.txt`).
 
 ## cache-remake-kind.sh
 
@@ -5408,7 +5489,7 @@ Every form exits 2 on an argument refusal (a `--record` in a directory that does
 ## lib/transcript.sh
 
 The stage proof's transcript.
-`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
+`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -5442,7 +5523,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5534,7 +5615,7 @@ The line must start with that exact text at its first column, and the text is fi
 awk's `index` matches the text, which awk reads from the environment of its one command rather than from `-v`, which reads backslash escapes in a value; grep would read a pattern.
 LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as its stdin, and one of the form `name=value` as a variable to set, after which it reads its stdin, so either would read the caller's stdin in place of LOG.
 
-[`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
+[`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), [`gateway-class-kind.sh`](#gateway-class-kindsh) (the checkout's driver's check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
 [`lib/go-tests-passed.test.ts`](lib/go-tests-passed.test.ts) (`bun test scripts/e2e/lib`) drives the function over the log of a run whose `-run` matched no test, a skip, a longer name's line and a subtest's line, over a LOG whose path awk would read as a `name=value` assignment while stdin holds the test's line and a LOG that does not exist, and over a call that names no test and one that names an empty test, and the code of the first two callers that reads its driver's output over a stand-in driver that exits 0: `drive` taken out of its script, and the whole of `dispatch-broker.sh` over stand-ins of `go`, `psql` and `python3`.
 
 ## lib/rig.sh
@@ -6273,7 +6354,7 @@ The file sets `stall_reminder_needle`, a sentence of `owedReminder` in `packages
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -6287,7 +6368,7 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 

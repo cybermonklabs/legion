@@ -402,6 +402,14 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
 // first, and it is empty at every other phase. So each write records in the column the role of
 // the step the issue stands at as that write left it.
+//
+// gateway_class_seq is the fencing counter of the issue's gateway-class mark (D6 of
+// dispatch://INFRA-7650). It is named nowhere in the insert column list, so every newly recorded
+// issue starts at the column's default 1. In the update set it is raised by one only when $55 is
+// true (PutIssue found the stored row's StartsNow differs from the written issue's); otherwise the
+// column keeps its stored value unchanged so a copy read before another writer never writes it
+// back. Its only other writer is store.Store.RaiseGatewayClass, which also holds the row's lock
+// (`for update`).
 var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
@@ -438,23 +446,33 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = excluded.generation,
-		observed_step_role = excluded.observed_step_role
+		observed_step_role = excluded.observed_step_role,
+		gateway_class_seq = case when $55::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
+	_, err := s.PutIssueNotingGatewayClass(ctx, tx, issue)
+	return err
+}
+
+// PutIssueNotingGatewayClass writes issue as PutIssue does, and answers the outbox key
+// (OutboxRow.Issue) of the gateway_class row it queued, or "" when the write queued none. The
+// daemon's projectRecords wrapper calls it so only a write that actually queued a gateway_class
+// row wakes LaneGatewayClass on commit.
+func (s *Postgres) PutIssueNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue) (string, error) {
 	switch {
 	case issue.Repo == "":
-		return fmt.Errorf("record issue %s: repository is required", issue.Key)
+		return "", fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
-		return fmt.Errorf("record issue %s: default branch is required", issue.Key)
+		return "", fmt.Errorf("record issue %s: default branch is required", issue.Key)
 	case issue.GitHubRepo == "":
-		return fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
+		return "", fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
 	case !strings.EqualFold(issue.GitHubRepo, issue.Repo):
-		return fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
+		return "", fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
 	case issue.Generation > maxInt64:
-		return fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
+		return "", fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
 	case issue.NextChange > maxInt64:
-		return fmt.Errorf("put issue %s: next change %d does not fit a bigint", issue.Key, issue.NextChange)
+		return "", fmt.Errorf("put issue %s: next change %d does not fit a bigint", issue.Key, issue.NextChange)
 	}
 	noteIssueWrite(ctx, issue.Key)
 	var heldFrom any
@@ -517,53 +535,90 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
 		StandsAt(issue) == phase.Step}
-	// With the state events on (PublishState), the write is compared with the row it replaces:
-	// the observed columns are read with the row locked, so nothing moves them before the upsert,
-	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
-	// values compared, and the values the event carries, are the row the state route reads, not
-	// the Go values handed in. The read and the upsert are two statements on purpose: in one
+	// Before the upsert, read the existing row with `for update` so concurrent writers serialize on
+	// it: always the priority columns, which say whether the write moves the gateway class, so
+	// whether the upsert raises gateway_class_seq and a gateway_class row is queued, and with the
+	// state events on (PublishState), the observed columns in that same read
+	// (lockedIssueBeforeWrite). The read and the upsert are two statements on purpose: in one
 	// statement the old row is read only while a CTE that locks it runs ahead of the upsert, and
 	// Postgres keeps no such order on its own — read after the upsert, the CTE skips the row the
 	// upsert replaced and answers no row, so the write would read as a first write with no error.
-	// The switch decides the read of the old row and the queue alone: the upsert is one statement
-	// either way, and a write with the events off returns once it is written. The upsert has no
-	// condition, so it always returns the row it wrote. The row is due at the transaction's own
-	// time, now(), read with the write since the store has no clock.
+	// The upsert returns the observed columns as Postgres stores them — its times at microseconds —
+	// and the transaction's own time, now(), read with the write since the store has no clock.
 	state := s.state.Load()
-	var before *IssueObservation
-	if state != nil {
-		var err error
-		if before, err = lockedObservedIssue(ctx, tx, issue.Key); err != nil {
-			return fmt.Errorf("put issue %s: read what Dispatch observes of it: %w", issue.Key, err)
-		}
+	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
+	if err != nil {
+		return "", fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
 	}
+	writtenHigh := issue.StartsNow()
+	raiseGatewaySeq := before.existed && before.high != writtenHigh
+	args = append(args, raiseGatewaySeq)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, putIssueSQL, args...), &due)
 	if err != nil {
-		return fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+	}
+	var gatewayKey string
+	if (!before.existed && writtenHigh) || raiseGatewaySeq {
+		target := GatewayClass{Issue: issue.Key}
+		row, err := NewOutboxRow(GatewayClassKey(issue.Project, target), target, due)
+		if err != nil {
+			return "", fmt.Errorf("put issue %s: build its gateway-class row: %w", issue.Key, err)
+		}
+		if err := s.Enqueue(ctx, tx, row); err != nil {
+			return "", fmt.Errorf("put issue %s: queue its gateway-class row: %w", issue.Key, err)
+		}
+		gatewayKey = row.Issue
 	}
 	if state == nil {
-		return nil
+		return gatewayKey, nil
 	}
-	changes, err := issueChanges(before, after)
+	changes, err := issueChanges(before.observed, after)
 	if err != nil {
-		return fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
-	return s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due)
+	if err := s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due); err != nil {
+		return "", err
+	}
+	return gatewayKey, nil
 }
 
-// lockedObservedIssue is what Dispatch observes of the issue key as its record stores it, read
-// with the row locked until tx ends, so that no other write moves it before tx's own write; nil
-// for an issue the record does not hold yet.
-func lockedObservedIssue(ctx context.Context, tx pgx.Tx, key string) (*IssueObservation, error) {
-	observed, err := scanObservedIssue(tx.QueryRow(ctx, "select "+observedIssueColumns+" from issues where key = $1 for update", key))
+// issueBeforeWrite is what PutIssue reads from the locked existing issues row before its upsert:
+// whether a row existed, its gateway class (Issue.StartsNow), and, when state events are on, what
+// Dispatch observes of it (IssueObservation).
+type issueBeforeWrite struct {
+	existed  bool
+	high     bool
+	observed *IssueObservation
+}
+
+// lockedIssueBeforeWrite locks the issues row of key (`for update`) until tx ends and reads its
+// priority columns; when withObserved is true it reads observedIssueColumns in the same statement
+// so PutIssue never issues a second lock read.
+func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
+	var priority, resolvedPriority *int
+	var resolvedKnown bool
+	var observed *IssueObservation
+	var err error
+	if withObserved {
+		var obs IssueObservation
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority)
+		observed = &obs
+	} else {
+		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority from issues where key = $1 for update", key).
+			Scan(&priority, &resolvedKnown, &resolvedPriority)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return issueBeforeWrite{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return issueBeforeWrite{}, err
 	}
-	return &observed, nil
+	own, _ := DispatchPriority(priority)
+	resolved, _ := DispatchPriority(resolvedPriority)
+	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
+	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
 }
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),

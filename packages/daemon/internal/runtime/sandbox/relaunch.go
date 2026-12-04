@@ -9,15 +9,18 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -244,6 +247,18 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // before it writes the first Secret (provision), so the record is never on a Sandbox that owns a
 // Secret. A Sandbox that a replacement creates carries no record.
 //
+// A launch that builds its pod writes the gateway-class mark of its target (D5 of
+// dispatch://INFRA-7650): the create of a Sandbox carries the mark of a read of the target made
+// just before it (createSandbox); the pod template is written whole while the Sandbox is
+// Suspended, with the mark D4's rule decides from a read of the Sandbox and then of the target
+// (writeLaunchTemplate); the mark is written again from fresh reads until a pass finds nothing to
+// write, the launch's last read of the record (settleLaunchMark); and only then is the Sandbox set
+// Running, fenced to that pass's mark (setLaunchRunning), so the pod starts with the mark of that
+// last read or a newer one a change's own row wrote. A try that fails with a write of the mark
+// refused or its answer lost tells the daemon of the target before it fails
+// (Options.LaunchMarkRefused), whose row writes the mark at its own pace. A launch that keeps a
+// live pod writes no template, so no mark.
+//
 // A Resume of a session by its id alone (spec.ResumeSession without ResumeByAgent) whose role's
 // launcher has not said in its hello that it can look the id up ends once that launcher has
 // connected, with an error wrapping runtime.ErrSessionLookupUnavailable that names the claim, its
@@ -279,7 +294,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	tryBound := r.tryBound(l)
 	bounded, cancel := context.WithTimeout(ctx, tryBound)
 	defer cancel()
+	// A try that fails with its pod's gateway-class mark still due (markDue) tells the daemon before
+	// it fails (Options.LaunchMarkRefused), on a bound of its own, since the try's bound or the
+	// caller's end may be what failed it.
 	fail := func(step string, err error) (runtime.Locator, error) {
+		var due *markDue
+		if errors.As(err, &due) && r.launchMarkRefused != nil {
+			telling, cancel := call(context.WithoutCancel(ctx))
+			r.launchMarkRefused(telling, due.target)
+			cancel()
+		}
 		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, err))
 	}
 	s, err := r.ensureSandbox(bounded, l)
@@ -570,11 +594,25 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
 			return fail("write its launcher secrets", err)
 		}
-		template := r.podTemplate(l)
-		running, err := r.patch(bounded, s,
-			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template},
-			jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
-		)
+		// The template and the mode that starts the pod are written apart, with the gateway-class
+		// mark settled between them (D5 of dispatch://INFRA-7650): the whole template while the
+		// Sandbox is still Suspended (writeLaunchTemplate), the mark again from fresh reads until a
+		// pass finds nothing to write (settleLaunchMark), and only then the Running mode, fenced to
+		// that pass's mark (setLaunchRunning). The live proof holds the launch on either side of the
+		// passes (Options.LaunchAfterTemplate, LaunchBeforeRunning). A try that fails at any of the
+		// three suspends the Sandbox again, as a failed Running patch always did.
+		if err := r.writeLaunchTemplate(bounded, &l, s); err != nil {
+			r.suspendFailedLaunch(ctx, spec.Claim, s)
+			return fail("write its pod template", err)
+		}
+		r.holdLaunch(bounded, r.launchAfterTemplate, l, s)
+		last, want, err := r.settleLaunchMark(bounded, l, s)
+		if err != nil {
+			r.suspendFailedLaunch(ctx, spec.Claim, s)
+			return fail("settle its gateway-class mark", err)
+		}
+		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
+		running, err := r.setLaunchRunning(bounded, l, last, want)
 		if err != nil {
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("set its sandbox running", err)
@@ -1061,24 +1099,29 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // mints bounded by call, and the store reads and launcher frames bounded by their context alone,
 // the try's — counted generously, every retry and rare branch included, since the bound they size
 // (launchBound) must never be shorter than a legitimate try. Per try (relaunchPodCalls):
-// ensureSandbox's Get, its Create or relabel patch and that relabel's store read, and for a Sandbox
-// being deleted the wait's last Get, past its deadline, and the Get and Create after it (6); the
-// suspension patch, or for a Sandbox already Suspended the patch of the reset mark, which a try
-// sends in its place (1); the Get of the pod the store does not yet hold, which the relabel's or
-// the suspension's record of the daemon's end makes before its patch where the pod store lags the
-// API (meanToEndPodOf), once a try at most, since the relabel leaves the Sandbox Suspended and the
+// ensureSandbox's Get, its Create, which reads its target's record first, or its relabel patch and
+// that relabel's store read, and for a Sandbox being deleted the wait's last Get, past its
+// deadline, and the Get and the Create after it, with its read of the record (7); the suspension
+// patch, or for a Sandbox already Suspended the patch of the reset mark, which a try sends in its
+// place (1); the Get of the pod the store does not yet hold, which the relabel's or the
+// suspension's record of the daemon's end makes before its patch where the pod store lags the API
+// (meanToEndPodOf), once a try at most, since the relabel leaves the Sandbox Suspended and the
 // patch of a Sandbox already Suspended records nothing (1); awaitPodGone's confirming Get, which
 // may begin just before its deadline (1); provision's token mint and its Secret upsert's Get,
-// Delete and Create (4), and its repository cache's ensure (cacheEnsureCalls); the Running patch
-// (1); awaitNewPod's confirming Get, which may begin just before its deadline too (1); the stop of
-// an earlier generation (1); the address record patch (1); the Start frame (1) — 18, the cache's
-// ensure apart.
+// Delete and Create (4), and its repository cache's ensure (cacheEnsureCalls); the writes of the
+// pod template and the mark (D5 of dispatch://INFRA-7650): step 1's Get of the Sandbox, its read
+// of the record, a raise of the record and its template patch (4), step 2's pass that writes, with
+// the same four, and its pass that finds nothing to write, its Get and its read (6), and step 3's
+// Running patch and, after that patch failed its test, its Get, the write-back and the Running
+// patch again (4); awaitNewPod's confirming Get, which may begin just before its deadline too (1);
+// the stop of an earlier generation (1); the address record patch (1); the Start frame (1) — 32,
+// the cache's ensure apart.
 // A try that replaces its Sandbox for another disk shape or a reset of its kept volume
-// (replaceSupersededSandbox) still spends two calls more, and so sets the count at 20: its
+// (replaceSupersededSandbox) still spends two calls more, and so sets the count at 34: its
 // deleteStoredSandbox Get; deleteSandbox's Get of the pod before its delete (meanToEndPodOf),
 // which it makes every time, since the store holds no pod once awaitPodGone has seen it go; the
-// fenced Delete, awaitSandboxDeleted's confirming Get and the Create (5) against the 3 of the 6
-// above that ensureSandbox's wait for a Sandbox being deleted spends.
+// fenced Delete, awaitSandboxDeleted's confirming Get, and the Create with its read of the record
+// (6) against the 4 of the 7 above that ensureSandbox's wait for a Sandbox being deleted spends.
 // That try never takes that wait: a Sandbox that ensureSandbox waited out is gone, and the one it
 // creates in its place already has the disk shape that the launch renders (sandboxManifest),
 // carries no reset mark and has no pod, so the launch does not replace it.
@@ -1086,8 +1129,8 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // release's record that the Secrets are deleted (secretsReleasedAnnotation, annotate).
 // Only a try that does not replace its Sandbox sends it, because the Sandbox that a replacement
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
-// for the same reason, so that try never spends the 3 calls of the wait for a Sandbox being
-// deleted. It thus spends 16 calls at the most, the cache's ensure apart, under the 20.
+// for the same reason, so that try never spends the 4 calls of the wait for a Sandbox being
+// deleted. It thus spends 29 calls at the most, the cache's ensure apart, under the 34.
 // Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
 // roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
 // writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
@@ -1098,7 +1141,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls  = 20 + cacheEnsureCalls
+	relaunchPodCalls  = 34 + cacheEnsureCalls
 	relaunchRoleCalls = 9
 	// cacheEnsureCalls is one ensure of a repository's cache (ensureRepositoryCache) at its most:
 	// ensureCacheSandbox's Get and Create, the Get after a Create that found the name taken, and
@@ -1269,20 +1312,22 @@ func (r *Runtime) stillFetching(pod *corev1.Pod) string {
 	return "; its " + initContainer + doing + r.fetchCacheState(pod)
 }
 
-// suspendFailedLaunch sets the Sandbox of a launch that failed once its Running patch was sent
-// Suspended again. The patch may have been applied even when its answer was an error, and a pod the
-// controller made later would run a valid token for a claim the supervisor counts as failed. It is
-// not cancelled with the caller, and it is bounded by apiTimeout: it is part of the launch, so it
-// waits out an API server answering it overloaded (resend), but no longer than that, so a daemon
-// stop never waits a boot timeout on it. That bound is the suspension patch's alone, since the
-// suspension sends no other request: its record of the daemon's end reads the pod store alone
-// (daemonEnd.storeOnly, meanToEndStoredPodOf). Both callers reach it, in the usual case, with no
-// pod in the store, so the API read the other acts make where the store lags (meanToEndPodOf)
-// would come before the patch nearly every time, and a read slow to answer, or answered overloaded
-// and sent again, could spend the bound and have the patch fail on it, leaving the Sandbox Running.
-// A pod the store has not yet seen is the pod of a launch that failed before its role started,
-// which no claim's locator names, so a record of its end would answer for no claim. A suspension
-// that still fails is logged; the next relaunch suspends the Sandbox in any case.
+// suspendFailedLaunch sets the Sandbox of a launch that failed once it wrote its pod template
+// (writeLaunchTemplate) Suspended again, whichever of the template, the mark's passes and the
+// Running patch failed it. The Running patch may have been applied even when its answer was an
+// error, and a pod the controller made later would run a valid token for a claim the supervisor
+// counts as failed. It is not cancelled with the caller, and it is bounded by apiTimeout: it is
+// part of the launch, so it waits out an API server answering it overloaded (resend), but no
+// longer than that, so a daemon stop never waits a boot timeout on it. That bound is the
+// suspension patch's alone, since the suspension sends no other request: its record of the
+// daemon's end reads the pod store alone (daemonEnd.storeOnly, meanToEndStoredPodOf). Every
+// caller reaches it, in the usual case, with no pod in the store, so the API read the other acts
+// make where the store lags (meanToEndPodOf) would come before the patch nearly every time, and a
+// read slow to answer, or answered overloaded and sent again, could spend the bound and have the
+// patch fail on it, leaving the Sandbox Running. A pod the store has not yet seen is the pod of a
+// launch that failed before its role started, which no claim's locator names, so a record of its
+// end would answer for no claim. A suspension that still fails is logged; the next relaunch
+// suspends the Sandbox in any case.
 //
 // The suspension is sent as for a Running Sandbox, whatever s says, since the Running patch may
 // have been applied, over the pod the store holds as it stands before the suspension
@@ -1304,33 +1349,36 @@ func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s 
 }
 
 // ensureSandbox is the claim's Sandbox read from the API, created Suspended when absent, with a
-// template the Running patch replaces before any pod exists. One being deleted is waited out
-// first, bounded by the boot timeout; one by the claim's name that is not this project's is a
-// refusal.
+// template the launch's own template write replaces before any pod exists (writeLaunchTemplate).
+// One being deleted is waited out first, bounded by the boot timeout; one by the claim's name that
+// is not this project's is a refusal. A create whose answer was lost, or was overloaded or a
+// conflict (followCreate), is followed by this read by its name, which takes the Sandbox the
+// create made, or creates again; a try that ends before that read ends with the launch's mark due
+// and no uid (markDue).
 //
 // A Sandbox fits a launch when it carries the tree label the launch's pod carries, none for the
 // controller's pod. It is made for an issue, whose key, so its Sandbox's name, outlives a move to
 // another tree: a child of a closed tree re-admitted as a root of its own finds the Sandbox its old
 // tree left, labelled with that tree. Such a Sandbox is relabelled for this launch's tree and
 // kept, once no stored claim of the issue in another tree may still run a process there
-// (Store.IssueRunsElsewhere); the Running patch rewrites its pod template, labels included, before
-// any pod runs. Of the old tree's work, only a kept volume comes with it. An issue pod's own
-// ephemeral volume (issuePod.disk) went with that pod, so the relabelled Sandbox's first pod
-// brings a disk of its own and provisions the issue's workspace afresh. A kept volume (keptVolume)
-// is the Sandbox's own claim, whose template carries no tree label, so it stays with the Sandbox
-// and its next pod mounts it. One its old tree left Running — the old tree's close suspended every
-// role of it, but the issue's suspension never ran, since the issue had moved — is suspended in the
-// same patch, so the relaunch waits its pod out; that pod's end is recorded as the daemon's own
-// before the patch (meanToEndPodOf), so its roles are charged as any end of the daemon's is. One a
-// claim of the old tree may still run in is a refusal, since replacing it would end that claim. An
-// issue Sandbox of another disk shape than the launch renders (supersededDisk) reaches here and is
-// returned as it is: one of the release before the pod-owned disk, or one that a change of
-// keep_volume, the issue's sandbox or the volume's class, size or access modes left behind. The
-// boot census lets it through and names it rather than refusing the daemon (treeVolumeLayout), and
-// the relaunch replaces it, Sandbox and claim together, with or after its pod
-// (replaceSupersededSandbox). Nothing here deletes a Sandbox. One it creates carries the name of
-// the pod a replacement whose own Create failed left stranded (createSandbox), so the roles that
-// replacement ended are read as displaced from it.
+// (Store.IssueRunsElsewhere); the launch's template write rewrites its pod template, labels
+// included, before any pod runs. Of the old tree's work, only a kept volume comes with it. An
+// issue pod's own ephemeral volume (issuePod.disk) went with that pod, so the relabelled Sandbox's
+// first pod brings a disk of its own and provisions the issue's workspace afresh. A kept volume
+// (keptVolume) is the Sandbox's own claim, whose template carries no tree label, so it stays with
+// the Sandbox and its next pod mounts it. One its old tree left Running — the old tree's close
+// suspended every role of it, but the issue's suspension never ran, since the issue had moved — is
+// suspended in the same patch, so the relaunch waits its pod out; that pod's end is recorded as the
+// daemon's own before the patch (meanToEndPodOf), so its roles are charged as any end of the
+// daemon's is. One a claim of the old tree may still run in is a refusal, since replacing it would
+// end that claim. An issue Sandbox of another disk shape than the launch renders (supersededDisk)
+// reaches here and is returned as it is: one of the release before the pod-owned disk, or one that
+// a change of keep_volume, the issue's sandbox or the volume's class, size or access modes left
+// behind. The boot census lets it through and names it rather than refusing the daemon
+// (treeVolumeLayout), and the relaunch replaces it, Sandbox and claim together, with or after its
+// pod (replaceSupersededSandbox). Nothing here deletes a Sandbox. One it creates carries the name
+// of the pod a replacement whose own Create failed left stranded (createSandbox), so the roles
+// that replacement ended are read as displaced from it.
 func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error) {
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	// refused is the relabel the API server refused as invalid, and refusedAt the resourceVersion its
@@ -1338,21 +1386,33 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	// refusal was the patch's own, and it is the answer.
 	var refused error
 	var refusedAt string
+	// unanswered is a create whose fresh write follows (followCreate), until the read by its name
+	// that write makes; overloaded counts the create's overloaded answers.
+	var unanswered bool
+	overloaded := 0
 	tree := r.labels(l)[labelTree]
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			created, err := r.createSandbox(ctx, l)
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
-				continue
+			if err == nil {
+				return created, nil
 			}
-			if err != nil {
+			if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
 				return nil, err
 			}
-			return created, nil
+			unanswered = true
+			continue
 		}
 		if err != nil {
+			if unanswered {
+				return nil, dueMark(l, "", err)
+			}
 			return nil, err
+		}
+		if unanswered {
+			r.foundCreated(l.name)
+			unanswered = false
 		}
 		s, err := decodeSandbox(u)
 		if err != nil {
@@ -1527,6 +1587,34 @@ func sameClaimTemplate(a, b volumeClaimTemplate) bool {
 		sameAccessModes(a.Spec.AccessModes, b.Spec.AccessModes)
 }
 
+// sameBuiltTemplate is whether stored, a Sandbox's spec.podTemplate as the API server holds it, is
+// the template built, apart from the gateway-class mark (writeLaunchTemplate, D5 step 1 of
+// dispatch://INFRA-7650): each decoded as a corev1.PodTemplateSpec, with the gateway-class label
+// and the counter annotation dropped from each, the two compared as the API machinery compares
+// objects (equality.Semantic, which takes a quantity by its value and an empty map or slice for a
+// missing one). A matching mark proves nothing of the rest of a template, since a row writes the
+// mark alone; the API server stores a Sandbox's template as it was written, adding no default
+// (testdata/patch-answers/README.md, which TestABuiltTemplateEqualsItsStoredFormApartFromTheMark
+// holds this comparison to).
+func sameBuiltTemplate(built, stored podTemplate) bool {
+	a, aok := unmarkedTemplate(built)
+	b, bok := unmarkedTemplate(stored)
+	return aok && bok && equality.Semantic.DeepEqual(a, b)
+}
+
+// unmarkedTemplate is t as a corev1.PodTemplateSpec, through its JSON, with neither the
+// gateway-class label nor the counter annotation, or false where t does not round-trip.
+func unmarkedTemplate(t podTemplate) (corev1.PodTemplateSpec, bool) {
+	var spec corev1.PodTemplateSpec
+	raw, err := json.Marshal(t)
+	if err != nil || json.Unmarshal(raw, &spec) != nil {
+		return corev1.PodTemplateSpec{}, false
+	}
+	delete(spec.Labels, labelGatewayClass)
+	delete(spec.Annotations, gatewayClassSeqAnnotation)
+	return spec, true
+}
+
 // storageClassOf is the storage class a claim names, "" for none.
 func storageClassOf(spec corev1.PersistentVolumeClaimSpec) string {
 	if spec.StorageClassName == nil {
@@ -1586,6 +1674,11 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 // A daemon that restarts inside the gap has neither, and reads those roles' ends as deaths. No
 // other annotation travels, the reset mark (volumeResetAnnotation) among them, so the Sandbox that
 // a reset creates is not reset again for the pod that failed on the volume it replaced.
+//
+// A create whose answer was lost, or was overloaded or a conflict (followCreate), is followed by a
+// read of the Sandbox by its name: the one found is the one the create made, and the launch goes
+// on with its uid; where none is found, it creates again. A try that ends before that read ends
+// with the launch's mark due and no uid (markDue).
 func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement) (*sandbox, error) {
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
 		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
@@ -1595,25 +1688,56 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if err := r.deleteStoredSandbox(ctx, l.name); err != nil {
 		return nil, err
 	}
-	created, err := r.createSandbox(ctx, l)
-	if err != nil {
-		return nil, fmt.Errorf("create sandbox %s: %w", l.name, err)
+	deadline := r.clock.Now().Add(r.bootTimeout)
+	overloaded := 0
+	for {
+		created, err := r.createSandbox(ctx, l)
+		if err == nil {
+			return created, nil
+		}
+		if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
+			return nil, fmt.Errorf("create sandbox %s: %w", l.name, err)
+		}
+		found, ok, err := r.readMarkSandbox(ctx, l.name)
+		if err != nil {
+			return nil, dueMark(l, "", fmt.Errorf("read sandbox %s by its name after its create: %w", l.name, err))
+		}
+		switch gone := r.markGone(found, ok, ""); {
+		case gone == "":
+			r.foundCreated(l.name)
+			return found, nil
+		case ok:
+			return nil, dueMark(l, "", fmt.Errorf("sandbox %s, read by its name after its create, is %s", l.name, gone))
+		}
 	}
-	return created, nil
 }
 
 // createSandbox creates l's Sandbox as sandboxManifest makes it, naming on it the pod held for its
 // name as displaced (stranded), and drops that record once the API server holds a Sandbox of the
 // name: from then the object answers, where a restarted daemon reads it too, and the record would
-// only outlive the gap it was kept for. A Create answered AlreadyExists drops it as well — a resend
-// of one the server applied, under the launch turn nothing else of this daemon creates the name —
-// since evaluate never reads the record while a Sandbox exists, and one kept past that would be set
-// on whatever Sandbox the name is next created as, after an issue's close and re-admission, naming
-// a pod that Sandbox never ran. Any other failure keeps it: the name may still hold no Sandbox, and
-// the roles the replacement ended are read as displaced until one exists. sandboxManifest carries
-// no annotations of its own, so this sets the one key rather than the manifest threading it. So a
-// Sandbox that this creates carries no reset mark (volumeResetAnnotation).
+// only outlive the gap it was kept for. A Create answered AlreadyExists drops it as well — an
+// earlier create of the launch the server applied, under the launch turn nothing else of this
+// daemon creates the name — since evaluate never reads the record while a Sandbox exists, and one
+// kept past that would be set on whatever Sandbox the name is next created as, after an issue's
+// close and re-admission, naming a pod that Sandbox never ran. A Sandbox found by its name after a
+// create whose answer was lost drops it too (foundCreated). Any other failure keeps it: the name
+// may still hold no Sandbox, and the roles the replacement ended are read as displaced until one
+// exists. sandboxManifest carries no annotations of its own, so this sets the one key rather than
+// the manifest threading it. So a Sandbox that this creates carries no reset mark
+// (volumeResetAnnotation).
+//
+// The create is a write of the gateway-class mark (D5 step 0 of dispatch://INFRA-7650): its template
+// carries the mark of a read of the launch's target made just before it (readGatewayMark). It is
+// sent once, through the mark client with MaxRetries(0) and outside resend, so every answer is the
+// launch's: a create that carries the label logs R5's line, and an answer other than success logs
+// one Warn line with the mark's fields, saying that a fresh write follows. Its error is that answer,
+// as a createAnswer, which its caller follows (followCreate), or a read of the target that failed
+// before anything was sent.
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	want, err := r.readGatewayMark(ctx, &l)
+	if err != nil {
+		return nil, err
+	}
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
@@ -1623,14 +1747,398 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	if err != nil {
 		return nil, err
 	}
-	created, err := r.sandboxClient().Create(ctx, object, metav1.CreateOptions{})
+	body, err := object.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("encode sandbox %s: %w", l.name, err)
+	}
+	created, err := markAnswered(r.marks.Post().Namespace(r.namespace).Resource(sandboxGVR.Resource).Body(body).MaxRetries(0).Do(ctx))
 	if held != "" && (err == nil || apierrors.IsAlreadyExists(err)) {
 		r.unstrand(l.name)
 	}
-	if err != nil {
-		return nil, err
+	var uid string
+	if err == nil {
+		uid = string(created.UID)
 	}
-	return decodeSandbox(created)
+	fields := append(markFields(l.name, uid, want),
+		"value", classValue(want.high()), "counter", strconv.FormatInt(want.counter(), 10), "cause", want.cause())
+	if err != nil {
+		r.warnMarkRefusal(err, fields)
+		return nil, &createAnswer{err: err}
+	}
+	if want.high() {
+		r.log.Info(markWrittenLine, fields...)
+	}
+	return created, nil
+}
+
+// createAnswer is Kubernetes' answer to a create of a launch's Sandbox other than its success, or
+// the error that stood for an answer that never came (createSandbox), as its caller follows it
+// (followCreate).
+type createAnswer struct{ err error }
+
+func (a *createAnswer) Error() string { return a.err.Error() }
+func (a *createAnswer) Unwrap() error { return a.err }
+
+// followCreate is what follows a create of l's Sandbox that answered err (createSandbox), bounded by
+// deadline (D5 step 0 of dispatch://INFRA-7650). A lost answer, an overload, and AlreadyExists, the
+// answer to a create after one whose answer was lost and which the server applied, are followed by
+// a fresh write of the create: after an overload's backoff (resend's, Options.BusyBackoff), the
+// caller reads the Sandbox by its name and takes the one it finds, or creates again, and nil says
+// so. Any other refusal ends the try, as do a bound that leaves no room for that read and an end
+// of ctx: the error then carries the launch's mark due with no uid (markDue), which the daemon's
+// row of it writes once it pins the Sandbox it reads. An error of createSandbox that is no answer to
+// a create, a read of the target that failed before anything was sent, is the try's as it is.
+func (r *Runtime) followCreate(ctx context.Context, l launch, err error, overloaded *int, deadline time.Time) error {
+	var created *createAnswer
+	if !errors.As(err, &created) {
+		return err
+	}
+	if answered(err) && !serverBusy(err) && !apierrors.IsAlreadyExists(err) {
+		return dueMark(l, "", err)
+	}
+	var wait time.Duration
+	if serverBusy(err) {
+		*overloaded++
+		wait = backoff.Wait(r.busyBackoff, *overloaded)
+	}
+	if ctx.Err() != nil || !r.clock.Now().Add(wait).Before(deadline) {
+		return dueMark(l, "", err)
+	}
+	if wait > 0 {
+		if slept := backoff.Sleep(ctx, wait); slept != nil {
+			return dueMark(l, "", errors.Join(err, slept))
+		}
+	}
+	return nil
+}
+
+// foundCreated drops the pod kept for the Sandbox name as displaced (stranded) once a read by the
+// name finds the Sandbox a create whose answer was lost made, as createSandbox drops it once the
+// API server holds a Sandbox of the name.
+func (r *Runtime) foundCreated(name string) {
+	if held, _ := r.strandedPod(name); held != "" {
+		r.unstrand(name)
+	}
+}
+
+// readGatewayMark reads what l's target wants now (launchWant) and puts that mark on l's template,
+// answering what it read (D1 to D3 of dispatch://INFRA-7650): high at the running boot's id for the
+// controller's pod, the record's class and counter for an issue with a record, and no label at
+// counter 0 for a key with none. It is the mark the create of l's Sandbox carries (createSandbox);
+// the template the launch writes over it takes the mark D4's rule decides from a read of the
+// Sandbox (writeLaunchTemplate). An unset boot id, or a read of the record that fails, fails the
+// launch's try rather than writing a guessed mark or counter 0.
+func (r *Runtime) readGatewayMark(ctx context.Context, l *launch) (markWant, error) {
+	want, err := r.launchWant(ctx, *l)
+	if err != nil {
+		return markWant{}, err
+	}
+	l.gatewayMark = gatewayMark{high: want.high(), seq: want.counter()}
+	return want, nil
+}
+
+// launchWant is what l's target wants of its pod's template, read now: high at the running boot's
+// id for the controller (rule (c)), which reads no record, and for an issue its record (rule (a)),
+// or no label where this project holds none (rule (b)).
+func (r *Runtime) launchWant(ctx context.Context, l launch) (markWant, error) {
+	if _, controller := l.kind.(controllerPod); controller {
+		return r.controllerWant()
+	}
+	return r.issueWant(ctx, l.spec.Issue)
+}
+
+// launchTarget is l's target of the gateway-class mark, naming uid: the controller, whose launch
+// names no issue (validateControllerShape), or the issue's key.
+func launchTarget(l launch, uid types.UID) runtime.GatewayClassTarget {
+	if _, controller := l.kind.(controllerPod); controller {
+		return runtime.GatewayClassTarget{Controller: true, SandboxUID: string(uid)}
+	}
+	return runtime.GatewayClassTarget{Issue: l.spec.Issue, SandboxUID: string(uid)}
+}
+
+// markDue is the error a launch's try fails on while the gateway-class mark of its pod is still due
+// (D5 of dispatch://INFRA-7650): Kubernetes refused a write of the mark the launch made, or its
+// answer was lost, and no later write of the launch landed the mark. relaunch tells the daemon of
+// target (Options.LaunchMarkRefused) before the try fails, so the daemon's row of it writes the
+// mark at its own pace.
+type markDue struct {
+	target runtime.GatewayClassTarget
+	err    error
+}
+
+func (e *markDue) Error() string { return e.err.Error() }
+func (e *markDue) Unwrap() error { return e.err }
+
+// dueMark is err as the error of a try that ends with l's mark due on its Sandbox of uid (none for
+// a create that left no Sandbox the launch read).
+func dueMark(l launch, uid types.UID, err error) error {
+	return &markDue{target: launchTarget(l, uid), err: err}
+}
+
+// dueAfter is err as the error of a try that ends while due, the answer of the launch's last write
+// of the mark that no later write landed, is not nil: with l's mark due on its Sandbox of uid
+// (dueMark), and err as it is otherwise. A try that ends because the Sandbox is gone
+// (errLaunchSandboxGone) owes it no mark.
+func dueAfter(l launch, uid types.UID, due, err error) error {
+	if due != nil && !errors.Is(err, errLaunchSandboxGone) {
+		return dueMark(l, uid, err)
+	}
+	return err
+}
+
+// holdLaunch calls hook, one of the live proof's holds of a launch (Options.LaunchAfterTemplate,
+// LaunchBeforeRunning), with l's target on its Sandbox s, where the proof set one.
+func (r *Runtime) holdLaunch(ctx context.Context, hook func(context.Context, runtime.GatewayClassTarget), l launch, s *sandbox) {
+	if hook != nil {
+		hook(ctx, launchTarget(l, s.UID))
+	}
+}
+
+// errLaunchSandboxGone is a launch's Sandbox, read by the launch, gone: none of its name, one
+// being deleted, or one of another uid (launchRead).
+var errLaunchSandboxGone = errors.New("the launch's Sandbox is gone")
+
+// launchRead reads the launch's Sandbox s from the API server (readMarkSandbox), never from the
+// informer, whose copy may lag the launch's own patch: the Sandbox as it stands, or
+// errLaunchSandboxGone where it is gone, being deleted or of another uid, which the line of a
+// Sandbox gone names.
+func (r *Runtime) launchRead(ctx context.Context, s *sandbox) (*sandbox, error) {
+	read, found, err := r.readMarkSandbox(ctx, s.Name)
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox %s: %w", s.Name, err)
+	}
+	if gone := r.markGone(read, found, string(s.UID)); gone != "" {
+		r.logMarkGone(s.Name, string(s.UID), gone)
+		return nil, fmt.Errorf("sandbox %s (uid %s): %w: %s", s.Name, s.UID, errLaunchSandboxGone, gone)
+	}
+	return read, nil
+}
+
+// waitOverloaded waits resend's backoff after the nth overloaded answer to a launch's write of the
+// mark (Options.BusyBackoff), before the fresh write that follows it, or answers why it cannot: ctx
+// ends first, or its deadline, the try's bound, leaves no room for the wait.
+func (r *Runtime) waitOverloaded(ctx context.Context, nth int) error {
+	wait := backoff.Wait(r.busyBackoff, nth)
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Add(wait).Before(deadline) {
+		return fmt.Errorf("the try's bound leaves no room for the backoff of %s after an overloaded answer", wait)
+	}
+	return backoff.Sleep(ctx, wait)
+}
+
+// templateWrite is the mark the whole template of a launch carries for decision, D4's over a
+// template that carried m (D2 of dispatch://INFRA-7650): the class and counter a set writes; for a
+// removal by rule (b), no label at counter 0, the counter of a target with no record, below every
+// record's; and where decision writes nothing, the label and the counter m read, 0 where it read
+// none.
+func templateWrite(m templateMark, decision markWrite) markWrite {
+	switch decision.op {
+	case markSet:
+		return decision
+	case markRemove:
+		return markWrite{op: markSet}
+	}
+	return markWrite{op: markSet, high: m.high(), seq: max(m.seq, 0)}
+}
+
+// writeLaunchTemplate is step 1 of a launch that builds its pod (D5 of dispatch://INFRA-7650), over
+// s, its Sandbox, which is Suspended on every path that reaches here: ensureSandbox and
+// replaceSupersededSandbox create a Sandbox Suspended, ensureSandbox's relabel of one an old tree
+// left Running suspends it in the same patch, and relaunch suspends a Sandbox it found Running and
+// waits its pod out first, so no pod is made from the template until step 3 (setLaunchRunning).
+// It reads the Sandbox from the API server and then what its target wants (launchWant), decides
+// the mark by D4's rule for the target's kind (markDecision: rule (a)'s raise of the record, rule
+// (b)'s removal, rule (c)'s high at the boot's id), and writes the whole template with that mark
+// (templateWrite) in one JSON patch of /spec/podTemplate alone, fenced to the uid and the counter
+// it read, or the resourceVersion (markFence). A write that changes the mark logs R5's line; one
+// that keeps the mark it read logs none, and step 2 logs that the template carries the mark the
+// record needs.
+//
+// A matching mark is no proof that the whole template landed, since a row can write the same
+// label and counter over the old template: where the patch failed its test or got no definite
+// answer (a lost answer, or an overload, after resend's backoff for it), the launch reads the
+// Sandbox again and writes the whole template again, with the mark D4 decides from that read,
+// until a read shows the template it built apart from the mark (sameBuiltTemplate). A failed test
+// after which the Sandbox reads unmoved was the patch's own refusal; it, every other refusal, and a
+// read or a bound that ends the try while a write is unanswered each end the try with the mark due
+// (markDue). Step 2 reads the Sandbox afresh, so this answers no copy of it.
+func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox) error {
+	overloaded := 0
+	// built is the template last sent; fenced is the read whose patch failed its test, until the
+	// next read; due is the answer of the last write while no read showed the template built.
+	var built *podTemplate
+	var fenced *sandbox
+	var due error
+	for {
+		read, err := r.launchRead(ctx, s)
+		if err != nil {
+			return dueAfter(*l, s.UID, due, err)
+		}
+		if built != nil && sameBuiltTemplate(*built, read.Spec.PodTemplate) {
+			return nil
+		}
+		if fenced != nil && unmoved(fenced, read) {
+			return dueMark(*l, s.UID, due)
+		}
+		want, err := r.launchWant(ctx, *l)
+		if err != nil {
+			return dueAfter(*l, s.UID, due, err)
+		}
+		m := markOf(read)
+		decision, want, err := r.markDecision(ctx, m, want)
+		if err != nil {
+			return dueAfter(*l, s.UID, due, err)
+		}
+		carried := templateWrite(m, decision)
+		l.gatewayMark = gatewayMark{high: carried.high, seq: carried.seq}
+		template := r.podTemplate(*l)
+		built, fenced = &template, nil
+		fields := append(markFields(read.Name, string(read.UID), want), "value", carried.value(), "counter", carried.counter(), "cause", want.cause())
+		_, err = r.sendMark(ctx, read, append(markFence(read, m, decision.op == markRemove),
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template}))
+		if err == nil {
+			if decision.op != markNone {
+				r.log.Info(markWrittenLine, fields...)
+			}
+			return nil
+		}
+		due = err
+		switch r.markAnswer(read, err, fields) {
+		case markGoneAtPatch:
+			return err
+		case markFenced:
+			fenced = read
+		case markOverloaded:
+			overloaded++
+			if waited := r.waitOverloaded(ctx, overloaded); waited != nil {
+				return dueMark(*l, s.UID, errors.Join(err, waited))
+			}
+		default:
+			if answered(err) {
+				return dueMark(*l, s.UID, err)
+			}
+		}
+	}
+}
+
+// settleLaunchMark is step 2 of a launch that builds its pod (D5): it reads the Sandbox s and then
+// what the target wants, and writes by D4's rule (writeMark), again after each write it makes,
+// until a pass finds nothing to write, which logs that the template carries the mark the record
+// needs. That pass holds the launch's last read of the record (the controller's reads none: its
+// last pass finds high at the boot's id or above), and it answers that pass's read and what the
+// target wanted at it. A failed test reads again at once, unless the read shows the Sandbox
+// unmoved, the patch's own refusal; an overload reads again after resend's backoff for it; any
+// other refusal or a lost answer, and a bound or a read that ends the try while a write is
+// unanswered, end the try with the mark due (markDue).
+func (r *Runtime) settleLaunchMark(ctx context.Context, l launch, s *sandbox) (*sandbox, markWant, error) {
+	overloaded := 0
+	var fenced *sandbox
+	var due error
+	for {
+		read, err := r.launchRead(ctx, s)
+		if err != nil {
+			return nil, markWant{}, dueAfter(l, s.UID, due, err)
+		}
+		if fenced != nil && unmoved(fenced, read) {
+			return nil, markWant{}, dueMark(l, s.UID, due)
+		}
+		want, err := r.launchWant(ctx, l)
+		if err != nil {
+			return nil, markWant{}, dueAfter(l, s.UID, due, err)
+		}
+		attempt, err := r.writeMark(ctx, read, want)
+		if err != nil {
+			return nil, markWant{}, dueAfter(l, s.UID, due, err)
+		}
+		fenced = nil
+		switch attempt.outcome {
+		case markUnneeded:
+			return attempt.sandbox, attempt.want, nil
+		case markLanded:
+			due = nil
+		case markGoneAtPatch:
+			return nil, markWant{}, attempt.answer
+		case markFenced:
+			due, fenced = attempt.answer, attempt.sandbox
+		case markOverloaded:
+			due = attempt.answer
+			overloaded++
+			if waited := r.waitOverloaded(ctx, overloaded); waited != nil {
+				return nil, markWant{}, dueMark(l, s.UID, errors.Join(due, waited))
+			}
+		default:
+			return nil, markWant{}, dueMark(l, s.UID, attempt.answer)
+		}
+	}
+}
+
+// setLaunchRunning is step 3 of a launch that builds its pod (D5), the write that starts the pod:
+// it sets last, the read of step 2's last pass, Running in a JSON patch of /spec/operatingMode that
+// tests last's uid and mark (runningOps), sent again while the API server answers it overloaded
+// (resend), as every request of a launch is. Where that test fails, it reads the Sandbox again, and
+// never the record, which the launch reads no more after its last pass: a counter above the last
+// pass's is a newer write, and the same counter and label at another resourceVersion is that
+// pass's mark, so it sets Running testing what it read; a lower counter or none, or another label,
+// is a removal that took the last pass's mark off, so it writes that mark back, fenced as every
+// write of the mark is, logging its line, and tries again. Where the write-back is refused, fails
+// its test or its answer is lost, its line says that a fresh write follows, and the try ends there,
+// before any pod starts, with the mark due (markDue). A failed test after which the Sandbox reads
+// unmoved was the patch's own refusal, and any other failure of the Running patch ends the try as
+// it always did. It answers the Sandbox the Running patch left, which the launch's wait for its pod
+// reads (awaitNewPod).
+func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox, want markWant) (*sandbox, error) {
+	settled, fence := markOf(last), last
+	var due error
+	for {
+		running, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+			return r.sendMark(ctx, fence, runningOps(fence, settled))
+		})
+		if err == nil {
+			return running, nil
+		}
+		if !testFailed(err) {
+			return nil, dueAfter(l, last.UID, due, err)
+		}
+		due = err
+		read, err := r.launchRead(ctx, last)
+		if err != nil {
+			return nil, dueAfter(l, last.UID, due, err)
+		}
+		if unmoved(fence, read) {
+			return nil, due
+		}
+		now := markOf(read)
+		if now.seq > settled.seq || (now.seq == settled.seq && now.labelled == settled.labelled && now.label == settled.label) {
+			settled, fence, due = now, read, nil
+			continue
+		}
+		// The last pass carried no counter only where it found no label of a target with no
+		// record (rule (b)), whose mark the write-back puts back by taking the label off.
+		back := markWrite{op: markSet, high: settled.high(), seq: settled.seq}
+		if !settled.counted {
+			back = markWrite{op: markRemove}
+		}
+		fields := append(markFields(read.Name, string(read.UID), want), "value", back.value(), "counter", back.counter(), "cause", want.cause())
+		written, err := r.sendMark(ctx, read, markOps(read, now, back))
+		if err != nil {
+			if r.markAnswer(read, err, fields) == markGoneAtPatch {
+				return nil, err
+			}
+			return nil, dueMark(l, last.UID, err)
+		}
+		r.log.Info(markWrittenLine, fields...)
+		settled, fence, due = markOf(written), written, nil
+	}
+}
+
+// runningOps are the operations of step 3's patch over s, whose template carries m, after the test
+// of s's uid that sendMark puts first: the test of m's counter, or of s's resourceVersion where m
+// carries none (markFence), the test of the label high where m carries it, and the Running mode.
+func runningOps(s *sandbox, m templateMark) []jsonPatchOp {
+	ops := markFence(s, m, false)
+	if m.high() {
+		ops = append(ops, jsonPatchOp{Op: "test", Path: markLabelPath, Value: gatewayClassHigh})
+	}
+	return append(ops, jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning})
 }
 
 // strand keeps uid as the pod the Sandbox name names as displaced while that Sandbox is away

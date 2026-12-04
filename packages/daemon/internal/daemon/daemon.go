@@ -238,8 +238,10 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes: when runtime is replaced, nil is
+	// none; with the Agent Sandbox runtime, nil is the real probe, and a probe set here runs in its
+	// place, as the live proof of the gateway-class mark sets one, since its kind cluster has no
+	// route for the agents' models, whose resolution the real probe holds the image to.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
@@ -398,6 +400,24 @@ type overrides struct {
 	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
 	// seam a test waits on before it holds those reads.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
+	// holdCatchUp runs once the boot's listing has applied and the gateway-class lane runs, before
+	// the catch-up of the roots that run or wait on a person (catchUpAwaiting), on the boot's own
+	// goroutine and on a context the daemon's stop ends; the catch-up begins once it returns. nil,
+	// in production, holds nothing. A test holds the catch-up there to read what runs before it
+	// ends (TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds).
+	holdCatchUp func(ctx context.Context)
+	// launchMarkRefused hands a test whose runtime is replaced (runtime) the callback the daemon
+	// gives the Sandbox runtime's launches for a gateway-class mark they could not write
+	// (sandbox.Options.LaunchMarkRefused, launchMarks), bound as the boot binds it, so the test's
+	// runtime calls it where the Sandbox runtime's relaunch would. nil, in production, hands nothing.
+	launchMarkRefused func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
+	// editSandboxOptions edits the Sandbox runtime's Options the boot builds under `runtime:
+	// kubernetes` when runtime is not replaced (prepareSandbox), after the daemon's own wiring of
+	// them: the live proof of the gateway-class mark (gateway_class_live_test.go) sets its agent
+	// stub there and its two holds of a launch (sandbox.Options.Agent, LaunchAfterTemplate and
+	// LaunchBeforeRunning), so the whole daemon runs the real Sandbox runtime on a kind cluster.
+	// nil, in production, edits nothing.
+	editSandboxOptions func(*sandbox.Options)
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
@@ -766,6 +786,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if plan.volumeReports != nil {
 			plan.volumeReports.bind(workflow.pool, workflow.handlers)
 		}
+		// A launch's word of a gateway-class mark it could not write queues its row through the
+		// workflow's records (launchMarks), bound before the runtime is built (openSupervision).
+		if plan.launchMarks != nil {
+			plan.launchMarks.bind(workflow.enqueueGatewayClass, log)
+		}
 	}
 	if cfg.Runtime.Name == "tmux" {
 		executable := o.paneLegion
@@ -914,6 +939,30 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
+		// The gateway-class mark's step of the boot (D8 of dispatch://INFRA-7650), under a runtime
+		// that writes the mark (gatewayClassWriter): once the listing has applied, the runtime is
+		// told this boot's id, the counter of every write of the controller's mark, and the rows of
+		// the Sandboxes whose mark differs from their target's are queued (queueGatewayClassBoot).
+		// Supervision launches nothing before its start, after attach, so the runtime knows the id
+		// before the controller's first launch. The step reads the cluster's API server and the
+		// store, and every failure of it is waited out as an unreachable dependency is, logged at
+		// each attempt: a boot whose marks it cannot read is a boot that does not go on. Then the
+		// boot's own runner of the gateway-class lane starts (startGatewayClassLane), before the
+		// roots' catch-up, so a change of a record runs its row within R3's 30 seconds of its commit
+		// however long that catch-up runs; it runs on ctx, as the outbox attach builds runs to the
+		// daemon's stop, and workflow.stop ends it on every return before then.
+		if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && err == nil {
+			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.queueGatewayClassBoot(attempt, marks)
+				}, bootTimeout, func(error) bool { return true }))
+			if err == nil {
+				workflow.startGatewayClassLane(ctx, marks)
+			}
+		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
+		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
 		// issue's latest sequence, its event log after the root's cursor, and the approval of a
@@ -1009,8 +1058,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, bootTimeout)
 		}
 	}
+	// A daemon with the workflow told the runtime this boot's id at its step of the gateway-class
+	// mark, before attach (queueGatewayClassBoot). One without it records its boot only here, and
+	// tells the runtime first thing on start's goroutine, before supervision's start, whose restore
+	// and keeper make the controller's first launch: that launch writes the controller's mark at
+	// the boot's id, and refuses to write it before the runtime knows one (tellGatewayClassBoot).
+	var told func() error
+	if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && workflow == nil {
+		told = func() error { return tellGatewayClassBoot(starting, marks, bootID, log) }
+	}
 	go func() {
-		err := s.start(starting, settle)
+		var err error
+		if told != nil {
+			err = told()
+		}
+		if err == nil {
+			err = s.start(starting, settle)
+		}
 		switch {
 		case ctx.Err() != nil:
 			// The signal came while the daemon booted, and cut its own steps short or would have: the
@@ -1528,6 +1592,11 @@ type plan struct {
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
+	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
+	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):
+	// a pointer, so the runtime built inside openSupervision and the boot that binds it once the
+	// workflow is open hold the one holder. Nil under tmux, whose panes run in no pod.
+	launchMarks *launchMarks
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
@@ -3400,6 +3469,38 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 	return supervise.NewPodStarts(clock)
 }
 
+// gatewayClassWriter is the runtime's write of the gateway-class mark (D7 and D8 of
+// dispatch://INFRA-7650): rt itself under `runtime: kubernetes`, where rt writes it
+// (runtime.GatewayClassWriter, the Sandbox runtime), and none otherwise. tmux runs every role in a
+// pane of the host's, with no pod template to mark, so under it the boot queues no row for the
+// mark, no launch tells of one, no runner of the gateway-class lane of its own starts, and a
+// gateway_class row that PutIssue queued finishes with no act (outbox.gatewayClass). Every part of
+// the daemon that writes or queues the mark reads this one rule, as the idle release reads
+// idleRelease, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
+}
+
+// tellGatewayClassBoot tells marks the id of a boot of a daemon that runs no workflow, the counter
+// every write of the controller's mark carries from then on (D2 and D8 of dispatch://INFRA-7650),
+// through the runtime's one call that takes it (GatewayClassDifferences). Such a daemon runs no
+// outbox, so it queues no row for the differences the runtime found, and its one line says how
+// many it left: the project's next boot with the workflow finds them again. A failure is the
+// start's, as a failure of supervision's start is.
+func tellGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter, bootID int64, log *slog.Logger) error {
+	differences, err := marks.GatewayClassDifferences(ctx, bootID)
+	if err != nil {
+		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", bootID, err)
+	}
+	log.Info("legion daemon told the runtime its boot's id for the gateway-class mark; with no workflow it runs no outbox and queues no write of the differences the runtime found",
+		"boot", bootID, "differences", len(differences))
+	return nil
+}
+
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
@@ -3976,6 +4077,10 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
+// A gateway_class row that record.Postgres.PutIssue queues when a write moves an issue's gateway
+// class wakes that key's LaneGatewayClass on commit here too (PutIssue and
+// PutIssueNotingGatewayClass, which answers the row's key), only when the write actually queued a
+// row, so no other issue write wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
@@ -3998,11 +4103,23 @@ type projectRecords struct {
 }
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
-		return err
+	_, err := s.PutIssueNotingGatewayClass(ctx, tx, issue)
+	return err
+}
+
+// PutIssueNotingGatewayClass writes issue through the records it wraps and, once tx commits, wakes
+// the lane of the gateway_class row the write queued, where it queued one, and asks for a read of
+// the live records. PutIssue writes through it, so a caller of either method runs both.
+func (s projectRecords) PutIssueNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	gatewayKey, err := s.Store.PutIssueNotingGatewayClass(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	if gatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	s.liveOnCommit(ctx)
-	return nil
+	return gatewayKey, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {

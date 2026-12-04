@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -204,6 +205,22 @@ type Store interface {
 	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
 	// project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
+	// fencing counter (D3 of dispatch://INFRA-7650). Scoped to project, so another project's record
+	// of the same key and an issue with no record read as unrecorded (Recorded false, High false,
+	// Seq 0). The read writes nothing.
+	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
+	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
+	// project, keyed by issue key (D3 and D8 of dispatch://INFRA-7650). The read writes nothing.
+	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
+	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
+	// write of this record could have produced the template's mark (D4 and D6 of
+	// dispatch://INFRA-7650): under the row's lock, it sets the counter to templateSeq + 1 when the
+	// stored counter is below templateSeq, or equal to templateSeq while the stored class differs
+	// from templateHigh; otherwise it changes nothing. It never changes the issue's priority or
+	// class, and for a missing record or another project's record it writes nothing and answers the
+	// unrecorded zero value (Recorded false, High false, Seq 0).
+	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
@@ -416,6 +433,14 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
+	// MarkClient is the REST client of the gateway-class mark's requests (gateway_class.go): each
+	// read of a Sandbox a write of the mark makes, and each of its patches, is one rest.Request of
+	// it sent once (MaxRetries(0)), outside resend's loop and client-go's own retry of a 429 or a
+	// 5xx with Retry-After, so every answer returns to the writer, which reads afresh before it
+	// sends again. nil in production, where New builds one for Sandboxes over the runtime's
+	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
+	// its own.
+	MarkClient rest.Interface
 	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
@@ -557,6 +582,27 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// LaunchMarkRefused is the daemon's word that a launch's try fails with the gateway-class mark
+	// of its pod still due (D5 of dispatch://INFRA-7650): Kubernetes refused a write of the mark the
+	// launch made, or its answer was lost, and no later write of the launch landed it. The writes
+	// are the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and
+	// the write-back of that pass's mark before the write that starts the pod. relaunch calls it
+	// once, before the try fails and before any pod starts, with the launch's target (the issue's
+	// key, or the controller, whose launch names no issue) and the uid of the Sandbox it wrote,
+	// none for a create that left no Sandbox the launch read. The daemon queues a gateway_class row
+	// for that target, a fresh write of it that reads the Sandbox and the record, so the mark
+	// lands at the row's pace whatever becomes of the launch and its budget, as LaunchTook tells
+	// it what a launch did. nil tells nobody.
+	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
+	// builds its pod (c-kind-mark case 5, scripts/e2e/gateway-class-kind.sh): relaunch calls the
+	// first once its pod template has landed and before the first read of its mark's passes, and
+	// the second once a pass found nothing to write and before the write that sets the Sandbox
+	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call
+	// returns. A change of the record the proof commits in the first hold is one the launch
+	// reads; one it commits in the second is a change of a started pod, which the change's own
+	// row writes. nil in production, which holds no launch.
+	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for

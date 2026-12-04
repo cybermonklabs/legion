@@ -2,17 +2,23 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
@@ -361,6 +368,11 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	if _, err := r.gitHubBundles(context.Background(), &l); err != nil {
 		t.Fatal(err)
 	}
+	if _, isController := l.kind.(controllerPod); isController && r.gatewayClassBoot.Load() <= 0 {
+		l.gatewayMark = gatewayMark{high: true, seq: testGatewayClassBoot}
+	} else if _, err := r.readGatewayMark(context.Background(), &l); err != nil {
+		t.Fatal(err)
+	}
 	return l
 }
 
@@ -379,7 +391,24 @@ type fakeStore struct {
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
 	planReads int
+	// gatewayClasses holds each issue's recorded gateway class and fencing counter; an unset key
+	// reads as unrecorded (Recorded false, High false, Seq 0).
+	gatewayClasses  map[string]runtime.GatewayClass
+	gatewayClassErr error
+	gatewayRaises   []gatewayClassRaise
 }
+
+// gatewayClassRaise records one call to fakeStore.RaiseGatewayClass.
+type gatewayClassRaise struct {
+	project      string
+	issue        string
+	templateSeq  int64
+	templateHigh bool
+}
+
+// testGatewayClassBoot is the fixed daemon boot id the test rig sets on its Runtime so controller
+// launches carry a positive fencing counter.
+const testGatewayClassBoot int64 = 1
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
 type runningClaim struct{ tree, claim string }
@@ -388,7 +417,72 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
 		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
+}
+
+func (s *fakeStore) GatewayClass(_ context.Context, _, issue string) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	return s.gatewayClasses[issue], nil
+}
+
+func (s *fakeStore) GatewayClasses(_ context.Context, _ string) (map[string]runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return nil, s.gatewayClassErr
+	}
+	return maps.Clone(s.gatewayClasses), nil
+}
+
+func (s *fakeStore) RaiseGatewayClass(_ context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayRaises = append(s.gatewayRaises, gatewayClassRaise{
+		project: project, issue: issue, templateSeq: templateSeq, templateHigh: templateHigh,
+	})
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	gc, ok := s.gatewayClasses[issue]
+	if !ok || !gc.Recorded {
+		return runtime.GatewayClass{}, nil
+	}
+	if gc.Seq < templateSeq || (gc.Seq == templateSeq && gc.High != templateHigh) {
+		gc.Seq = templateSeq + 1
+		s.gatewayClasses[issue] = gc
+	}
+	return gc, nil
+}
+
+// setGatewayClass sets issue's recorded gateway class and fencing counter; an unrecorded value
+// removes any record for issue.
+func (s *fakeStore) setGatewayClass(issue string, gc runtime.GatewayClass) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !gc.Recorded {
+		delete(s.gatewayClasses, issue)
+		return
+	}
+	s.gatewayClasses[issue] = gc
+}
+
+// failGatewayClass makes every later gateway-class read or raise fail with err; nil clears it.
+func (s *fakeStore) failGatewayClass(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayClassErr = err
+}
+
+// gatewayClassRaises returns every RaiseGatewayClass call recorded so far, in order.
+func (s *fakeStore) gatewayClassRaises() []gatewayClassRaise {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.gatewayRaises)
 }
 
 func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
@@ -654,6 +748,9 @@ type rig struct {
 	// cacheDial, when set, is the runtime's cacheDial, installed before the runtime starts
 	// (withCacheDial).
 	cacheDial func(ctx context.Context, network, address string) (net.Conn, error)
+	// marks is the transport of the runtime's mark client (markClient), and of its holds
+	// (holdMarkWrite).
+	marks *markTransport
 }
 
 type rigOption func(*rig, *Options)
@@ -1043,6 +1140,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	t.Cleanup(stop)
 	g.ctx, g.stop = ctx, stop
 	g.store, _ = opts.Store.(*fakeStore)
+	if opts.MarkClient == nil {
+		opts.MarkClient = g.rigMarkClient()
+	}
 	g.opts = opts
 	var dyn dynamic.Interface = g.dyn
 	var kube kubernetes.Interface = g.kube
@@ -1069,6 +1169,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.gatewayClassBoot.Store(testGatewayClassBoot)
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
@@ -1171,27 +1272,49 @@ func newDynamic(t *testing.T, objects ...*unstructured.Unstructured) *dynamicfak
 
 // generationTracker stores what a Sandbox patch leaves as the API server does for a CRD with a
 // status subresource, as the Sandbox's is: with metadata.generation bumped when the patch changed
-// its spec, in the same write, hence one watch event, and left alone when it changed only metadata
-// (an annotation). The fake's tracker leaves the generation alone.
+// its spec, and metadata.resourceVersion moved when it changed anything at all, in the same write,
+// hence one watch event; a patch that changed nothing leaves both as they were. The fake's tracker
+// moves neither.
 type generationTracker struct{ k8stesting.ObjectTracker }
 
 func (t generationTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns string, opts ...metav1.PatchOptions) error {
-	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR && t.specChanged(gvr, obj, ns, object.GetName()) {
-		object.SetGeneration(object.GetGeneration() + 1)
+	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR {
+		specChanged, changed := t.changed(gvr, obj, ns, object.GetName())
+		if specChanged {
+			object.SetGeneration(object.GetGeneration() + 1)
+		}
+		if changed {
+			object.SetResourceVersion(nextRigVersion())
+		}
 	}
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }
 
-// specChanged is whether obj, a patch's result, holds another spec than the stored object.
-func (t generationTracker) specChanged(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns, name string) bool {
+// changed is whether obj, a patch's result, holds another spec than the stored object, and whether
+// it holds anything other than the stored object apart from its resourceVersion.
+func (t generationTracker) changed(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns, name string) (spec, any bool) {
 	stored, err := t.ObjectTracker.Get(gvr, ns, name)
 	if err != nil {
-		return true
+		return true, true
 	}
 	before, isBefore := stored.(*unstructured.Unstructured)
 	after, isAfter := obj.(*unstructured.Unstructured)
-	return !isBefore || !isAfter || !reflect.DeepEqual(before.Object["spec"], after.Object["spec"])
+	if !isBefore || !isAfter {
+		return true, true
+	}
+	before, after = before.DeepCopy(), after.DeepCopy()
+	unstructured.RemoveNestedField(before.Object, "metadata", "resourceVersion")
+	unstructured.RemoveNestedField(after.Object, "metadata", "resourceVersion")
+	return !reflect.DeepEqual(before.Object["spec"], after.Object["spec"]), !reflect.DeepEqual(before.Object, after.Object)
 }
+
+// rigVersions counts the resourceVersions the rig's fakes give the Sandboxes they write
+// (nextRigVersion), across every rig of the package, so no two writes share one.
+var rigVersions atomic.Int64
+
+// nextRigVersion is a resourceVersion no Sandbox the rig's fakes hold has held, as the API server
+// gives each write.
+func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1)) }
 
 // advance moves the present the runtime reads ages against (now, Options.Now), not the clock its
 // waits run on (Runtime.clock), which a test that sets a clocktest.Fake there moves with step.
@@ -1226,7 +1349,7 @@ func awaitArmedAt(t testing.TB, fc *clocktest.Fake, what string, at time.Time, e
 }
 
 // record logs every request, and gives what a create makes the uid and creation time an API
-// server would: the fakes set neither.
+// server would, and a Sandbox it makes a resourceVersion: the fakes set none of them.
 func (g *rig) record(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 	entry := action{verb: a.GetVerb(), resource: a.GetResource().Resource, subresource: a.GetSubresource()}
 	switch typed := a.(type) {
@@ -1238,6 +1361,9 @@ func (g *rig) record(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			}
 			if created := object.GetCreationTimestamp(); created.IsZero() {
 				object.SetCreationTimestamp(metav1.NewTime(*g.now.Load()))
+			}
+			if entry.resource == sandboxGVR.Resource && object.GetResourceVersion() == "" {
+				object.SetResourceVersion(nextRigVersion())
 			}
 			entry.object = typed.GetObject().DeepCopyObject()
 		}
@@ -2188,4 +2314,271 @@ func (g *rig) refuseFeeds(refusal error) int {
 		}
 	}
 	return refused
+}
+
+// rigMarkClient is the runtime's mark client over the rig (Options.MarkClient): a REST client built
+// as New builds one (markClient over requestConfig), whose transport is the rig's (markTransport),
+// so each read and write of the mark reaches the rig's dynamic fake.
+func (g *rig) rigMarkClient() rest.Interface {
+	g.marks = newMarkTransport(g.t, g.dyn)
+	return markClientOver(g.t, g.marks)
+}
+
+// newMarkTransport is a mark transport (markTransport) that applies each request through dyn. It
+// reads the captured failed-test answer here, on the test's goroutine, since the transport runs on
+// the goroutine of the launch that sent a request, where a Fatal would end that goroutine alone.
+func newMarkTransport(t testing.TB, dyn *dynamicfake.FakeDynamicClient) *markTransport {
+	return &markTransport{t: t, dyn: dyn, mutations: map[string][]string{}, failedTest: capturedAnswer(t, "test-failed-seq")}
+}
+
+// markClientOver is a mark client built as New builds one (markClient over requestConfig), whose
+// transport is marks.
+func markClientOver(t testing.TB, marks *markTransport) rest.Interface {
+	t.Helper()
+	client, err := markClient(requestConfig(&rest.Config{Host: "https://sandbox-rig.invalid", Transport: marks}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// markTransport is the http.RoundTripper of the rig's mark client. It decodes each request the
+// runtime's mark client sends, a GET, a JSON patch or a create of a Sandbox, and applies it through
+// the rig's dynamic fake, so the tracker, the action log (record) and every reactor a test installs
+// see it as they see the runtime's other requests. It answers as the API server does: the object
+// as JSON, or the Status of the fake's error at its code (with Retry-After where the Status asks
+// for one). A JSON patch whose test the fake's tracker failed is answered with the API server's
+// own 422 for it (testdata/patch-answers/test-failed-seq.json), which the fake does not give. An
+// error that is no Status is a request that got no answer, which the client returns as its error.
+//
+// A hold stops a named create or patch before it enters g.dyn and lets it go when the test says
+// (holdMarkWrite): a reactor that blocked would hold g.dyn's lock, which client-go's fake keeps
+// while it calls a reactor (testing/fake.go, Fake.Invokes), and every other request of the rig with
+// it.
+type markTransport struct {
+	t   testing.TB
+	dyn *dynamicfake.FakeDynamicClient
+	mu  sync.Mutex
+	// mutations are the bodies of the creates and patches sent, in order, by Sandbox name, every
+	// one the transport was sent whatever became of it; holds are the ones to hold.
+	mutations map[string][]string
+	holds     []*markHold
+	// failedTest is the captured answer to a JSON patch whose test failed (test-failed-seq.json).
+	failedTest patchAnswer
+}
+
+// markWrites are the bodies of the creates and patches the runtime's mark client sent for the
+// Sandbox name, in order, each counted once as it reached the transport, whatever became of it.
+func (g *rig) markWrites(name string) []string {
+	g.marks.mu.Lock()
+	defer g.marks.mu.Unlock()
+	return slices.Clone(g.marks.mutations[name])
+}
+
+// markHold is the nth create or patch (from 1, counting every one the runtime's mark client sent
+// for the Sandbox) of the Sandbox named sandbox, which the mark transport holds: reached closes once
+// it arrives, and it enters g.dyn once release is closed (letGo).
+type markHold struct {
+	sandbox          string
+	nth              int
+	reached, release chan struct{}
+}
+
+// holdMarkWrite holds the nth create or patch of the Sandbox named sandbox the runtime's mark
+// client sends (markTransport).
+func (g *rig) holdMarkWrite(sandbox string, nth int) *markHold {
+	h := &markHold{sandbox: sandbox, nth: nth, reached: make(chan struct{}), release: make(chan struct{})}
+	g.marks.mu.Lock()
+	defer g.marks.mu.Unlock()
+	g.marks.holds = append(g.marks.holds, h)
+	return h
+}
+
+// awaitReached waits until the held request has arrived at the transport.
+func (h *markHold) awaitReached(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, fmt.Sprintf("mark write %d of %s to reach the rig's transport", h.nth, h.sandbox), h.reached)
+}
+
+// letGo sends the held request on into g.dyn.
+func (h *markHold) letGo() { close(h.release) }
+
+func (m *markTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	parts := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
+	if len(parts) < 6 || parts[0] != "apis" || parts[3] != "namespaces" || parts[5] != sandboxGVR.Resource {
+		return nil, fmt.Errorf("the rig's mark transport serves Sandboxes alone, not %s %s", req.Method, req.URL.Path)
+	}
+	name := ""
+	if len(parts) > 6 {
+		name = parts[6]
+	}
+	var body []byte
+	if req.Body != nil {
+		read, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		body = read
+	}
+	sandboxes := m.dyn.Resource(sandboxGVR).Namespace(parts[4])
+	code := http.StatusOK
+	var object *unstructured.Unstructured
+	var err error
+	switch {
+	case req.Method == http.MethodGet && name != "":
+		object, err = sandboxes.Get(req.Context(), name, metav1.GetOptions{})
+	case req.Method == http.MethodPatch && name != "":
+		if err := m.hold(req.Context(), name, body); err != nil {
+			return nil, err
+		}
+		object, err = sandboxes.Patch(req.Context(), name, types.PatchType(req.Header.Get("Content-Type")), body, metav1.PatchOptions{})
+	case req.Method == http.MethodPost && name == "":
+		var created unstructured.Unstructured
+		if err := created.UnmarshalJSON(body); err != nil {
+			return nil, err
+		}
+		if err := m.hold(req.Context(), created.GetName(), body); err != nil {
+			return nil, err
+		}
+		object, err = sandboxes.Create(req.Context(), &created, metav1.CreateOptions{})
+		code = http.StatusCreated
+	default:
+		return nil, fmt.Errorf("the rig's mark transport serves no %s %s", req.Method, req.URL.Path)
+	}
+	if err != nil {
+		return m.refusal(req, err)
+	}
+	raw, err := object.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return markResponse(req, code, nil, raw), nil
+}
+
+// hold keeps body as a create or patch of the Sandbox name and, where a test holds it, waits until
+// the test lets it go, or until the request's own context ends, when it goes nowhere.
+func (m *markTransport) hold(ctx context.Context, name string, body []byte) error {
+	m.mu.Lock()
+	m.mutations[name] = append(m.mutations[name], string(body))
+	var held *markHold
+	for _, h := range m.holds {
+		if h.sandbox == name && h.nth == len(m.mutations[name]) {
+			held = h
+		}
+	}
+	m.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	close(held.reached)
+	select {
+	case <-held.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// refusal is the API server's answer to a request the fake answered with err (markTransport).
+func (m *markTransport) refusal(req *http.Request, err error) (*http.Response, error) {
+	var status apierrors.APIStatus
+	switch {
+	case errors.As(err, &status):
+		answer := status.Status()
+		answer.Kind, answer.APIVersion = "Status", "v1"
+		header := http.Header{}
+		if answer.Details != nil && answer.Details.RetryAfterSeconds > 0 {
+			header.Set("Retry-After", strconv.Itoa(int(answer.Details.RetryAfterSeconds)))
+		}
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			return nil, err
+		}
+		return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
+	case failedPatchTest(err):
+		return m.failedTest.response(req), nil
+	}
+	return nil, err
+}
+
+// failedPatchTest is whether err is the fake's own error for a JSON patch whose test failed: the
+// words of gopkg.in/evanphx/json-patch.v4, which client-go's fake applies a JSON patch with, for a
+// test of another value and for a test of a path the object does not hold.
+func failedPatchTest(err error) bool {
+	return strings.Contains(err.Error(), "testing value ") || strings.Contains(err.Error(), "test operation does not apply")
+}
+
+// markResponse is an HTTP answer to req of code, header (Content-Type application/json unless it
+// names another) and body.
+func markResponse(req *http.Request, code int, header http.Header, body []byte) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	if header.Get("Content-Type") == "" {
+		header.Set("Content-Type", "application/json")
+	}
+	return &http.Response{
+		Status: fmt.Sprintf("%d %s", code, http.StatusText(code)), StatusCode: code, Header: header,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Request: req,
+	}
+}
+
+// patchAnswer is one answer a real API server gave a write of the mark, captured on kind
+// (testdata/patch-answers/README.md): its code, the Retry-After and Content-Type it sent where it
+// sent them, and its body, JSON or the text it was.
+type patchAnswer struct {
+	Code    int               `json:"code"`
+	Headers map[string]string `json:"headers"`
+	Body    json.RawMessage   `json:"body"`
+}
+
+// capturedAnswer is the captured answer of that name (testdata/patch-answers/<name>.json).
+func capturedAnswer(t testing.TB, name string) patchAnswer {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "patch-answers", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer patchAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("decode the captured answer %s: %v", name, err)
+	}
+	return answer
+}
+
+// header is the answer's headers.
+func (a patchAnswer) header() http.Header {
+	header := http.Header{}
+	for key, value := range a.Headers {
+		header.Set(key, value)
+	}
+	return header
+}
+
+// payload is the answer's body as the API server sent it: the JSON, or the text a JSON string
+// holds.
+func (a patchAnswer) payload() []byte {
+	var text string
+	if json.Unmarshal(a.Body, &text) == nil {
+		return []byte(text)
+	}
+	return a.Body
+}
+
+// response is the answer as the API server sent it, to req.
+func (a patchAnswer) response(req *http.Request) *http.Response {
+	return markResponse(req, a.Code, a.header(), a.payload())
+}
+
+// statusError is the error client-go makes of the answer, a Kubernetes Status, at its code
+// (apierrors.FromObject): what a rig's reactor returns to stand for it.
+func (a patchAnswer) statusError(t testing.TB) error {
+	t.Helper()
+	var status metav1.Status
+	if err := json.Unmarshal(a.Body, &status); err != nil || status.Kind != "Status" {
+		t.Fatalf("the captured answer %s is no Kubernetes Status: %v", a.Body, err)
+	}
+	return apierrors.FromObject(&status)
 }
