@@ -99,9 +99,8 @@ how_ended() {
 # this workflow already holds it.
 # This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
-# that both readings take. The jobs API also lists other callers of this workflow, such as
-# dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-# rows' inputs. The script therefore holds the
+# that both readings take. The jobs API also lists the jobs of the run's other callers and of
+# the outer workflow's own. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
 # `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
 # and alone matrix rows have a leg; a failed producer remains identifiable by its job name.

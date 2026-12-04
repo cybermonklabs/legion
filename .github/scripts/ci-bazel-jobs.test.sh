@@ -16,8 +16,8 @@
 #                              so; each pattern of a unit matches at least one test target (a
 #                              target, for a unit no step runs with bazel test), but the job's
 #                              own //.github/ci/jobs:<job>_steps, which holds its step files.
-#   every-step-file-declared   I1. For each such job, and each other job that has a _steps target,
-#                              each local action its steps use, each tracked file its run: steps
+#   every-step-file-declared   I1. For each such job, each local action its steps use, each tracked
+#                              file its run: steps
 #                              run or read (resolving relative paths against the step's
 #                              working-directory:), each tracked file a step's with: names, and
 #                              each tracked path the code lines of those actions and
@@ -507,15 +507,12 @@ def closures(roots):
 
 
 def every_step_file_declared():
-    jobs, _, modelled = ci_context()
+    _, _, modelled = ci_context()
     package, error = query("//.github/ci/jobs:all")
     declared = set(package or [])
-    # A job ci-ok exempts may still be modelled (dispatch-references, plan D9): its _steps target,
-    # where one exists, holds its steps' files as a selected job's does.
-    others = [name for name in jobs if name not in modelled and f"//.github/ci/jobs:{name}_steps" in declared]
-    targets = [f"//.github/ci/jobs:{name}_steps" for name in modelled + others]
+    targets = [f"//.github/ci/jobs:{name}_steps" for name in modelled]
     reached = closures([target for target in targets if target in declared])
-    for name in modelled + others:
+    for name in modelled:
         target = f"//.github/ci/jobs:{name}_steps"
         if target not in declared:
             problems.append(f"{name}: no target {target} holds the files its own steps read ({error or 'no such target'})")

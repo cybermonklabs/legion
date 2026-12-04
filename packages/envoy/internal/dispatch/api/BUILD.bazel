@@ -1868,24 +1868,6 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# Server-side reference route sources read by //packages/dispatch:e2e_references_data.
-# keep
-filegroup(
-    name = "reads_dispatch_references",
-    srcs = glob(
-        [
-            "agents_known*.go",
-            "comment*.go",
-            "references*.go",
-            "replies*.go",
-            "reply*.go",
-            "search*.go",
-        ],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 # The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
 # cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
 # a binary Bazel built, so a run of api_test or of a part of it compiles none of them.

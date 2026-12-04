@@ -52,7 +52,6 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
-      "dispatch-references",
       "pr-title",
       "private-names"
     ]
@@ -112,8 +111,6 @@ jobs:
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && steps.select.outputs.dispatch_browser_pr || 'false' }}
-      # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
-      dispatch_references: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_references }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.claude_envoy }}
       envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
       # why: .github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
@@ -643,6 +640,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
+  # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
   dispatch-browser-pr:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -656,19 +654,6 @@ jobs:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
       lane: pull-request
       job: dispatch-browser-pr
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
-  dispatch-references:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/dispatch-browser.yaml
-    with:
-      lane: references
-      job: dispatch-references
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   claude-envoy:

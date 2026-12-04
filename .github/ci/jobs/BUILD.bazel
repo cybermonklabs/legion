@@ -595,31 +595,6 @@ job_steps_test(
     ],
 )
 
-# dispatch-references: .github/workflows/dispatch-browser.yaml.
-job_steps_test(
-    name = "dispatch-references_steps",
-    data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
-        ":action_setup_bazel",
-        ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
-        ":dispatch_browser_shard_suite",
-        ":dispatch_browser_wait_for_store",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
-        "//.github/scripts:dispatch-browser-postgres.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-verdict.sh",
-        "//packages/envoy:go.mod",
-    ],
-)
-
 # dispatch-two-builds: .github/workflows/ci-job-dispatch-two-builds.yaml.
 job_steps_test(
     name = "dispatch-two-builds_steps",

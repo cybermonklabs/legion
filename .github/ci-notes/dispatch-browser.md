@@ -11,12 +11,10 @@ first sections below.
 
 ## The suite, its two lanes and the budget rule every job follows
 
-Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
+Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
+with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`, and dispatch-references with the references lane
-on a pull request that changes what the reference rows test and whose run does not run that full
-lane; the nightly workflow calls it with
+labelled `lane:dispatch_browser`; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
@@ -33,9 +31,9 @@ router does not also select `pull-request`: its rows and embedder already run in
 same head. A pull request without that full selection still runs its ordinary `pull-request`
 lane. The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for
 the rest,
-each of which has the wall time for them. A third lane, `references`, is a preview of the
-reference rows on a pull request that gates nothing
-([its section](#the-third-lane-references)).
+each of which has the wall time for them. The reference rows are a preview on a pull request that
+gates nothing, which the pull-request lane's own legs run after their rows
+([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -83,9 +81,8 @@ reusable-workflow reference, "Supported keywords for jobs that call a reusable w
 ci.yaml's dispatch-browser and dispatch-browser-pr jobs each declare what these jobs need:
 `contents: read` for every job's checkout, and the merge job's `actions: read` (it reads the
 run's jobs through the API) and `checks: write` (the ci-ok report it ends with, which only
-those two calls turn on). ci.yaml's dispatch-references job and dispatch-browser-nightly.yaml's
-dispatch-browser job each declare the first two: neither call passes `ci-ok-changes`, so the
-report step skips there and no check is posted.
+those two calls turn on). dispatch-browser-nightly.yaml's dispatch-browser job declares the first
+two: its call passes no `ci-ok-changes`, so the report step skips there and no check is posted.
 
 ## The Bazel steps, and what R7 leaves each browser step
 
@@ -109,27 +106,58 @@ Each job sum is the sum its own section writes, with the browser step's bound re
 The multiprocess job's bound is its two old steps' 4 + 2 minutes, which its ceiling still leaves.
 The alone and visual jobs do not fit: every other bound in them is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
 Their ceilings stay 18 and 15, 55 s and 44 s below their sums, until a person approves the raise to 19 and 16 that R7 allows only with approval.
+The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
+The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 What the shard job gives up: its browser step's 18-minute hang guard, now 17.
 Run 47006401693's shard legs took 541 to 793 s, longer than the 529 s p90 that guard was read from, so the next derivation reads the legs of runs under Bazel.
+The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own in place of the 17, which only the full lane's longer rows need.
+The lane's own rows took 155 s at most over the 18 legs of runs 47257172379, 47257511107 and 47257644926 (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 40; the full lane's sum stays 2,349 s, and no job's ceiling rose.
 A step cut at its bound fails by its name, which is this file's signal to derive it again, and a ceiling that must then rise is a person's to approve (R7).
 Once a push to main has saved the Bazel caches (.github/workflows/ci-caches.yaml), the set-up step restores them and takes longer, and the data build reads them and takes less: the next derivation reads both.
 
 ## The third lane, references
 
-`references` runs the `chromium` project over every row of the eleven spec files the
-reference framework's Verification document names and the nine of the reading list's walk,
-with main's parse-count walk beside them, on the shard machines and the merge job alone,
-so a pull request that changes the reference framework gets those rows from CI at its head
-rather than from a run by hand. It runs only where its run does not run the full lane, whose
-`chromium` project already holds every one of those rows, and it gates nothing:
-.github/ci-notes/ci.md#the-reference-rows-preview-job
-says why. The lane's spec files are written in one place, the `references)` arm of
-.github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
+The reference rows are a second selection of the pull-request lane's shard legs: the `chromium`
+project over every row of the eleven spec files the reference framework's Verification document
+names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
+request that changes the reference framework gets those rows from CI at its head rather than from
+a run by hand. They run only where the pull-request lane runs, so not where the run runs the full
+lane, whose `chromium` project already holds every one of them, and they gate nothing:
+.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
+says why. The selection's spec files are written in one place, the `references)` arm of
+.github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
-Its caller, ci.yaml's dispatch-references job, can share a workflow run with
-dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
-every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each merge job reads only its own caller's legs.
+Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target
+`e2e_pull_request_shard_<n>`) and uploads their blob report, record and traces. The reference rows
+then run (the unit `references`, the target `e2e_references_shard_<n>`), and the script's
+references lane first removes what the first run left under `$RUNNER_TEMP` (`leg-report`,
+`dispatch-e2e-record` and the stacks' run directories) and the package's `e2e/test-results`, which
+this run would otherwise mix with its own. They run in a step of their own, with the same
+binaries, dashboard, install, Postgres and file store. That step
+carries `continue-on-error` and 3 minutes. Its blob report, row lists, record and traces are
+uploaded as `<job>-references-…` artifacts, and its stacks' buckets are
+`dispatch-e2e-files-references-worker-<n>`, since each stack PUTs its bucket (e2e/harness-pool.ts)
+and the first run's four are in the file store already. The stacks are a Playwright run's own, which
+its `globalSetup` starts and its `globalTeardown` stops, so the second run starts four of its own:
+13 to 17 s on a leg. The file store's check follows both runs.
+
+Its units. The first job lists `dispatch-browser-pr/references` beside `dispatch-browser-pr/shard`,
+and the two units' targets read one list of data (`:e2e_data`), so they are reached by the same
+changes and the job's shard job runs both steps or neither. No unit, job or output of the router
+is the reference rows' alone.
+
+Their merge job. `merge-references` runs beside the lane's merge job, on arm64, and does for the
+reference rows' blob reports what that job does for the lane's: it downloads
+`<job>-references-blob-*`, which the lane's `<job>-blob-*` does not match (and
+`dispatch-browser-latest-blobs.sh` refuses a blob of the other name, by name, in either job),
+takes the newest attempt of each leg's blob, merges them, uploads the merged report as
+`<job>-references-report-<attempt>`, and runs readings one, two and four and a verdict. It leaves
+out reading three, which names the legs that did not succeed: a leg's result is the pull-request
+rows', the reference step being `continue-on-error`. Its verdict reads `success` in the shard slot
+for the same reason and `skipped` in the three of the jobs the lane does not run. It carries
+`continue-on-error` and 5 minutes, the merge job's 240 + 37 s, and posts no ci-ok report: a failure
+of it is the red check `dispatch-browser-pr / merge-references` and nothing a verdict reads.
 
 ## Why GOPROXY falls through to direct
 
@@ -147,8 +175,8 @@ three commands and natsd, the bus of the alone job's `chromium-bus` leg, built o
 handed to the shard and alone jobs in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
-inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser,
-dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml's
+inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser and
+dispatch-browser-pr jobs and dispatch-browser-nightly.yaml's
 dispatch-browser job. A build left in one caller would hand the others' runs nothing, and their
 shard and alone jobs would fail downloading an artifact their run never held. The artifact is
 `<job>-binaries`, named for the caller, so callers that share a run each download their own.
@@ -161,8 +189,8 @@ scripts execute what this job built instead of building it
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
-already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
-`dispatch_browser_pr` and `dispatch_references` outputs and the merge-group attempt term, and the
+already decided the call. ci.yaml's two callers hold the `dispatch_browser` and
+`dispatch_browser_pr` outputs and the merge-group attempt term, and the
 nightly calls this file unconditionally, so a condition here could only hold back a run its
 caller had asked for.
 
@@ -594,8 +622,7 @@ the leg retransmitted during it, so the next stall says whether the connection w
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
 one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
-rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
+given the calling job's id (`${{ inputs.job }}`). Each caller reads only its
 own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
@@ -1842,5 +1869,6 @@ input, so dispatch-browser and dispatch-browser-pr each report for themselves. T
 that posts for that call: it needs every other job of this workflow, and the step is its last,
 which is the shape `.github/scripts/ci_workflow_rules.py#check_ci_ok` (rule 16 of
 check-workflow-files.sh) holds a called workflow to. The nightly workflow passes no
-`ci-ok-changes`, and the step skips; nor does ci.yaml's dispatch-references job, which is outside
-ci-ok on purpose (CI_OK_EXEMPT), and which check_ci_ok refuses to let report.
+`ci-ok-changes`, and the step skips; and the reference rows' merge job, `merge-references`, has no
+such step at all: it gates nothing, so a failure of it must reach no verdict
+([its section](#the-third-lane-references)).

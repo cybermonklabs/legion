@@ -15,7 +15,6 @@
 //.github/ci/jobs:dispatch-browser_steps
 //.github/ci/jobs:dispatch-memory_steps
 //.github/ci/jobs:dispatch-multiprocess_steps
-//.github/ci/jobs:dispatch-references_steps
 //.github/ci/jobs:dispatch-two-builds_steps
 //.github/ci/jobs:dispatch-ui_steps
 //.github/ci/jobs:dispatch_two_builds_go_steps

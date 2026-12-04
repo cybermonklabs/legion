@@ -1824,11 +1824,6 @@ REPORT_STATUS = "${{ job.status }}"
 # A report step's `job:` that reads an input of its file rather than naming the caller outright,
 # resolved through the calling job's `with:`.
 CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
-# An exempt job whose if: opens with this term runs on pull requests alone, where ci-ok-report.sh
-# posts nothing (it posts on a merge_group run and nowhere else), so it may hand a workflow it calls
-# `ci-ok-changes`, the first job's outputs, for the units of it that workflow reads
-# (bazel_units): dispatch-references, which dispatch-browser.yaml's legs read their units under.
-PULL_REQUEST_FIRST = re.compile(r"\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*'pull_request'\s*&&")
 # The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
 # check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
 # joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
@@ -1885,7 +1880,7 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
 # doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
 # REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
-# that no merge group waits for (dispatch-references).
+# that no merge group waits for (changelog-fragments).
 EXEMPT_LIST = "CI_OK_EXEMPT"
 
 
@@ -1909,8 +1904,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     VERDICT_JOB must need every job of the file but itself and the exempt ones: a job outside its
     needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
     all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
-    fails a result for a job in no class; it passes no `ci-ok-changes` either, unless its if: opens
-    with PULL_REQUEST_FIRST, which keeps it off every merge group, where alone a report posts.
+    fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
+    workflow's report step reads.
 
     It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
@@ -2062,16 +2057,12 @@ def check_ci_ok(documents: dict, problems: list) -> None:
             continue
         if job_id in exempt:
             # An exempt job must report nothing: ci-ok.sh fails a result for a job in no class,
-            # and the job is in none. One a pull request alone runs may hand its called workflow
-            # the first job's outputs for its units: no report posts outside a merge group.
+            # and the job is in none.
             hands_changes = str((job.get("with") or {}).get("ci-ok-changes", "")) != ""
-            if ((hands_changes and not PULL_REQUEST_FIRST.match(str(job.get("if", ""))))
-                    or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or [])):
+            if hands_changes or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or []):
                 problems.append(error(WORKFLOW, f"job {job_id} is in {EXEMPT_LIST}, yet it reports to "
                                                 f"ci-ok, which fails a result for a job in none of its classes; drop the "
-                                                f"{REPORT_ACTION} step (and any `ci-ok-changes`, unless its if: opens "
-                                                f"with `github.event_name == 'pull_request' &&`, which keeps it off "
-                                                f"every merge group, where alone a report posts), or drop {job_id} from "
+                                                f"{REPORT_ACTION} step and any `ci-ok-changes`, or drop {job_id} from "
                                                 f"{EXEMPT_LIST}"))
             continue
         if "uses" in job:

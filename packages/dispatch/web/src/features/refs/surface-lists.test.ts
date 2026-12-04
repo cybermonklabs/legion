@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
@@ -2855,10 +2855,11 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The BUILD file that declares the targets the reference rows run as: the shard legs of the
- *  references lane (`e2e_references_shard_<n>`), which the dispatch-references job's unit names
- *  (`.github/workflows/dispatch-browser.yaml`). A pull request runs them where the first job of
- *  CI finds a changed file in their `data`. */
+/** The BUILD file that declares the targets the reference rows run as: the shard legs of every
+ *  lane (`e2e_<lane>_shard_<n>`), the references lane's among them, which run in the pull-request
+ *  lane's shard job after that lane's own rows (`.github/workflows/dispatch-browser.yaml`). A pull
+ *  request runs them where the first job of CI finds a changed file in their `data`, which is
+ *  `:e2e_data` for every lane. */
 const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";
 
 /** The text of `source` from the line `opening` matches to the next `close` after it, or "" where
@@ -2872,51 +2873,39 @@ function block(source: string, opening: RegExp, close: string): string {
 
 /**
  * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
- * the shard legs' list runs the `references` lane and holds `:e2e_references_data`, whose `srcs`
- * list the package's explicit files and `glob([...])` patterns. A chain the reading cannot follow
- * reads as empty, so the guard row below fails rather than this passing over nothing.
+ * the shard legs' list names the `references` lane beside the others and holds `:e2e_data` for all
+ * of them, with no branch for one lane, and that list holds `:all_files`, which is every file of
+ * the package (`glob(["**"])`). A chain the reading cannot follow reads as no data, so the guard
+ * row below fails rather than this passing over nothing.
  */
-function referenceData(): {
-  readonly files: ReadonlySet<string>;
-  readonly globs: readonly Bun.Glob[];
-} {
+function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   let source = "";
   try {
     source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
   } catch {
-    return { files: new Set(), globs: [] };
+    return { globs: [] };
   }
   const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
-  const data = block(source, /^ {4}name = "e2e_references_data",$/mu, "\n)");
-  if (!legs.includes('"references",') || !legs.includes('":e2e_references_data"')) {
-    return { files: new Set(), globs: [] };
+  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
+  const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
+  const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
+  if (
+    !legs.includes('"references",') ||
+    !legsData.includes('":e2e_data"') ||
+    /\bif\b/u.test(legsData) ||
+    !data.includes('":all_files"') ||
+    !/srcs = glob\(\["\*\*"\]\)/u.test(everyFile)
+  ) {
+    return { globs: [] };
   }
-  const files = new Set<string>();
-  const globs: Bun.Glob[] = [];
-  const globStart = data.indexOf("glob([");
-  const globEnd = globStart === -1 ? -1 : data.indexOf("])", globStart);
-  const literalPart = globStart === -1 ? data : data.slice(0, globStart);
-  const globPart = globStart === -1 || globEnd === -1 ? "" : data.slice(globStart, globEnd);
-  for (const match of literalPart.matchAll(/"([^"]+)"/gu)) {
-    const entry = match[1];
-    if (entry === "e2e_references_data" || entry.startsWith("//") || entry.startsWith(":")) {
-      continue;
-    }
-    files.add(`packages/dispatch/${entry}`);
-  }
-  for (const match of globPart.matchAll(/"([^"]+)"/gu)) {
-    globs.push(new Bun.Glob(`packages/dispatch/${match[1]}`));
-  }
-  return { files, globs };
+  return { globs: [new Bun.Glob("packages/dispatch/**")] };
 }
 
 const REFERENCE_DATA = referenceData();
 
 /** Whether a pull request that changes `file` starts the reference rows. */
 function inReferenceData(file: string): boolean {
-  return (
-    REFERENCE_DATA.files.has(file) || REFERENCE_DATA.globs.some((pattern) => pattern.match(file))
-  );
+  return REFERENCE_DATA.globs.some((pattern) => pattern.match(file));
 }
 
 /** The file, or the file and the list it is missing from: a failure a person can act on
@@ -3016,12 +3005,14 @@ describe("the walk reads the dashboard's source", () => {
   test("reads the reference rows' data in their targets", () => {
     // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
     // would be in it, and every covered row below would fail for a reason none of them has. The
-    // data the reading found holds every spec file the reference rows' lane runs.
-    expect(REFERENCE_DATA.files.size).toBeGreaterThan(10);
+    // data the reading found holds every spec file the reference rows' lane runs, and each of
+    // those files is there, since a name the lane's arm holds that names no file is a filter that
+    // matches nothing, which Playwright does not refuse.
     expect(REFERENCE_DATA.globs.length).toBeGreaterThan(0);
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
     expect(lane.length).toBeGreaterThan(10);
     expect(lane.filter((file) => !inReferenceData(file))).toEqual([]);
+    expect(lane.filter((file) => !existsSync(join(REPO_ROOT, file)))).toEqual([]);
   });
 });
 

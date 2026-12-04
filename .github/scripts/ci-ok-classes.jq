@@ -18,8 +18,8 @@
 #                      refuses the file (rule 16).
 # Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
-# or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's, as
-# dispatch-references is). The list of matched filters, which gates steps, selects no job and does
+# or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's).
+# The list of matched filters, which gates steps, selects no job and does
 # not count.
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.

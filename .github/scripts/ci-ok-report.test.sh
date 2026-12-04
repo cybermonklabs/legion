@@ -547,9 +547,9 @@ check "leaves the exempt job out of every class" \
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
 echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
-# dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
-# not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
-# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
+# A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
+# on a run that selects that one, where ci-ok would fail that skip; so the job is in no class, and
+# belongs in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
 # 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
 # list gates steps, and no job is selected by it.
 cat > "$work/classes.yaml" <<'YAML'

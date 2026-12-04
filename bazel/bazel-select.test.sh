@@ -103,7 +103,7 @@ chmod +x "$work/bazel"
 #   dispatch-two-builds  the job two-builds-previous runs alone, with the unit that answers the
 #                  step gate dispatch_two_builds_go
 #   lint           a job no output selects, with the unit that answers the step gate go_notices
-#   dispatch-references  a job whose if: tests an output for NOT 'true' as well, which selects nothing
+#   preview        a job whose if: tests an output for NOT 'true' as well, which selects nothing
 write_router() {
   local root=$1
   mkdir -p "$root/.github/workflows"
@@ -122,7 +122,7 @@ jobs:
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_browser }}
-      dispatch_references: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_references }}
+      preview: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.preview }}
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.go_notices }}
@@ -170,12 +170,12 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
-  dispatch-references:
+  preview:
     needs: changes
-    if: needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true'
+    if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.dispatch_browser != 'true'
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
-      job: dispatch-references
+      job: preview
   dispatch-browser:
     needs: changes
     if: needs.changes.outputs.dispatch_browser == 'true'
@@ -234,11 +234,11 @@ on:
       job:
         type: string
 jobs:
-  references:
-    if: inputs.job == 'dispatch-references'
+  preview:
+    if: inputs.job == 'preview'
     runs-on: ubuntu-24.04
     env:
-      BAZEL_UNIT: dispatch-references/references
+      BAZEL_UNIT: preview/preview
       BAZEL_TARGETS: //packages/dispatch:all
     steps:
       - run: "true"
@@ -373,7 +373,7 @@ plan_value() { sed -n "s/^$1=//p" <<<"$plan_out"; }
 units() { value bazel_units; }
 file_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && echo true || echo false; }
 
-ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true dispatch_references=true dispatch_two_builds=true dispatch_two_builds_go=true go_notices=true"
+ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true go_notices=true"
 every_output_true() {
   local word
   for word in $ALL_TRUE; do
@@ -381,7 +381,7 @@ every_output_true() {
   done
   echo true
 }
-WHOLE_UNITS='{"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-references":{"references":[1]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"lint":{"go-notices":[1]},"pi-shared":{"pi-shared":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
+WHOLE_UNITS='{"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"lint":{"go-notices":[1]},"pi-shared":{"pi-shared":[1]},"preview":{"preview":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
 DAEMON_LEGS_WHOLE='whole
 //packages/daemon/...
 -//packages/daemon/internal/daemon:all
@@ -701,12 +701,12 @@ change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" pull_request "$PULL_REQUEST" go-leaf
 check "daemon_go_tests is the tool's answer, true, which ci.yaml's label term then holds back" "$(is "$(value daemon_go_tests)" true)"
 
-echo "case: an output a job's if: tests for NOT 'true' selects no job: dispatch-references keeps its own output"
+echo "case: an output a job's if: tests for NOT 'true' selects no job: preview keeps its own output"
 root=$(repo negated)
 change "$root" README.md
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
-check "dispatch_browser and dispatch_references are answered for their own jobs" \
-  "$(is "$(value dispatch_browser)/$(value dispatch_references)" false/false)"
+check "dispatch_browser and preview are answered for their own jobs" \
+  "$(is "$(value dispatch_browser)/$(value preview)" false/false)"
 
 echo "case: the leg verb: a whole file's share, and a reached file as it stands"
 leg_dir="$work/leg"

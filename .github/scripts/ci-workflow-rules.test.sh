@@ -246,7 +246,7 @@ check "names the job and both outputs" \
 echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
 # The second output skips the job on a run that selects both, where ci-ok, which reads the job as
 # selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
-# a term, as dispatch-references is.
+# a term.
 root=$(fixture ci-ok-not-true-beside)
 replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
   "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
