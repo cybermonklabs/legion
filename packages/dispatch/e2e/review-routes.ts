@@ -707,6 +707,14 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
+/** The issue header's approval chip once an approval is requested (`ApprovalChip.tsx`,
+ *  `IssueHeader.tsx`). */
+function specApprovalChip(page: Page): Locator {
+  return page
+    .getByTestId("issue-state")
+    .getByRole("button", { exact: true, name: "Awaiting approval" });
+}
+
 /** The issue header's "Request changes", drawn beside its approval chip once an approval is
  *  requested (`ApprovalChip.tsx`, `IssueHeader.tsx`). */
 function requestChangesButton(page: Page): Locator {
@@ -715,11 +723,69 @@ function requestChangesButton(page: Page): Locator {
     .getByRole("button", { exact: true, name: "Request changes" });
 }
 
+/** The Spec toolbar's "Name version" trigger (`SpecToolbar.tsx`, visible text "Name"). */
+function specNameVersionButton(page: Page): Locator {
+  return page.getByRole("button", { exact: true, name: "Name version" });
+}
+
+/** The Spec tab margin's decision card (`margin/DecisionCard.tsx`). */
+function marginDecisionCard(page: Page): Locator {
+  return page.locator('#review-margin article[data-margin-item][aria-label^="Decision: "]').first();
+}
+
+/** The Change toggle of the Spec tab margin's decision card (`DecisionCard.tsx`). */
+function marginDecisionChangeButton(page: Page): Locator {
+  return marginDecisionCard(page).getByRole("button", { exact: true, name: "Change" });
+}
+
+/** The ask card hosted inside a decision block of the document editor (`AskBlockCard.tsx`). */
+function docAskCard(page: Page): Locator {
+  return page
+    .locator('article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card]')
+    .first();
+}
+
+/** The other issue document tabs whose shortcut list and embedded document ask block are the same
+ *  as `issue-spec`'s (W2, table 1 and "Dialog triggers"). */
+const OTHER_DOCUMENT_TABS: readonly string[] = [
+  "issue-artifact",
+  "issue-plan",
+  "issue-verification",
+];
+
+/** The other issue document tabs whose document editor reference picker `issue-spec`'s
+ *  `editor-ref-picker-open` covers (`issue-artifact` names its own `editor-ref-picker-open`, W2). */
+const SPEC_EDITOR_TABS: readonly string[] = ["issue-plan", "issue-verification"];
+
+/** The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`). */
+const DOCUMENT_EDITOR_FIELD =
+  'article[aria-label="Document"] [role="textbox"][aria-label="Document editor"][data-picker-field~="references"]';
+
+/** The reason field of the Request changes dialog (`ApprovalChip.tsx`, `MentionField.tsx`). */
+const REQUEST_CHANGES_REASON_FIELD =
+  '[role="dialog"][aria-label="Request changes"] textarea[aria-label="Reason"][data-picker-field~="references"]';
+
+/** The Change form's field in the Spec tab's margin decision card (`margin/DecisionCard.tsx`,
+ *  `DecisionCard.tsx`, `MentionField.tsx`). */
+const MARGIN_DECISION_CHANGE_FIELD =
+  '#review-margin article[data-margin-item][aria-label^="Decision: "] form[aria-label^="Change "] textarea[data-picker-field~="references"]';
+
+/** The answer field of an ask block card inside the document editor (`AskBlockCard.tsx`). */
+const DOC_ANSWER_FIELD =
+  'article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+
+/** The note field of the decline dialog drawn in place inside a document editor ask block card
+ *  (`AskBlockCard.tsx`, `DeclineControl.tsx`). */
+const DOC_DECLINE_NOTE_FIELD =
+  'article[aria-label="Document"] [data-dispatch-ask-block] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+
 /** The words of the spec block the seeded decision shaped (`e2e/review-seed.ts`), which its
  *  card in the margin names once the reference graph has answered. */
 const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
 
-/** The Spec tab's states: the three R2 names. */
+/** The Spec tab's states: the three R2 names, then its header reviews, toolbar Name version,
+ *  picture lightbox, margin decision card, document-tabs shortcut list, ask block card, and each
+ *  reference picker it hosts (W2). */
 const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     // The select it presses. The opener rows read no native select, so it credits nothing there.
@@ -754,6 +820,42 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: requestChangesButton,
   },
   {
+    // The header's approval chip ("Awaiting approval"), the first child inside ApprovalChip's
+    // wrapper in `issue-state`, which opens the Reviews dialog (`ApprovalChip.tsx`).
+    covers: ['[data-testid="issue-state"] > div > button[aria-haspopup="dialog"]:first-child'],
+    name: "header-reviews-open",
+    // The request is data that arrives: the header draws the chip once the approval is requested.
+    open: async (page, { seed, writes }) => {
+      await writes.requestSpecApproval(seed.issue);
+      await expect(specApprovalChip(page)).toBeVisible();
+      await pressTrigger(specApprovalChip(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Reviews" }),
+    opens: ["features/doc/ApprovalChip.tsx"],
+    trigger: specApprovalChip,
+  },
+  {
+    // A session's ask card in the issue margin (drawn here once `requestSpecApproval` creates
+    // Planner's approval request) draws `AskHeader.tsx`'s asker toggle, which the corpus's own
+    // person-asked margin question does not.
+    covers: ["#review-margin [data-ask-card-row] button[aria-expanded]"],
+    name: "margin-askers-open",
+    open: async (page, { seed, writes }) => {
+      await writes.requestSpecApproval(seed.issue);
+      const toggle = page
+        .locator("#review-margin [data-ask-card-row] button[aria-expanded]")
+        .first();
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+    },
+    opened: (page) =>
+      page
+        .locator("#review-margin")
+        .getByRole("button", { name: /^Copy session ID/ })
+        .first(),
+    opens: [],
+  },
+  {
     covers: [
       'button[aria-label="Hide margin"]',
       '[data-testid="margin-rail"] button[aria-label="Show margin"]',
@@ -776,6 +878,167 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
         .locator("[data-margin-item] [data-decision-statements]")
         .getByText(SHAPED_BLOCK_WORDS),
     opens: [],
+  },
+  {
+    // The Spec toolbar's "Name version" trigger (`SpecToolbar.tsx`, visible text "Name").
+    covers: ['button[aria-haspopup="dialog"][aria-label="Name version"]'],
+    name: "name-version-open",
+    open: async (page) => {
+      await pressTrigger(specNameVersionButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
+    opens: ["features/doc/NameVersionDialog.tsx"],
+    trigger: specNameVersionButton,
+  },
+  {
+    covers: {
+      none: "Opened by a plain click on a picture inside the document editor (`picture-view.ts`), which carries no ARIA popup attribute.",
+    },
+    name: "picture-open",
+    open: async (page) => {
+      const picture = page
+        .getByRole("textbox", { name: "Document editor" })
+        .getByRole("img", { exact: true, name: "shot.png" });
+      await expect(picture).toBeVisible();
+      await expect
+        .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth), {
+          message: "the spec's picture has loaded its pixels before opening the lightbox",
+        })
+        .toBeGreaterThan(0);
+      await picture.click();
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "shot.png" }),
+    opens: ["features/refs/picture-lightbox.ts"],
+    prepare: (writes, seed) => writes.specPicture(seed),
+  },
+  {
+    // Every decision card's "Change" toggle in the Spec tab's margin (`margin/DecisionCard.tsx`,
+    // `DecisionCard.tsx`).
+    covers: [
+      '#review-margin article[data-margin-item][aria-label^="Decision: "] button[aria-expanded]',
+    ],
+    name: "decision-change-open",
+    open: async (page) => {
+      await marginDecisionChangeButton(page).click();
+    },
+    opened: (page) => marginDecisionCard(page).getByRole("form", { name: /^Change / }),
+    opens: [],
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    coversOn: OTHER_DOCUMENT_TABS,
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+  {
+    // Every open ask block card's "Reaches N" toggle inside the document editor
+    // (`AskBlockCard.tsx`, `AskRecipients.tsx`), the ask card's disclosure in a container of its
+    // own beside the margin's and the Conversation list's (W2).
+    covers: [
+      'article[aria-label="Document"] [data-dispatch-ask-block] section[aria-label="Recipients"] > button[aria-expanded]',
+    ],
+    coversOn: OTHER_DOCUMENT_TABS,
+    name: "doc-recipients-open",
+    open: async (page) => {
+      await recipientsToggle(docAskCard(page)).click();
+    },
+    opened: (page) =>
+      docAskCard(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // Every open ask block card's "Decline to answer" inside the document editor
+    // (`AskBlockCard.tsx`, `DeclineControl.tsx`), excluding its Recipients list triggers.
+    covers: [
+      'article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
+    ],
+    coversOn: OTHER_DOCUMENT_TABS,
+    name: "doc-decline-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(docAskCard(page)));
+    },
+    opened: (page) =>
+      docAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: (page) => declineButton(docAskCard(page)),
+  },
+  {
+    // The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`),
+    // drawn the same in the Plan and Verification tabs' tab panels.
+    covers: [DOCUMENT_EDITOR_FIELD],
+    coversOn: SPEC_EDITOR_TABS,
+    focusInWitness: true,
+    name: "editor-ref-picker-open",
+    open: async (page) => {
+      const field = page.locator(DOCUMENT_EDITOR_FIELD);
+      await expect(field).toBeVisible();
+      await field.getByText(SHAPED_BLOCK_WORDS).click();
+      await page.keyboard.type(" @");
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The reason field inside the Request changes dialog (`ApprovalChip.tsx`, `MentionField.tsx`).
+    covers: [REQUEST_CHANGES_REASON_FIELD],
+    focusInWitness: true,
+    name: "request-changes-ref-picker-open",
+    open: async (page, { seed, writes }) => {
+      await writes.requestSpecApproval(seed.issue);
+      await expect(requestChangesButton(page)).toBeVisible();
+      await pressTrigger(requestChangesButton(page));
+      await openRefPickerByTyping(page.locator(REQUEST_CHANGES_REASON_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, REQUEST_CHANGES_REASON_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The Change form's field inside the Spec margin's decision card (`margin/DecisionCard.tsx`,
+    // `DecisionCard.tsx`, `MentionField.tsx`).
+    covers: [MARGIN_DECISION_CHANGE_FIELD],
+    focusInWitness: true,
+    name: "decision-change-ref-picker-open",
+    open: async (page) => {
+      await marginDecisionChangeButton(page).click();
+      await openRefPickerByTyping(page.locator(MARGIN_DECISION_CHANGE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECISION_CHANGE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The note field of the decline dialog drawn inside a document ask block card
+    // (`AskBlockCard.tsx`, `DeclineControl.tsx`).
+    covers: [DOC_DECLINE_NOTE_FIELD],
+    coversOn: OTHER_DOCUMENT_TABS,
+    focusInWitness: true,
+    name: "doc-decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(docAskCard(page)));
+      await openRefPickerByTyping(page.locator(DOC_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOC_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The answer field of an ask block card inside the document editor (`AskBlockCard.tsx`,
+    // `AskBody.tsx`).
+    covers: [DOC_ANSWER_FIELD],
+    coversOn: OTHER_DOCUMENT_TABS,
+    focusInWitness: true,
+    name: "doc-answer-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(DOC_ANSWER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOC_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
   },
 ];
 /** The `MultiSelect` panel id a state opened on each page, read from the trigger's `aria-controls`
@@ -1973,8 +2236,14 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: (page) => declineButton(marginAskCard(page)),
   },
   {
-    // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
-    covers: [MARGIN_ANSWER_FIELD],
+    covers: [
+      // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+      MARGIN_ANSWER_FIELD,
+      // An approval-request ask card in the margin (drawn on `issue-spec` once
+      // `requestSpecApproval` runs) mounts the same `AskBody.tsx` `askAnswer` `MentionField`
+      // with `aria-label="Reason"` in place of "Your answer".
+      '#review-margin article[data-ask-card] textarea[data-ask-answer][data-picker-field~="references"]',
+    ],
     coversOn: OTHER_ISSUE_PAGES,
     focusInWitness: true,
     name: "margin-answer-ref-picker-open",
@@ -2402,6 +2671,166 @@ const issueVerificationStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) => answeredReferencedBy(page.getByTestId("verification-check").first()),
     opens: [],
+  },
+];
+/** The artifact header's "Name version" trigger (`ArtifactHeader.tsx`). */
+function artifactNameVersionButton(page: Page): Locator {
+  return page
+    .getByTestId("artifact-header")
+    .getByRole("button", { exact: true, name: "Name version" });
+}
+
+/** The `issue-artifact` states: its document header (Remove, no project link) and `ArtifactDetails`
+ *  (Versions, Compare versions, Referenced by), the global reference hover card host
+ *  (`reference-card-open`), and its document editor's reference picker (W2). */
+const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
+    covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
+    name: "version-options-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page
+          .getByTestId("artifact-header")
+          .getByRole("button", { exact: true, name: "Version Current" })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-artifact/version-options-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The header's "Name version" trigger (`ArtifactHeader.tsx`, `NameVersionDialog.tsx`).
+    covers: ['[data-testid="artifact-header"] button[aria-haspopup="dialog"]'],
+    name: "name-version-open",
+    open: async (page) => {
+      await pressTrigger(artifactNameVersionButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
+    opens: ["features/doc/NameVersionDialog.tsx"],
+    trigger: artifactNameVersionButton,
+  },
+  {
+    covers: {
+      none: "Opened with Correct title (`DocumentWayBack.tsx`, `TitleForm.tsx`), a button that its form replaces and that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+    },
+    name: "correct-title-open",
+    open: async (page) => {
+      await page
+        .getByTestId("artifact-header")
+        .getByRole("button", { exact: true, name: "Correct title" })
+        .click();
+    },
+    opened: (page) =>
+      page.getByTestId("artifact-header").getByRole("form", { exact: true, name: "Correct title" }),
+    opens: [],
+  },
+  {
+    // The Versions section's one "Show all versions" toggle (`ArtifactDetails.tsx`), drawn where
+    // an unnamed version exists beside a named one (v1 is unnamed; v2 is named by `prepare`).
+    covers: ['section[aria-label^="Versions for "] button[aria-expanded]'],
+    name: "all-versions-open",
+    open: async (page) => {
+      await page
+        .getByRole("region", { name: /^Versions for / })
+        .getByRole("button", { exact: true, expanded: false, name: "Show all versions" })
+        .click();
+    },
+    opened: (page) =>
+      page.getByRole("region", { name: /^Versions for / }).getByRole("button", {
+        exact: true,
+        expanded: true,
+        name: "Show named versions",
+      }),
+    opens: [],
+  },
+  {
+    // The Compare versions section's "Show comparison" toggle (`ArtifactDetails.tsx`), drawn once
+    // `prepare` writes a second version.
+    covers: ['section[aria-label^="Compare versions for "] button[aria-expanded]'],
+    name: "comparison-open",
+    open: async (page) => {
+      await page
+        .getByRole("region", { name: /^Compare versions for / })
+        .getByRole("button", { exact: true, expanded: false, name: "Show comparison" })
+        .click();
+    },
+    opened: (page) =>
+      page.getByRole("region", { name: /^Compare versions for / }).getByTestId("change-view"),
+    opens: [],
+  },
+  {
+    // Both From and To version pickers inside Compare versions are the same `CompareVersionSelect`
+    // (`ArtifactDetails.tsx`, `MultiSelect.tsx`).
+    covers: ['section[aria-label^="Compare versions for "] button[aria-haspopup="listbox"]'],
+    name: "compare-picker-open",
+    open: async (page) => {
+      const section = page.getByRole("region", { name: /^Compare versions for / });
+      await section
+        .getByRole("button", { exact: true, expanded: false, name: "Show comparison" })
+        .click();
+      await openMultiSelect(page, section.locator('button[aria-haspopup="listbox"]').first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-artifact/compare-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened by keyboard focus on a reference link (`RefPreview.tsx`), which carries no ARIA popup or disclosure attribute.",
+    },
+    focusInWitness: true,
+    name: "reference-card-open",
+    // Keyboard focus (`:focus-visible`) opens the hover card without a hover delay
+    // (`RefPreview.tsx`), so Tab puts the page in keyboard-navigation mode before focusing the
+    // first inbound reference link under Referenced by.
+    open: async (page) => {
+      const link = page.locator('section[aria-label="Referenced by"] a[data-dispatch-ref]').first();
+      await expect(link).toBeVisible();
+      await page.mouse.move(0, 0);
+      await page.keyboard.press("Tab");
+      await link.focus();
+      await expect(page.locator("#ref-preview")).toBeVisible();
+    },
+    opened: (page) =>
+      page.locator(
+        'html:has(#ref-preview) section[aria-label="Referenced by"] a[data-dispatch-ref]:focus'
+      ),
+    opens: [],
+  },
+  {
+    // Every clamped excerpt's "Show more" / "Show less" disclosure inside Referenced by
+    // (`ReferencedBy.tsx`'s `Excerpt`), drawn for the two verification checks citing
+    // `requirements.md`.
+    covers: ['section[aria-label="Referenced by"] li button[aria-expanded]'],
+    name: "excerpt-expanded",
+    open: async (page) => {
+      const toggle = page
+        .locator('section[aria-label="Referenced by"]')
+        .getByRole("button", { exact: true, expanded: false, name: "Show more" })
+        .first();
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+    },
+    opened: (page) =>
+      page
+        .locator('section[aria-label="Referenced by"]')
+        .getByRole("button", { exact: true, expanded: true, name: "Show less" })
+        .first(),
+    opens: [],
+  },
+  {
+    // The artifact page's document editor (`ProofDocument.tsx`, `DocumentRefPicker.tsx`).
+    covers: [DOCUMENT_EDITOR_FIELD],
+    focusInWitness: true,
+    name: "editor-ref-picker-open",
+    open: async (page) => {
+      const field = page.locator(DOCUMENT_EDITOR_FIELD);
+      await expect(field).toBeVisible();
+      await field.getByRole("heading", { name: "What the review layers open" }).click();
+      await page.keyboard.type(" @");
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
   },
 ];
 
@@ -3945,6 +4374,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ownFixedParts: true,
     path: (seed) => `/issues/${seed.issue}/artifacts/${seed.issueArtifactSlug}`,
     pattern: "/issues/:key/*",
+    prepare: (writes, seed) => writes.secondArtifactVersion(seed),
     // Two facts. The document's connection dot, as the issue-spec row reads it and for the same
     // reason: `artifact-header` is drawn while the editor still says "Connecting to the
     // document…", and `ArtifactHeader.tsx` draws the dot inside that header. And the header with
@@ -3956,7 +4386,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("status", { name: "connected" }),
       page.locator('[data-testid="artifact-header"]:not([data-highlighted])'),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issueArtifactStates,
   },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
