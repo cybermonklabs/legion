@@ -190,15 +190,26 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
-/**
- * Runs `slices` across tasks: each task does at most `SLICE_MS` of off-page work and ends at
- * once on a piece that reached the page (`SliceYield`), so neither the building of the 16,000
- * elements of an 8,000-item list nor the engine's styling and layout of them ever falls into one
- * task.
- *
- * Returns the cancel: it drops the queued task and closes the generator, which undoes its
- * page writes. Calling it once the last piece has landed does nothing.
- */
+/** Spend one task's work budget, stopping sooner after a batch the browser must lay out. */
+function paintSlice(
+  slices: Generator<SliceYield>,
+  afterPageBatch: () => void,
+  cancelled?: () => boolean
+): boolean {
+  const until = performance.now() + SLICE_MS;
+  do {
+    const piece = slices.next();
+    if (piece.done || cancelled?.()) return true;
+    if (piece.value === "page") {
+      afterPageBatch();
+      break;
+    }
+  } while (performance.now() < until);
+  return false;
+}
+
+/** Run a replacing paint, starting in this task. Cancellation drops the timer and closes the
+ *  generator; the replacing generator rolls back an unfinished attachment. */
 function paintAcrossTasks(
   slices: Generator<SliceYield>,
   afterPageBatch: () => void,
@@ -206,19 +217,10 @@ function paintAcrossTasks(
 ): () => void {
   let timer: number | undefined;
   const nextSlice = (): void => {
-    const until = performance.now() + SLICE_MS;
-    do {
-      const piece = slices.next();
-      if (piece.done) {
-        onComplete();
-        return;
-      }
-      // Layout happens outside the work budget, so don't put another batch behind this one.
-      if (piece.value === "page") {
-        afterPageBatch();
-        break;
-      }
-    } while (performance.now() < until);
+    if (paintSlice(slices, afterPageBatch)) {
+      onComplete();
+      return;
+    }
     timer = window.setTimeout(nextSlice, 0);
   };
   nextSlice();
@@ -424,10 +426,97 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
   };
 }
 
-interface SlicedPaint {
-  readonly element: HTMLElement;
-  readonly cancel: () => void;
-  next?: () => void;
+interface PreservingPaintJob {
+  readonly slices: Generator<SliceYield>;
+  readonly inSlices: boolean;
+  readonly afterPageBatch: () => void;
+  readonly abandon: (failed: boolean) => void;
+}
+
+/** One runner per retained element. The same timer slot advances a paint and hands off to the
+ *  latest ready frame, which can still be superseded before that task starts. */
+class PreservingPaintRunner {
+  private job: PreservingPaintJob | undefined;
+  private timer: number | undefined;
+  private latest: (() => void) | undefined;
+  private stepping = false;
+
+  constructor(readonly element: HTMLElement) {}
+
+  get busy(): boolean {
+    return this.job !== undefined || this.latest !== undefined;
+  }
+
+  accept(ready: () => void): void {
+    if (this.busy) this.latest = ready;
+    else ready();
+  }
+
+  start(job: PreservingPaintJob): void {
+    this.job = job;
+    this.advance();
+  }
+
+  cancel(): void {
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    this.latest = undefined;
+    const job = this.job;
+    this.job = undefined;
+    // A paint hook may synchronously unmount the body. Close the generator once next() returns.
+    if (job !== undefined && !this.stepping) this.close(job, false);
+  }
+
+  private close(job: PreservingPaintJob, failed: boolean): void {
+    try {
+      job.slices.return(undefined);
+    } finally {
+      job.abandon(failed);
+    }
+  }
+
+  private readonly cancelled = (): boolean => this.job === undefined;
+
+  private readonly advance = (): void => {
+    this.timer = undefined;
+    const job = this.job;
+    if (job === undefined) {
+      const ready = this.latest;
+      this.latest = undefined;
+      ready?.();
+      return;
+    }
+
+    let done: boolean;
+    this.stepping = true;
+    try {
+      if (job.inSlices) {
+        done = paintSlice(job.slices, job.afterPageBatch, this.cancelled);
+      } else {
+        while (!job.slices.next().done && !this.cancelled()) {
+          // A same-source repaint or small document has no page batch limit.
+        }
+        done = true;
+      }
+    } catch (error) {
+      this.job = undefined;
+      try {
+        this.close(job, true);
+      } catch {
+        // Cleanup must not replace the error that stopped the paint.
+      }
+      if (this.latest !== undefined) this.timer = window.setTimeout(this.advance, 0);
+      throw error;
+    } finally {
+      this.stepping = false;
+    }
+    if (this.job === undefined) {
+      this.close(job, false);
+      return;
+    }
+    if (done) this.job = undefined;
+    if (this.busy) this.timer = window.setTimeout(this.advance, 0);
+  };
 }
 
 /**
@@ -476,8 +565,8 @@ interface SlicedPaint {
  * frame has replaced it. The frame the worker is holding is painted here when it lands instead
  * (`markdown-engine.ts`, `keepAPostedParse`), and the element is left marked pending, since the
  * newest frame is still owed. So a reader watches a long turn grow, one parse behind the stream.
- * What is dropped is an answer to an element that has gone - the ref the cancel leaves empty -
- * and one a newer frame has already painted over.
+ * Answers for a root that has gone are dropped, as are answers for frames older than the newest
+ * accepted answer. An accepted answer can still be waiting for a preserving paint to finish.
  *
  * A body that formats after its commit must not move the reader, and nothing else measures a
  * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
@@ -502,8 +591,8 @@ interface SlicedPaint {
  * paint. A newer ready answer cancels an unfinished replacement, restoring the prior body
  * before starting the next paint. A preserving paint instead keeps unchanged nodes and portal
  * children in place, and finishes before the newest ready answer is allowed to paint.
- * A frame whose answer is still owed leaves either paint running. A repaint of the same
- * source (for example, a new decision card) lands in the commit that asked for it.
+ * A frame whose answer is still owed leaves either paint running. Repainting the same source
+ * normally takes one task, but still waits its turn if a preserving paint is running.
  */
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
@@ -551,7 +640,7 @@ export function useRenderedMarkdown(
   const readyRender = useRef(0);
   const replacingPaint = useRef<(() => void) | undefined>(undefined);
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
-  const preservingPaint = useRef<SlicedPaint | undefined>(undefined);
+  const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
 
   useLayoutEffect(
@@ -565,17 +654,28 @@ export function useRenderedMarkdown(
     []
   );
 
+  // A ref can point to a different element even when none of the paint dependencies changed.
+  useLayoutEffect(() => {
+    const runner = preservingPaint.current;
+    if (
+      runner !== undefined &&
+      (runner.element !== root.current || !preservePaintedNodes || paintInSlices === undefined)
+    ) {
+      preservingPaint.current = undefined;
+      runner.cancel();
+    }
+  });
+
   useLayoutEffect(() => {
     const mounted = root.current;
     if (mounted === null) {
       throw new Error("The Markdown element is unavailable.");
     }
     const element = mounted;
-    const active = preservingPaint.current;
-    if (active !== undefined && (active.element !== element || !preservePaintedNodes)) {
-      preservingPaint.current = undefined;
-      active.cancel();
-    }
+    const runner =
+      preservePaintedNodes && paintInSlices !== undefined
+        ? (preservingPaint.current ??= new PreservingPaintRunner(element))
+        : undefined;
     setIsFallback(false);
     renders.current += 1;
     const render = renders.current;
@@ -584,7 +684,6 @@ export function useRenderedMarkdown(
     const owed = (): boolean => render !== renders.current;
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
-      if (root.current !== element || render !== readyRender.current) return;
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
@@ -592,11 +691,15 @@ export function useRenderedMarkdown(
       const first = painted.current !== markdown;
       let releaseTheirPlace: (() => void) | undefined;
       const askDocument = engine !== undefined && Card !== undefined ? parsed : undefined;
+      const releasePlace = (): void => {
+        const release = releaseTheirPlace;
+        releaseTheirPlace = undefined;
+        release?.();
+      };
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         if (releaseTheirPlace !== undefined) {
           // The keeper's mutation callback must see the last batch before we disconnect it.
-          queueMicrotask(releaseTheirPlace);
-          releaseTheirPlace = undefined;
+          queueMicrotask(releasePlace);
         }
         const pending = owed();
         if (preservePaintedNodes) wasPending.current = pending;
@@ -621,10 +724,11 @@ export function useRenderedMarkdown(
         }
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
+            if (runner !== undefined && preservingPaint.current !== runner) return;
             listener(element);
           }
         }
-        onRenderedRef.current?.();
+        if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;
@@ -643,11 +747,7 @@ export function useRenderedMarkdown(
         // Pay layout for this batch, not for all batches on the next geometry read.
         element.getBoundingClientRect();
       };
-      const releasePlaceOnCancel = (): void => {
-        releaseTheirPlace?.();
-        releaseTheirPlace = undefined;
-      };
-      if (!preservePaintedNodes || paintInSlices === undefined) {
+      if (runner === undefined || paintInSlices === undefined) {
         blockPaint.current = undefined;
         const replaceInSlices =
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
@@ -674,7 +774,7 @@ export function useRenderedMarkdown(
         if (running) {
           replacingPaint.current = () => {
             stop();
-            releasePlaceOnCancel();
+            releasePlace();
           };
         }
         return;
@@ -683,23 +783,21 @@ export function useRenderedMarkdown(
       const previous = blockPaint.current?.element === element ? blockPaint.current : undefined;
       const large = paintsAcrossTasks(parsed);
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
-      // Keep the reader's place if this paint lands after its own commit, including a cached
-      // parse that paints in slices. A body that reaches the page in one task measures nothing.
-      if (replacesPending || inSlices) {
-        releaseTheirPlace = keepTheReadersPlace(element);
-      }
-
-      const openFence =
-        openMermaidFence ??
-        endsInOpenMermaidFence(parsed, markdown, (source) =>
-          engine.parse(source, softBreaks, rawHtml)
-        );
-      const draft = document.createElement("div");
-      const build = inSlices ? paintInSlices(draft, parsed, engine) : undefined;
-      if (build === undefined) paint(draft, parsed, engine.serializer);
+      let reconciling = false;
       const fromMarkdown = tree === undefined;
-      function* reconcile(): Generator<SliceYield> {
-        if (build !== undefined) yield* build;
+      const slices = (function* (): Generator<SliceYield> {
+        // A sliced paint, including one from the parse cache, can land after its own commit.
+        if (replacesPending || inSlices) {
+          releaseTheirPlace = keepTheReadersPlace(element);
+        }
+        const openFence =
+          openMermaidFence ??
+          endsInOpenMermaidFence(parsed, markdown, (source) =>
+            engine.parse(source, softBreaks, rawHtml)
+          );
+        const draft = document.createElement("div");
+        if (inSlices) yield* paintInSlices(draft, parsed, engine);
+        else paint(draft, parsed, engine.serializer);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
@@ -707,6 +805,7 @@ export function useRenderedMarkdown(
         };
         const outlets = paintOutlets(prepared);
         yield;
+        reconciling = true;
         const kept = yield* reconcileMarkdown(
           element,
           draft,
@@ -716,42 +815,36 @@ export function useRenderedMarkdown(
           inSlices ? ATTACH_BATCH : Infinity,
           fromMarkdown && previous?.fromMarkdown === true
         );
+        if (preservingPaint.current !== runner) return;
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
         blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
         painted.current = markdown;
+        reconciling = false;
         finish(bound, openFence);
-      }
-      const slices = reconcile();
-      if (!inSlices) {
-        while (!slices.next().done) {
-          // The shared reconciler has no page batch limit for a synchronous paint.
+      })();
+      const abandon = (failed: boolean): void => {
+        try {
+          releasePlace();
+        } finally {
+          if (failed && preservingPaint.current === runner) {
+            if (reconciling) {
+              // There is no rollback for a preserving paint. Detach the partial body whole so
+              // React can unmount its portals, and do not borrow it for the next reconciliation.
+              blockPaint.current = undefined;
+              painted.current = undefined;
+              setAskHosts(NO_ASK_HOSTS);
+              setReferenceAnchors(NO_ANCHORS);
+              setPictureAnchors(NO_PICTURES);
+              element.replaceChildren();
+            }
+            const pending = owed();
+            wasPending.current = pending;
+            setIsPending(pending);
+          }
         }
-        return;
-      }
-      setIsPending(true);
-      let stop: (() => void) | undefined;
-      let handoff: number | undefined;
-      const active: SlicedPaint = {
-        element,
-        cancel: () => {
-          window.clearTimeout(handoff);
-          stop?.();
-          releasePlaceOnCancel();
-        },
       };
-      preservingPaint.current = active;
-      stop = paintAcrossTasks(slices, layoutBatch, () => {
-        if (preservingPaint.current !== active) return;
-        if (active.next === undefined) {
-          preservingPaint.current = undefined;
-          return;
-        }
-        // The successor gets its own layout batch and may be superseded before it starts.
-        handoff = window.setTimeout(() => {
-          preservingPaint.current = undefined;
-          active.next?.();
-        }, 0);
-      });
+      if (inSlices) setIsPending(true);
+      runner.start({ slices, inSlices, afterPageBatch: layoutBatch, abandon });
     }
 
     const cancelRender = renderWithEngine(
@@ -760,7 +853,11 @@ export function useRenderedMarkdown(
       softBreaks,
       rawHtml,
       (answer) => {
-        if (root.current !== element || render < readyRender.current) {
+        if (
+          root.current !== element ||
+          (runner !== undefined && preservingPaint.current !== runner) ||
+          render < readyRender.current
+        ) {
           return;
         }
         if (answer.pending) {
@@ -772,7 +869,7 @@ export function useRenderedMarkdown(
           if (
             hasPaint ||
             replacingPaint.current !== undefined ||
-            preservingPaint.current !== undefined
+            runner?.busy === true
           ) {
             // Do not put literal text beside the formatted batches already reaching the page.
             return;
@@ -792,9 +889,8 @@ export function useRenderedMarkdown(
         readyRender.current = render;
         replacingPaint.current?.();
         replacingPaint.current = undefined;
-        const current = preservingPaint.current;
-        if (current === undefined) applyPaint(answer);
-        else current.next = () => applyPaint(answer);
+        if (runner === undefined) applyPaint(answer);
+        else runner.accept(() => applyPaint(answer));
       },
       // The frame the worker is holding is the newest parse a streaming turn can be shown
       // before it pauses, so this element is still given that answer after it has asked for a

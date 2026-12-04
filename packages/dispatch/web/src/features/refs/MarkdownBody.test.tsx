@@ -2256,14 +2256,8 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {
-    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
-    const latest = [...original, "The newest paragraph."];
-    let completed = 0;
-    const onRendered = (): void => {
-      completed += 1;
-    };
-    const frame = (lines: readonly string[]): ReactNode => (
+  function storedFrame(lines: readonly string[], onRendered: () => void): ReactNode {
+    return (
       <MarkdownBody
         markdown={lines.join("\n\n")}
         onRendered={onRendered}
@@ -2274,7 +2268,10 @@ describe("A long body parsed in the worker", () => {
         }}
       />
     );
-    // Step the page's zero-delay tasks. The stored tree gives each parse answer synchronously.
+  }
+
+  // Step the page's zero-delay tasks. The stored tree gives each parse answer synchronously.
+  function stepPageTasks() {
     const tasks = new Map<number, () => void>();
     let nextId = -1;
     const nativeSetTimeout = window.setTimeout.bind(window);
@@ -2306,11 +2303,30 @@ describe("A long body parsed in the worker", () => {
       }
       expect(done()).toBe(true);
     };
+    return {
+      stepUntil,
+      pending: () => tasks.size,
+      restore: () => {
+        cancel.mockRestore();
+        schedule.mockRestore();
+      },
+    };
+  }
+
+  test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The newest paragraph."];
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const frame = (lines: readonly string[]): ReactNode => storedFrame(lines, onRendered);
+    const clock = stepPageTasks();
     const view = render(frame(original));
     const removed = nodesRemovedDuring(markdownElement(view.container));
     try {
       // 251 paragraphs and their text nodes exceed one 500-node batch.
-      stepUntil(() => topParagraphs(view.container).length > 250);
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
       const attached = topParagraphs(view.container);
       const words = attached.map((item) => item.firstChild);
       expect(attached.length).toBeLessThan(original.length);
@@ -2321,7 +2337,7 @@ describe("A long body parsed in the worker", () => {
       view.rerender(frame(latest));
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(attached[0]);
-      stepUntil(() => pendingMark(view.container) === null);
+      clock.stepUntil(() => pendingMark(view.container) === null);
 
       expect(completed).toBe(2);
       const after = topParagraphs(view.container);
@@ -2338,18 +2354,78 @@ describe("A long body parsed in the worker", () => {
 
       const stillPainting = [...latest, ...original];
       view.rerender(frame(stillPainting));
-      stepUntil(() => topParagraphs(view.container).length > latest.length);
+      clock.stepUntil(() => topParagraphs(view.container).length > latest.length);
       view.rerender(frame([...stillPainting, "This paint must not run."]));
       view.unmount();
-      stepUntil(() => tasks.size === 0);
+      clock.stepUntil(() => clock.pending() === 0);
       expect(completed).toBe(2);
     } finally {
       removed();
       view.unmount();
-      cancel.mockRestore();
-      schedule.mockRestore();
+      clock.restore();
     }
   });
+
+  test.each(["during reconciliation", "in a completion hook"] as const)(
+    "paints the next ready frame after a sliced paint throws %s",
+    (when) => {
+      const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+      const latest = [...original, "The next ready frame."];
+      const failure = new Error("The sliced paint failed");
+      const duringReconciliation = when === "during reconciliation";
+      let throwOnRendered = !duringReconciliation;
+      let completed = 0;
+      const onRendered = (): void => {
+        if (throwOnRendered) {
+          throwOnRendered = false;
+          throw failure;
+        }
+        completed += 1;
+      };
+      const clock = stepPageTasks();
+      const view = render(storedFrame(original, onRendered));
+      const element = markdownElement(view.container);
+      const firstBatch = (): boolean => topParagraphs(view.container).length > 250;
+      try {
+        clock.stepUntil(firstBatch);
+        const attached = topParagraphs(view.container);
+        expect(attached.length).toBeLessThan(original.length);
+        expect(pendingMark(view.container)).toBe("true");
+
+        const insert = duringReconciliation
+          ? spyOn(element, "insertBefore").mockImplementationOnce(() => {
+              throw failure;
+            })
+          : undefined;
+        try {
+          if (duringReconciliation) {
+            view.rerender(storedFrame([...original, "The older ready frame."], onRendered));
+            view.rerender(storedFrame(latest, onRendered));
+          }
+          let thrown: unknown;
+          try {
+            clock.stepUntil(() => pendingMark(view.container) === null);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toBe(failure);
+        } finally {
+          insert?.mockRestore();
+        }
+
+        if (!duringReconciliation) view.rerender(storedFrame(latest, onRendered));
+        clock.stepUntil(() => pendingMark(view.container) === null);
+        const after = topParagraphs(view.container);
+        expect(after.map((item) => item.textContent)).toEqual(latest);
+        expect(completed).toBe(1);
+        expect(fallbackMark(view.container)).toBeNull();
+        if (!duringReconciliation) expect(after[0]).toBe(attached[0]);
+      } finally {
+        view.unmount();
+        clock.restore();
+      }
+    }
+  );
 
   // A ready replacement cancels the running paint and restores the body that preceded it.
   // The next paint takes over that whole body, not the prefix the canceled paint had added.
@@ -2392,9 +2468,7 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The running paint finishes first. The next paint removes obsolete additions but keeps the
-  // paragraphs that both paints drew.
-  test("preserves unchanged paragraphs while a part-built paint is replaced", async () => {
+  test("preserves unchanged paragraphs while the previous paint finishes", async () => {
     const worker = installFakeParseWorker();
     const lead = "A turn a reader is reading";
     const first = paragraphBody(lead);
