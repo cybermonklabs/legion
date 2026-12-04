@@ -735,7 +735,8 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 // personal token holding the person scope, sending no body, removes it as its person. An issue of
 // a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
 // else, whichever session it names and whichever it removes, with nothing removed, while the
-// project's owner removes a subscription there as before.
+// project's owner removes a subscription there as before, and so does a personal token holding the
+// person scope that lists no project, on both versions, each removal reaching the listener.
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -748,7 +749,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	topic := issueSubscriberBase(key) + ".>"
 	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
 	envoyURL, listener := newFakeListener(t, map[string][]string{
-		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic},
+		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
 	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
 	naming := func(session string) map[string]any {
@@ -834,14 +835,29 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != apicode.ActorKind.Name() {
 		t.Fatalf("the shared token naming no session: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 	}
-	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+	personToken := personalTokenHolding(t, database, model.ScopePerson)
+	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, personToken)
 	if person.Code != http.StatusNoContent || !removed(t, "reviewer") {
 		t.Fatalf("a personal token holding the person scope removing reviewer's subscription: status=%d body=%s, want 204",
 			person.Code, person.Body.String())
 	}
 	if by := removedBy(t, "reviewer"); by.Kind != "user" || by.ID != "alice" {
 		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
+	}
+
+	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
+		target := "/api/" + removal.version + "/issues/" + hiddenKey + "/subscribers/" + removal.session
+		taken := agentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
+		if taken.Code != http.StatusNoContent {
+			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 204",
+				target, taken.Code, taken.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == removal.session && slices.Equal(call.topics, []string{hiddenTopic})
+		}) {
+			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v",
+				target, removal.session, listener.unsubscribeCalls())
+		}
 	}
 }
 

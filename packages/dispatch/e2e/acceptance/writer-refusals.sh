@@ -111,7 +111,11 @@
 #                                                       projects.visibility, which no route writes):
 #                                                       alice reads its issue's and document's
 #                                                       subscriber lists (200), the shared bearer
-#                                                       gets 404 ISSUE_NOT_FOUND/ARTIFACT_NOT_FOUND
+#                                                       gets 404 ISSUE_NOT_FOUND/ARTIFACT_NOT_FOUND;
+#                                                       ses-other, named as actor, removing its own
+#                                                       subscription to that issue and document on
+#                                                       /api/v1 and /api/v2 gets the same 404, and
+#                                                       the fake Envoy records no unsubscribe of it
 #   kept        c-kept: the refusals that stay. First the OpenAPI comparison, the base's documents
 #               (git show 51af16d8 in WRITER_REFUSALS_HEAD_TREE, default this repository) against the
 #               documents committed there, x-oauth-scopes and each x-authorities rule's scopes of
@@ -148,9 +152,6 @@
 #                                                       a live session's claim (the fake Envoy's PUT
 #                                                       /__fixture/sessions): the shared bearer 403
 #                                                       (person); alice's cookie
-#                 subscription-other                    DELETE /api/v1/issues/{key}/subscribers/
-#                                                       ses-watcher: ses-other 403 (person); alice's
-#                                                       cookie
 #                 actor-session-mismatch                POST /api/v1/issues/{key}/messages on a broker
 #                                                       token naming another session: 403
 #                                                       ACTOR_SESSION_MISMATCH; naming its own
@@ -164,6 +165,14 @@
 #                                                       the daemon: 403 ROLE_HOLDER_NOT_PROVEN; the
 #                                                       daemon's own broker token
 #                                                       (writer-refusals-broker.ts)
+#                 subscription-other                    DELETE /api/v1/issues/{key}/subscribers/
+#                                                       ses-watcher: ses-other 403 (person); alice's
+#                                                       cookie; then alice's personal token holding
+#                                                       person and listing no project removes
+#                                                       ses-watcher's subscription to an issue and a
+#                                                       document of a private project of hers on
+#                                                       /api/v1 and /api/v2: 204, and the fake Envoy
+#                                                       records each unsubscribe
 #                 project-scope                         a message post on another project's issue (a
 #                                                       private one) on a token named to one project:
 #                                                       403 PROJECT_SCOPE; on its own project's issue
@@ -2081,13 +2090,23 @@ interests_of() {
     --args "$@"
 }
 
-# unsubscribed SESSION TOPIC: the fake Envoy recorded a call that unsubscribes SESSION from TOPIC
-# (GET /__fixture/unsubscribe-calls), its answer in $work/envoy.
-unsubscribed() {
+unsubscribe_total=0
+
+# count_unsubscribes SESSION TOPIC: sets unsubscribe_total to the number of calls the fake Envoy
+# recorded that unsubscribe SESSION from TOPIC (GET /__fixture/unsubscribe-calls), its answer in
+# $work/envoy.
+count_unsubscribes() {
   curl -sS -o "$work/envoy" "${fake_envoy}/__fixture/unsubscribe-calls" 2>"$work/curl" ||
     fixture_fail "read the fake Envoy's unsubscribe calls" "$(<"$work/curl")"
-  jq -e --arg s "$1" --arg t "$2" 'any(.[]; .session_id == $s and (.topics | index($t)))' \
-    "$work/envoy" >/dev/null
+  unsubscribe_total="$(jq --arg s "$1" --arg t "$2" \
+    '[.[] | select(.session_id == $s and (.topics | index($t)))] | length' "$work/envoy")"
+}
+
+# unsubscribed SESSION TOPIC: the fake Envoy recorded a call that unsubscribes SESSION from TOPIC
+# (count_unsubscribes).
+unsubscribed() {
+  count_unsubscribes "$1" "$2"
+  ((unsubscribe_total > 0))
 }
 
 # make_project_document PROJECT: a fresh document of PROJECT's own, linked to no issue, as alice.
@@ -2205,11 +2224,14 @@ unsubscribe_other() {
 }
 
 # reads_private_project: a second project of alice's (make_project P), made private (make_private),
-# whose issue and project document ses-watcher follows. alice's cookie reads each subscriber list on
-# both versions with 200, ses-watcher listed; the shared bearer, which lists no project, reads each
-# as 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND.
+# whose issue and project document ses-other and ses-watcher follow. alice's cookie reads each
+# subscriber list on both versions with 200, ses-watcher listed; the shared bearer, which lists no
+# project, reads each as 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND. Then ses-other, named as actor
+# on the shared bearer, removes its own subscription to the issue and to the document on both
+# versions: each answers that same 404, and the fake Envoy records no unsubscribe of ses-other from
+# either topic.
 reads_private_project() {
-  local row="private-project" hidden path issue_base issue_path doc_base doc_path
+  local row="private-project" hidden path family issue_base issue_path doc_base doc_path
   local -a paths
   local -A not_found
   make_project P
@@ -2242,6 +2264,19 @@ reads_private_project() {
     get "$path"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "alice's four reads answered 200; the shared bearer's read of ${path} must be 404 ${not_found[$path]}: $(api_error)"
+      return
+    fi
+  done
+  for path in "${paths[@]}"; do
+    send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+    if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
+      row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
+      return
+    fi
+  done
+  for family in "$issue_base" "$doc_base"; do
+    if unsubscribed "$session" "${family}.>"; then
+      row_fail "$row" "404" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${session} from ${family}.>"
       return
     fi
   done
@@ -2611,8 +2646,15 @@ kept_claim_force() {
   row_pass "$row"
 }
 
+# subscription-other: ses-other on the shared bearer removing ses-watcher's subscription to an
+# issue is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope, and alice's cookie removes it.
+# Then alice's personal token holding the person scope and listing no project removes ses-watcher's
+# subscription to an issue and to a project document of a private project of hers (make_project U)
+# on /api/v1 and /api/v2, the interests seeded again before each removal: each answers 204, and the
+# fake Envoy records one more unsubscribe of ses-watcher from that owner's topic.
 kept_subscription_other() {
-  local row="subscription-other"
+  local row="subscription-other" hidden version removal path topic before
+  local -a removals
   reads_owner issue
   seed_interests "$(interests_of "$reads_base")"
   send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
@@ -2627,6 +2669,33 @@ kept_subscription_other() {
     row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${watcher_session} from ${reads_base}.>"
     return 0
   fi
+  mint_personal_token kept-person '["person"]'
+  make_project U
+  hidden="$side_project"
+  reads_owner issue "$hidden"
+  removals=("${reads_path} ${reads_base}")
+  reads_owner document "$hidden"
+  removals+=("${reads_path} ${reads_base}")
+  make_private "$hidden"
+  for version in v1 v2; do
+    for removal in "${removals[@]}"; do
+      path="/api/${version}${removal% *}/subscribers/${watcher_session}"
+      topic="${removal#* }.>"
+      seed_interests "$(interests_of "${removals[@]#* }")"
+      count_unsubscribes "$watcher_session" "$topic"
+      before="$unsubscribe_total"
+      request bearer:kept-person DELETE "$path"
+      if [[ "$status" != "204" ]]; then
+        row_fail "$row" "$status" "$(api_code)" "alice's personal token holding the person scope and listing no project, DELETE ${path} of private project ${hidden}, must answer 204: $(api_error)"
+        return 0
+      fi
+      count_unsubscribes "$watcher_session" "$topic"
+      if ((unsubscribe_total <= before)); then
+        row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "DELETE ${path}: the fake Envoy recorded no unsubscribe of ${watcher_session} from ${topic}"
+        return 0
+      fi
+    done
+  done
   row_pass "$row"
 }
 
@@ -2792,12 +2861,12 @@ run_kept() {
   kept_not_author comment
   kept_not_author message
   kept_claim_force
-  kept_subscription_other
   kept_actor_session_mismatch
   kept_read_only_token
   kept_role_holder_forbidden
   kept_role_holder_not_proven
-  # Last: from here on the deployment holds a private project.
+  # Last: from here on the deployment holds private projects.
+  kept_subscription_other
   kept_project_scope
 }
 

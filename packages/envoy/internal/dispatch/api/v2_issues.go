@@ -1156,13 +1156,22 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
 // removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held first to exist and to be of a project the caller sees (requireSeenIssue), by the
-// writer subscriptionRemover resolves from the body the decoder read, a body the request may leave
-// out. The caller is resolved once, for both.
+// issue held first to exist for a caller that removes as a person (removesAsPerson,
+// requireIssueV2), and to exist and be of a project the caller sees for every other caller
+// (requireSeenIssue), by the writer subscriptionRemover resolves from the body the decoder read, a
+// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	person, ok := s.removesAsPerson(w, r)
+	if !ok {
+		return
+	}
+	held := s.requireSeenIssue
+	if person {
+		held = s.requireIssueV2
+	}
+	if !held(w, r, key) {
 		return
 	}
 	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)

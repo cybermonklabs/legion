@@ -955,13 +955,13 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document held first to be of a project the caller sees (seenDocument), then the writer
-// subscriptionRemover resolves from the body the decoder read, a body the request may leave out,
-// then the refusal of an artifact that is no project document. The caller is resolved once, for
-// all three.
+// document read first (removedDocument), held to be of a project the caller sees unless the caller
+// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
+// a body the request may leave out, then the refusal of an artifact that is no project document.
+// The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.seenDocument(w, r)
+	artifact, ok := s.removedDocument(w, r)
 	if !ok {
 		return
 	}
