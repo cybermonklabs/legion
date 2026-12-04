@@ -702,11 +702,13 @@ func (h mergeHold) holds() bool { return h.worker != "" && !h.own }
 
 // holdOf is the hold decision of pr's merge forward where s's copy of its issue stands, the one the
 // start's hold (holdStartedWorker) and the notice of the asked role's failure (owedAskClause) are
-// built from. The worker held and the asked role are each read at the claim of its step of s's task
-// (stepWorker on s's copy and plan: for a plan of several tasks the agents the plan names for that
-// task's steps, else the claims the roles' phases rows name). workers is the issue's phases rows
-// where the caller read them in this fact, nil for none, which it then reads only where the hold
-// reaches a worker.
+// built from. The worker held is read at the claim of its step of s's task (stepWorker on s's copy
+// and plan: for a plan of several tasks the agent the plan names for that task's step, else the
+// claim the role's phases row names), and whether the asked role's step is that agent's too is
+// decided by oneAgent, the rule the completion's fence decides by (mergedForwardRefusalOf), so the
+// start's hold and the completion's fence cannot differ. workers is the issue's phases rows where
+// the caller read them in this fact, nil for none, which it then reads only where the hold reaches
+// a worker.
 func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, workers *stepWorkers) (mergeHold, error) {
 	worker, held := heldWorker(s.issue, pr)
 	if !held {
@@ -723,8 +725,8 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.P
 	if err != nil {
 		return mergeHold{}, err
 	}
-	asked, err := e.stepWorker(ctx, tx, s.issue, s.plan, pr.MergeForward.Asked(), workers)
-	return mergeHold{worker: worker, own: to != "" && to == asked, claim: to}, err
+	own, err := oneAgent(s.issue, s.plan, *workers, worker, pr.MergeForward.Asked())
+	return mergeHold{worker: worker, own: own, claim: to}, err
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
@@ -811,12 +813,16 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, 
 
 // oneAgent says whether one agent works the steps of the roles a and b of the task issue is a copy
 // of: the claim of the worker on each one's step of that task (taskStepWorker, on stored, the plan
-// of issue's run, over workers, one read of the issue's phases rows) is one claim. The completion's
-// fence of a merge forward decides by it (mergedForwardRefusalOf), as the hold decision of a start
-// and of the asked role's failure notice does (holdOf). The owed answer (api's owedBy) and the idle
-// view's record of each claim (record.FillIdleClaims) still read the hold by role
-// (record.MergeForwardHolds).
+// of issue's run, over workers, one read of the issue's phases rows) is one claim. An issue whose
+// key names no claim has no worker on either step (recordsSteps, as stepWorker reads it), so none
+// works both, whatever its rows hold. The completion's fence of a merge forward decides by it
+// (mergedForwardRefusalOf), as the hold decision of a start and of the asked role's failure notice
+// does (holdOf). The owed answer (api's owedBy) and the idle view's record of each claim
+// (record.FillIdleClaims) still read the hold by role (record.MergeForwardHolds).
 func oneAgent(issue record.Issue, stored *record.StoredPlan, workers stepWorkers, a, b claim.Role) (bool, error) {
+	if !recordsSteps(issue) {
+		return false, nil
+	}
 	first, err := taskStepWorker(issue, stored, issue.ViewTask, a, workers)
 	if err != nil {
 		return false, err
