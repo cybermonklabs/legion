@@ -61,6 +61,10 @@ step_test(
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        # cipher-refgen's storeExitCalls walks every non-test Go file under the secretstore
+        # directory, its test-support packages (secretstoretest, aws/awstest, gcp/gcptest) included,
+        # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
+        "//packages/envoy/internal/cipher/secretstore:tree",
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],

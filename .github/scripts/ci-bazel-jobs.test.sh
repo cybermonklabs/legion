@@ -748,6 +748,11 @@ STEP_TRANSITIVE_READS = [
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
     ),
     (
+        "//docs/site:build",
+        "packages/envoy/internal/cipher/secretstore/",
+        "cipher-refgen's storeExitCalls, which docs:build runs, walks every non-test Go file under the secretstore directory",
+    ),
+    (
         "//.github/ci/jobs:pg_connection_ceiling",
         "packages/envoy/internal/dispatch/store/cmd/connections/main.go",
         "pg-connection-ceiling.sh runs `go run ./internal/dispatch/store/cmd/connections`",

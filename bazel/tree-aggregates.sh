@@ -34,6 +34,7 @@ TREES=(
   packages/envoy/cmd
   packages/envoy/infra
   packages/envoy/internal/cipher/proxyrules
+  packages/envoy/internal/cipher/secretstore
   packages/envoy/internal/dispatch
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
