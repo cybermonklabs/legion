@@ -37,7 +37,7 @@ const coveredRepositoriesStatement = `
 	union
 	select lower(default_repo) from projects where default_repo <> ''`
 
-// serviceCallerRefusal is the route's refusal of a caller that proves no service.
+// serviceCallerRefusal is the route's refusal of a caller that provesServiceAlone does not admit.
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
 // listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path. A caller
@@ -66,9 +66,9 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 
 // provesServiceAlone is the route's caller rule, an allow-list of the two credentials that read
 // the set, each naming a service, no person and no project:
-//   - a verified service-account token, as serviceTokenActor resolves it: a Service and the
-//     credential every such token shares (scopelessCredential), which names no session and
-//     carries no project scope;
+//   - a verified service-account token, as serviceTokenActor resolves it: a Service, no Owner,
+//     and model.Credential.ServiceAccount set, which names no session and carries no project
+//     scope;
 //   - the broker token of an exchange account entry that names no person and no project, as
 //     brokerTokenActor resolves it: a Service, no Owner, the project scope named
 //     (model.Credential.ProjectScope, ciphertoken.ProjectScopeNamed, the base word a token
@@ -83,7 +83,7 @@ func provesServiceAlone(caller model.Actor) bool {
 	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
 		return false
 	}
-	if caller.Credential == scopelessCredential {
+	if caller.Credential.ServiceAccount {
 		return true
 	}
 	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0

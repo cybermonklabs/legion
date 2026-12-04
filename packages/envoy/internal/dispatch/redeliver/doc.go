@@ -83,8 +83,9 @@
 //
 //   - guid.<GUID> (recordPrefix): the delivery's record (record in state.go). attempts, refusals
 //     and delivery (the GitHub attempt the last request or the claim named, a githubapp.Delivery;
-//     its zero value in a record the sweep expired before any request, and in the record an undone
-//     first claim puts back, below) are always there; last_attempt_at, next_attempt_at,
+//     its zero value until a claim names an attempt — in a record the sweep expired with no prior
+//     claim, in the record an undone first claim puts back, below, and in that record once a later
+//     sweep writes it delivered or expired) are always there; last_attempt_at, next_attempt_at,
 //     first_delivered_at and claimed_at are left out when zero, and delivered, expired,
 //     expired_reason, in_flight and pending when false or empty. A record is open while it is
 //     neither delivered nor expired and its delivery names a GUID (record.open), so a record with

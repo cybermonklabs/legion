@@ -305,4 +305,17 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 		})
 	}
+	t.Run("provesServiceAlone checks ServiceAccount by value, not pointer identity", func(t *testing.T) {
+		service := serviceTokenSubject
+		copied := *serviceAccountCredential
+		if !provesServiceAlone(model.Actor{Service: &service, Credential: &copied}) {
+			t.Error("provesServiceAlone refused a value-copied Credential{ServiceAccount: true}")
+		}
+		if provesServiceAlone(model.Actor{Service: &service, Credential: &model.Credential{}}) {
+			t.Error("provesServiceAlone admitted a zero Credential{} paired with a Service")
+		}
+		if provesServiceAlone(model.Actor{Service: &service, Credential: scopelessCredential}) {
+			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
+		}
+	})
 }

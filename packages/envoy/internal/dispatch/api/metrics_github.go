@@ -27,9 +27,10 @@ var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, github
 // installation, resource, caller and status class; envoy_dispatch_github_request_seconds by
 // resource and caller; and envoy_dispatch_github_graphql_points_total, the points a GraphQL call
 // raised GitHub's used count by, by installation and caller. cmd/dispatch calls it once, where it
-// makes the registry, before it builds any GitHub client or starts any loop, since a call the
-// Counter sees before its recorder is set is in no series; a second call would add each series to
-// registry a second time. A nil registry or a nil counter registers and sets nothing.
+// makes the registry, before it builds any GitHub client or starts any loop that calls GitHub,
+// since a call the Counter sees before its recorder is set is in no series; a second call would
+// add each series to registry a second time. A nil registry or a nil counter registers and sets
+// nothing.
 func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter) {
 	if registry == nil || counter == nil {
 		return
