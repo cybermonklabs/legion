@@ -345,11 +345,14 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 
 // subscriptionRemover is whom the removal of the subscription of the session the path names is
 // recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
-// and ok is false once it has written the refusal. Each DELETE asks it after its object check:
-// the object held to the projects the caller sees for a caller that removes without the person
-// scope, and read with no project hold for a person (removesAsPerson). named is the actor of the
-// request's optional body actorInput, which each version reads its own way (subscriptionRemoverV1,
-// v2Body). It is the writer askFollowerActor resolves for an ask's follower, with another refusal.
+// and ok is false once it has written the refusal. Each DELETE asks it after the object check it
+// makes, where it makes one. For a caller that removes without the person scope, that check holds
+// the object to the projects the caller sees (requireSeenIssue, seenDocument). For a person
+// (removesAsPerson), the /api/v1 issue DELETE reads no issue, the /api/v2 issue DELETE holds the
+// issue to exist (requireIssueV2), and both document DELETEs read the document by its id
+// (removedDocument). named is the actor of the request's optional body actorInput, which each
+// version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
+// resolves for an ask's follower, with another refusal.
 // A person at a browser removes any session's subscription, recorded as themselves (actingPerson),
 // whatever named says. The session every other credential acts as - the one a broker-issued token
 // proved, else the one named names (bearerSessionActor) - removes its own subscription, recorded
@@ -394,9 +397,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 }
 
 // subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
-// their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and the
-// object check. A person at a browser's body is not read: subscriptionRemover records them as
-// themselves whatever it names.
+// their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and,
+// where the route makes one, the object check (subscriptionRemover names each). A person at a
+// browser's body is not read: subscriptionRemover records them as themselves whatever it names.
 func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	var input actorInput
 	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
