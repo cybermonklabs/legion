@@ -36,15 +36,12 @@ script="$script_dir/priority-conflicts.sh"
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# has_line <text> <line>: true when <line> is a whole line of <text>, compared as a fixed string.
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/temp"
 
-# git_fixture <args>: git with no configuration of the machine or of the user it runs as, and an
-# identity for the fixture's commits.
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
     -c user.email=ci-test@example.com "$@"
@@ -77,8 +74,6 @@ body() {
   printf '%s\n' "${lines[@]}"
 }
 
-# binary [<line> <text>]...: a binary file, a NUL byte and the numbers 1 to 400, a line each, each
-# line named replaced by its text.
 binary() {
   local script=''
   while [ $# -gt 0 ]; do
@@ -89,21 +84,17 @@ binary() {
   seq 1 400 | sed "$script"
 }
 
-# put <file> <text>: writes <text> and a newline to <file>, making its directory.
 put() {
   mkdir -p "$(dirname "$1")"
   printf '%s\n' "$2" > "$1"
 }
 
-# put_binary <file> [<line> <text>]...: writes the binary file `binary` makes to <file>.
 put_binary() {
   local file=$1
   shift
   binary "$@" > "$file"
 }
 
-# on <parent> <message> <command>...: a commit on <parent> of what <command> does, run in the
-# fixture's work tree (put, put_binary, `git_fixture mv` or `git_fixture rm`); prints its sha.
 on() {
   local parent=$1 message=$2
   shift 2
@@ -136,8 +127,6 @@ binary > "$fixture/v.bin"
 git_fixture -C "$fixture" add -A
 git_fixture -C "$fixture" commit -q -m "the first commit"
 root=$(git_fixture -C "$fixture" rev-parse HEAD)
-# main's tip: later commits of main that edit t2, which two stale priority pull requests edit too,
-# set w5 as one of them, #16, also does, and edit r2, k3, y2, n2 and line 100 of b.bin and v.bin.
 main=$(on "$root" "main edits t2" put t.txt "$(body t 2 't2 main')")
 main=$(on "$main" "main sets w5 as #16 does" put w.txt "$(body w 5 'w5 shared')")
 main=$(on "$main" "main edits r2" put r.txt "$(body "$rp" 2 "${rp}2 main")")
@@ -147,22 +136,16 @@ main=$(on "$main" "main edits n2" put n.txt "$(body n 2 'n2 main')")
 main=$(on "$main" "main edits b" put_binary b.bin 100 main)
 main=$(on "$main" "main edits v" put_binary v.bin 100 main)
 
-# The priority pull requests' heads.
 p11=$(on "$main" "priority edits s5" put s.txt "$(body s 5 's5 priority')")
-# #12 forked before main's t2 and edits t2 and t5: it conflicts with main at t2, lands t5 cleanly.
 p12=$(on "$root" "stale priority edits t2 and t5" put t.txt "$(body t 2 't2 stale' 5 't5 stale')")
 p13=$(on "$main" "unapproved priority edits o5" put o.txt "$(body o 5 'o5 unapproved')")
 p14=$(on "$main" "queued priority edits q5" put q.txt "$(body q 5 'q5 queued')")
 p15=$(on "$main" "priority adds a directory d" put d/inner.txt "inner")
-# #16 forked there too, edits t2, and sets w5 as main does, which merges cleanly with main.
 p16=$(on "$root" "stale priority edits t2" put t.txt "$(body t 2 't2 sixteen')")
 p16=$(on "$p16" "stale priority sets w5" put w.txt "$(body w 5 'w5 shared')")
-# #17 forked there too, renames r.txt to g.txt and edits r2: it conflicts with main at r2 of g.txt.
 p17=$(on "$root" "stale priority renames r to g" git_fixture mv r.txt g.txt)
 p17=$(on "$p17" "stale priority edits r2" put g.txt "$(body "$rp" 2 "${rp}2 seventeen")")
-# #18 forked there too and deletes k.txt, which main edits: a modify/delete conflict.
 p18=$(on "$root" "stale priority deletes k" git_fixture rm -q k.txt)
-# #19 forked there too and edits line 300 of b.bin, which main edits too: a binary conflict.
 p19=$(on "$root" "stale priority edits b" put_binary b.bin 300 nineteen)
 # #40 and #50 are stacked on x_one, a branch of the root that a pull request of its own lands: each
 # edits x2 on top of x_one's x2. #40 edits y2 too, which main edits: it is stale; #50 is not.
@@ -170,8 +153,6 @@ x_one=$(on "$root" "a change #40 and #50 are stacked on edits x2" put x.txt "$(b
 p40=$(on "$x_one" "stacked priority edits x2" put x.txt "$(body x 2 'x2 two')")
 p40=$(on "$p40" "stacked priority edits y2" put y.txt "$(body y 2 'y2 forty')")
 p50=$(on "$x_one" "fresh stacked priority edits x2" put x.txt "$(body x 2 'x2 fifty')")
-# #41 forked there too, renames v.bin to z.bin and edits its line 300: a binary conflict with main
-# at z.bin.
 p41=$(on "$root" "stale priority renames v to z" git_fixture mv v.bin z.bin)
 p41=$(on "$p41" "stale priority edits z" put_binary z.bin 300 forty-one)
 # #60 forked there too, renames the short n.txt to p.txt and edits n2: it conflicts with main at n2
@@ -222,7 +203,6 @@ for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40"
 done
 git_fixture -C "$fixture" push -q "$origin" "$q11:refs/heads/gh-readonly-queue/main/pr-11-$main"
 
-# The stand-in gh: the page its `after` cursor asks for, answer-first.json for the first.
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -243,7 +223,6 @@ pull() {
       reviewDecision: $decision, isInMergeQueue: $queued}'
 }
 
-# page <file> <hasNextPage> <endCursor as JSON> <node>...: one page of the label read's answer.
 page() {
   local file=$1 next=$2 cursor=$3
   shift 3
@@ -252,11 +231,8 @@ page() {
     > "$work/$file"
 }
 
-# answer <node>...: the label read's answer, one page of those nodes.
 answer() { page answer-first.json false null "$@"; }
 
-# The priority pull requests: #11, #12, #15 to #19, #40, #41, #50 and #60 approved, #13 waiting
-# for review, #14 queued.
 standard=("$(pull 11 "$p11" '"APPROVED"' false)" "$(pull 12 "$p12" '"APPROVED"' false)"
   "$(pull 13 "$p13" '"REVIEW_REQUIRED"' false)" "$(pull 14 "$p14" null true)"
   "$(pull 15 "$p15" '"APPROVED"' false)" "$(pull 16 "$p16" '"APPROVED"' false)"
@@ -286,14 +262,11 @@ run_check() {
   rm -f "$work"/answer-c*.json "$work/gh-refuses"
 }
 
-# run_pr <sha>: a pull_request run of pull request #20 at the run commit <sha>.
 run_pr() {
   jq -n '{pull_request: {number: 20, base: {ref: "main"}}}' > "$work/event.json"
   run_check pull_request "$1"
 }
 
-# run_group <number> <base sha> <sha> [<head_ref>]: a merge_group run of the group of pull request
-# <number> on <base sha> at the group's head <sha>.
 run_group() {
   jq -n --arg ref "${4:-refs/heads/gh-readonly-queue/main/pr-$1-$2}" --arg base "$2" \
     '{merge_group: {head_ref: $ref, base_sha: $base, base_ref: "refs/heads/main"}}' > "$work/event.json"
@@ -307,12 +280,10 @@ fetched() { compgen -G "$work/temp/priority-conflicts.*/repo.git" > /dev/null &&
 # cleanly with the change; the seconds it took vary.
 clean_line() { echo "^#$1: no conflict with $2 ([0-9]* s)\.\$"; }
 remedy_pr="A priority pull request merges first: wait for #%s to merge, then merge main into this pull request's branch and resolve the conflict there."
-# conflict_line <priority number> <files>: the error a conflict of pull request #20 writes.
 conflict_line() {
   # shellcheck disable=SC2059 # the remedy is the format
   echo "::error::pull request #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. $(printf "$remedy_pr" "$1")"
 }
-# group_line <priority number> <files>: the error a conflict of the merge group of #20 writes.
 group_line() {
   echo "::error::the merge group of #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. A priority pull request merges first: wait for #$1 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again."
 }
@@ -351,22 +322,17 @@ check "it passes" "$(is "$status" 0)"
 check "it says so" "$(contains "$out" "$(clean_line 11 "pull request #20")")"
 
 echo "case: an edit apart from a stale priority pull request's own conflict with the base passes"
-# #12 conflicts with main at t2 and lands t5; the pull request edits t8 of that file, so its plain
-# merge with #12 conflicts at t2, which is #12's own conflict with main and not the pull request's.
 run_pr "$m_apart"
 check "it passes" "$(is "$status" 0)"
 check "it says whose conflict it is" "$(contains "$out" "^#12 already conflicts with the base")"
 check "and that the pull request adds none" "$(contains "$out" "$(clean_line 12 "pull request #20")")"
 
 echo "case: a new conflict in a file a stale priority pull request already conflicts on fails"
-# The pull request edits t5, which #12 edits too, in the file where #12 already conflicts at t2.
 run_pr "$m_inside"
 check "it fails" "$(is "$status" 1)"
 check "it names #12 and the file" "$(has_line "$err" "$(conflict_line 12 t.txt)")"
 
 echo "case: a conflict moved to another place of a file a stale priority pull request conflicts on fails"
-# The pull request takes #12's t2, which ends #12's conflict with main there, and edits t5, which
-# #12 edits too: one conflict in t.txt in either merge, at another place.
 run_pr "$m_moved"
 check "it fails" "$(is "$status" 1)"
 check "it names #12 and the file" "$(has_line "$err" "$(conflict_line 12 t.txt)")"
@@ -385,7 +351,6 @@ check "it passes" "$(is "$status" 0)"
 check "it merged #12 through the rename" "$(contains "$out" "$(clean_line 12 "pull request #20")")"
 
 echo "case: a rename to where a stale priority pull request renamed the same file is not a conflict"
-# #17 renamed r.txt to g.txt and conflicts with main at r2; the pull request renames it to g.txt too.
 run_pr "$m_samename"
 check "it passes" "$(is "$status" 0)"
 check "it merged #17 through both renames" "$(contains "$out" "$(clean_line 17 "pull request #20")")"
@@ -413,8 +378,6 @@ check "it names #60 and the first try's file" "$(has_line "$err" "$(conflict_lin
 check "it names no other" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 
 echo "case: an edit of a file a stale priority pull request deletes fails, though the file reads like it holds a marker"
-# #18 deletes k.txt, whose first line reads like a conflict marker, and main edits k3: an inherited
-# modify/delete conflict. The pull request edits k5, which #18 would then have to resolve too.
 run_pr "$m_literal"
 check "it fails" "$(is "$status" 1)"
 check "it names #18 and the file" "$(has_line "$err" "$(conflict_line 18 k.txt)")"
@@ -428,14 +391,11 @@ check "it fails" "$(is "$status" 1)"
 check "it names #19 and the file" "$(has_line "$err" "$(conflict_line 19 b.bin)")"
 
 echo "case: a rename of a binary file a stale priority pull request conflicts on is not a conflict"
-# #19 and main each edit b.bin, a binary conflict; the pull request only renames it to c.bin.
 run_pr "$m_binary"
 check "it passes" "$(is "$status" 0)"
 check "it merged #19 through the rename" "$(contains "$out" "$(clean_line 19 "pull request #20")")"
 
 echo "case: a rename of a binary file to where a stale priority pull request renamed it is not a conflict"
-# #41 renames v.bin to z.bin and edits it, a binary conflict with main; the pull request renames it
-# to z.bin too.
 run_pr "$m_binsame"
 check "it passes" "$(is "$status" 0)"
 check "it merged #41 through both renames" "$(contains "$out" "$(clean_line 41 "pull request #20")")"
@@ -534,15 +494,12 @@ check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "Every pull request of the merge group of #20 (#20) carries the label priority, and priority pull requests are not held to each other: nothing to check.")"
 
 echo "case: a queued priority pull request standing in a group in front lands first"
-# #11's group is in front: its queue branch's tip, q11, is this group's base, and this group edits
-# s5 again, which #11's head edits from main.
 answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
 run_group 21 "$q11" "$g21"
 check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "#11 stands in a group in front of the merge group of #21, so it lands first.")"
 
 echo "case: an approved priority pull request that is not queued is held against, whatever queue branch names it"
-# The same group, with #11 approved and out of the queue: the leftover branch decides nothing.
 run_group 21 "$q11" "$g21"
 check "it fails" "$(is "$status" 1)"
 check "it names #11" "$(contains "$err" "^::error::the merge group of #21 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. ")"

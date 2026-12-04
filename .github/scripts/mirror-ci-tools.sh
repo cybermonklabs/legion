@@ -113,13 +113,9 @@ cd "$script_dir/../.."
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$script_dir/ci-tools.sh"
 
-# The one manifest this run reads: the annotations below name this path, and the helper reads
-# the same file through this same seam.
 manifest=${CI_TOOLS_MANIFEST:-.github/ci-tools.yaml}
 CI_TOOLS_MANIFEST=$manifest
 
-# The media types of the copy. A row that pushes an archive whole pushes a gzipped tar layer, and
-# a row that pushes a member taken out of one pushes those bytes as they are.
 ARCHIVE_LAYER=application/vnd.oci.image.layer.v1.tar+gzip
 MEMBER_LAYER=application/octet-stream
 CONFIG_TYPE=application/vnd.oci.image.config.v1+json
@@ -354,7 +350,6 @@ for name in $rows; do
       ;;
   esac
 
-  # The title the copy carries: what a reader of the package sees the layer as.
   if [ -n "$member" ]; then
     media=$MEMBER_LAYER
     title=$(basename -- "$member")

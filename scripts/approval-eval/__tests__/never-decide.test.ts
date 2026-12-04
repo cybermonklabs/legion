@@ -6,29 +6,18 @@ import type { CaseRow } from "../build-corpus";
 import type { ClaudeAsk, ModelAnswer } from "../models";
 import { type AskModel, type IssueFacts, NEVER_DECIDE_KINDS, neverDecide } from "../never-decide";
 
-/**
- * The rule over a fake asking function: nothing here makes a call, reads a corpus or reads
- * Dispatch. What it holds the rule to is the four things the mechanism turns on - the kind and
- * the reason come back from the model's own answer, an answer in no readable shape is a fault
- * and never a decide, the root on the backlog is held from the issue's facts with no call made,
- * and the cache answers the second asking of one document while a changed definition does not.
- */
-
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "never-decide-"));
   made.push(directory);
   return directory;
 }
 
-/** One approval case, with only the fields the rule reads named. */
 function caseRow(artifactId: string | null = "artifact-1"): CaseRow {
   return {
     caseId: "case-1",
@@ -80,7 +69,6 @@ function waitingRoot(overrides: Partial<IssueFacts> = {}): IssueFacts {
   };
 }
 
-/** One answer of the endpoint, as the asking function hands one back. */
 function modelAnswer(text: string, labels: readonly string[]): ModelAnswer {
   const chosen = labels.filter((label) =>
     text
@@ -103,7 +91,6 @@ function modelAnswer(text: string, labels: readonly string[]): ModelAnswer {
   };
 }
 
-/** What one fake asking function was asked, and what it answered. */
 interface Fake {
   ask: AskModel;
   asks: ClaudeAsk[];
@@ -127,7 +114,6 @@ function fake(text: string): Fake {
 /** The prose a test applies, which stands in for the file the shipped skill carries. */
 const DEFINITION = "The rule, in prose: hold a document that asks for one of the seven kinds.";
 
-/** One document, as a change list puts its act. */
 const DOCUMENT = "# A change\n\n## Change\n\n- Drop the reports_legacy database on the primary.\n";
 
 describe("neverDecide", () => {
@@ -300,7 +286,6 @@ describe("neverDecide", () => {
       kind: first.kind,
       reason: first.reason,
     });
-    // Nothing was paid for the second one, and the whole answer is kept rather than the verdict.
     expect([second.inputTokens, second.outputTokens]).toEqual([null, null]);
     expect(second.answer).toBe(first.answer);
     expect(await readdir(directory)).toHaveLength(1);
@@ -314,7 +299,6 @@ describe("neverDecide", () => {
     const first = await neverDecide(input, options);
     expect(first.servedModel).toBe(asked.asks[0]?.model ?? "");
     expect((await neverDecide(input, options)).servedModel).toBe(first.servedModel);
-    // An entry as it was kept before entries recorded their served model.
     const [file] = await readdir(directory);
     const path = join(directory, file ?? "");
     const { servedModel: _, ...older } = JSON.parse(await readFile(path, "utf8"));
