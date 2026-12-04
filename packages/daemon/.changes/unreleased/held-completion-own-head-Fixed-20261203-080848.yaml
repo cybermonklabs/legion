@@ -12,7 +12,8 @@ body: |-
     completion the daemon takes while it cannot read GitHub, with the pull request recorded open
     at another head, now waits too, where it moved the issue at once; the push of its commit to the
     pull request moves it. While such a completion waits on a pull request at another head, its
-    architect is told `pull-request-missing`, naming both heads and the same two ways on.
+    architect is told `pull-request-missing`, naming both heads (`handoff_commit`, `head`) and the
+    pull request (`pull_request`); the architect's prompt gives the two ways on.
 time: 2026-12-03T08:08:48Z
 custom:
     Issue: held-completion-own-head

@@ -21,26 +21,33 @@ body: |-
   relaunch of a role whose own process died.
 
   A death that a later read of the process finds was no death tells the role nothing of it:
-  where its take-back had landed, the task is sent again with one sentence saying the daemon
-  wrongly read the process as ended. A report that finds the process running while the relaunch
-  of that death still waits drops the relaunch, and where the role's agent is already up it sets
-  the launch failures to 0, as the dropped launch's ready would have.
+  where its take-back had landed, the task is sent again behind a `sent-again-note` that carries
+  `read_as: ended` and `process: running`. The role's prompt says what that note means: the
+  process did not end, so the role carries on from where its conversation stands. A report that
+  finds the process running while the relaunch of that death still waits drops the relaunch, and
+  where the role's agent is already up it sets the launch failures to 0, as the dropped launch's
+  ready would have.
 
-  A death charged for memory or for the pod's own disk is told in plain words, with its number and
-  before the runtime's own detail, in the role's next task and in the claim's `lastDeathCause`: the
-  `roles` container's memory limit when it ended `OOMKilled`, the container's use and request when
-  node pressure evicted the pod for its own memory or ephemeral-storage use, and the disk limit
-  when the kubelet evicted the pod for its own disk. After an eviction over the ephemeral-storage
-  request the task also says to keep large files under `$TMPDIR`. After one for the disk limit it
-  first says what that limit counts: each role's home, `/tmp` and `/var/tmp`, the container's logs
-  and what is written in the container's own layer. Where the pod kept its test database in an
-  `emptyDir`, which that limit counts, it names the test database too and says to drop each
-  database a test run makes; it then says to keep large files under `$TMPDIR`. The memory limit's
-  sentence is the task's one statement that the pod ran out of memory: the out-of-memory note
-  behind it keeps only its guidance on heavy work. When those deaths fail the claim, the hold
-  notice its architect gets and the `worker-died` beside it carry the same words in
-  `failure.death`, and the controller's copy of the `worker-died` of a tree's own architect now
-  carries `failure` too, so the controller reads them.
+  A death charged for memory or for the pod's own disk has a cause that opens with a sentence in
+  plain words, with its number and before the runtime's own detail: the `roles` container's memory
+  limit when it ended `OOMKilled`, the container's use and request when node pressure evicted the
+  pod for its own memory or ephemeral-storage use, and the disk limit when the kubelet evicted the
+  pod for its own disk. The claim's `lastDeathCause` holds that cause. The role's next task carries
+  it in the `cause` of its `relaunch-note`, with the death's kind in `death` (`memory_limit`,
+  `memory_request`, `disk_request` or `disk_limit`). After either disk eviction the note also
+  carries `large_files: under_tmpdir_on_issue_volume`. The role's prompt says that this field asks
+  the role to keep large files under `$TMPDIR`. For `death: disk_limit` the role's prompt also says
+  what that limit counts: each role's home, `/tmp` and `/var/tmp`, the container's logs and what is
+  written in the container's own layer. Where the pod kept its test database in an `emptyDir`,
+  which that limit counts, the note also carries `test_database_counted: true`. The role's prompt
+  then names the test database too and says to drop each database a test run makes. With
+  `death: memory_limit` the out-of-memory note behind the relaunch note carries no `reason`, since
+  the memory limit's sentence in `cause` already says that the pod ran out of memory. That note
+  keeps only `read_before_heavy_work`, the guide that the role's prompt says to read before heavy
+  work runs again. When those deaths fail the claim, the hold notice its architect gets and the
+  `worker-died` beside it carry the same words in `failure.death`, and the controller's copy of
+  the `worker-died` of a tree's own architect now carries `failure` too, so the controller reads
+  them.
 
   An issue pod whose CPU or memory request is below its limit no longer carries
   `cluster-autoscaler.kubernetes.io/safe-to-evict`, so such pods can share nodes and burst. The
