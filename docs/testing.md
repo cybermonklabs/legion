@@ -779,10 +779,10 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
-  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
-  runs beside the others" below, with `internal/dispatch/refs`;
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
+  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
+  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
+  Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -912,6 +912,10 @@ fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its 
 machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
 so moving the fake ends nothing.
 
+`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
+tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
+package variable, or hold a wall-clock bound, stay serial and say which.
+
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
 The package's `TestMain` runs eight parallel tests at once (`workspaceTestParallelism`); an
@@ -969,9 +973,9 @@ These 20 packages of `packages/envoy` hold to the rule above:
 
 The eleven of them whose tests open a database (architecture, duty, events, files, processes,
 redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once: each
-`TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main` or `storetest.Run`, and
-`storetest.DefaultParallel` says why it is 4. Each test has a database of its own
-(`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
+`TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or
+`storetest.Run`, and `storetest.DefaultParallel` says why it is 4. Each test has a database of its
+own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens`
 (`hold_test.go`), which stays serial for its span of real time: Go resumes no parallel top-level
 test until every serial one has run, so it builds the template the others clone (`storetest.Open`)
@@ -1011,8 +1015,8 @@ A test stays serial when it, or a helper it calls, changes something the whole t
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`
 through it), the default logger or the log package's output (`logtest.SetDefault`), or a package
 variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`,
-`PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, architecture's
-`syncTimeout`, contracts' `githubEventKinds`). It also stays serial when it holds a wall-clock
+`PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts'
+`githubEventKinds`). It also stays serial when it holds a wall-clock
 bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss
 on a correct product or pass with the defect present; the comment names the span. A seam that
 takes the deciding clock out lets the test run beside the others. A wait for an
@@ -1305,6 +1309,23 @@ version. A run keeps one template for each version its tests ask for, each built
 template below it, and the package's `TestMain` drops them all when the run ends. A test that
 moves its clone further forward applies only the migrations past its version (`migrateAbove`),
 not the whole history again.
+
+`storetest` makes each template once per test binary, and under `storetest.Main` the first test
+that asks for one pays for it: Open's took 3.8 to 8.5 s of that one test's time in CI's envoy-go job.
+A package whose `TestMain` is `storetest.MainEager(m)` (or `storetest.RunEager` around another
+harness's Main) has Open's template made before its first test runs, and writes one line to stderr
+for it (`storetest: template "<key>" made in <d>`).
+The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so
+a run of one test by name in such a package pays for the template even where that test opens no
+database.
+`go test -list` makes no template, and a template that cannot be made fails each test that asks
+for it, with the error, as under `Main`.
+A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its
+template is a file copy of Open's, as the store package's per-version templates are copies of the
+nearest one below them, into which `Fill` writes the rows once before the template is closed to
+connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
+`MainEager(m, filled...)` makes each filled template its `TestMain` names before the tests too;
+any other is made by the first test that asks for it.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of
 its own (`pool_max_conns`), which it keeps. pgx sizes a pool with no size of its own at the greater
