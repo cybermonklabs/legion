@@ -179,8 +179,12 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 			if err != nil {
 				return nil, err
 			}
+			// minPortsPerVm keeps each node at 1,024 ports at least, and dynamic port allocation
+			// doubles a node's ports on demand up to 65,536. Google refuses dynamic port allocation
+			// while endpoint-independent mapping is on, so the NAT turns that off.
 			_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
 				Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
+				MinPortsPerVm: pulumi.Int(1024), EnableDynamicPortAllocation: pulumi.Bool(true), MaxPortsPerVm: pulumi.Int(65536), EnableEndpointIndependentMapping: pulumi.Bool(false),
 			}, child)
 			if err != nil {
 				return nil, err
@@ -220,7 +224,7 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 	child := pulumi.Parent(comp)
 	// The cluster's Workload Identity pool; GKE accepts only the project's own, <project id>.svc.id.goog.
 	workloadPool := vpc.project.ProjectId().Elem().ApplyT(func(id string) string { return id + ".svc.id.goog" }).(pulumi.StringOutput)
-	cluster, err := container.NewCluster(ctx, s.hostname, &container.ClusterArgs{
+	clusterArgs := &container.ClusterArgs{
 		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network.ID(), Subnetwork: vpc.subnetwork.ID(),
 		IpAllocationPolicy:   &container.ClusterIpAllocationPolicyArgs{},
 		PrivateClusterConfig: &container.ClusterPrivateClusterConfigArgs{EnablePrivateNodes: pulumi.Bool(true), EnablePrivateEndpoint: pulumi.Bool(false)},
@@ -232,7 +236,11 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 		},
 		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{WorkloadPool: workloadPool},
 		DeletionProtection:     pulumi.Bool(s.deletionProtection),
-	}, child)
+	}
+	if s.rbacSecurityGroup != "" {
+		clusterArgs.AuthenticatorGroupsConfig = &container.ClusterAuthenticatorGroupsConfigArgs{SecurityGroup: pulumi.String(s.rbacSecurityGroup)}
+	}
+	cluster, err := container.NewCluster(ctx, s.hostname, clusterArgs, child)
 	if err != nil {
 		return nil, err
 	}

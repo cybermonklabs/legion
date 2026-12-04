@@ -68,8 +68,6 @@ func CalledFootnoteLabels(block *Node) []string {
 	})
 }
 
-// FootnoteDefinitionLabels is the label of every footnote definition in doc, each once, in
-// document order and as the definition holds it.
 func FootnoteDefinitionLabels(doc *Node) []string {
 	var defined []string
 	seen := map[string]struct{}{}
@@ -159,12 +157,6 @@ func footnoteHash(key string) uint64 {
 	return hash
 }
 
-// KeyFootnoteLabels is the FootnoteLabelKeys of labels, the labels a document defines as
-// FootnoteDefinitionLabels gives them: each label under the key of the label as a call writes it,
-// written as the renderer writes one (escapeFootnoteLabel) and folded (FootnoteLabelKey), two
-// labels equal only up to case under the same key, each key under its byte length and hash
-// (footnoteKeyHash), and the byte length of the longest key. It folds and hashes each label once,
-// and is made once for the document, each block of which is read against it (Written).
 func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	keys := FootnoteLabelKeys{
 		labels: labels,
@@ -245,8 +237,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 	var open []int
 	for index := first; index < len(markdown); index++ {
 		if markdown[index] == '\\' {
-			// The byte a backslash takes closes nothing, but the bracket of a `[^` still opens a
-			// call.
 			index++
 			if !strings.HasPrefix(markdown[index:], "[^") {
 				continue
@@ -281,10 +271,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 	return labels
 }
 
-// footnoteCalls is one reading of a block's calls against the keys of its document's labels
-// (FootnoteLabelKeys.Written): the keyer that folds the calls' labels, the buffer the labels each
-// `]` closes are folded into, the keys the reading has taken, by their index among the keys, and
-// the index in the document's labels of each label under them.
 type footnoteCalls struct {
 	keys   *FootnoteLabelKeys
 	keyer  footnoteKeyer
@@ -348,7 +334,6 @@ type footnoteKeyer struct {
 	made         bool
 }
 
-// key is label's FootnoteLabelKey.
 func (keyer *footnoteKeyer) key(label string) string {
 	if !allASCII(label) {
 		return keyer.caseKey(label)
@@ -356,9 +341,6 @@ func (keyer *footnoteKeyer) key(label string) string {
 	return strings.ToUpper(label)
 }
 
-// appendKey is dst with label's FootnoteLabelKey appended: the ASCII upper case of a label all
-// ASCII, appended byte by byte, which allocates nothing while dst has room, and what the casers
-// make of any other label (caseKey).
 func (keyer *footnoteKeyer) appendKey(dst []byte, label string) []byte {
 	if !allASCII(label) {
 		return append(dst, keyer.caseKey(label)...)
@@ -373,8 +355,6 @@ func (keyer *footnoteKeyer) appendKey(dst []byte, label string) []byte {
 	return dst
 }
 
-// caseKey is label lowered and then uppercased by the keyer's casers, which it makes on the first
-// label that needs them.
 func (keyer *footnoteKeyer) caseKey(label string) string {
 	if !keyer.made {
 		keyer.lower, keyer.upper, keyer.made = cases.Lower(language.Und), cases.Upper(language.Und), true
@@ -382,7 +362,6 @@ func (keyer *footnoteKeyer) caseKey(label string) string {
 	return keyer.upper.String(keyer.lower.String(label))
 }
 
-// allASCII reports whether every byte of value is ASCII.
 func allASCII(value string) bool {
 	for index := range len(value) {
 		if value[index] >= utf8.RuneSelf {
@@ -433,7 +412,6 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 // rest of its line for a closer.
 type footnoteReferenceParser struct{}
 
-// Trigger is the bytes a reference starts with: the label's opener, or an image's bang before it.
 func (footnoteReferenceParser) Trigger() []byte { return []byte{'!', '['} }
 
 // FootnoteLabelKey is a footnote label as the browser editor's parser compares it: with full case
@@ -445,8 +423,6 @@ func FootnoteLabelKey(label string) string {
 	return keyer.key(label)
 }
 
-// referenceLabelAttr is the label a reference resolved by footnoteReferenceParser only up to case
-// is written with.
 var referenceLabelAttr = []byte("pmdoc-reference-label")
 
 func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
@@ -455,7 +431,6 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if len(line) > 0 && line[0] == '!' {
 		opener++
 	}
-	// start is the caret's index, after the opener.
 	start := opener + 1
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
@@ -600,8 +575,6 @@ func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc 
 	}
 }
 
-// definitionsInPlace puts each footnote definition back where it is written, in place of its slot,
-// and removes the list goldmark gathered them in.
 func definitionsInPlace(root ast.Node, context parser.Context) {
 	slots, _ := context.Get(footnoteSlotsKey).([]*footnoteSlot)
 	for _, slot := range slots {

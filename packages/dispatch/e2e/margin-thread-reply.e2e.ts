@@ -1,6 +1,13 @@
 import { createComment, createIssue, createProject, resolveComment } from "./api";
 import { documentEditor, marginCard, openSpec } from "./editor";
 import {
+  distinctKeys,
+  dropFirstAnswer,
+  replayed,
+  runClockUntil,
+  watchWrites,
+} from "./keyed-writes";
+import {
   answeredPost,
   navigateInApp,
   refusePosts,
@@ -156,6 +163,7 @@ test("the reader's own Resolve while a margin reply is out keeps the reply's dra
 // reply to: the reply is kept for its thread, the closed card says so, and the card's Reply puts
 // the text and its refusal back in the field. Nothing is sent until the reader presses, and the
 // Retry then posts the reply to the thread.
+// SLOW(>=2s): The row opens the spec, closes and reopens a refused draft, and waits for Retry to replay.
 test("Cancel reply keeps a margin thread's refused reply, and the card's Reply brings it back", async ({
   browser,
 }) => {
@@ -164,12 +172,9 @@ test("Cancel reply keeps a margin thread's refused reply, and the card's Reply b
 
   try {
     const page = await alice.newPage();
-    let posts = 0;
-    page.on("request", (request) => {
-      if (request.method() === "POST" && request.url().endsWith(`/issues/${issueKey}/comments`)) {
-        posts += 1;
-      }
-    });
+    await page.clock.install();
+    const path = `/api/v1/issues/${issueKey}/comments`;
+    const posts = watchWrites(page, "POST", path);
     await openSpec(page, issueKey, spec);
     const card = await openThread(page, first.id);
     const refuse = await refusePosts(page, comments);
@@ -189,14 +194,20 @@ test("Cancel reply keeps a margin thread's refused reply, and the card's Reply b
     await expect(field).toHaveValue("Reply kept through Cancel reply");
     await expect(form.getByText(refused)).toBeVisible();
     await expect(card.getByText(/ is kept\. /)).toHaveCount(0);
-    expect(posts).toBe(1);
+    expect(distinctKeys(posts)).toEqual([expect.any(String)]);
 
     await page.unroute(comments);
+    const firstAnswer = dropFirstAnswer(page, comments, "POST");
+    const replay = replayed(page, "POST", path);
     await form.getByRole("button", { name: "Retry" }).click();
+    expect((await runClockUntil(page, replay)).status()).toBe(201);
+    expect(await firstAnswer).toBe(201);
     await expect(
       card.getByRole("list", { name: "Replies" }).getByText("Reply kept through Cancel reply")
     ).toBeVisible();
-    expect(posts).toBe(2);
+    const keys = distinctKeys(posts);
+    expect(posts.length).toBeGreaterThan(keys.length);
+    expect(keys).toEqual([expect.any(String), expect.any(String)]);
   } finally {
     await alice.close();
   }

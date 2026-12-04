@@ -15,12 +15,8 @@ import (
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 )
 
-// permissionRow is one permission some call the writer makes needs, with one such call, Secrets
-// Manager's or STS's, which one chain words (awsWords). The refusal check reads every permission
-// any call needs, so one row per permission tests it.
 type permissionRow struct{ call, permission string }
 
-// permissionRows are every permission the writer's calls need, once each, with a call that needs it.
 var permissionRows = []permissionRow{
 	{"ListSecrets", "secretsmanager:ListSecrets"},
 	{"DescribeSecret", "secretsmanager:DescribeSecret"},
@@ -50,9 +46,6 @@ func refusedWords(row permissionRow, planted string) string {
 		Err: &smithy.GenericAPIError{Code: "AccessDenied", Message: message}}, "the call failed")
 }
 
-// TestEachCallsRefusalNamesItsPermission: a refusal that names a permission some call the writer
-// makes needs prints that permission, and nothing else of the store's message. Control: a
-// permission no call needs, in the same shape, prints as not named.
 func TestEachCallsRefusalNamesItsPermission(t *testing.T) {
 	planted := "hunter2pw-" + "permcall-" + "3a9e"
 	for _, row := range permissionRows {
@@ -73,12 +66,6 @@ func TestEachCallsRefusalNamesItsPermission(t *testing.T) {
 	}
 }
 
-// TestEveryCallTheFormsMakeHasItsPermissions ties each call the writer makes to the permissions it
-// needs: every method of WriterAPI and STSAPI is an entry of awsCallPermissions, and the
-// permissions those entries need are exactly permissionRows' permissions, one row each, which
-// TestEachCallsRefusalNamesItsPermission checks a refusal of. So a call a later change adds fails
-// here until its permissions are listed and a row checks them. Control: the walk found the calls
-// it read (a count of zero is a walk that read nothing, and fails).
 func TestEveryCallTheFormsMakeHasItsPermissions(t *testing.T) {
 	calls := 0
 	for _, api := range []reflect.Type{reflect.TypeFor[awsstore.WriterAPI](), reflect.TypeFor[awsstore.STSAPI]()} {
