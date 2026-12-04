@@ -160,6 +160,7 @@ func TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset(t *testin
 // A 403 naming the primary limit with calls left in the headers gives no
 // reset time. Boot waits a minute and serves without reporting a stop.
 func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing.T) {
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens).
 	calls, clock := limitCalls()
 	var refusals atomic.Int64
 	apps, server, _ := appStandIn(t, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
