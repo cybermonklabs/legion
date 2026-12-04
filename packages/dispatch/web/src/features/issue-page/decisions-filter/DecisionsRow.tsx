@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { memo, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
@@ -101,8 +101,12 @@ interface RowPerson {
  * one exception is the focused row's, as on the outline's rows: a block of its words whose
  * content runs past its box, a wide code block or table, keeps a tab stop of its own, so that a
  * reader on the keyboard can scroll it sideways (`RowText.tsx`).
+ *
+ * It is drawn again only where one of its props changes (`memo`): a chunk of rows drawn after the
+ * first (`useRowChunks`) would draw every row before it again as well. Its callbacks are the
+ * list's own, the same from render to render, and each is called with this row's own entry or id.
  */
-export function DecisionsRow({
+export const DecisionsRow = memo(function DecisionsRow({
   body,
   document,
   entry,
@@ -131,13 +135,15 @@ export function DecisionsRow({
   isClosed: boolean;
   /** How deep the row sits: 1, or 2 under the foot's own row (`aria-level`). */
   level: number;
-  onFocus: () => void;
-  onPin: () => void;
+  /** Takes a focus anywhere in the row, once a press that gave it is over. */
+  onFocus: (entry: DecisionsEntry | NamedEntry) => void;
+  /** Keeps the body of the row with this node's id open, or lets it close. */
+  onPin: (id: string) => void;
   /** Says the reader pressed Keep on this decision's row, or sent its Change form. The press
    *  alone is no review: the list reads the decision the server writes back to tell whether
    *  the reader kept it or asked to change it, and only that review takes it off the review
    *  list and moves the focus on to the next decision there. */
-  onReviewed: () => void;
+  onReviewed: (entry: DecisionsEntry | NamedEntry) => void;
   pinned: boolean;
   /** Who is reading, whose own name is drawn in the ink and whose own words carry the ink rule
    *  (R34). */
@@ -188,7 +194,7 @@ export function DecisionsRow({
       data-node-row=""
       data-node-state={standing?.token}
       data-node-type={node.type}
-      onFocus={onFocus}
+      onFocus={() => onFocus(entry)}
       onPointerDown={press}
       ref={row}
       role="treeitem"
@@ -286,9 +292,9 @@ export function DecisionsRow({
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
-                onReviewed();
+                onReviewed(entry);
             }}
-            onSubmitCapture={onReviewed}
+            onSubmitCapture={() => onReviewed(entry)}
           >
             {review ? (
               <DecisionActions
@@ -322,7 +328,7 @@ export function DecisionsRow({
               data-pinned={pinned ? "" : undefined}
             >
               <BodyAuthor author={author} />
-              <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
+              <KeepOpen onPin={() => onPin(node.id)} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
           {focused && writer !== undefined ? (
@@ -364,7 +370,7 @@ export function DecisionsRow({
       </div>
     </div>
   );
-}
+});
 
 /** Keep, by the mark `DecisionActions.tsx` writes and reads through its own
  *  `rowActionSelector`, so this file does not spell it. */

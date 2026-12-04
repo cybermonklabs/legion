@@ -75,6 +75,8 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { publishedNames } from "../projection-fixture";
+import * as rowTexts from "../RowText";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
@@ -3989,6 +3991,228 @@ test("the body drawn again over a refused read asks for it no more times", async
       await promise;
     });
     expect(read.coverage.mock.calls.length).toBe(before);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+/** An issue whose spec holds `count` statements, `r1` to `r<count>`. */
+function manyStatements(count: number): TreeNode {
+  return issueTree(Array.from({ length: count }, (_unused, at) => statement(`r${at + 1}`)));
+}
+
+/** The ids of the statements the body draws, in the order the document holds them. */
+function drawnStatementIds(view: RenderResult): string[] {
+  return [...view.container.querySelectorAll<HTMLElement>("[data-spec-statement]")].map(
+    (row) => row.dataset.nodeId ?? ""
+  );
+}
+
+/** Whether the body's tree still has chunks of statements to come (`ROWS_PENDING`). */
+function rowsPending(view: RenderResult): boolean {
+  return view.container.querySelector(ROWS_PENDING) !== null;
+}
+
+/** The id of the node whose row holds the focus, or an empty string where none does. */
+function focusedNodeId(): string {
+  return document.activeElement instanceof HTMLElement
+    ? (document.activeElement.dataset.nodeId ?? "")
+    : "";
+}
+
+/** Whether `ids` are the first statements of `manyStatements`, in order. */
+function areTheFirstStatements(ids: readonly string[]): boolean {
+  return ids.every((id, at) => id === `spec#b-r${at + 1}`);
+}
+
+// A view of hundreds of statements held the main thread for seconds in the commit that opened the
+// page (dispatch://INFRA-6968's root R43): the body draws the statements that fill two screens
+// in that commit, and the rest after it in chunks, each in a task of its own, below the
+// statements already drawn (`useRowChunks`). The header counts every statement from the first
+// drawing, and the heading line is handed every statement's words, drawn yet or not.
+test("the first drawing holds the statements that fill two screens and marks the tree, and the rest arrive in later tasks below them until every statement is drawn", async () => {
+  const total = 200;
+  const { read, view } = drawBody(manyStatements(total));
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const inserted of record.addedNodes) {
+        if (inserted instanceof Element) {
+          added += inserted.querySelectorAll("[data-spec-statement]").length;
+          if (inserted.matches("[data-spec-statement]")) added += 1;
+        }
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  try {
+    const first = [...view.container.querySelectorAll<HTMLElement>("[data-spec-statement]")];
+    expect(
+      first.length,
+      "the first drawing drew a number of statements other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(first.length, "the first drawing drew every statement").toBeLessThan(total);
+    expect(
+      areTheFirstStatements(first.map((row) => row.dataset.nodeId ?? "")),
+      "the first drawing drew other statements than the first"
+    ).toBe(true);
+    expect(rowsPending(view), "the tree did not say statements were still to come").toBe(true);
+    expect(
+      headerOf(view).querySelector("[data-spec-count]")?.textContent,
+      "the header did not count every statement in the first drawing"
+    ).toBe(`${total} ${CONTENTS_MARK_WORDS.statements}`);
+    expect(
+      Object.keys(headingsOf(view)).length,
+      "the heading line was not handed every statement"
+    ).toBe(total);
+    watch.observe(view.container, { childList: true, subtree: true });
+    await waitFor(() => expect(drawnStatementIds(view).length).toBe(total));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    const all = [...view.container.querySelectorAll<HTMLElement>("[data-spec-statement]")];
+    expect(
+      areTheFirstStatements(all.map((row) => row.dataset.nodeId ?? "")),
+      "the statements are not every one, in order"
+    ).toBe(true);
+    expect(
+      first.every((row, at) => row === all[at]),
+      "a chunk drew an element of an earlier statement anew"
+    ).toBe(true);
+    expect(
+      chunks.length,
+      "the rest of the statements arrived in the one task"
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      Math.max(...chunks),
+      "a chunk drew more statements than a short task"
+    ).toBeLessThanOrEqual(CHUNK_ROWS);
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the statements"
+    ).toBe(total - first.length);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// A chunk draws its own statements and no other: each statement's words are drawn once while the
+// chunks arrive, not again at each chunk after it.
+test("a chunk draws the words of the statements it adds and of no statement drawn before it", async () => {
+  const total = 200;
+  const drawn = spyOn(rowTexts, "RowText");
+  const { read, view } = drawBody(manyStatements(total));
+  try {
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    expect(drawnStatementIds(view).length).toBe(total);
+    expect(
+      drawn.mock.calls.length,
+      "the statements' words were drawn a number of times other than once each"
+    ).toBe(total);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    drawn.mockRestore();
+  }
+});
+
+// The statement an address names is drawn with every statement before it in the first drawing, so
+// the landing finds its row, as it did when every statement was drawn at once, and focuses it;
+// the statements after it still come in chunks.
+test("an address naming a statement far down draws every statement up to it in the first drawing, and focuses it", async () => {
+  const { read, view } = drawBody(manyStatements(300), [], { reveal: "spec#b-r250" });
+  try {
+    expect(
+      drawnStatementIds(view).length,
+      "the first drawing drew other statements than the ones up to the address's"
+    ).toBe(250);
+    expect(rowsPending(view), "the statements after the address's came at once").toBe(true);
+    await waitFor(() => expect(focusedNodeId()).toBe("spec#b-r250"));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// The Contents list asks the body for a statement (`request`): a statement not drawn yet is
+// drawn, with every statement before it, in the render that brings the ask, and takes the focus.
+test("a Contents request for a statement far down draws every statement up to it and focuses it", async () => {
+  const { read, view } = drawBody(manyStatements(300), [], {
+    request: { focusBranch: false, id: "spec#b-r250", seq: 1 },
+  });
+  try {
+    expect(
+      drawnStatementIds(view).length,
+      "the first drawing drew other statements than the ones up to the request's"
+    ).toBe(250);
+    await waitFor(() => expect(focusedNodeId()).toBe("spec#b-r250"));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// A key that goes to the last statement draws every statement at once, in the key, and focuses
+// that statement: the last statement drawn so far is not the last of the view.
+test("End draws every statement at once and focuses the last one", async () => {
+  const user = userEvent.setup();
+  const total = 300;
+  const { read, view } = drawBody(manyStatements(total));
+  try {
+    act(() => rowOf(view, "spec#b-r1").focus());
+    expect(
+      drawnStatementIds(view).length,
+      "every statement was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(total);
+    await user.keyboard("{End}");
+    expect(drawnStatementIds(view).length, "End did not draw every statement before it moved").toBe(
+      total
+    );
+    expect(focusedNodeId(), "End did not focus the last statement").toBe(`spec#b-r${total}`);
+    expect(rowsPending(view), "statements were still to come after End drew them all").toBe(false);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// A key that steps to the statement after the last one drawn draws it first.
+test("j on the last statement drawn so far moves to the statement after it", async () => {
+  const user = userEvent.setup();
+  const total = 300;
+  const { read, view } = drawBody(manyStatements(total));
+  try {
+    const drawn = drawnStatementIds(view).length;
+    expect(drawn, "every statement was drawn before the key").toBeLessThan(total);
+    act(() => rowOf(view, `spec#b-r${drawn}`).focus());
+    await user.keyboard("j");
+    expect(focusedNodeId(), "j from the last statement drawn did not go to the one after it").toBe(
+      `spec#b-r${drawn + 1}`
+    );
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// A view drawn before its statements arrive - the page's reads answered with none, or a read that
+// failed and then answered - has nothing to count when it opens; the statements that come
+// afterwards are drawn in chunks as well, and not whole in the one task the read answered in.
+test("statements that arrive after the body was drawn with none are drawn in chunks too", async () => {
+  const total = 300;
+  const { read, reread, view } = drawBody(issueTree([]));
+  try {
+    expect(drawnStatementIds(view).length).toBe(0);
+    reread(manyStatements(total));
+    expect(
+      drawnStatementIds(view).length,
+      "the statements that arrived were drawn in other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(rowsPending(view), "the tree did not say statements were still to come").toBe(true);
+    await waitFor(() => expect(drawnStatementIds(view).length).toBe(total));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
   } finally {
     view.unmount();
     read.mockRestore();

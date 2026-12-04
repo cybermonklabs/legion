@@ -28,6 +28,7 @@ import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import { type HeadingWords, useOfferedHeadings } from "../heading-groups";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
+import * as nodeRows from "../NodeRow";
 import { FirstLine } from "../node-line";
 import { NO_FAILED_READS } from "../outline-reads";
 import {
@@ -49,6 +50,7 @@ import {
   publishedNames,
   publishingNames,
 } from "../projection-fixture";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ProvidersSlot } from "../slots/providers";
 import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
@@ -2267,6 +2269,186 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
     const alone = rowOf(view, "t4");
     expect(alone.querySelectorAll("[data-plan-need]")).toHaveLength(0);
     expect(alone.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A plan of `count` tasks that need nothing of each other, `t1` to `t<count>`. */
+function manySteps(count: number): TreeNode {
+  return issue(Array.from({ length: count }, (_unused, at) => task(`t${at + 1}`)));
+}
+
+/** The id of each step's row the chart draws, in the order the document holds them. */
+function drawnSteps(view: RenderResult): string[] {
+  return [...view.container.querySelectorAll<HTMLElement>("[data-plan-bar-row]")].map(
+    (row) => row.dataset.nodeId ?? ""
+  );
+}
+
+/** Whether the chart still has chunks of places to come (`ROWS_PENDING`). */
+function chartPending(view: RenderResult): boolean {
+  return view.container.querySelector(ROWS_PENDING) !== null;
+}
+
+// A plan of hundreds of steps held the main thread for seconds in the commit that opened the
+// page (dispatch://INFRA-6968's root R43): the chart draws the places that fill two screens in
+// that commit, and the rest after it in chunks, each in a task of its own, below the places
+// already drawn (`useRowChunks`). The header counts every step from the first drawing.
+test("the chart's first drawing holds the places that fill two screens and marks the chart, and the rest arrive in later tasks below them until every place is drawn", async () => {
+  setViewport(1440);
+  const total = 150;
+  const view = renderBody(manySteps(total));
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const inserted of record.addedNodes) {
+        if (inserted instanceof Element) {
+          added += inserted.querySelectorAll("[data-plan-bar-row]").length;
+          if (inserted.matches("[data-plan-bar-row]")) added += 1;
+        }
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  try {
+    const first = [...view.container.querySelectorAll<HTMLElement>("[data-plan-bar-row]")];
+    expect(
+      first.length,
+      "the first drawing drew a number of places other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(first.length, "the first drawing drew every place").toBeLessThan(total);
+    expect(chartPending(view), "the chart did not say places were still to come").toBe(true);
+    expect(
+      view.container.querySelector("[data-plan-count]")?.textContent?.startsWith(`${total} `),
+      "the header did not count every step in the first drawing"
+    ).toBe(true);
+    watch.observe(view.container, { childList: true, subtree: true });
+    await waitFor(() => expect(drawnSteps(view).length).toBe(total));
+    await waitFor(() => expect(chartPending(view)).toBe(false));
+    const all = [...view.container.querySelectorAll<HTMLElement>("[data-plan-bar-row]")];
+    expect(
+      first.every((row, at) => row === all[at]),
+      "a chunk drew an element of an earlier place anew"
+    ).toBe(true);
+    expect(chunks.length, "the rest of the places arrived in the one task").toBeGreaterThanOrEqual(
+      2
+    );
+    expect(Math.max(...chunks), "a chunk drew more places than a short task").toBeLessThanOrEqual(
+      CHUNK_ROWS
+    );
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the places"
+    ).toBe(total - first.length);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A chunk draws its own places and no other: a place is drawn when its chunk comes, and once more
+// at most, for the width the chart reads after its first drawing - never again at each chunk
+// after it.
+test("a chunk draws the places it adds and no place drawn before it", async () => {
+  setViewport(1440);
+  const total = 150;
+  const drawn = spyOn(nodeRows, "useViewRowOnScreen");
+  const view = renderBody(manySteps(total));
+  try {
+    await waitFor(() => expect(chartPending(view)).toBe(false));
+    expect(drawnSteps(view).length).toBe(total);
+    expect(
+      drawn.mock.calls.length,
+      "the chart drew its places more than twice each"
+    ).toBeLessThanOrEqual(2 * total);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+  }
+});
+
+// The step an address names is drawn with every place before it in the first drawing, so the
+// landing finds its row and focuses it; the places after it still come in chunks.
+test("an address naming a step far down draws every place up to it in the first drawing, and focuses it", async () => {
+  setViewport(1440);
+  const total = 150;
+  const root = manySteps(total);
+  const named = root.children[119];
+  if (named === undefined) throw new Error("the plan holds no 120th step");
+  const view = renderBody(root, { reveal: [root, named] });
+  try {
+    expect(
+      drawnSteps(view).includes(named.id),
+      "the first drawing did not draw the step the address names"
+    ).toBe(true);
+    expect(drawnSteps(view).length, "the first drawing drew every place").toBeLessThan(total);
+    expect(chartPending(view), "the places after the address's came at once").toBe(true);
+    await waitFor(() => expect(focusedRow()).toBe(named.id));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last step draws every place at once, in the key, and focuses that step.
+test("End draws every place at once and focuses the last step", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const total = 150;
+  const view = renderBody(manySteps(total));
+  try {
+    act(() => rowOf(view, "t1").focus());
+    expect(
+      drawnSteps(view).length,
+      "every place was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(total);
+    await user.keyboard("{End}");
+    expect(drawnSteps(view).length, "End did not draw every place before it moved").toBe(total);
+    expect(focusedRow(), "End did not focus the last step").toBe(drawnSteps(view).at(-1) ?? null);
+    expect(chartPending(view), "places were still to come after End drew them all").toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that steps to the place after the last one drawn draws that place first.
+test("j on the last step drawn so far moves to the step after it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const total = 150;
+  const view = renderBody(manySteps(total));
+  try {
+    const before = drawnSteps(view);
+    expect(before.length, "every place was drawn before the key").toBeLessThan(total);
+    act(() => rowOf(view, (before.at(-1) ?? "").replace(`${PLAN}#b-`, "")).focus());
+    await user.keyboard("j");
+    expect(focusedRow(), "j from the last step drawn did not go to the one after it").toBe(
+      drawnSteps(view)[before.length]
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A chart drawn before its reads answer holds no place - the view draws its own tree, empty -
+// so it counts none; the places that come once they answer are drawn in chunks as well, and not
+// whole in the one task the last read answered in.
+test("places that arrive after the view was drawn before its reads answered are drawn in chunks too", async () => {
+  setViewport(1440);
+  const total = 150;
+  const root = manySteps(total);
+  const view = renderBody(root, { reads: { state: "waiting" } });
+  try {
+    expect(drawnSteps(view).length).toBe(0);
+    view.redraw(root, ANSWERED);
+    expect(
+      drawnSteps(view).length,
+      "the places that arrived were drawn in other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(chartPending(view), "the chart did not say places were still to come").toBe(true);
+    await waitFor(() => expect(drawnSteps(view).length).toBe(total));
+    await waitFor(() => expect(chartPending(view)).toBe(false));
   } finally {
     view.unmount();
   }

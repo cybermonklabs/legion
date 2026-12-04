@@ -2,8 +2,10 @@ import {
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
+  memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -73,6 +75,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
+import { ROWS_PENDING_ATTRIBUTE } from "../row-chunks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import {
   useAddressActed,
@@ -81,6 +84,7 @@ import {
 } from "../spec-filter/address-landing";
 import { statementNumbers } from "../spec-filter/spec-index";
 import { COUNT_SEPARATOR, CountsRun } from "../stated-parts";
+import { useRowChunks } from "../useRowChunks";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type FilterShown,
@@ -97,7 +101,7 @@ import {
   type VerificationReading,
   verificationReading,
 } from "./statement-state";
-import { type DrawnGroup, drawnGroups, GROUP_PAGE, type GroupEntry } from "./verification-groups";
+import { type DrawnGroup, drawnGroups, GROUP_PAGE } from "./verification-groups";
 import {
   childChecks,
   NO_STATEMENT_GROUP,
@@ -219,21 +223,28 @@ export function queryTyped(query: string): boolean {
  * address does (`SpecFilterBody`), and that row takes the tab stop as the focus does, from where
  * the reader may move it on. A reader who acted since they followed the address keeps the focus
  * where they put it, and the tab stop where it was.
+ *
+ * A view of many checks draws the groups whose first row is among the rows that fill two screens
+ * in its first drawing, each whole - its checks and its control for the rest - and the other
+ * groups below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
+ * `data-rows-pending` until every group is drawn: drawn at once, the checks of the largest
+ * issues held the main thread for seconds. The row an address names, the group it names by its
+ * fixed fragment and the tab stop are drawn in the first drawing, with the groups before them; a
+ * key that moves to a row not drawn yet draws through it first, and a group drawn stays drawn
+ * whatever a press of another group's control adds above it.
  */
-export function VerificationFilterBody({
-  addressActs,
-  addressed,
-  checks,
-  context,
-  group,
-  namesLine,
-  published,
-  reads,
-  readsSettled = false,
-  reveal,
-  view,
-  whole,
-}: {
+export function VerificationFilterBody(props: VerificationFilterBodyProps): ReactNode {
+  // The body draws the first screens' groups and the rest in chunks (`useRowChunks`), which
+  // counts the rows the body holds when it is first drawn, and it holds none until its three
+  // reads have answered. A body first drawn before that would count none, be done at once, and
+  // draw the groups that arrive whole, in one task. So the body is drawn anew once they answer,
+  // when it has no row to lose, and chunks what it holds then.
+  return (
+    <VerificationBody key={props.reads.state === "answered" ? "answered" : "waiting"} {...props} />
+  );
+}
+
+interface VerificationFilterBodyProps {
   /** The reader's acts since they followed the address: a controller their first act aborts,
    *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
    *  landing reads, as the Spec view's does (`SpecFilterBody`'s `addressActs`). None where the
@@ -296,7 +307,22 @@ export function VerificationFilterBody({
    *  none. Where none is typed it is `undefined`: the body reads all of that from `view`, and no
    *  result counts as kept by a query. */
   whole: TreeNode | undefined;
-}): ReactNode {
+}
+
+function VerificationBody({
+  addressActs,
+  addressed,
+  checks,
+  context,
+  group,
+  namesLine,
+  published,
+  reads,
+  readsSettled = false,
+  reveal,
+  view,
+  whole,
+}: VerificationFilterBodyProps): ReactNode {
   // The query's reading, which says which rows the body draws, and the issue's, which every row
   // drawn is read from and which says how the issue stands. With no query typed `whole` is not
   // given, and the two are one reading. The issue's is read again only where `whole` or the
@@ -430,6 +456,34 @@ export function VerificationFilterBody({
   // issue's row as above. With no address naming a row the stop is as it was.
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
+  // The groups drawn now (`useRowChunks`): at a cold open the groups whose first row is among the
+  // first screens' worth of rows, each whole - its checks and the control for the rest - and every
+  // group up to the rows the page is taking the reader to of its own accord: the row the address
+  // names, the first row of the group it names, the tab stop. The rest come in chunks, each in a
+  // task of its own, below those. A key that goes to a row not drawn yet draws through it first
+  // (`chunks.drawThrough`).
+  const rowThrough = (id: string | undefined): number =>
+    id === undefined ? 0 : rows.indexOf(id) + 1;
+  const landing = group === undefined ? undefined : groups.find((each) => each.id === group);
+  const chunks = useRowChunks(
+    rows.length,
+    Math.max(
+      rowThrough(reveal),
+      rowThrough(rovingId),
+      rowThrough(landing === undefined ? undefined : firstRowOf(landing))
+    )
+  );
+  // A group drawn stays drawn: a press of a group's control draws more of its checks, and each
+  // group after it stands further down the rows, which would take it past the count.
+  const [groupsHeld, setGroupsHeld] = useState(0);
+  const groupsDrawn = Math.min(
+    Math.max(groupsThrough(groups, chunks.count), groupsHeld),
+    groups.length
+  );
+  if (groupsDrawn > groupsHeld) setGroupsHeld(groupsDrawn);
+  const firstOther = rows.length - others.length;
+  const othersDrawn =
+    chunks.count >= rows.length ? others : others.slice(0, Math.max(0, chunks.count - firstOther));
   // The address's row is the stop from the render that lands on it: the stage gives a focus that
   // rests on nothing to the tab-stop row as that render is drawn (`slots/stage.tsx`), before the
   // landing's frame, and a landing whose row lost the focus to another row by then leaves the
@@ -480,7 +534,7 @@ export function VerificationFilterBody({
   if (presses.size > 0 && [...presses.keys()].some((id) => !rows.includes(id))) {
     setPresses(new Map([...presses].filter(([id]) => rows.includes(id))));
   }
-  const press = (id: string, pressed: boolean | undefined) => {
+  const press = useCallback((id: string, pressed: boolean | undefined) => {
     setPresses((held) => {
       if (held.get(id) === pressed) return held;
       const next = new Map(held);
@@ -488,11 +542,11 @@ export function VerificationFilterBody({
       else next.set(id, pressed);
       return next;
     });
-  };
+  }, []);
   /** A press of a group's control: the group draws its next 50 checks before the press returns,
    *  and the focus goes to the first of them, the row the reader came for, whether the control
    *  stays or goes, rather than fall to the page as the last press takes the control away. */
-  const showMore = (id: string, at: number) => {
+  const showMore = useCallback((id: string, at: number) => {
     flushSync(() => setPages((held) => new Map(held).set(id, at + GROUP_PAGE)));
     const first = tree.current
       ?.querySelector(`[data-group="${CSS.escape(id)}"]`)
@@ -501,7 +555,7 @@ export function VerificationFilterBody({
     if (first === undefined || row === undefined) return;
     setRovingId(row);
     moveToRow(first);
-  };
+  }, []);
   /** Each check row a press on `row` reaches, by its id in `rows`, and whether its facts are
    *  drawn, by the focus or by a press, as its row says (`aria-expanded`): a check's own row,
    *  or each check a statement's group draws whole. Each row element carries its own id
@@ -555,12 +609,21 @@ export function VerificationFilterBody({
     // A key the tree does nothing with reaches the keymap before the rows are read.
     const key = event.key;
     if (!TREE_KEYS.has(key)) return;
-    const elements = [...event.currentTarget.querySelectorAll<HTMLElement>(TREE_ROW)];
     // The row the focus is on, or the one that holds the control it is on: the innermost, so a
     // check's words and the links in them are the check's.
     const row = target.closest<HTMLElement>(TREE_ROW);
-    const at = row === null ? -1 : elements.indexOf(row);
-    if (row === null || at === -1) return;
+    if (row === null) return;
+    // A key that moves to a row not drawn yet draws every group through it first
+    // (`useRowChunks`): End to the last row, `j` and Down to the row after this one, which is the
+    // first of the next group where this one ends its own.
+    const here = row.dataset.verificationRow;
+    if (key === "End") chunks.drawThrough(rows.length - 1);
+    else if ((key === "j" || key === "ArrowDown") && here !== undefined) {
+      chunks.drawThrough(rows.indexOf(here) + 1);
+    }
+    const elements = [...event.currentTarget.querySelectorAll<HTMLElement>(TREE_ROW)];
+    const at = elements.indexOf(row);
+    if (at === -1) return;
     const to = moveTarget(key, row, elements, at);
     if (to != null) {
       event.preventDefault();
@@ -580,64 +643,6 @@ export function VerificationFilterBody({
     const acted =
       key === "Enter" ? target === row && pressChecks(row) : key === "o" && keepChecks(row);
     if (acted) event.preventDefault();
-  };
-  /** One check a group draws: whole, as the check's row, or as the one line that names where it
-   *  stands whole. */
-  const entry = (group: DrawnGroup<DrawnStatement>, { check, drawnUnder }: GroupEntry) => {
-    const row = entryRowId(group.id, check.node.id, drawnUnder);
-    if (drawnUnder !== undefined) {
-      return (
-        <DrawnUnder
-          check={check}
-          key={check.node.id}
-          number={numbers.get(drawnUnder.id)}
-          row={row}
-          tabIndex={tabIndexFor(row)}
-        />
-      );
-    }
-    return (
-      // Keyed by the check alone: a new result recorded or withdrawn while the reader is in the
-      // view draws the same row again, so the focus on its words, a link in them or its facts
-      // stays where it is, and so do the earlier results the reader opened.
-      <Check
-        check={check}
-        issueKey={view.id}
-        kept={(group.statement?.kept ?? drawn.looseKept).get(check.node.id)}
-        key={check.node.id}
-        loose={group.statement === undefined}
-        onPress={press}
-        pressed={presses.get(row)}
-        row={row}
-        served={served}
-        tabIndex={tabIndexFor(row)}
-      />
-    );
-  };
-  /** A group's control for the checks its pages do not draw yet, on a line of its own under
-   *  them: how many are left, which draws the next 50 of them; none where every check is drawn.
-   *  It takes the group's id and its two counts, and not the group, whose statement and checks
-   *  are stored texts the control draws none of. */
-  const more = (id: string, drawn: number, left: number) =>
-    left === 0 ? null : (
-      <div className={ROW}>
-        <ShowMore
-          className={MORE_CONTROL}
-          fetching={false}
-          hasMore={true}
-          onFetch={() => showMore(id, drawn)}
-        >
-          <span {...pageChrome}>
-            <span {...authorText}>{left.toLocaleString()}</span> {VERIFICATION_WORDS.more}
-          </span>
-        </ShowMore>
-      </div>
-    );
-  const heading = (id: string, to: string | undefined) => {
-    const head = heads.get(id);
-    return head === undefined ? null : (
-      <GroupHeading box={box} head={head} id={id} lineNames={lineNames} to={to} />
-    );
   };
   const drawnBody = (
     <div className={BODY} data-verification-body="" ref={column}>
@@ -667,6 +672,9 @@ export function VerificationFilterBody({
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onKeyDown={keyDown}
+        // Marks the tree while chunks of groups are still to come (`useRowChunks`), which a
+        // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={tree}
         role="tree"
         tabIndex={-1}
@@ -706,31 +714,25 @@ export function VerificationFilterBody({
                 {matched ? EMPTY_STATE_LINES.verification_no_check : EMPTY_STATE_LINES.no_match}
               </p>
             ) : null}
-            {groups.map((group) =>
-              group.statement === undefined ? (
-                <div
-                  className={GROUP}
-                  data-group={group.id}
-                  data-verification-loose-group=""
-                  key={group.id}
-                >
-                  {heading(group.id, undefined)}
-                  {group.entries.map((one) => entry(group, one))}
-                  {more(group.id, group.entries.length, group.left)}
-                </div>
-              ) : (
-                <Statement
-                  context={context.has(group.id)}
-                  heading={heading(group.id, blockPath(group.statement.node, "spec"))}
-                  key={group.id}
-                  more={more(group.id, group.entries.length, group.left)}
-                  rows={group.entries.map((one) => entry(group, one))}
-                  statement={group.statement}
-                  tabIndex={tabIndexFor(group.id)}
-                />
-              )
-            )}
-            {others.map((node) => (
+            {groups.slice(0, groupsDrawn).map((one) => (
+              <VerificationGroup
+                box={box}
+                context={context.has(one.id)}
+                group={one}
+                head={heads.get(one.id)}
+                issueKey={view.id}
+                key={one.id}
+                lineNames={lineNames}
+                looseKept={drawn.looseKept}
+                numbers={numbers}
+                onMore={showMore}
+                onPress={press}
+                presses={presses}
+                roving={rovingId}
+                served={served}
+              />
+            ))}
+            {othersDrawn.map((node) => (
               <OtherRow key={node.id} node={node} tabIndex={tabIndexFor(node.id)} />
             ))}
           </>
@@ -773,6 +775,32 @@ function treeRows(
  *  so under several statements is one such line under each. */
 function entryRowId(group: string, check: string, drawnUnder: TreeNode | undefined): string {
   return drawnUnder === undefined ? check : `${group} ${check}`;
+}
+
+/** The id of the first row of `group`, which landing on the group puts the focus on: its
+ *  statement's row, and for the checks that serve none, the row of their first check; undefined
+ *  where the group draws none. */
+function firstRowOf(group: DrawnGroup<DrawnStatement>): string | undefined {
+  if (group.statement !== undefined) return group.id;
+  const first = group.entries[0];
+  return first === undefined
+    ? undefined
+    : entryRowId(group.id, first.check.node.id, first.drawnUnder);
+}
+
+/** How many of `groups`, from the first, the first `count` rows of the tree reach: a group is
+ *  drawn whole once its first row stands among them, its checks and its control for the rest
+ *  with it. The issue's own row stands first, then each group's rows, a statement's own and then
+ *  one for each check it draws (`treeRows`). */
+function groupsThrough(groups: readonly DrawnGroup<DrawnStatement>[], count: number): number {
+  let start = 1;
+  let reached = 0;
+  for (const group of groups) {
+    if (start >= count) break;
+    reached += 1;
+    start += (group.statement === undefined ? 0 : 1) + group.entries.length;
+  }
+  return reached;
 }
 
 /** What the body says of each read that failed before it first answered, in the outline's own
@@ -1189,6 +1217,134 @@ function GroupHeading({
     </div>
   );
 }
+
+/**
+ * One group the body draws: a statement's, or the checks that serve none (design part 5.3), with
+ * its heading, each check its pages draw - whole, as the check's row, or as the one line that
+ * names where it stands whole - and its control for the checks its pages do not draw yet, on a
+ * line of its own under them: how many are left, which draws the next 50 of them; none where
+ * every check is drawn. The control takes the group's id and its count of drawn checks, and not
+ * the group, whose statement and checks are stored texts the control draws none of.
+ *
+ * It is drawn again only where one of its props changes (`memo`): a chunk of groups drawn after
+ * the first (`useRowChunks`) would draw every group before it again as well. Its callbacks are
+ * the body's own, the same from render to render, and each is called with this group's own id.
+ */
+const VerificationGroup = memo(function VerificationGroup({
+  box,
+  context,
+  group,
+  head,
+  issueKey,
+  lineNames,
+  looseKept,
+  numbers,
+  onMore,
+  onPress,
+  presses,
+  roving,
+  served,
+}: {
+  box: OneLineBox | undefined;
+  /** Whether the group's statement is drawn as context. */
+  context: boolean;
+  group: DrawnGroup<DrawnStatement>;
+  /** What the group's heading says (`GroupHead`); none where the index holds no line for it. */
+  head: GroupHead | undefined;
+  /** The issue the view is of (`Check`'s `issueKey`). */
+  issueKey: string;
+  lineNames: LineNames;
+  /** The earlier results a words query kept of each check that serves no statement. */
+  looseKept: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Each statement's number by its node id. */
+  numbers: ReadonlyMap<string, number>;
+  /** Draws the next page of a group's checks: its id and how many it draws now. */
+  onMore: (id: string, drawn: number) => void;
+  /** Sets one check's press (the body's `press`). */
+  onPress: (row: string, pressed: boolean | undefined) => void;
+  /** The reader's press on each check's row, by its id. */
+  presses: ReadonlyMap<string, boolean>;
+  /** The id of the row that holds the tree's one tab stop. */
+  roving: string;
+  served: ReadonlyMap<string, ServedStatement>;
+}): ReactNode {
+  const { entries, id, left, statement } = group;
+  const heading =
+    head === undefined ? null : (
+      <GroupHeading
+        box={box}
+        head={head}
+        id={id}
+        lineNames={lineNames}
+        to={statement === undefined ? undefined : blockPath(statement.node, "spec")}
+      />
+    );
+  const rows = entries.map(({ check, drawnUnder }) => {
+    const row = entryRowId(id, check.node.id, drawnUnder);
+    if (drawnUnder !== undefined) {
+      return (
+        <DrawnUnder
+          check={check}
+          key={check.node.id}
+          number={numbers.get(drawnUnder.id)}
+          row={row}
+          tabIndex={roving === row ? 0 : -1}
+        />
+      );
+    }
+    return (
+      // Keyed by the check alone: a new result recorded or withdrawn while the reader is in the
+      // view draws the same row again, so the focus on its words, a link in them or its facts
+      // stays where it is, and so do the earlier results the reader opened.
+      <Check
+        check={check}
+        issueKey={issueKey}
+        kept={(statement?.kept ?? looseKept).get(check.node.id)}
+        key={check.node.id}
+        loose={statement === undefined}
+        onPress={onPress}
+        pressed={presses.get(row)}
+        row={row}
+        served={served}
+        tabIndex={roving === row ? 0 : -1}
+      />
+    );
+  });
+  const more =
+    left === 0 ? null : (
+      <div className={ROW}>
+        <ShowMore
+          className={MORE_CONTROL}
+          fetching={false}
+          hasMore={true}
+          onFetch={() => onMore(id, entries.length)}
+        >
+          <span {...pageChrome}>
+            <span {...authorText}>{left.toLocaleString()}</span> {VERIFICATION_WORDS.more}
+          </span>
+        </ShowMore>
+      </div>
+    );
+  if (statement === undefined) {
+    return (
+      <div className={GROUP} data-group={id} data-verification-loose-group="">
+        {heading}
+        {rows}
+        {more}
+      </div>
+    );
+  }
+  return (
+    <Statement
+      context={context}
+      heading={heading}
+      more={more}
+      rows={rows}
+      statement={statement}
+      tabIndex={roving === id ? 0 : -1}
+    />
+  );
+});
 
 /**
  * One statement's group (design part 5.3): its heading, its gaps in full as the group's first
@@ -1818,7 +1974,13 @@ function Gaps({ node }: { node: TreeNode }): ReactNode {
  *  its words (`DeletedLine`), from the delete and never from its text, which names the actor as
  *  no registry knows it and the time as stored; an edited one says ` · edited` after its kind
  *  (`EditedMark`), outside its words, as the outline's row says it in its margin. */
-function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): ReactNode {
+const OtherRow = memo(function OtherRow({
+  node,
+  tabIndex,
+}: {
+  node: TreeNode;
+  tabIndex: 0 | -1;
+}): ReactNode {
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   return (
     <div
@@ -1850,4 +2012,4 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       )}
     </div>
   );
-}
+});

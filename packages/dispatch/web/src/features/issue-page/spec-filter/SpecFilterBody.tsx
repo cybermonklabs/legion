@@ -1,7 +1,8 @@
-import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryKey, type UseQueryResult, useQuery } from "@tanstack/react-query";
 import {
   Fragment,
   type KeyboardEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -20,7 +21,13 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../../api/queries";
-import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import type {
+  Actor,
+  DisplayTree,
+  IssueCheckResults,
+  IssueDecisions,
+  IssueDetails,
+} from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
@@ -77,6 +84,7 @@ import {
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
 import { abortOnReaderAct } from "../reader-acts";
+import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "../row-chunks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -89,9 +97,11 @@ import {
   nodeRowSelectorOf,
   TAB_STOP_ROW,
 } from "../tree-focus";
+import type { DrawnRow } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
+import { useRowChunks } from "../useRowChunks";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
@@ -110,8 +120,10 @@ import {
   nodesById,
   type SpecDecision,
   type SpecGroup,
+  type SpecMark,
   type SpecParent,
   type SpecReading,
+  type SpecRun,
   type SpecSaid,
   type SpecStatement,
   specDecidedBy,
@@ -182,24 +194,31 @@ const STATEMENT_HEADS = "[data-spec-body] [data-spec-statement]";
  * body already passes to the keymap. The focus on a statement puts its facts in Details, as a row
  * of the outline does, and the focus on a decision's line puts that decision's. An address
  * naming a statement (`/spec#b-<block>`) puts the focus on it (R10, R19).
+ *
+ * A view of many statements draws the statements that fill two screens in its first drawing, and
+ * the rest below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
+ * `data-rows-pending` until every statement is drawn: drawn at once, the statements of the
+ * largest issues held the main thread for seconds. The statement an address or the Contents list
+ * names is drawn in the first drawing, with those before it, and a key that moves to a statement
+ * not drawn yet draws through it first.
  */
-export function SpecFilterBody({
-  addressActs,
-  context,
-  counts,
-  emptyLine,
-  holdsEscape,
-  issue,
-  namesLine,
-  onEditing,
-  published,
-  reader,
-  readsSettled,
-  request,
-  reveal,
-  root,
-  view,
-}: {
+export function SpecFilterBody({ reader, ...props }: SpecFilterBodyProps): ReactNode {
+  const reads = useSpecReads(props.issue);
+  const on = stateIn(SPEC_STATES, useStateOn());
+  const list = useSpecList({ on, reader, reads, ...props });
+  // The body draws the first screens' statements and the rest in chunks (`useRowChunks`), which
+  // counts the statements the body holds when it is first drawn. A body first drawn with none -
+  // its reads not answered yet, or answered with no statement - would count none, be done at
+  // once, and draw the statements that arrive whole, in one task. So the body is drawn anew as
+  // its first statement comes, when it has no row to lose, and chunks what it holds then.
+  const [listed, setListed] = useState(false);
+  if (!listed && list.rows.length > 0) setListed(true);
+  return (
+    <SpecBody key={listed ? "listed" : "empty"} {...props} list={list} on={on} reads={reads} />
+  );
+}
+
+interface SpecFilterBodyProps {
   /** The reader's acts since they followed the address: a controller their first act aborts,
    *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
    *  landing reads, as the outline's does (`IssueTree`'s `addressActs`). None where the body is
@@ -246,20 +265,35 @@ export function SpecFilterBody({
   root: TreeNode;
   /** The tree as the Spec filter leaves it (`presetView`). */
   view: TreeNode;
-}): ReactNode {
-  const navigate = useNavigate();
-  // The body waits on the reads of what it draws, and on no other, so a document it draws
-  // nothing from - the plan, the decisions document's blocks - changes nothing here, whether
-  // its read is out or was refused. Each read is watched under the key the page's tree fills
-  // (`useIssueTree.ts`) by an observer that sends no request of its own (`treeRead`). A read
-  // is held where it holds an answer, never by its status: a read the page asks again - on
-  // every event that names its key (`event-refresh.ts`) - keeps its answer while it is out and
-  // when it fails, and what the body drew from that answer stands. A read that stands failed -
-  // no answer held, and a fetch of it failed (`standsFailed`) - says so over the tree, with a
-  // Retry that asks that read again, and its line stays, its Retry busy, while the read runs
-  // again, until it answers. Each read's options are held, so its line can tell its key
-  // (`useLineRefusals`): the spec's and the Verification document's blocks are read under a key
-  // of another document's id once the issue names another.
+}
+
+/** What `SpecFilterBody` hands the body it draws, beside the page's own props. */
+interface SpecBodyProps extends Omit<SpecFilterBodyProps, "reader"> {
+  /** The statements the body draws and the rows they make (`useSpecList`). */
+  list: SpecList;
+  /** The mark the reader narrowed the body to, in the view row's Filter menu (design part 5.2),
+   *  which the address holds (`?state=`). */
+  on: SpecMark | undefined;
+  /** The reads the body draws from (`useSpecReads`). */
+  reads: SpecReads;
+}
+
+/**
+ * The reads the Spec body draws from, and whether each holds an answer. The body waits on the
+ * reads of what it draws, and on no other, so a document it draws nothing from - the plan, the
+ * decisions document's blocks - changes nothing here, whether its read is out or was refused.
+ * Each read is watched under the key the page's tree fills (`useIssueTree.ts`) by an observer
+ * that sends no request of its own (`treeRead`). A read is held where it holds an answer, never
+ * by its status: a read the page asks again - on every event that names its key
+ * (`event-refresh.ts`) - keeps its answer while it is out and when it fails, and what the body
+ * drew from that answer stands. A read that stands failed - no answer held, and a fetch of it
+ * failed (`standsFailed`) - says so over the tree, with a Retry that asks that read again, and
+ * its line stays, its Retry busy, while the read runs again, until it answers. Each read's
+ * options are held, so its line can tell its key (`useLineRefusals`): the spec's and the
+ * Verification document's blocks are read under a key of another document's id once the issue
+ * names another.
+ */
+function useSpecReads(issue: IssueDetails): SpecReads {
   const spec = primarySpec(issue);
   const verification = roleDocument(issue, "verification");
   const coverageQuery = issueCoverageQuery(issue.key);
@@ -291,18 +325,165 @@ export function SpecFilterBody({
   // question a statement hangs under, which heads its run (`spec-decided-by.ts`), and the open
   // questions `q` goes to (`tree-keys.ts`'s `nextQuestion`).
   const asksHeld = asksRead.data !== undefined;
-  // The statements come from the spec's blocks and their coverage: until both are held the body
-  // cannot say the issue holds no statement.
-  const statementsHeld = specBlocksHeld && coverageHeld;
-  // Each statement's mark is how its checks stand, each at the commit the server names for it,
-  // as the Verification filter reads it (`statement-state.ts`): from the results, the coverage,
-  // and the Verification document's blocks. Before all three are held a mark would say Unknown
-  // or no check of a statement that is Met, so none is drawn until they are.
-  const marked = resultsHeld && coverageHeld && verificationBlocksHeld;
-  // What decided each statement comes from the decisions read and the asks read: until both are
-  // held a statement that draws no decision's line may yet have one, so nothing says that none
-  // did.
-  const decidedHeld = decisionsHeld && asksHeld;
+  return {
+    asks: { options: asksQuery, read: asksRead },
+    asksHeld,
+    checks: { options: checksQuery, read: checksRead },
+    coverage: { options: coverageQuery, read: coverageRead },
+    // What decided each statement comes from the decisions read and the asks read: until both
+    // are held a statement that draws no decision's line may yet have one, so nothing says that
+    // none did.
+    decidedHeld: decisionsHeld && asksHeld,
+    decisions: { options: decisionsQuery, read: decisionsRead },
+    // Each statement's mark is how its checks stand, each at the commit the server names for it,
+    // as the Verification filter reads it (`statement-state.ts`): from the results, the
+    // coverage, and the Verification document's blocks. Before all three are held a mark would
+    // say Unknown or no check of a statement that is Met, so none is drawn until they are.
+    marked: resultsHeld && coverageHeld && verificationBlocksHeld,
+    results: { options: resultsQuery, read: resultsRead },
+    specBlocks: { options: specBlocksQuery, read: specBlocksRead },
+    // The statements come from the spec's blocks and their coverage: until both are held the
+    // body cannot say the issue holds no statement.
+    statementsHeld: specBlocksHeld && coverageHeld,
+  };
+}
+
+/** One read the Spec body draws from, by the options it is watched under. */
+interface SpecRead<T> {
+  readonly options: { readonly queryKey: QueryKey };
+  readonly read: UseQueryResult<T>;
+}
+
+/** The reads the Spec body draws from (`useSpecReads`), each with whether it holds an answer
+ *  where the body waits on it. */
+interface SpecReads {
+  readonly asks: SpecRead<unknown>;
+  readonly asksHeld: boolean;
+  readonly checks: SpecRead<unknown>;
+  readonly coverage: SpecRead<unknown>;
+  /** Whether what decided each statement is held: the decisions read and the asks read. */
+  readonly decidedHeld: boolean;
+  readonly decisions: SpecRead<IssueDecisions>;
+  /** Whether each statement's mark can be told: the results, the coverage and the Verification
+   *  document's blocks are held. */
+  readonly marked: boolean;
+  readonly results: SpecRead<IssueCheckResults>;
+  readonly specBlocks: SpecRead<unknown>;
+  /** Whether the statements can be counted: the spec's blocks and the coverage are held. */
+  readonly statementsHeld: boolean;
+}
+
+/** The statements the Spec body draws, in the order they are drawn, as `useSpecList` reads them
+ *  from the tree, the decisions and the results. */
+interface SpecList {
+  /** The statements under each parent, narrowed by the mark that is on. */
+  readonly groups: readonly SpecGroup[];
+  /** Every row the filter kept that is no statement. */
+  readonly others: readonly TreeNode[];
+  /** What decided each statement, before a mark narrows it. */
+  readonly reading: SpecReading;
+  /** Each row's key, by its node's id. */
+  readonly rowKeys: ReadonlyMap<string, string>;
+  /** The statements in the order they are drawn, which is the order the keys move through them,
+   *  and after them every other row the filter kept. */
+  readonly rows: readonly DrawnRow[];
+  /** The nodes of those rows. */
+  readonly statements: readonly TreeNode[];
+}
+
+/**
+ * The statements the body draws: what decided each (`specDecidedBy`), narrowed by the mark the
+ * reader turned on, as rows. What a reference a plain line cites is named by - in a quote, a
+ * question, a group's heading - the names the page published, as a row of the outline names it
+ * (`referenceStandIns`, `useIssueNames`); and how this issue addresses a node is the one rule
+ * the tree was built with, so a `shaped` tie resolves to the node it names (`tree-drafts.ts`'s
+ * `treeContext`). Each statement's mark waits on the reads it comes from (`marked`), so until
+ * they are held a mark on draws no statement rather than the wrong ones.
+ */
+function useSpecList({
+  issue,
+  on,
+  reader,
+  reads: { asksHeld, decisions, marked, results },
+  root,
+  view,
+}: {
+  issue: IssueDetails;
+  on: SpecMark | undefined;
+  reader: string | undefined;
+  reads: SpecReads;
+  root: TreeNode;
+  view: TreeNode;
+}): SpecList {
+  const lineNames = useIssueNames(issue.key);
+  const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
+  const reading = useMemo(
+    () =>
+      specDecidedBy({
+        asksHeld,
+        checks: results.read.data?.checks ?? [],
+        decisions: decisions.read.data,
+        lineNames,
+        nodeIdOf,
+        reader,
+        root,
+        view,
+      }),
+    [asksHeld, decisions.read.data, lineNames, nodeIdOf, reader, results.read.data, root, view]
+  );
+  const { groups, others } = useMemo(
+    () => (on === undefined ? reading : marked ? narrowedSpec(reading, on) : NO_READING),
+    [marked, on, reading]
+  );
+  const statements = useMemo(
+    () => [
+      ...groups.flatMap((group) =>
+        group.runs.flatMap((run) => run.statements.map((statement) => statement.node))
+      ),
+      ...others,
+    ],
+    [groups, others]
+  );
+  const { rows, rowKeys } = useMemo(() => {
+    const rows = statements.map((node) => ({ level: 1, node, trail: [] }));
+    const rowKeys = new Map(rows.map((row) => [row.node.id, rowKeyOf(row)]));
+    return { rows, rowKeys };
+  }, [statements]);
+  return { groups, others, reading, rowKeys, rows, statements };
+}
+
+function SpecBody({
+  addressActs,
+  context,
+  counts,
+  emptyLine,
+  holdsEscape,
+  issue,
+  list: { groups, others, reading, rowKeys, rows, statements },
+  namesLine,
+  on,
+  onEditing,
+  published,
+  reads,
+  readsSettled,
+  request,
+  reveal,
+  root,
+  view,
+}: SpecBodyProps): ReactNode {
+  const navigate = useNavigate();
+  const {
+    asks,
+    asksHeld,
+    checks,
+    coverage,
+    decidedHeld,
+    decisions,
+    marked,
+    results,
+    specBlocks,
+    statementsHeld,
+  } = reads;
   // Each line of the reads that stand failed (`standsFailed`), in the page's words for such a
   // read (`STATE_LINES`), under the key it is drawn by: the coverage's and the spec's blocks' as
   // the statements', the results' and the Verification document's blocks' as the results', which
@@ -321,22 +502,25 @@ export function SpecFilterBody({
     {
       line: "statements",
       message: STATE_LINES.statements_unreadable,
-      reads: [lineRead(coverageQuery, coverageRead), lineRead(specBlocksQuery, specBlocksRead)],
+      reads: [
+        lineRead(coverage.options, coverage.read),
+        lineRead(specBlocks.options, specBlocks.read),
+      ],
     },
     {
       line: "results",
       message: STATE_LINES.spec_results_unreadable,
-      reads: [lineRead(resultsQuery, resultsRead), lineRead(checksQuery, checksRead)],
+      reads: [lineRead(results.options, results.read), lineRead(checks.options, checks.read)],
     },
     {
       line: "decisions",
       message: STATE_LINES.issue_decisions_unreadable,
-      reads: [lineRead(decisionsQuery, decisionsRead)],
+      reads: [lineRead(decisions.options, decisions.read)],
     },
     {
       line: "asks",
       message: STATE_LINES.asks_unreadable,
-      reads: [lineRead(asksQuery, asksRead)],
+      reads: [lineRead(asks.options, asks.read)],
     },
   ] as const;
   const counted = useLineRefusals(lines.map(({ reads }) => reads));
@@ -349,38 +533,12 @@ export function SpecFilterBody({
       stands: counted[at].stands,
     }))
     .filter(({ stands }) => stands);
-  // What a reference a plain line cites is named by - in the three sentences, a quote, a
-  // question, a group's heading - the names the page published, as a row of the outline names it
-  // (`referenceStandIns`, `useIssueNames`); and how this issue addresses a node, which is the one
-  // rule the tree was built with, so a `shaped` tie resolves to the node it names
-  // (`tree-drafts.ts`'s `treeContext`).
+  // What a reference a plain line cites is named by - in the three sentences - the names the
+  // page published, as a row of the outline names it (`referenceStandIns`, `useIssueNames`).
   const lineNames = useIssueNames(issue.key);
   // Where the Contents pane stands it holds the three sentences, and root R8 draws them once
   // (design part 5.2).
   const paneStands = usePaneStands();
-  const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
-  const reading = useMemo(
-    () =>
-      specDecidedBy({
-        asksHeld,
-        checks: resultsRead.data?.checks ?? [],
-        decisions: decisionsRead.data,
-        lineNames,
-        nodeIdOf,
-        reader,
-        root,
-        view,
-      }),
-    [asksHeld, decisionsRead.data, lineNames, nodeIdOf, reader, resultsRead.data, root, view]
-  );
-  // The mark the reader narrowed the body to, in the view row's Filter menu (design part 5.2),
-  // which the address holds (`?state=`). Each statement's mark waits on the reads it comes from
-  // (`marked`), so until they are held a mark on draws no statement rather than the wrong ones.
-  const on = stateIn(SPEC_STATES, useStateOn());
-  const { groups, others } = useMemo(
-    () => (on === undefined ? reading : marked ? narrowedSpec(reading, on) : NO_READING),
-    [marked, on, reading]
-  );
   // The mark of each statement the view draws, once each, which the header and the view row's
   // Filter control count; their count is the header's number of statements.
   const drawnMarks = useMemo(() => statementMarks(reading), [reading]);
@@ -455,7 +613,7 @@ export function SpecFilterBody({
     [checksOf, groups, marked, numbers]
   );
   useOfferHeadings(headings);
-  const specSlug = spec?.slug ?? "";
+  const specSlug = primarySpec(issue)?.slug ?? "";
   const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
@@ -497,22 +655,18 @@ export function SpecFilterBody({
     onOwnEdit: noteEdit,
     onReport: reportHere,
   });
-  // The statements in the order they are drawn, which is the order the keys move through them,
-  // and after them every other row the filter kept.
-  const statements = useMemo(
-    () => [
-      ...groups.flatMap((group) =>
-        group.runs.flatMap((run) => run.statements.map((statement) => statement.node))
-      ),
-      ...others,
-    ],
-    [groups, others]
+  // The statements drawn now (`useRowChunks`): at a cold open the first screens' worth and every
+  // statement up to the ones the page is taking the reader to of its own accord - the one the
+  // address names and the one the Contents list asked for - so the landing, the focus and the
+  // reader's place find their row in the first frame; the rest come in chunks, each in a task of
+  // its own, below those. A key that goes to a statement not drawn yet draws through it first
+  // (`chunks.drawThrough`).
+  const chunks = useRowChunks(rows.length, rowsThrough(rows, [reveal, request?.id]));
+  const drawnRows = useMemo(() => rows.slice(0, chunks.count), [chunks.count, rows]);
+  const drawnStatements = useMemo(
+    () => firstStatements({ groups, others }, chunks.count),
+    [chunks.count, groups, others]
   );
-  const { rows, rowKeys } = useMemo(() => {
-    const rows = statements.map((node) => ({ level: 1, node, trail: [] }));
-    const rowKeys = new Map(rows.map((row) => [row.node.id, rowKeyOf(row)]));
-    return { rows, rowKeys };
-  }, [statements]);
   const editingRow = editing?.row;
   // A read can answer without the statement whose row holds the focus, and the row then leaves
   // the tree with the focus, which the browser drops to the page's body. Where the reader's own
@@ -534,7 +688,7 @@ export function SpecFilterBody({
   const heldRow = useRef<FocusedRowNote | undefined>(undefined);
   useEffect(() => {
     const container = tree.current;
-    const order = rows.map((row) => rowKeyOf(row));
+    const order = drawnRows.map((row) => rowKeyOf(row));
     const held = heldRow.current;
     const own = ownEdit.current;
     if (editingRow !== undefined && !order.includes(editingRow)) stopEditing();
@@ -551,7 +705,7 @@ export function SpecFilterBody({
     }
     ownEdit.current = noteAfterDraw(ownEdit.current, view, editingRow);
     heldRow.current = focusedRowNote(container, order);
-  }, [editingRow, rows, stopEditing, view]);
+  }, [drawnRows, editingRow, stopEditing, view]);
   const takeFocus = useCallback(
     (node: TreeNode) => {
       setFocused(node.id);
@@ -638,15 +792,28 @@ export function SpecFilterBody({
   const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
   // Puts the focus on the statement or the other row that draws node `id`, as the outline moves
   // to a row (`moveToRow`), which brings it on screen where it already holds the focus, or else
-  // on the first line of the decision `id`.
-  const goTo = useCallback((id: string): boolean => {
-    const target =
-      treeItemOf(tree.current, id) ??
-      tree.current?.querySelector<HTMLElement>(`[data-decision-line="${CSS.escape(id)}"]`) ??
-      null;
-    if (target !== null) moveToRow(target);
-    return target !== null;
-  }, []);
+  // on the first line of the decision `id`. A statement not drawn yet, or the one a decision's
+  // line stands under, is drawn first, with every statement before it.
+  const goTo = useCallback(
+    (id: string): boolean => {
+      const find = (): HTMLElement | null =>
+        treeItemOf(tree.current, id) ??
+        tree.current?.querySelector<HTMLElement>(`[data-decision-line="${CSS.escape(id)}"]`) ??
+        null;
+      let target = find();
+      if (target === null) {
+        const row = rows.findIndex((one) => one.node.id === id);
+        const place = row === -1 ? statementUnderDecision(groups, id) : row;
+        if (place !== -1) {
+          chunks.drawThrough(place);
+          target = find();
+        }
+      }
+      if (target !== null) moveToRow(target);
+      return target !== null;
+    },
+    [chunks.drawThrough, groups, rows]
+  );
   // `w` on a statement, or inside one: the focus goes to its first decision's line, which is the
   // decision the model names first for it, whichever decision the tree's order names first
   // (`decisionBehind` can name one that only informed it, or one that was replaced); a statement
@@ -678,7 +845,7 @@ export function SpecFilterBody({
   // statements, which the coverage read draws (`tree-drafts.ts`'s `addRequirements`), or the
   // spec's blocks where they answer first, and with what the page draws after the reads (the
   // names, the cuts once measured).
-  const drawn = useMemo(() => statements.map((node) => node.id).join(" "), [statements]);
+  const drawn = useMemo(() => drawnRows.map(({ node }) => node.id).join(" "), [drawnRows]);
   const landingHold = useAddressLanding({
     acts: addressActs,
     drawn,
@@ -712,6 +879,7 @@ export function SpecFilterBody({
     editing: editing !== undefined,
     holdsEscape,
     onCycle: NOTHING,
+    onDrawThrough: chunks.drawThrough,
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: NOTHING,
@@ -788,7 +956,7 @@ export function SpecFilterBody({
       editable: nodeEditable(place, issue.closed_at !== null, admissions),
       editing: editing !== undefined && editing.row === rowKey ? editing.artifactId : undefined,
       focused: focused === node.id,
-      onFocus: (row) => focusStatement(row, node),
+      onFocus: focusStatement,
       ...(report?.row === node.id ? { report: report.line } : {}),
       rowKey,
       tabStop: tabStop === node.id,
@@ -958,11 +1126,14 @@ export function SpecFilterBody({
             event.preventDefault();
           }
         }}
+        // Marks the tree while chunks of statements are still to come (`useRowChunks`), which a
+        // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={tree}
         role="tree"
         tabIndex={-1}
       >
-        {groups.map((group) => (
+        {drawnStatements.groups.map((group) => (
           <Group
             drawStatement={(statement, head, first) => (
               <Statement
@@ -991,7 +1162,7 @@ export function SpecFilterBody({
             key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
           />
         ))}
-        {others.map((node) => (
+        {drawnStatements.others.map((node) => (
           <OtherRow {...rowProps(node)} key={node.id} node={node} />
         ))}
       </div>
@@ -1029,6 +1200,51 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
  *  holds it, else the node that holds the whole of it (`SpecDecision.node`, `id`). */
 function decisionId(decision: SpecDecision): string {
   return decision.node ?? decision.id;
+}
+
+/**
+ * `reading` cut to its first `count` statements, and the rows that are no statement after them
+ * where the cut falls beyond every statement (`useRowChunks`, the rows the body draws now). A
+ * group, a run and a statement before the cut are the reading's own, so the row of a statement
+ * drawn in an earlier chunk is given the props it was; the group the cut falls in holds the
+ * statements before it alone.
+ */
+function firstStatements({ groups, others }: SpecReading, count: number): SpecReading {
+  let left = count;
+  const cut: SpecGroup[] = [];
+  for (const group of groups) {
+    if (left <= 0) break;
+    const runs: SpecRun[] = [];
+    for (const run of group.runs) {
+      if (left <= 0) break;
+      const statements = run.statements.slice(0, left);
+      left -= statements.length;
+      runs.push(statements.length === run.statements.length ? run : { ...run, statements });
+    }
+    const whole =
+      runs.length === group.runs.length && runs.every((run, at) => run === group.runs[at]);
+    cut.push(whole ? group : { ...group, runs });
+  }
+  return { groups: cut, others: others.slice(0, Math.max(left, 0)) };
+}
+
+/** The place among the body's rows of the statement under which the decision `id` has a line, or
+ *  -1 where no statement draws one: the line is drawn with that statement's row, which is drawn
+ *  when the rows are drawn through that place. */
+function statementUnderDecision(groups: readonly SpecGroup[], id: string): number {
+  let place = 0;
+  for (const group of groups) {
+    for (const run of group.runs) {
+      for (const statement of run.statements) {
+        const lines = run.decision === undefined ? [] : [run.decision];
+        if ([...lines, ...statement.alsoShapedBy].some((line) => decisionId(line) === id)) {
+          return place;
+        }
+        place += 1;
+      }
+    }
+  }
+  return -1;
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower
@@ -1246,8 +1462,10 @@ function Group({
 }
 
 /** The node a group of statements hangs under, which the filter draws as no row (R2): its kind,
- *  who made it and when, and its first line. */
-function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
+ *  who made it and when, and its first line. Drawn again only where its parent changes, so a
+ *  chunk of statements (`useRowChunks`) does not draw the heading of a group drawn before it
+ *  again. */
+const GroupHeading = memo(function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
     <div
       className="flex min-w-0 flex-col px-1.5 pt-3"
@@ -1271,7 +1489,7 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
       </p>
     </div>
   );
-}
+});
 
 /**
  * One decision that shaped a statement, as one line under the statement's words (R5, design part
@@ -1544,8 +1762,9 @@ interface SpecRowProps {
   editable: boolean;
   editing: string | undefined;
   focused: boolean;
-  /** Takes a focus anywhere in the row, once a press that gave it is over. */
-  onFocus: (row: HTMLElement) => void;
+  /** Takes a focus anywhere in the row, once a press that gave it is over: the row's element and
+   *  its node. The body's own callback, the same from render to render. */
+  onFocus: (row: HTMLElement, node: TreeNode) => void;
   /** What a key pressed on this row reported when it had nowhere to go. */
   report?: string;
   rowKey: string | undefined;
@@ -1566,8 +1785,13 @@ interface SpecRowProps {
  * words and the chips move below it. Under its words stands one line for each decision that
  * shaped it (`DecisionLine`), in the model's order: the one its run is headed by, then each
  * other.
+ *
+ * It is drawn again only where one of its props changes (`memo`): a chunk of statements drawn
+ * after the first (`useRowChunks`) would draw every statement before it again as well. Its
+ * callbacks are the body's own, the same from render to render, and each is called with its own
+ * node.
  */
-function Statement({
+const Statement = memo(function Statement({
   checks,
   context,
   editable,
@@ -1669,7 +1893,7 @@ function Statement({
         if (event.target instanceof Element && event.target.closest(DECISION_BOX) !== null) {
           return;
         }
-        onFocus(event.currentTarget);
+        onFocus(event.currentTarget, node);
       }}
       onPointerDown={press}
       ref={row}
@@ -1766,7 +1990,7 @@ function Statement({
       <RowReport line={report} />
     </div>
   );
-}
+});
 
 /**
  * The link to the checks that serve a statement, at the right end of its first line after its
@@ -1808,7 +2032,7 @@ function CheckCount({
  *  as a statement is, with no state and no decision. Its words are whole, with the focus or
  *  without it, and their links stay out of the tab order. A key with nowhere to go says so under
  *  its words, as on a statement. */
-function OtherRow({
+const OtherRow = memo(function OtherRow({
   editable,
   editing,
   focused,
@@ -1836,7 +2060,7 @@ function OtherRow({
       data-row-key={rowKey}
       data-spec-other=""
       // Any focus inside the row is the reader on it, as on a statement.
-      onFocus={(event) => onFocus(event.currentTarget)}
+      onFocus={(event) => onFocus(event.currentTarget, node)}
       onPointerDown={press}
       ref={row}
       role="treeitem"
@@ -1855,7 +2079,7 @@ function OtherRow({
       <RowReport line={report} />
     </div>
   );
-}
+});
 
 /** What a key pressed on a row reported when it had nowhere to go, under the row's words, in the
  *  words the outline says it in (the tester's F16, `NodeRow`'s `report`); nothing where it

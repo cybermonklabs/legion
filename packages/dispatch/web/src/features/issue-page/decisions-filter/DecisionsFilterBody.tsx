@@ -59,11 +59,13 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "../row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { landOnGroup, useGroupLanding } from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
+import { useRowChunks } from "../useRowChunks";
 import { useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
@@ -74,10 +76,19 @@ import {
   useStateOn,
 } from "../view-row-tools";
 import { DecisionsRow } from "./DecisionsRow";
-import { useDecisionsEntries } from "./decisions-entries";
+import {
+  type DecisionsEntries,
+  type DecisionsRead,
+  useDecisionsEntries,
+} from "./decisions-entries";
 import { type DecisionsIndexLine, decisionsIndex, type IndexedPart } from "./decisions-index";
 import { DECISIONS_PART_ORDER, type DecisionsPart } from "./decisions-part-order";
-import { conversationPath, type DecisionsEntry, type NamedEntry } from "./decisions-parts";
+import {
+  conversationPath,
+  type DecisionsEntry,
+  type DecisionsParts,
+  type NamedEntry,
+} from "./decisions-parts";
 import { DECISIONS_STATES, decisionsFilter, narrowedParts, partWord } from "./decisions-states";
 import { entryStanding } from "./entry-standing";
 
@@ -164,24 +175,36 @@ const NOTHING = (): void => {};
  * by (`useIssueTree.ts`), so the body costs no request of its own (R20), and the names its rows
  * draw are the page's batched read's, which the body hands every row in the render that draws it
  * (`published`), so no row reads a reference the page asks for.
+ *
+ * A list of many entries draws the rows that fill two screens in its first drawing, and the rest
+ * below them in chunks, each in a task of its own (`useRowChunks`), the tree carrying
+ * `data-rows-pending` until every row is drawn: drawn at once, the entries of the largest issues
+ * held the main thread for seconds. A part is drawn once its first entry is, and the foot's
+ * control once every entry above it is. The entry an address names, the part it names, and the
+ * node the Contents list or a key asked for are drawn in the first drawing, with the rows before
+ * them; a key or a press on a part's link in the header that goes to a row or a part not drawn
+ * yet draws through it first.
  */
-export function DecisionsFilterBody({
-  artifacts,
-  addressActs,
-  emptyLine,
-  group,
-  holdsEscape,
-  isClosed,
-  issue,
-  namesLine,
-  onRevealDrawn,
-  published,
-  reader,
-  request,
-  reveal,
-  root,
-  view,
-}: {
+export function DecisionsFilterBody(props: DecisionsFilterBodyProps): ReactNode {
+  const entries = useDecisionsEntries({
+    issue: props.issue,
+    reader: props.reader,
+    root: props.root,
+    view: props.view,
+  });
+  // The body draws the first screens' rows and the rest in chunks (`useRowChunks`), which counts
+  // the rows the body holds when it is first drawn. A body first drawn with none - its reads not
+  // answered yet, or answered with no entry - would count none, be done at once, and draw the
+  // entries that arrive whole, in one task. So the body is drawn anew as its first entry comes,
+  // when it has no row to lose, and chunks what it holds then.
+  const [listed, setListed] = useState(false);
+  if (!listed && DECISIONS_PART_ORDER.some((part) => entries.parts[part].length > 0)) {
+    setListed(true);
+  }
+  return <DecisionsBody key={listed ? "listed" : "empty"} {...props} entries={entries} />;
+}
+
+interface DecisionsFilterBodyProps {
   /** The reader's acts since the address was followed, which the stage watches and the group's
    *  landing reads (`useGroupLanding`): a reader who acted keeps the page as they left it. None
    *  where the body is drawn without the stage, which lands as where the reader made no act. */
@@ -237,17 +260,33 @@ export function DecisionsFilterBody({
   root: TreeNode;
   /** The tree as the Decisions filter leaves it (`presetView`). */
   view: TreeNode;
-}): ReactNode {
+}
+
+/** What `DecisionsFilterBody` hands the body it draws, beside the page's own props. */
+interface DecisionsBodyProps extends DecisionsFilterBodyProps {
+  /** The view's parts and how the reads they come from stand (`useDecisionsEntries`). */
+  entries: DecisionsEntries;
+}
+
+function DecisionsBody({
+  artifacts,
+  addressActs,
+  emptyLine,
+  entries: { failures, parts: issueParts, readsHeld, retry, retrying, unreadable, writeUps },
+  group,
+  holdsEscape,
+  isClosed,
+  issue,
+  namesLine,
+  onRevealDrawn,
+  published,
+  reader,
+  request,
+  reveal,
+  root,
+  view,
+}: DecisionsBodyProps): ReactNode {
   const navigate = useNavigate();
-  const {
-    failures,
-    parts: issueParts,
-    readsHeld,
-    retry,
-    retrying,
-    unreadable,
-    writeUps,
-  } = useDecisionsEntries({ issue, reader, root, view });
   // The part the reader narrowed the list to, in the view row's Filter menu (design part 5.6),
   // which the address holds (`?state=`): the list draws that part alone, and every rule below -
   // the rows, the keys, where the focus goes - reads the parts it draws.
@@ -359,6 +398,29 @@ export function DecisionsFilterBody({
     const trail = [view.id];
     return drawn.map((entry) => ({ level: 1, node: entry.node, trail }));
   }, [drawn, view.id]);
+  // The rows drawn now (`useRowChunks`): at a cold open the first screens' worth and every row
+  // up to the ones the page is taking the reader to of its own accord - the entry the address
+  // names, the first entry of the part it names, the entry the Contents list or a key asked for
+  // (`wanted`), the tab stop (`stop`) - so the landing, the focus and the reader's place find
+  // their row in the first frame; the rest come in chunks, each in a task of its own, below
+  // those. Each part draws the entries of its own that the count reaches, and the foot, which
+  // stands after every part above it, once every entry of those parts is drawn. A key that goes
+  // to a row not drawn yet draws through it first (`chunks.drawThrough`).
+  const headed = headedRows(parts);
+  const restated = reveal === undefined ? undefined : writeUps?.get(reveal);
+  const revealed =
+    restated === undefined ? reveal : drawn.find((each) => restated.has(each.node.id))?.node.id;
+  const chunks = useRowChunks(
+    rows.length,
+    Math.max(
+      rowsThrough(rows, [revealed, wanted, request?.id, stop]),
+      group === undefined ? 0 : groupPlace(parts, group) + 1
+    )
+  );
+  const shown = useMemo(
+    () => (chunks.pending ? firstEntries(parts, chunks.count) : parts),
+    [chunks.count, chunks.pending, parts]
+  );
 
   // The decision the reader last pressed Keep on, or sent a Change on, on its row here. A press
   // of Keep or a send of Change arms it, and only these let it go: a move to another row, the
@@ -386,6 +448,17 @@ export function DecisionsFilterBody({
       setFocusedNode(state === undefined ? facts : { ...facts, state });
     },
     [agentText, setFocusedNode]
+  );
+  // A Keep pressed or a Change sent is the press over: its click has landed, so the row takes
+  // the focus at once rather than once the press's end comes, which the write's answer can come
+  // before, and the decision would leave the review list from a row the list did not yet hold
+  // the reader on.
+  const reviewed = useCallback(
+    (entry: DecisionsEntry | NamedEntry) => {
+      ownReview.current = entry.node.id;
+      takeFocus(entry);
+    },
+    [takeFocus]
   );
   // R7 under a press. A press focuses what it lands on as it goes down, before it ends, so the
   // row taking the focus would open its body and draw its acts, and the row the focus left would
@@ -704,13 +777,19 @@ export function DecisionsFilterBody({
       row.focus();
       return;
     }
+    // The entry is in the list but its row is not drawn yet, where the list draws its rows in
+    // chunks: it is drawn, with every row before it, and takes the focus once it is.
+    if (next !== undefined && chunks.pending && partOf.has(next)) {
+      goTo(next);
+      return;
+    }
     // No row named here takes it: the focus is off every row, so what a row's focus opened goes,
     // as when the foot's control takes it, and the tree passes it on (`passFocus`) to the tab
     // stop, which falls back to the view's first row, else, once the reads hold, to the foot's
     // control, else keeps it.
     footFocused();
     tree.current?.focus();
-  }, [focused, footFocused, goTo, issueParts, partOf, reader]);
+  }, [chunks.pending, focused, footFocused, goTo, issueParts, partOf, reader]);
 
   // What `q` and `w` walk (`tree-keys.ts`), in the order a reader reads this list: its entries
   // as it draws them, the foot's last whether it is unfolded or not, then every other node of
@@ -769,6 +848,7 @@ export function DecisionsFilterBody({
       setEverything(!everything);
       setFootShown(!everything);
     },
+    onDrawThrough: chunks.drawThrough,
     // Enter on a row goes to its node in the conversation, where the node is edited: this
     // filter draws each entry and edits none (the prototype's `openDecItem`).
     onEdit: (_row, node) => {
@@ -810,16 +890,9 @@ export function DecisionsFilterBody({
         isClosed={isClosed}
         key={id}
         level={part === "agents" ? 2 : 1}
-        onFocus={() => press.focus(entry)}
-        onPin={() => pin(id)}
-        // A Keep pressed or a Change sent is the press over: its click has landed, so the row
-        // takes the focus at once rather than once the press's end comes, which the write's
-        // answer can come before, and the decision would leave the review list from a row the
-        // list did not yet hold the reader on.
-        onReviewed={() => {
-          ownReview.current = id;
-          takeFocus(entry);
-        }}
+        onFocus={press.focus}
+        onPin={pin}
+        onReviewed={reviewed}
         pinned={pinned.has(id)}
         reader={reader}
         {...(report !== undefined && (report.row ?? tabStop) === id ? { report: report.line } : {})}
@@ -856,6 +929,7 @@ export function DecisionsFilterBody({
   // landing left it; the foot's control, where the foot is folded, scrolls nothing.
   const here = useLocation();
   const jumpToPart = (part: IndexedPart): void => {
+    chunks.drawThrough(groupPlace(parts, part));
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
     const to = keepingTheView(partPath(issue.key, part), here.search);
@@ -934,7 +1008,9 @@ export function DecisionsFilterBody({
           focus from a press either (`IssueTree.tsx`). */}
       <div
         aria-label={CONTROL_LABELS.tree}
-        aria-owns={footShown && parts.agents.length > 0 ? footRows : undefined}
+        aria-owns={
+          footShown && parts.agents.length > 0 && chunks.count >= headed ? footRows : undefined
+        }
         className="flex min-w-0 flex-col"
         onFocus={passFocus}
         onMouseDown={(event) => {
@@ -942,6 +1018,9 @@ export function DecisionsFilterBody({
           if (!(target instanceof Element) || target.closest("[data-node-row]") === null)
             event.preventDefault();
         }}
+        // Marks the list while chunks of rows are still to come (`useRowChunks`), which a browser
+        // row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={tree}
         role="tree"
         tabIndex={-1}
@@ -949,10 +1028,10 @@ export function DecisionsFilterBody({
         {/* The node the address names where it is neither a question nor a decision stands
             first, at the tree's first level, under no heading and in no part: the address
             outranks the view, and the parts stay four (R1, R6). */}
-        {rowsWithGaps(parts.named, "named")}
+        {rowsWithGaps(shown.named, "named")}
         {HEADED.map((part) => {
           const entries: readonly DecisionsEntry[] = parts[part];
-          if (entries.length === 0) return null;
+          if (shown[part].length === 0) return null;
           return (
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
             <div
@@ -982,12 +1061,12 @@ export function DecisionsFilterBody({
                   {entries.length}
                 </span>
               </div>
-              {rowsWithGaps(entries, part)}
+              {rowsWithGaps(shown[part], part)}
             </div>
           );
         })}
       </div>
-      {parts.agents.length === 0 ? null : (
+      {parts.agents.length === 0 || chunks.count < headed ? null : (
         <div
           className="mt-8 flex min-w-0 flex-col"
           data-decisions-part="agents"
@@ -1044,7 +1123,7 @@ export function DecisionsFilterBody({
               onKeyDown={footRowLeft}
               role="group"
             >
-              {rowsWithGaps(parts.agents, "agents")}
+              {rowsWithGaps(shown.agents, "agents")}
             </div>
           ) : null}
         </div>
@@ -1198,8 +1277,44 @@ function neighbourOf(
   return stood.slice(at + 1).find(stays) ?? stood.slice(0, at).reverse().find(stays);
 }
 
-/** The two reads the seam says may be refused, by the names it gives them. */
-type DecisionsRead = ReturnType<typeof useDecisionsEntries>["unreadable"][number];
+/** How many rows stand above the foot: the address's node, and the entries of the three headed
+ *  parts. The foot's group is drawn once all of them are. */
+function headedRows(parts: DecisionsParts): number {
+  return HEADED.reduce((sum, part) => sum + parts[part].length, parts.named.length);
+}
+
+/** Where among the rows the group of `part` is drawn from: the place of its first entry, and for
+ *  the foot, whose group stands after every headed entry, the place of the last of them; -1
+ *  where `part` is drawn as no group. */
+function groupPlace(parts: DecisionsParts, part: string): number {
+  let place = parts.named.length;
+  for (const headed of HEADED) {
+    if (headed === part) return place;
+    place += parts[headed].length;
+  }
+  return part === "agents" ? place - 1 : -1;
+}
+
+/** The entries of `parts` that the first `count` rows reach, in the order the list draws them:
+ *  the address's node, the three headed parts, then the foot's entries. The first rows of the
+ *  list are the same entries as before, so a row drawn in an earlier chunk is given the props it
+ *  was. */
+function firstEntries(parts: DecisionsParts, count: number): DecisionsParts {
+  let left = count;
+  function take<T>(entries: readonly T[]): readonly T[] {
+    const cut = entries.length <= left ? entries : entries.slice(0, left);
+    left -= cut.length;
+    return cut;
+  }
+  return {
+    named: take(parts.named),
+    open_questions: take(parts.open_questions),
+    review: take(parts.review),
+    yours: take(parts.yours),
+    others: parts.others,
+    agents: take(parts.agents),
+  };
+}
 
 /** What the body says of each read that stands refused, in the page's words: the decisions for
  *  the decisions read, and the questions for the asks. A read the seam adds fails this until the

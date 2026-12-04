@@ -58,6 +58,8 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
+import * as rowTexts from "../RowText";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
@@ -218,6 +220,9 @@ interface BodyProps {
   /** Whether the body is on the page: false takes it off, as the page does when the view is
    *  turned off, and true draws a new one. */
   readonly drawn?: boolean;
+  /** The part the address names by its fixed fragment (`#part-<part>`), which the body lands on
+   *  as the slot hands it, once the reads have settled. */
+  readonly group?: string;
   readonly isClosed?: boolean;
   /** What the page publishes of its batched names read, published to the names store and handed
    *  to the body, as the slot hands it: what it publishes for the tree's statements
@@ -375,6 +380,7 @@ function renderBody(
   const body = ({
     children: grown,
     drawn = true,
+    group,
     isClosed = false,
     published: given,
     request,
@@ -396,6 +402,7 @@ function renderBody(
         namesLine={NO_FAILED_READS}
         published={published}
         reader={READER}
+        {...(group === undefined ? {} : { group })}
         {...(request === undefined ? {} : { request })}
         {...(reveal === undefined ? {} : { reveal })}
         root={tree}
@@ -3090,4 +3097,298 @@ test("each drawn part marks its group and offers its heading and count to the he
     heads: "[data-decisions-body] [data-group]",
   });
   narrowed.unmount();
+});
+
+/** An issue with `count` entries in each of the open questions, the review list and the reader's
+ *  own decisions, `q1` to `q<count>`, `r1` to `r<count>` and `y1` to `y<count>`, and three
+ *  decisions no statement rests on, which the foot folds. */
+function manyEntries(count: number): { children: TreeNode[]; made: Decision[] } {
+  const ids = (prefix: string) =>
+    Array.from({ length: count }, (_unused, at) => `${prefix}${at + 1}`);
+  const review = ids("r");
+  const yours = ids("y");
+  const foot = ["f1", "f2", "f3"];
+  return {
+    children: [
+      statement("s1"),
+      ...ids("q").map((id) => openAsk(id)),
+      ...[...review, ...yours, ...foot].map((id) => decisionNode(id)),
+    ],
+    made: [
+      ...review.map((id) => decision(id, { links: [shaped(specRef("s1"))] })),
+      ...yours.map((id) =>
+        decision(id, {
+          kept: { ...KEPT, block_id: id },
+          links: [shaped(specRef("s1"))],
+          waiting_review: false,
+        })
+      ),
+      ...foot.map((id) => decision(id)),
+    ],
+  };
+}
+
+/** The ids of every row the body draws, in the order the document holds them. */
+function drawnRowIds(view: RenderResult): string[] {
+  return [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")].map(
+    (row) => row.dataset.nodeId ?? ""
+  );
+}
+
+/** Whether the body's list still has chunks of rows to come (`ROWS_PENDING`). */
+function rowsPending(view: RenderResult): boolean {
+  return view.container.querySelector(ROWS_PENDING) !== null;
+}
+
+/** Whether the body draws the group of `part`. */
+function partDrawn(view: RenderResult, part: string): boolean {
+  return view.container.querySelector(`[data-decisions-part="${part}"]`) !== null;
+}
+
+/** Whether the body draws the foot's control. */
+function footDrawn(view: RenderResult): boolean {
+  return footControlOf(view) !== null;
+}
+
+// A list of hundreds of entries held the main thread for seconds in the commit that opened the
+// page (dispatch://INFRA-6968's root R43): the body draws the rows that fill two screens in that
+// commit, and the rest after it in chunks, each in a task of its own, below the rows already
+// drawn (`useRowChunks`). A part is drawn once its first entry is, the foot once every entry
+// above it is, and the header counts every part from the first drawing.
+test("the first drawing holds the rows that fill two screens and marks the list, and the rest arrive in later tasks below them, the foot last, until every row is drawn", async () => {
+  const count = 30;
+  const view = renderBody(manyEntries(count));
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const inserted of record.addedNodes) {
+        if (inserted instanceof Element) {
+          added += inserted.querySelectorAll("[data-node-row]").length;
+          if (inserted.matches("[data-node-row]")) added += 1;
+        }
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  try {
+    const first = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
+    const headed = 3 * count;
+    expect(
+      first.length,
+      "the first drawing drew a number of rows other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(first.length, "the first drawing drew every row").toBeLessThan(headed);
+    expect(rowsOfPart(view, "open_questions").length).toBe(count);
+    expect(
+      rowsOfPart(view, "review").length,
+      "the first drawing drew other rows of the review list than the first"
+    ).toBe(first.length - count);
+    expect(partDrawn(view, "yours"), "a part none of whose entries is drawn yet was drawn").toBe(
+      false
+    );
+    expect(footDrawn(view), "the foot was drawn before every entry above it").toBe(false);
+    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
+    expect(
+      [...view.container.querySelectorAll("[data-decisions-header-part]")].map((link) =>
+        link.getAttribute("data-decisions-header-part")
+      ),
+      "the header did not count every part in the first drawing"
+    ).toEqual(["open_questions", "review", "yours", "agents"]);
+    watch.observe(view.container, { childList: true, subtree: true });
+    await waitFor(() => expect(drawnRowIds(view).length).toBe(headed));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    expect(footDrawn(view), "the foot was not drawn once every row above it was").toBe(true);
+    const all = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
+    expect(
+      first.every((row, at) => row === all[at]),
+      "a chunk drew an element of an earlier row anew"
+    ).toBe(true);
+    expect(chunks.length, "the rest of the rows arrived in the one task").toBeGreaterThanOrEqual(2);
+    expect(Math.max(...chunks), "a chunk drew more rows than a short task").toBeLessThanOrEqual(
+      CHUNK_ROWS
+    );
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the rows"
+    ).toBe(headed - first.length);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A chunk draws its own rows and no other: a row's words are drawn when its chunk comes, and once
+// more at most, for the names the page publishes after the list's first drawing - never again at
+// each chunk after it.
+test("a chunk draws the words of the rows it adds and of no row drawn before it", async () => {
+  const count = 30;
+  const drawn = spyOn(rowTexts, "RowText");
+  const view = renderBody(manyEntries(count));
+  try {
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    expect(drawnRowIds(view).length).toBe(3 * count);
+    const times = new Map<string, number>();
+    for (const [props] of drawn.mock.calls) {
+      times.set(props.markdown, (times.get(props.markdown) ?? 0) + 1);
+    }
+    expect(times.size, "a row's words were not drawn").toBe(3 * count);
+    expect(
+      Math.max(...times.values()),
+      "a row's words were drawn again at a chunk after its own"
+    ).toBeLessThanOrEqual(2);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+  }
+});
+
+// The entry an address names is drawn with every row before it in the first drawing, so the
+// landing finds its row and focuses it; the rows after it still come in chunks.
+test("an address naming an entry far down draws every row up to it in the first drawing, and focuses it", async () => {
+  const count = 30;
+  const view = renderBody(manyEntries(count), { reveal: D("y20") });
+  try {
+    const ids = drawnRowIds(view);
+    expect(
+      ids.includes(D("y20")),
+      "the first drawing did not draw the entry the address names"
+    ).toBe(true);
+    expect(ids.length, "the first drawing drew rows after the entry the address names").toBe(
+      2 * count + 20
+    );
+    expect(rowsPending(view), "the rows after the address's came at once").toBe(true);
+    await waitFor(() => expect(focusedRow(view)).toBe(D("y20")));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A part the address names by its fixed fragment is drawn in the first drawing, with every row
+// before it, so the landing finds its group.
+test("an address naming a part far down draws its group in the first drawing, and lands on its first row", async () => {
+  const count = 30;
+  const view = renderBody(manyEntries(count), { group: "yours" });
+  try {
+    expect(
+      partDrawn(view, "yours"),
+      "the first drawing did not draw the part the address names"
+    ).toBe(true);
+    expect(rowsPending(view), "the rows after the part's came at once").toBe(true);
+    await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The foot is drawn after every entry above it, so an address that names it draws them all.
+test("an address naming the foot draws every row above it in the first drawing, and the foot", () => {
+  const count = 30;
+  const view = renderBody(manyEntries(count), { group: "agents" });
+  try {
+    expect(footDrawn(view), "the first drawing did not draw the foot the address names").toBe(true);
+    expect(drawnRowIds(view).length).toBe(3 * count);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A press on a part's link in the header takes the reader to its group, which is drawn, with every
+// row before it, in the press.
+test("a press on the header's link to a part not drawn yet draws it and lands on its first row", async () => {
+  const user = userEvent.setup();
+  const count = 30;
+  const view = renderBody(manyEntries(count));
+  try {
+    expect(partDrawn(view, "yours")).toBe(false);
+    const link = view.container.querySelector<HTMLElement>('[data-decisions-header-part="yours"]');
+    if (link === null) throw new Error("no header link for yours");
+    await user.click(link);
+    expect(partDrawn(view, "yours"), "the press did not draw the part").toBe(true);
+    await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on the header's link to the foot draws every row above it and gives the foot's control the focus", async () => {
+  const user = userEvent.setup();
+  const count = 30;
+  const view = renderBody(manyEntries(count));
+  try {
+    expect(footDrawn(view)).toBe(false);
+    const link = view.container.querySelector<HTMLElement>('[data-decisions-header-part="agents"]');
+    if (link === null) throw new Error("no header link for the foot");
+    await user.click(link);
+    const control = footControlOf(view);
+    expect(footDrawn(view), "the press did not draw the foot").toBe(true);
+    expect(drawnRowIds(view).length).toBe(3 * count);
+    expect(document.activeElement === control, "the press did not focus the foot's control").toBe(
+      true
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last row draws every row at once, in the key, and focuses that row.
+test("End draws every row at once and focuses the last one", async () => {
+  const user = userEvent.setup();
+  const count = 30;
+  const view = renderBody(manyEntries(count));
+  try {
+    act(() => rowOf(view, "q1").focus());
+    expect(
+      drawnRowIds(view).length,
+      "every row was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(3 * count);
+    await user.keyboard("{End}");
+    expect(drawnRowIds(view).length, "End did not draw every row before it moved").toBe(3 * count);
+    expect(focusedRow(view), "End did not focus the last row").toBe(
+      rowsOfPart(view, "yours").at(-1)
+    );
+    expect(rowsPending(view), "rows were still to come after End drew them all").toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("j on the last row drawn so far moves to the row after it", async () => {
+  const user = userEvent.setup();
+  const count = 30;
+  const view = renderBody(manyEntries(count));
+  try {
+    const before = drawnRowIds(view);
+    expect(before.length, "every row was drawn before the key").toBeLessThan(3 * count);
+    const last = before.at(-1) ?? "";
+    act(() => rowOf(view, last).focus());
+    await user.keyboard("j");
+    expect(focusedRow(view), "j from the last row drawn did not go to the row after it").toBe(
+      drawnRowIds(view)[before.length]
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A list drawn before its entries arrive - the page's reads answered with none, or a read that
+// failed and then answered - has nothing to count when it opens; the entries that come afterwards
+// are drawn in chunks as well, and not whole in the one task the read answered in.
+test("entries that arrive after the body was drawn with none are drawn in chunks too", async () => {
+  const count = 30;
+  const { children, made } = manyEntries(count);
+  const view = renderBody({ children: [], made });
+  try {
+    expect(drawnRowIds(view).length).toBe(0);
+    view.again({ children });
+    expect(
+      drawnRowIds(view).length,
+      "the entries that arrived were drawn in other than the two screens' worth"
+    ).toBe(firstRowCount(window.innerHeight));
+    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
+    await waitFor(() => expect(drawnRowIds(view).length).toBe(3 * count));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+  } finally {
+    view.unmount();
+  }
 });

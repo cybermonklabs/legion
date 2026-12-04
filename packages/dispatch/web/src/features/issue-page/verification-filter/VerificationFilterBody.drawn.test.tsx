@@ -49,6 +49,8 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
+import * as rowTexts from "../RowText";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "../row-chunks";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
@@ -103,10 +105,15 @@ beforeAll(async () => {
  *  (`published`), which is what it publishes for the issue's statements where a case gives
  *  nothing else (`publishedStatements`). */
 interface DrawOptions {
+  readonly group?: string;
   readonly named?: readonly string[];
   readonly published?: PublishedReferences;
   readonly query?: string;
   readonly reads?: VerificationReads;
+  /** Whether every read the page's tree is built from has settled, which an address's landing
+   *  waits on. */
+  readonly readsSettled?: boolean;
+  readonly reveal?: string;
   readonly staged?: boolean;
   readonly state?: string;
   readonly whole?: TreeNode;
@@ -156,10 +163,13 @@ function bodyOf(
   statements: readonly TreeNode[],
   checks: readonly CheckBlock[],
   {
+    group,
     named = [],
     published: givenPublished,
     query = "",
     reads = { state: "answered" },
+    readsSettled,
+    reveal,
     staged = false,
     state,
     whole: given,
@@ -178,9 +188,12 @@ function bodyOf(
       <VerificationFilterBody
         checks={checks}
         context={view.context}
+        {...(group === undefined ? {} : { group })}
         namesLine={NO_FAILED_READS}
         published={published}
         reads={reads}
+        {...(readsSettled === undefined ? {} : { readsSettled })}
+        {...(reveal === undefined ? {} : { reveal })}
         view={view.root}
         whole={whole}
       />
@@ -3078,6 +3091,292 @@ test("a query that keeps only a result of a check that serves no statement draws
     await user.keyboard("j");
     expect(document.activeElement).toBe(rows[1]);
     expect(rows.map((row) => row.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** `count` statements `r1` to `r<count>` with `per` checks of their own each, whose checks are
+ *  `c<statement>-<check>`, and every check as the results read answers it. */
+function manyGroups(count: number, per: number): { checks: CheckBlock[]; statements: TreeNode[] } {
+  const checks: CheckBlock[] = [];
+  const statements = Array.from({ length: count }, (_unused, at) => {
+    const own = Array.from({ length: per }, (_check, n) => passing(`c${at + 1}-${n + 1}`));
+    checks.push(...own);
+    return statementNode(`r${at + 1}`, `Statement ${at + 1} is drawn.`, own.map(checkNode));
+  });
+  return { checks, statements };
+}
+
+/** Every statement's group the body draws, in the order the document holds them. */
+function drawnCards(view: RenderResult): HTMLElement[] {
+  return [...view.container.querySelectorAll<HTMLElement>("[data-verification-card]")];
+}
+
+/** How many rows of the tree the body draws. */
+function drawnRowCount(view: RenderResult): number {
+  return view.container.querySelectorAll("[data-node-row]").length;
+}
+
+/** Whether the body's tree still has chunks of groups to come (`ROWS_PENDING`). */
+function rowsPending(view: RenderResult): boolean {
+  return view.container.querySelector(ROWS_PENDING) !== null;
+}
+
+/** The id of the node whose row holds the focus, or an empty string where none does. */
+function focusedNodeId(): string {
+  return document.activeElement instanceof HTMLElement
+    ? (document.activeElement.dataset.nodeId ?? "")
+    : "";
+}
+
+/** How many groups of `per` checks the first drawing holds: a group is drawn whole where its
+ *  first row stands among the first screens' rows, the issue's own row standing first and each
+ *  group drawing its statement's row and one for each check. */
+function firstGroups(per: number): number {
+  return Math.ceil((firstRowCount(window.innerHeight) - 1) / (1 + per));
+}
+
+// A view of hundreds of checks held the main thread for seconds in the commit that opened the
+// page (dispatch://INFRA-6968's root R43): the body draws the groups whose first row is among
+// the first screens' rows, each whole, in that commit, and the rest after it in chunks, each in
+// a task of its own, below the groups already drawn (`useRowChunks`). The header counts every
+// check from the first drawing.
+test("the first drawing holds whole groups from the first screens' rows and marks the tree, and the rest arrive in later tasks below them until every group is drawn", async () => {
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const inserted of record.addedNodes) {
+        if (inserted instanceof Element) {
+          added += inserted.querySelectorAll("[data-node-row]").length;
+          if (inserted.matches("[data-node-row]")) added += 1;
+        }
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  const view = drawBody(statements, checks);
+  try {
+    const first = drawnCards(view);
+    expect(
+      first.length,
+      "the first drawing drew a number of groups other than the first screens'"
+    ).toBe(firstGroups(per));
+    expect(first.length, "the first drawing drew every group").toBeLessThan(groups);
+    expect(
+      first.every((card) => card.querySelectorAll("[data-verification-check]").length === per),
+      "a group of the first drawing was not drawn whole"
+    ).toBe(true);
+    expect(rowsPending(view), "the tree did not say groups were still to come").toBe(true);
+    expect(
+      textsOf(view, "[data-view-header]")[0]?.includes(`${groups * per}`),
+      "the header did not count every check in the first drawing"
+    ).toBe(true);
+    const rowsBefore = drawnRowCount(view);
+    watch.observe(view.container, { childList: true, subtree: true });
+    await waitFor(() => expect(drawnCards(view).length).toBe(groups));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    const all = drawnCards(view);
+    expect(
+      first.every((card, at) => card === all[at]),
+      "a chunk drew an element of an earlier group anew"
+    ).toBe(true);
+    expect(drawnRowCount(view), "not every row was drawn").toBe(1 + groups * (1 + per));
+    expect(chunks.length, "the rest of the rows arrived in the one task").toBeGreaterThanOrEqual(2);
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the rows"
+    ).toBe(1 + groups * (1 + per) - rowsBefore);
+    expect(
+      Math.max(...chunks),
+      "a chunk drew more rows than a short task and a group"
+    ).toBeLessThanOrEqual(CHUNK_ROWS + 1 + per);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A chunk draws its own groups and no other: a check's words are drawn when its chunk comes, and
+// once more at most, for the names the page publishes after the first drawing - never again at
+// each chunk after it.
+test("a chunk draws the words of the checks it adds and of no check drawn before it", async () => {
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const drawn = spyOn(rowTexts, "RowText");
+  const view = drawBody(statements, checks);
+  try {
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+    expect(drawnCards(view).length).toBe(groups);
+    const times = new Map<string, number>();
+    for (const [props] of drawn.mock.calls) {
+      // Each check's words; the words of its result are the same for every check.
+      if (!props.markdown.startsWith("The page draws")) continue;
+      times.set(props.markdown, (times.get(props.markdown) ?? 0) + 1);
+    }
+    expect(times.size, "a check's words were not drawn").toBe(groups * per);
+    expect(
+      Math.max(...times.values()),
+      "a check's words were drawn again at a chunk after its own"
+    ).toBeLessThanOrEqual(2);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+  }
+});
+
+// The row an address names is drawn, with its group and every group before it, in the first
+// drawing, so the landing finds its row and focuses it; the groups after it still come in chunks.
+test("an address naming a check far down draws its group and every group before it in the first drawing, and focuses it", async () => {
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const named = checkNode(passing("c30-2")).id;
+  const view = drawBody(statements, checks, { reveal: named, readsSettled: true });
+  try {
+    expect(
+      drawnCards(view).length,
+      "the first drawing drew other groups than the ones up to the address's"
+    ).toBe(30);
+    expect(rowsPending(view), "the groups after the address's came at once").toBe(true);
+    await waitFor(() => expect(focusedNodeId()).toBe(named));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The checks that serve no statement stand last: an address that names them by their fixed
+// fragment draws every group before them.
+test("an address naming the checks that serve no statement draws every group before them in the first drawing", () => {
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const loose = passing("loose-1");
+  const view = drawBody([...statements, checkNode(loose)], [...checks, loose], {
+    group: NO_STATEMENT_GROUP,
+    readsSettled: true,
+  });
+  try {
+    expect(
+      view.container.querySelector(`[data-group="${NO_STATEMENT_GROUP}"]`) !== null,
+      "the first drawing did not draw the checks the address names"
+    ).toBe(true);
+    expect(drawnCards(view).length).toBe(groups);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last row draws every group at once, in the key, and focuses that row.
+test("End draws every group at once and focuses the last row", async () => {
+  const user = userEvent.setup();
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const view = drawBody(statements, checks);
+  try {
+    const issueRow = view.container.querySelector<HTMLElement>("[data-verification-issue]");
+    if (issueRow === null) throw new Error("the body draws no row for the issue");
+    act(() => issueRow.focus());
+    expect(
+      drawnCards(view).length,
+      "every group was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(groups);
+    await user.keyboard("{End}");
+    expect(drawnCards(view).length, "End did not draw every group before it moved").toBe(groups);
+    expect(focusedNodeId(), "End did not focus the last row").toBe(
+      checkNode(passing(`c${groups}-${per}`)).id
+    );
+    expect(rowsPending(view), "groups were still to come after End drew them all").toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that steps to the row after the last one drawn draws its group first.
+test("j on the last row drawn so far moves to the next group's statement", async () => {
+  const user = userEvent.setup();
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const view = drawBody(statements, checks);
+  try {
+    const drawn = drawnCards(view).length;
+    expect(drawn, "every group was drawn before the key").toBeLessThan(groups);
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
+    act(() => rows.at(-1)?.focus());
+    await user.keyboard("j");
+    expect(focusedNodeId(), "j from the last row drawn did not go to the next group").toBe(
+      statementNode(`r${drawn + 1}`, "").id
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A group's control draws more of its checks, and each group after it stands further down the
+// rows: a group drawn stays drawn, whatever the rows' count says.
+test("a press of a group's control while groups are still to come takes no group off the page", async () => {
+  const user = userEvent.setup();
+  const sixty = Array.from({ length: 60 }, (_unused, at) => passing(`c1-${at + 1}`));
+  const small = Array.from({ length: 20 }, (_unused, at) => passing(`c${at + 2}-1`));
+  const view = drawBody(
+    [
+      statementNode("r1", "Sixty checks serve it.", sixty.map(checkNode)),
+      ...small.map((one, at) =>
+        statementNode(`r${at + 2}`, "One check serves it.", [checkNode(one)])
+      ),
+    ],
+    [...sixty, ...small]
+  );
+  let taken = 0;
+  const watch = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const gone of record.removedNodes) {
+        if (gone instanceof Element && gone.matches("[data-verification-card]")) taken += 1;
+      }
+    }
+  });
+  try {
+    expect(drawnCards(view).length, "the first drawing drew a single group").toBeGreaterThanOrEqual(
+      2
+    );
+    expect(rowsPending(view), "no chunk was still to come").toBe(true);
+    watch.observe(view.container, { childList: true, subtree: true });
+    await user.click(
+      within(view.container).getByRole("button", { name: `10 ${VERIFICATION_WORDS.more}` })
+    );
+    expect(taken, "the press took a group off the page").toBe(0);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A view drawn before its reads answer holds no row, so it counts none; the groups that come once
+// they answer are drawn in chunks as well, and not whole in the one task the last read answered
+// in.
+test("groups that arrive after the body was drawn before its reads answered are drawn in chunks too", async () => {
+  const groups = 40;
+  const per = 3;
+  const { checks, statements } = manyGroups(groups, per);
+  const client = testClient();
+  const view = render(bodyOf(statements, checks, { reads: { state: "waiting" } }, client));
+  try {
+    expect(drawnCards(view).length).toBe(0);
+    view.rerender(bodyOf(statements, checks, {}, client));
+    expect(
+      drawnCards(view).length,
+      "the groups that arrived were drawn in other than the first screens' worth"
+    ).toBe(firstGroups(per));
+    expect(rowsPending(view), "the tree did not say groups were still to come").toBe(true);
+    await waitFor(() => expect(drawnCards(view).length).toBe(groups));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
   } finally {
     view.unmount();
   }

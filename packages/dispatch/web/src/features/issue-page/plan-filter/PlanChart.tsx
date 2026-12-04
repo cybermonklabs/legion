@@ -2,6 +2,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -34,6 +35,8 @@ import { type OneLineBox, oneLineCut, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { BLOCK_ATTRIBUTE_LABELS, CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { RowText } from "../RowText";
+import { ROWS_PENDING_ATTRIBUTE } from "../row-chunks";
+import { useRowChunks } from "../useRowChunks";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   type PlanChart as Chart,
@@ -348,6 +351,20 @@ export function PlanChart({
         rows.find((place) => place.row.kind === "bar") ??
         rows[0]
       )?.key;
+  // The places drawn now (`useRowChunks`): at a cold open the first screens' worth of rows and
+  // every place up to the ones the page is taking the reader to of its own accord - the task the
+  // address names, the tab stop - so the landing, the focus and the reader's place find their row
+  // in the first frame; the rest come in chunks, each in a task of its own, below those. A key
+  // that goes to a step not drawn yet draws through it first (`chunks.drawThrough`).
+  const placeThrough = (match: (place: DrawnPlace) => boolean): number => rows.findIndex(match) + 1;
+  const chunks = useRowChunks(
+    rows.length,
+    Math.max(
+      placeThrough((place) => place.key === tabStop),
+      land === undefined ? 0 : placeThrough((place) => place.task.id === land)
+    )
+  );
+  const drawn = useMemo(() => rows.slice(0, chunks.count), [chunks.count, rows]);
 
   // The focused row gives its task to Details (`focused-node.tsx`) as the outline gives a focused
   // node, by the outline's own facts of it (`focusedNodeOf`: who wrote it, the item it is, its
@@ -495,8 +512,11 @@ export function PlanChart({
       label: "Move to the next row",
       palette: false,
       run: () => {
+        const on = at(items());
+        const next = rows.findIndex((place, index) => index > on && place.row.kind === "bar");
+        if (next !== -1) chunks.drawThrough(next);
         const held = items();
-        moveTo(held, stepFrom(held, at(held), 1));
+        moveTo(held, stepFrom(held, on, 1));
       },
       when: () => reading() && items().length > 0,
     },
@@ -533,6 +553,7 @@ export function PlanChart({
       label: "Move to the last row",
       palette: false,
       run: () => {
+        chunks.drawThrough(rows.length - 1);
         const held = items();
         moveTo(held, stepFrom(held, held.length, -1));
       },
@@ -653,16 +674,19 @@ export function PlanChart({
         onBlur={releaseFocus}
         onClick={toggle}
         onKeyDown={closeOnEscape}
+        // Marks the chart while chunks of places are still to come (`useRowChunks`), which a
+        // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={tree}
         role="tree"
       >
-        {rows.map((place) => (
+        {drawn.map((place) => (
           <ChartRow
             box={box}
             digits={digits}
             focused={focused === place.key}
             key={place.key}
-            onFocus={() => takeFocus(place.key, place.task)}
+            onFocus={takeFocus}
             opened={opened === place.key}
             place={place}
             readings={readings}
@@ -704,9 +728,12 @@ export function PlanChart({
  * of its links as well as on the row, takes the focus for it (`PlanChart`). The focused row places
  * itself on screen, clear of the band that stays at the top, by the outline's one hook, and a
  * press on it is left where the reader pressed (`useRowOnScreen`); it is not placed while it holds
- * the view's opening focus, so the view opens at the page's top.
+ * the view's opening focus, so the view opens at the page's top. It is drawn again only where one
+ * of its props changes (`memo`): a chunk of places drawn after the first (`useRowChunks`) would
+ * draw every place before it again as well; its callback is the chart's own, the same from render
+ * to render, and is called with the row's own key and task.
  */
-function ChartRow({
+const ChartRow = memo(function ChartRow({
   box,
   digits,
   focused,
@@ -723,7 +750,8 @@ function ChartRow({
   /** How many digits the plan's last place takes, which the column of places is as wide as. */
   digits: number;
   focused: boolean;
-  onFocus: () => void;
+  /** Takes a focus anywhere in the row: the row's key and its task. */
+  onFocus: (key: string, task: TreeNode) => void;
   opened: boolean;
   place: DrawnPlace;
   readings: PublishedReferences["readings"];
@@ -756,7 +784,7 @@ function ChartRow({
         : { "data-plan-cycle-row": cycleIds(row.tasks) })}
       data-plan-chain-start={place.chainStart ? "" : undefined}
       data-plan-place={place.place}
-      onFocus={onFocus}
+      onFocus={() => onFocus(place.key, task)}
       onPointerDown={press}
       ref={ref}
       role="treeitem"
@@ -799,7 +827,7 @@ function ChartRow({
       ) : null}
     </div>
   );
-}
+});
 
 /** The page's words of a cell, "after 2, 5" or "after 3 steps", with each number in them marked
  *  as the plan's data, as a count is, and the words around them as the page's own. */
