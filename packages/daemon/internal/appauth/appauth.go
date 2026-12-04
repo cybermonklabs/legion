@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -90,15 +90,14 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // with GitHub's answer beside it (githubrest.AnswerOf): the request's method and its path under the
 // Manager's base URL, the status, the body, and the rate-limit headers as GitHub sent them. Its
 // message is Err's, and it unwraps to Err alone: the answer is a field and no link of the chain, so
-// errors.As finds no *githubrest.Answer in an error of this package, and every caller that reads
-// one in the errors of its own GitHub reads (internal/daemon's defaultBranchLimit and
-// githubrest.RetryAfter among them) reads a mint's error as it did before. Only a caller that asks
-// for an *AnswerError reads the answer: the daemon's start, which waits out GitHub's rate limit on
-// its App calls, the App logins read and the key proof (internal/daemon's bootLimit). Every answer
-// other than 2xx this package reads carries one, inside the TransientError where one is made.
+// errors.As never finds a *githubrest.Answer in this chain. A refused mint is
+// not a refusal of the GitHub read that needed the token. Boot reads the App's
+// answer to decide whether to wait, and TellStopped reads it after a stop.
+// A transient failure carries the answer inside TransientError.
 type AnswerError struct {
 	Err    error
 	Answer *githubrest.Answer
+	op     fault.Op
 }
 
 func (e *AnswerError) Error() string { return e.Err.Error() }
@@ -107,21 +106,41 @@ func (e *AnswerError) Unwrap() error { return e.Err }
 // answered is err, the failure of a call GitHub answered with response, whose body is body,
 // carrying that answer (AnswerError), its path the request's under the Manager's base URL
 // (githubrest.PathUnder).
-func (m *Manager) answered(response *http.Response, body []byte, err error) *AnswerError {
+func (m *Manager) answered(op fault.Op, response *http.Response, body []byte, err error) *AnswerError {
 	path := githubrest.PathUnder(m.baseURL, response.Request.URL)
-	return &AnswerError{Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body)}
+	return &AnswerError{Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body), op: op}
 }
 
 // transient marks a response, whose body is body, as GitHub's trouble rather than an answer: an
 // outage (httpoutage.Is: a 5xx, a 408 or a 429), or a rate limit (the answer's RateLimited,
 // githubrest.RateLimited, which reads the body for a secondary limit GitHub names there alone).
 // Either way err carries GitHub's answer (answered).
-func (m *Manager) transient(response *http.Response, body []byte, err error) error {
-	refused := m.answered(response, body, err)
-	if httpoutage.Is(response.StatusCode) || refused.Answer.RateLimited {
+func (m *Manager) transient(op fault.Op, response *http.Response, body []byte, err error) error {
+	refused := m.answered(op, response, body, err)
+	if fault.GitHub(fault.GitHubApp, response.StatusCode, response.Header, refused.Answer.Body) == fault.Transient {
 		return &TransientError{Err: refused}
 	}
 	return refused
+}
+
+// TellStopped reports a permanent App refusal after the caller has stopped the
+// operation. A caller that waits or retries does not report its failed attempt.
+func TellStopped(ctx context.Context, source any, err error) {
+	if reporter, ok := source.(interface{ tellStopped(context.Context, error) }); ok {
+		reporter.tellStopped(ctx, err)
+	}
+}
+
+func (m *Manager) tellStopped(ctx context.Context, err error) {
+	if m.tellRefusal == nil {
+		return
+	}
+	var refused *AnswerError
+	if errors.As(err, &refused) {
+		if failure := refused.Answer.Fault(refused.op); failure.Class == fault.Permanent {
+			m.tellRefusal(ctx, failure)
+		}
+	}
 }
 
 // refusalBody is the body GitHub sent with a refusal, read whole, and the response closed. One
@@ -209,13 +228,16 @@ type Tokens interface {
 // answers it, so the calls made with it count on that installation wherever they go through the
 // counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
 // registers nothing.
+//
+// TellRefusal, when set, receives permanent GitHub refusals that callers stop on.
 type Options struct {
-	BaseURL    string
-	HTTPClient *http.Client
-	Now        func() time.Time
-	Stderr     io.Writer
-	Log        *slog.Logger
-	Counter    *githubrate.Counter
+	BaseURL     string
+	HTTPClient  *http.Client
+	Now         func() time.Time
+	Stderr      io.Writer
+	Log         *slog.Logger
+	Counter     *githubrate.Counter
+	TellRefusal func(context.Context, *fault.Error)
 }
 
 // Manager caches installation tokens by App and owner, and bot identities by App id. An App
@@ -227,11 +249,12 @@ type Manager struct {
 	client  *http.Client
 	// noRedirect is client following no redirect, so a 3xx is the answer the caller reads
 	// (InstalledUnder).
-	noRedirect *http.Client
-	now        func() time.Time
-	stderr     io.Writer
-	log        *slog.Logger
-	counter    *githubrate.Counter
+	noRedirect  *http.Client
+	now         func() time.Time
+	stderr      io.Writer
+	log         *slog.Logger
+	counter     *githubrate.Counter
+	tellRefusal func(context.Context, *fault.Error)
 
 	mu                sync.Mutex
 	leases            map[scope]Lease
@@ -352,6 +375,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		stderr:               stderr,
 		log:                  log,
 		counter:              options.Counter,
+		tellRefusal:          options.TellRefusal,
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
@@ -1036,8 +1060,8 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 		if err != nil {
 			return nil, "", &TransientError{Err: fmt.Errorf("GitHub App installation discovery: %w", err)}
 		}
-		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-			return nil, "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App installation discovery failed (%d)", response.StatusCode))
+		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
+			return nil, "", m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App installation discovery failed (%d)", response.StatusCode))
 		}
 		body, err := readBody(response, "GitHub App installation discovery", responseBound)
 		if err != nil {
@@ -1164,8 +1188,8 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 	if err != nil {
 		return GitIdentity{}, &TransientError{Err: fmt.Errorf("GitHub App bot identity lookup: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return GitIdentity{}, m.transient(response, refusalBody(response), fmt.Errorf("GitHub App bot identity lookup failed (%d)", response.StatusCode))
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
+		return GitIdentity{}, m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App bot identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App bot identity lookup", responseBound)
 	if err != nil {
@@ -1199,8 +1223,8 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 	if err != nil {
 		return "", &TransientError{Err: fmt.Errorf("GitHub App identity lookup: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App identity lookup failed (%d)", response.StatusCode))
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
+		return "", m.transient(fault.GitHubApp, response, refusalBody(response), fmt.Errorf("GitHub App identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App identity lookup", responseBound)
 	if err != nil {

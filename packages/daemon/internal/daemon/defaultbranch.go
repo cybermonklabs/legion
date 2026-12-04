@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -51,7 +52,8 @@ type defaultBranches struct {
 	// onHold, when set, is told of each read GitHub refused for its rate limit that Named answered
 	// from the branch it held instead (the workflow's heldThroughLimit, which says so and has the
 	// refresher read it again once the limit has passed).
-	onHold func(read limitedRead, held ghbranch.Repository)
+	onHold      func(read limitedRead, held ghbranch.Repository)
+	tellRefusal func(context.Context, *fault.Error)
 
 	mu      sync.Mutex
 	read    map[string]defaultBranchRead
@@ -186,7 +188,15 @@ func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (gh
 	served := d.repos.serving(repo)
 	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, d.tokens, err)
 		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}
-	return ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}, served)
+	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}
+	repository, err := ghbranch.Read(ctx, github, served)
+	if err != nil {
+		if _, _, limited := defaultBranchLimit(err); !limited {
+			tellGitHubStop(ctx, fault.GitHubRepository, err, d.tellRefusal)
+		}
+	}
+	return repository, err
 }
