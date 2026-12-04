@@ -3,212 +3,226 @@
 Each script and shared helper owns one document in [`docs/`](docs/).
 Add a new script or helper document there instead of expanding this index.
 
-- [Overview](docs/overview.md)
+## [Overview](docs/overview.md)
 
-- [On a GitHub-hosted runner](docs/github-hosted-runner.md)
+## [On a GitHub-hosted runner](docs/github-hosted-runner.md)
 
-## Scripts
+## [stage1-skeleton.sh](docs/stage1-skeleton.md)
 
-- [stage1-skeleton](docs/stage1-skeleton.md)
+### [How it fails](docs/stage1-skeleton.md#how-it-fails)
 
-- [leak-guard-image-job](docs/leak-guard-image-job.md)
+### [In CI](docs/stage1-skeleton.md#in-ci)
 
-- [pack-memory-job](docs/pack-memory-job.md)
+## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
-- [repository-cache-burst-job](docs/repository-cache-burst-job.md)
+## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
-- [dispatch-session-settings](docs/dispatch-session-settings.md)
+## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
-- [envoy-session-states](docs/envoy-session-states.md)
+## [burstable-kind.sh](docs/burstable-kind.md)
 
-- [clean-session-stop-tmux](docs/clean-session-stop-tmux.md)
+## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
-- [claude-backend-tmux](docs/claude-backend-tmux.md)
+## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
-- [burstable-kind](docs/burstable-kind.md)
+## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
-- [controller-sweep-kind](docs/controller-sweep-kind.md)
+## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
-- [share-volumes-kind](docs/share-volumes-kind.md)
+## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
 
-- [shared-clone-kind](docs/shared-clone-kind.md)
+### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
 
-- [cache-remake-kind](docs/cache-remake-kind.md)
+## [tar-pin.sh](docs/tar-pin.md)
 
-- [issue-pod-start-kind](docs/issue-pod-start-kind.md)
+## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
-- [issue-pod-start-small-kind](docs/issue-pod-start-small-kind.md)
+## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
-- [tar-pin](docs/tar-pin.md)
+## [verification-results.sh](docs/verification-results.md)
 
-- [dispatch-claimant-delivery](docs/dispatch-claimant-delivery.md)
+## [child-adoption.sh](docs/child-adoption.md)
 
-- [dispatch-served-addresses](docs/dispatch-served-addresses.md)
+## [sub-architect.sh](docs/sub-architect.md)
 
-- [dispatch-two-builds](docs/dispatch-two-builds.md)
+## [retro-after-close.sh](docs/retro-after-close.md)
 
-- [dispatch-search-two-builds](docs/dispatch-search-two-builds.md)
+## [conflict-no-takeover.sh](docs/conflict-no-takeover.md)
 
-- [hook-prompt-two-builds](docs/hook-prompt-two-builds.md)
+## [conflict-accepting.sh and conflict-retro.sh](docs/conflict-accepting.md)
 
-- [verification-results](docs/verification-results.md)
+## [conflict-merger.sh](docs/conflict-merger.md)
 
-- [child-adoption](docs/child-adoption.md)
+## [behind-entry-fence.sh](docs/behind-entry-fence.md)
 
-- [sub-architect](docs/sub-architect.md)
+## [merge-wait-readable.sh](docs/merge-wait-readable.md)
 
-- [retro-after-close](docs/retro-after-close.md)
+## [phase-entry-converge.sh](docs/phase-entry-converge.md)
 
-- [conflict-no-takeover](docs/conflict-no-takeover.md)
+## [provider-error-retry.sh](docs/provider-error-retry.md)
 
-- [conflict-merger](docs/conflict-merger.md)
+## [claim-compaction.sh](docs/claim-compaction.md)
 
-- [behind-entry-fence](docs/behind-entry-fence.md)
+## [role-prompt-rule.sh](docs/role-prompt-rule.md)
 
-- [merge-wait-readable](docs/merge-wait-readable.md)
+## [late-completion.sh](docs/late-completion.md)
 
-- [phase-entry-converge](docs/phase-entry-converge.md)
+## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
-- [provider-error-retry](docs/provider-error-retry.md)
+## [refusal-fallback-omp.sh](docs/refusal-fallback-omp.md)
 
-- [claim-compaction](docs/claim-compaction.md)
+## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
-- [role-prompt-rule](docs/role-prompt-rule.md)
+## [handoff-records.sh](docs/handoff-records.md)
 
-- [late-completion](docs/late-completion.md)
+## [left-session-claims.sh](docs/left-session-claims.md)
 
-- [busy-relaunch-delivery](docs/busy-relaunch-delivery.md)
+## [register-gate-basis.sh](docs/register-gate-basis.md)
 
-- [refusal-fallback-omp](docs/refusal-fallback-omp.md)
+## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
 
-- [live-rig-smoke](docs/live-rig-smoke.md)
+## [parent-waits.sh](docs/parent-waits.md)
 
-- [handoff-records](docs/handoff-records.md)
+## [approved-version-news.sh](docs/approved-version-news.md)
 
-- [left-session-claims](docs/left-session-claims.md)
+### [Part one](docs/approved-version-news.md#part-one)
 
-- [register-gate-basis](docs/register-gate-basis.md)
+### [The base and the negative control](docs/approved-version-news.md#the-base-and-the-negative-control)
 
-- [register-gate-basis-across-projects](docs/register-gate-basis-across-projects.md)
+### [Part two](docs/approved-version-news.md#part-two)
 
-- [parent-waits](docs/parent-waits.md)
+## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
-- [approved-version-news](docs/approved-version-news.md)
+## [step-records.sh](docs/step-records.md)
 
-- [merger-queued-conflict](docs/merger-queued-conflict.md)
+## [step-records-read.sh](docs/step-records-read.md)
 
-- [dispatch-broker](docs/dispatch-broker.md)
+## [plan-ratings.sh](docs/plan-ratings.md)
 
-- [step-records](docs/step-records.md)
+### [What each check catches](docs/plan-ratings.md#what-each-check-catches)
 
-- [step-records-read](docs/step-records-read.md)
+### [A control to run by hand](docs/plan-ratings.md#a-control-to-run-by-hand)
 
-- [forward-count](docs/forward-count.md)
+## [plan-ratings-read.sh](docs/plan-ratings-read.md)
 
-- [plan-ratings](docs/plan-ratings.md)
+## [step-models-check.sh](docs/step-models-check.md)
 
-- [plan-ratings-read](docs/plan-ratings-read.md)
+## [review-range.sh](docs/review-range.md)
 
-- [step-models-check](docs/step-models-check.md)
+## [owner-steps.sh](docs/owner-steps.md)
 
-- [owner-steps](docs/owner-steps.md)
+## [look-names-its-check.sh](docs/look-names-its-check.md)
 
-- [production-check-look-id](docs/production-check-look-id.md)
+## [production-check-look-id.sh](docs/production-check-look-id.md)
 
-- [owner-steps-client](docs/owner-steps-client.md)
+## [owner-steps-client.sh](docs/owner-steps-client.md)
 
-- [review-range](docs/review-range.md)
+## [experiment.sh](docs/experiment.md)
 
-- [experiment](docs/experiment.md)
+## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
-- [plan-pointer-drive](docs/plan-pointer-drive.md)
+## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
-- [envoy-session-delivery](docs/envoy-session-delivery.md)
+## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-- [with-managed-settings](docs/with-managed-settings.md)
+## [forward-count.sh](docs/forward-count.md)
 
-- [multi-repo-acceptance](docs/multi-repo-acceptance.md)
+## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)
 
-- [conflict-accepting](docs/conflict-accepting.md)
+## [lib/loopback-dsn.sh](docs/lib/loopback-dsn.md)
 
-- [look-names-its-check](docs/look-names-its-check.md)
+## [lib/held-port.py](docs/lib/held-port.md)
 
-- [nats-callout-sessions](docs/nats-callout-sessions.md)
+## [lib/port-file.sh](docs/lib/port-file.md)
 
-- [conflict-retro](docs/conflict-retro.md)
+## [lib/built-from.sh](docs/lib/built-from.md)
 
+## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 
-## Shared helpers
+## [lib/install-plugin-profile.sh](docs/lib/install-plugin-profile.md)
 
-- [lib/loopback-dsn](docs/lib/loopback-dsn.md)
+### [The natives download](docs/lib/install-plugin-profile.md#the-natives-download)
 
-- [lib/held-port](docs/lib/held-port.md)
+## [lib/model-gateway-url.sh](docs/lib/model-gateway-url.md)
 
-- [lib/port-file](docs/lib/port-file.md)
+## [lib/install-model-gateway.sh](docs/lib/install-model-gateway.md)
 
-- [lib/built-from](docs/lib/built-from.md)
+## [lib/install-key-file-model-route.sh](docs/lib/install-key-file-model-route.md)
 
-- [lib/pack-plugin](docs/lib/pack-plugin.md)
+## [lib/model-endpoint.sh](docs/lib/model-endpoint.md)
 
-- [lib/install-plugin-profile](docs/lib/install-plugin-profile.md)
+## [lib/codex-host.sh](docs/lib/codex-host.md)
 
-- [lib/model-gateway-url](docs/lib/model-gateway-url.md)
+## [lib/model-gateway-unserved.sh](docs/lib/model-gateway-unserved.md)
 
-- [lib/install-model-gateway](docs/lib/install-model-gateway.md)
+## [lib/transcript.sh](docs/lib/transcript.md)
 
-- [lib/install-key-file-model-route](docs/lib/install-key-file-model-route.md)
+## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
-- [lib/model-endpoint](docs/lib/model-endpoint.md)
+## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
 
-- [lib/codex-host](docs/lib/codex-host.md)
+## [lib/rig.sh](docs/lib/rig.md)
 
-- [lib/model-gateway-unserved](docs/lib/model-gateway-unserved.md)
+## [lib/own-group.ts](docs/lib/own-group.md)
 
-- [lib/transcript](docs/lib/transcript.md)
+## [lib/row-waits.ts](docs/lib/row-waits.md)
 
-- [lib/run-verdict](docs/lib/run-verdict.md)
+## [lib/arg-max-force.sh](docs/lib/arg-max-force.md)
 
-- [lib/go-tests-passed](docs/lib/go-tests-passed.md)
+## [lib/proc-root.ts](docs/lib/proc-root.md)
 
-- [lib/rig](docs/lib/rig.md)
+## [lib/process-tree.sh](docs/lib/process-tree.md)
 
-- [lib/own-group](docs/lib/own-group.md)
+## [lib/two-builds.sh](docs/lib/two-builds.md)
 
-- [lib/row-waits](docs/lib/row-waits.md)
+## [lib/nats-image.sh](docs/lib/nats-image.md)
 
-- [lib/arg-max-force](docs/lib/arg-max-force.md)
+## [lib/omp-home.sh](docs/lib/omp-home.md)
 
-- [lib/proc-root](docs/lib/proc-root.md)
+## [lib/leftovers.sh](docs/lib/leftovers.md)
 
-- [lib/process-tree](docs/lib/process-tree.md)
+## [lib/operator-dispatch.sh](docs/lib/operator-dispatch.md)
 
-- [lib/two-builds](docs/lib/two-builds.md)
+## [lib/workflow.sh](docs/lib/workflow.md)
 
-- [lib/nats-image](docs/lib/nats-image.md)
+## [lib/github-apps.sh](docs/lib/github-apps.md)
 
-- [lib/omp-home](docs/lib/omp-home.md)
+## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
 
-- [lib/leftovers](docs/lib/leftovers.md)
+## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
-- [lib/operator-dispatch](docs/lib/operator-dispatch.md)
+## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
-- [lib/workflow](docs/lib/workflow.md)
+## [lib/live-rig.sh](docs/lib/live-rig.md)
 
-- [lib/github-apps](docs/lib/github-apps.md)
+## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
-- [lib/claude-transcript](docs/lib/claude-transcript.md)
+## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
 
-- [lib/kind-sandbox](docs/lib/kind-sandbox.md)
+## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 
-- [lib/live-daemon-proof](docs/lib/live-daemon-proof.md)
+## [lib/dispatch-thread-pages.ts](docs/lib/dispatch-thread-pages.md)
 
-- [lib/live-rig](docs/lib/live-rig.md)
+## Additional script documents
 
-- [lib/h2-settings](docs/lib/h2-settings.md)
+- [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
 
-- [lib/dispatch-live-events](docs/lib/dispatch-live-events.md)
+- [conflict-retro.sh](docs/conflict-retro.md)
 
-- [lib/dispatch-keyed-comment](docs/lib/dispatch-keyed-comment.md)
+- [dispatch-broker.sh](docs/dispatch-broker.md)
 
-- [lib/dispatch-thread-pages](docs/lib/dispatch-thread-pages.md)
+- [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+- [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
+
+- [envoy-session-states.sh](docs/envoy-session-states.md)
+
+- [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
+
+- [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
+
+- [pack-memory-job.sh](docs/pack-memory-job.md)
+
+- [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
+
+- [with-managed-settings.sh](docs/with-managed-settings.md)
