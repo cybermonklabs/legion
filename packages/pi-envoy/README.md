@@ -456,7 +456,12 @@ mints a new session id and inherits no cooldown. Multiple loaded copies of the p
 in-process so one stop makes at most one read and one continuation. The check runs in Legion
 sessions as well, stays quiet after a session answers `ready_for_update` until its next run
 starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
-(`stop_hook_active`).
+(`stop_hook_active`). It continues only a turn that settled normally (the last reply's
+`stopReason` is `stop`): a stop after a provider refusal or other error, a truncation, an abort,
+a reply ending on a tool call, or no reply at all makes no read, and its asks stay due for the
+next normal stop. In a Legion pane, pi-legion's `cyber_policy` ladder continues a refused turn's
+stop itself, and a reminder the host joined onto its continuation would keep the ladder from
+matching it.
 
 ## Development install
 

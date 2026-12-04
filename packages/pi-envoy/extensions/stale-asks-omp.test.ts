@@ -520,7 +520,7 @@ test.skipIf(skipped)(
 );
 
 test.skipIf(skipped)(
-  "(c) a mandatory stop (successful yield) discards the continuation and does not stamp cooldown",
+  "(c) a mandatory stop (successful yield), whose reply ends on a tool call, makes no stop read and does not stamp cooldown",
   async () => {
     // A stand-in `yield` tool: a non-error result from a tool named `yield` routes the run's end
     // to `successful-yield`, where the host runs every `session_stop` handler and drops every
@@ -552,16 +552,17 @@ export default function yieldTool(pi) {
     const id = String((await session.command({ type: "get_state" })).sessionId);
     session.state.asOf = T;
 
-    // Step 1 yields. Each pass the host runs on `successful-yield` makes one stop read, and the
-    // host drops its continuation, so no second turn runs and no stamp is written. The pinned Oh
-    // My Pi (from 18.18.6-sami.20261128-225428 on, which CI installs) runs the pass once, so on CI
-    // the row proves the drop; the pod's older binary runs no pass on a yield, and reads nothing.
+    // Step 1 yields. The yield's last assistant message ends on a tool call (`toolUse`), so each
+    // pass the host runs on `successful-yield` ends before any stop read: no second turn runs and
+    // no stamp is written. The pinned Oh My Pi (from 18.18.6-sami.20261128-225428 on, which CI
+    // installs) runs the pass once, so on CI the row proves the pass ran and the check skipped
+    // it; the pod's older binary runs no pass on a yield.
     await session.prompt("Yield now.");
     const yielded = session.stepOf(1);
     const passes = (await readFile(stopPasses, "utf8")).split("\n").filter(Boolean).length;
     expect([0, 1]).toContain(passes);
     if (onActions) expect(passes).toBe(1);
-    expect(yielded.after).toHaveLength(passes);
+    expect(yielded.after).toEqual([]);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
     expect(await stamps(session.sessions)).toEqual([]);
 

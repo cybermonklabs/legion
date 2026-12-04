@@ -157,9 +157,14 @@ function host(sessionID: string, options: HostOptions = {}) {
     failAppends: () => {
       appendFails = true;
     },
-    /** A stop pass's answers, from every copy, the undefined ones left out. */
+    /** A stop pass's answers, from every copy, the undefined ones left out. The pass settles a
+     *  turn normally unless `fields` hands it another `last_assistant_message`. */
     stop: (fields: Record<string, unknown> = {}) =>
-      emit("session_stop", { signal: new AbortController().signal, ...fields }),
+      emit("session_stop", {
+        signal: new AbortController().signal,
+        last_assistant_message: { role: "assistant", stopReason: "stop" },
+        ...fields,
+      }),
     end: (fields: Record<string, unknown> = {}) => emit("agent_end", fields),
     start: () => emit("agent_start", {}),
     /** A move along the session tree, which keeps the session id. */
@@ -546,6 +551,45 @@ test("each guard ends the stop before any Dispatch read", async () => {
     const session = host(sessionID, { respond: old, ...options });
     expect({ name, answers: await session.stop(fields) }).toEqual({ name, answers: [] });
     expect({ name, reads: session.reads.length }).toEqual({ name, reads: 0 });
+  }
+});
+
+// A provider refusal (the `error` row: pi-legion's `cyber_policy` ladder continues that same
+// stop), a truncation, an abort, a reply ending on a tool call and a pass with no reply of its own
+// end no normal turn, so the check reads and continues none of them, and their asks stay due.
+test("a stop whose turn did not settle normally makes no read and stamps nothing, and the next normal stop prompts", async () => {
+  const cases: readonly { readonly name: string; readonly last: unknown }[] = [
+    {
+      name: "error",
+      last: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "cyber_policy: flagged for possible cybersecurity risk",
+      },
+    },
+    { name: "length", last: { role: "assistant", stopReason: "length" } },
+    {
+      name: "aborted",
+      last: { role: "assistant", stopReason: "aborted", errorMessage: "Interrupted by user" },
+    },
+    { name: "toolUse", last: { role: "assistant", stopReason: "toolUse" } },
+    { name: "no-reply", last: undefined },
+  ];
+  for (const { name, last } of cases) {
+    const session = host(`ses-unsettled-${name}`, {
+      respond: () => snapshot(T, 25 * HOUR_SECONDS),
+    });
+    expect({ name, answers: await session.stop({ last_assistant_message: last }) }).toEqual({
+      name,
+      answers: [],
+    });
+    expect({ name, reads: session.reads.length }).toEqual({ name, reads: 0 });
+    // The run ends without going on, and the next run settles normally: the ask stayed due.
+    await session.end({});
+    await session.start();
+    expect({ name, appended: session.appended }).toEqual({ name, appended: [] });
+    expect(reminder(await session.stop())).toContain(`ask ${ASK_ID}`);
+    expect({ name, reads: session.reads.length }).toEqual({ name, reads: 1 });
   }
 });
 

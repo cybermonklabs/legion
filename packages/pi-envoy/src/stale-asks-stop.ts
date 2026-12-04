@@ -11,19 +11,21 @@ import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update
 import { customEntries } from "./custom-entries";
 
 /**
- * The turn-end stale-ask check of an Oh My Pi session: when a main agent's turn settles, its
- * `session_stop` pass reads the asks the session authored that are still open in Dispatch and,
- * where one is at least the threshold old (24 hours, or `ENVOY_STALE_ASK_HOURS` in hours, `0`
- * turning the check off) and no reminder named it within that span, continues the turn once with
- * the reminder `@legion/envoy-client/stale-asks` writes: every open ask with its age, and what to
- * do with each due one. That module decides; this one reads the asks and the ledger, hands the
- * host the continuation and records which asks it named.
+ * The turn-end stale-ask check of an Oh My Pi session: when a main agent's turn settles normally
+ * (its last reply's `stopReason` is `stop`, so no refusal, error, truncation, abort or tool call
+ * ended it), its `session_stop` pass reads the asks the session authored that are still open in
+ * Dispatch and, where one is at least the threshold old (24 hours, or `ENVOY_STALE_ASK_HOURS` in
+ * hours, `0` turning the check off) and no reminder named it within that span, continues the turn
+ * once with the reminder `@legion/envoy-client/stale-asks` writes: every open ask with its age,
+ * and what to do with each due one. That module decides; this one reads the asks and the ledger,
+ * hands the host the continuation and records which asks it named.
  *
  * The ledger is stamped only once the continuation runs. The pass leaves a pending commit; the
  * `agent_end` after it marks the commit taken where it says the host goes on (`willContinue`); and
- * the continuation run's `agent_start` writes it. On a route where the host must stop (a
- * successful yield, a reply ending on a tool call) it runs every handler and drops every answer,
- * so a stamp made in the pass would silence asks the agent never saw, for a whole span. Even an
+ * the continuation run's `agent_start` writes it. On a route where the host must stop after a
+ * normal reply (blocked compaction, failed maintenance) it runs every handler and drops every
+ * answer, so a stamp made in the pass would silence asks the agent never saw, for a whole span. (A
+ * successful yield and any other reply ending on a tool call never reach the read.) Even an
  * end that goes on is no proof: where the hidden turn's prompt starts no run, the host drops the
  * continuation and publishes the same end again without `willContinue`, so a stamp made at the
  * first end would silence them too. An end that does not go on therefore drops the commit, taken
@@ -134,6 +136,17 @@ function settlePending(state: SharedState, sessionID: string): PendingCommit | u
   return pending;
 }
 
+/** Whether the stop's last assistant message ended a normal turn. The host types the message as
+ *  unknown, and a pass with no reply of its own carries none. */
+function settledNormally(message: unknown): message is { readonly stopReason: "stop" } {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "stopReason" in message &&
+    message.stopReason === "stop"
+  );
+}
+
 /** Registers the check's four handlers on `pi`: `session_stop`, `agent_end`, `session_tree` and
  *  `agent_start`. */
 export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void {
@@ -157,6 +170,14 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     ) {
       return undefined;
     }
+    // Only a turn that settled normally (`stopReason: "stop"`) is continued, as the run-end
+    // self-check nudges only a run that settled normally and Claude Code runs no `Stop` hook on an
+    // API error. A provider refusal (an OpenAI `cyber_policy` refusal, which pi-legion's ladder
+    // continues on this same stop), an error, a truncation, an abort or a reply ending on a tool
+    // call ends no normal turn; and where both answer one stop, the host joins the reminder onto
+    // the ladder's rung in one hidden message, which the ladder's match of its own continuation
+    // then misses, so its hold never ends. The asks stay due, and the next normal stop names them.
+    if (!settledNormally(event.last_assistant_message)) return undefined;
     const sessionID = context.sessionManager.getSessionId();
     if (sessionID === "" || hasUpdateAnswered(sessionID)) return undefined;
     const thresholdSeconds = staleAskThresholdSeconds(deps.env);
