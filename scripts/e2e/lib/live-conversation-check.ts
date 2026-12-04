@@ -150,6 +150,8 @@ function assess(
     }
     return (
       marker !== undefined &&
+      // A separate runtime event can quote the input, such as a file mention or an answer context.
+      (event || !text(message.id).startsWith("e:")) &&
       message.role === check.role &&
       asText(parts).some((part) => part.includes(marker))
     );

@@ -724,7 +724,10 @@ export async function scenarios(
   ]);
 
   await arm("Oh My Pi branch move");
-  const abandoned = view.page.getByTestId("agent-thread").getByText("CONVERSATION-PI-OLD-BRANCH");
+  const abandoned = view.page
+    .getByTestId("agent-thread")
+    .getByTestId("agent-message-assistant")
+    .getByText("CONVERSATION-PI-OLD-BRANCH", { exact: true });
   await attempt("Pi navigate_tree summarize", async () => {
     const state = await rpc(rig.pi, { type: "get_tree" });
     const target = text(state.leafId);
