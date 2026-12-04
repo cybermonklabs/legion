@@ -104,13 +104,14 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		byHolder[issue.Key] = holder
 	}
 
-	blocked := make(map[string]bool, len(in.Blocked))
-	for _, row := range in.Blocked {
-		blocked[row.Issue] = true
+	waiters := SlotWaiters(in.Line, in.Blocked)
+	waits := make(map[string]bool, len(waiters))
+	for _, key := range waiters {
+		waits[key] = true
 	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		members[i] = record.SlotsLineMember{Entry: entry, Blocked: blocked[entry.Issue.Key]}
+		members[i] = record.SlotsLineMember{Entry: entry, WaitsForSlot: waits[entry.Issue.Key]}
 	}
 	var waitingParents []record.Issue
 	for _, issue := range in.Issues {
@@ -132,9 +133,10 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 // row can take a member out. It is the one statement of that rule: the delivery rank ask sends
 // these keys as `waiting` (admit's rankAskOf), and a decision is current only while they are the
 // keys it was read for (record.RankDecision.CoversWaiting), where its answer is applied (admit's
-// applyRankRead) and where the line is judged (JudgeLine). Dispatch names the first of them in
-// the decision's line, which the slots reading counts the holders below
-// (record.BelowFirstWaiting).
+// applyRankRead) and where the line is judged (JudgeLine). SlotsReading uses these keys for
+// reading (a) (`waitOnlyForSlot`), which counts the returned members among them. Dispatch
+// names the first of these keys in the decision's line, and the slots reading counts the
+// holders below it (record.BelowFirstWaiting).
 func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {
 	stands := make(map[string]struct{}, len(blocked))
 	for _, row := range blocked {

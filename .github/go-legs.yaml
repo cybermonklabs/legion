@@ -89,6 +89,7 @@ packages/daemon:
       - internal/termsafe
       - internal/bootprobe
       - internal/testtmp
+      - internal/testrank
       - internal/redact
       - internal/fleetalert
       - internal/timewords
@@ -389,6 +390,7 @@ packages/envoy:
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
+      - internal/dispatch/deliveryrank          # 17 s (local Postgres run)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
