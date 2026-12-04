@@ -5,6 +5,7 @@ package daemon
 // the release a test builds and runs over them (testReleaser, runRelease).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,6 +47,7 @@ type releaseRecord struct {
 	loseFinishAnswer bool
 	claimsFails      int
 	claimsErr        error
+	issueClaimsErr   error
 	holds            map[claim.Token][]supervise.Hold
 	merged           bool
 	holdsErr         error
@@ -130,6 +133,25 @@ func (s *releaseRecord) Claims(context.Context) ([]supervise.Claim, error) {
 	for _, c := range s.claims.claims {
 		claims = append(claims, c)
 	}
+	return claims, nil
+}
+
+func (s *releaseRecord) IssueClaims(_ context.Context, project, issue string) ([]record.IssueClaim, error) {
+	if s.issueClaimsErr != nil {
+		return nil, s.issueClaimsErr
+	}
+	if s.claims == nil {
+		return nil, nil
+	}
+	s.claims.mu.Lock()
+	defer s.claims.mu.Unlock()
+	var claims []record.IssueClaim
+	for _, c := range s.claims.claims {
+		if c.Project == project && c.Issue == issue {
+			claims = append(claims, record.IssueClaim{Token: c.Token, Role: c.Role})
+		}
+	}
+	slices.SortFunc(claims, func(a, b record.IssueClaim) int { return cmp.Compare(a.Token, b.Token) })
 	return claims, nil
 }
 

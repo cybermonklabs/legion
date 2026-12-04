@@ -34,6 +34,7 @@
         "workingCopyChanged": true,
         "asked": [
           {
+            "token": "legion-legion-legion-209-implementer",
             "role": "implementer",
             "answeredAt": "2026-11-15T09:04:00Z"
           }
@@ -48,6 +49,7 @@
         "otherImage": true,
         "asked": [
           {
+            "token": "legion-legion-legion-210-tester",
             "role": "tester",
             "bound": true
           }

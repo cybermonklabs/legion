@@ -111,30 +111,32 @@ func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releas
 }
 
 // unpushedRead is what the read of issue's workspace carries to the shim (runtime.UnpushedRead):
-// the issue, whether the record holds its pull request merged, and each session name a claim of
-// the issue holds (claim_sessions), sorted and each once, which is how the shim tells a side head
-// of the issue's own by its `Omp-Session` trailer. Every claim of the issue is read, one a role,
-// whatever its state: a retired claim's session made commits of the issue too. A name of kind
-// `session` or `file-id` is a session id; a `file-name` is a file's base name, never a trailer's
-// value, so it is left out, and so is a name that claim.SessionIDRule refuses, since `legion git`
-// and jj's trailer writer give such an id no trailer. Claims that hold more names than the frame
-// carries (shimwire.MaxReadUnpushedSessions) are an error, as a names or record read that failed
-// is: the release reads nothing then, and the refusal asks the pod's roles, where a list cut to
-// the bound could leave a commit of the issue uncounted and the pod deleted with it.
+// the issue, whether the record holds its pull request merged, and each session name a stored
+// claim of the issue holds (claim_sessions), sorted and each once, which is how the shim tells a
+// side head of the issue's own by its `Omp-Session` trailer. Every stored claim of the issue is
+// read (projectReleaseStore.IssueClaims), whatever its role or state: a deployment-defined role's
+// claim, two keyed agents of one role and a retired claim's session each made commits of the issue
+// too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base name,
+// never a trailer's value, so it is left out, and so is a name that claim.SessionIDRule refuses,
+// since `legion git` and jj's trailer writer give such an id no trailer. Claims that hold more
+// names than the frame carries (shimwire.MaxReadUnpushedSessions) are an error, as a claims, names
+// or record read that failed is: the release reads nothing then, and the refusal asks the pod's
+// roles, where a list cut to the bound could leave a commit of the issue uncounted and the pod
+// deleted with it.
 func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runtime.UnpushedRead, error) {
 	merged, err := r.store.PullRequestMerged(ctx, issue)
 	if err != nil {
 		return runtime.UnpushedRead{}, fmt.Errorf("read whether the pull request of %s merged, for the read of its workspace: %w", issue, err)
 	}
+	claims, err := r.store.IssueClaims(ctx, r.project, issue)
+	if err != nil {
+		return runtime.UnpushedRead{}, fmt.Errorf("read the claims of %s, for the read of its workspace: %w", issue, err)
+	}
 	var sessions []string
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, issue, role)
+	for _, c := range claims {
+		holds, err := r.store.ClaimHolds(ctx, r.project, c.Token)
 		if err != nil {
-			return runtime.UnpushedRead{}, fmt.Errorf("derive the %s claim of %s: %w", role, issue, err)
-		}
-		holds, err := r.store.ClaimHolds(ctx, r.project, token)
-		if err != nil {
-			return runtime.UnpushedRead{}, fmt.Errorf("read the session names %s holds, for the read of %s's workspace: %w", token, issue, err)
+			return runtime.UnpushedRead{}, fmt.Errorf("read the session names %s holds, for the read of %s's workspace: %w", c.Token, issue, err)
 		}
 		for _, h := range holds {
 			if (h.Kind == supervise.HoldSessionID || h.Kind == supervise.HoldFileID) && claim.SessionIDRule.MatchString(h.Name) {
@@ -378,15 +380,19 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 	round := projectReleaseRound(run.id)
 	rows := make([]record.OutboxPayload, len(running))
 	for i, c := range running {
+		named, err := record.SuperviseClaimNamed(r.project, pod.sandbox.Issue, c.Role, c.Token)
+		if err != nil {
+			return false, fmt.Errorf("name the claim %s of %s for the release's ask: %w", c.Token, pod.sandbox.Issue, err)
+		}
 		text := supervise.ReleaseTask(c.Role, round, pod.sandbox.Issue, run.bound)
-		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod.sandbox.PodUID, Text: text}
+		rows[i] = record.UpdateAsk{Role: c.Role, Claim: named, Round: round, Pod: pod.sandbox.PodUID, Text: text}
 	}
 	run.mu.Lock()
 	line := &run.result.Sandboxes[pod.line]
 	before := len(line.Asked)
 	for _, c := range running {
-		run.asked[c.Token] = releaseAsk{line: pod.line, role: c.Role, nudge: pod.nudge}
-		line.Asked = append(line.Asked, api.ReleasedAsk{Role: c.Role})
+		run.asked[c.Token] = releaseAsk{line: pod.line, nudge: pod.nudge}
+		line.Asked = append(line.Asked, api.ReleasedAsk{Token: c.Token, Role: c.Role})
 	}
 	run.mu.Unlock()
 	written, err := r.enqueue(ctx, pod.sandbox.Issue, rows...)
@@ -499,20 +505,13 @@ func (r *projectReleaser) atBound(run *releaseRun, pod *releasePod) bool {
 func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept bool) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
-	onLine := map[claim.Role]claim.Token{}
-	for token, asked := range run.asked {
-		if asked.line == pod.line {
-			onLine[asked.role] = token
-		}
-	}
 	line := &run.result.Sandboxes[pod.line]
 	line.Asked = slices.DeleteFunc(line.Asked, func(ask api.ReleasedAsk) bool {
-		token := onLine[ask.Role]
-		if ask.AnsweredAt != nil || run.asked[token].reached {
+		if ask.AnsweredAt != nil || run.asked[ask.Token].reached {
 			return false
 		}
-		delete(run.asked, token)
-		dropped = append(dropped, token)
+		delete(run.asked, ask.Token)
+		dropped = append(dropped, ask.Token)
 		return true
 	})
 	for i := range line.Asked {

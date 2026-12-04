@@ -2832,18 +2832,34 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // daemon's sweep writes the claim a new row of this kind at a later tick. A release's ask is
 // checked against the running release's round instead of the claim's, and marks no claim, and one
 // of a release that no longer runs finishes without a publish.
+//
+// Claim is the claim the ask goes to where it is not Role's own token (SuperviseClaimNamed): the
+// agent of a key on a step of Role, whose topic is its own token's, and of which one issue can hold
+// two on one role. The project release names it; an update round's ask, and a release's ask to a
+// role's own claim, name none, and go to Role's own token (ClaimOf). A release before this field
+// refuses a row that carries it (DisallowUnknownFields).
 type UpdateAsk struct {
-	Role  claim.Role `json:"role"`
-	Round string     `json:"round"`
-	Pod   string     `json:"pod,omitempty"`
-	Text  string     `json:"text"`
+	Role  claim.Role  `json:"role"`
+	Claim claim.Token `json:"claim,omitempty"`
+	Round string      `json:"round"`
+	Pod   string      `json:"pod,omitempty"`
+	Text  string      `json:"text"`
 }
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
 
+// ClaimOf is the claim p, an update ask of issue, goes to: the claim it names, else its role's own
+// token (claim.NewToken). project is the project's token.
+func (p UpdateAsk) ClaimOf(project, issue string) (claim.Token, error) {
+	if p.Claim != "" {
+		return p.Claim, nil
+	}
+	return claim.NewToken(project, issue, p.Role)
+}
+
 // Message is what the runner publishes for issue: the text the sweep built, unchanged. Nothing is
 // put in front of it, since the text names the round and the topic it goes to is the role's own
-// claim on issue.
+// claim on issue, or the claim the ask names.
 func (p UpdateAsk) Message(string) string { return p.Text }
 
 // MergeQueueRead is the daemon's one read of a pull request that GitHub reported leaving the merge
@@ -4016,6 +4032,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case UpdateAsk:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("an update ask goes to a role whose process runs in the issue's pod, the architect among them; %q is no role", value.Role)
+		}
+		if err := namedClaim(value.Claim); err != nil {
+			return err
 		}
 		if value.Round == "" {
 			return fmt.Errorf("an update ask names the round it asks for")

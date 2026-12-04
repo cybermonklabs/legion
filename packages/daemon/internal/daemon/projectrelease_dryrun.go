@@ -63,7 +63,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 			views := r.issueViews(pod.sandbox.Issue)
 			if asked, _ := r.asks(ctx, held, views); asked {
 				for _, c := range runningClaims(views) {
-					line.Asked = append(line.Asked, api.ReleasedAsk{Role: c.Role})
+					line.Asked = append(line.Asked, api.ReleasedAsk{Token: c.Token, Role: c.Role})
 				}
 			}
 		}

@@ -27,9 +27,9 @@ import (
 // path (200 with the newest release, 404 when none ran), whose body is api.ProjectReleaseResponse:
 // `id`, `dryRun`, `startedAt`, `boundAt`, `bound`, `finishedAt`, `endedAt`, `endedBy` and `result`,
 // the result one line per Sandbox of the project (`name`, `kind`, `issue`, `outcome`, `reason`,
-// `commits`, `workingCopyChanged`, `refusal`, `otherImage`, `asked` with each asked role's `role`,
-// `answeredAt` and `bound`) and one per claim the release stopped (`token`, `issue`, `role`,
-// `session`, `ended`, `bootStarts`, `detail`), and `failure`. Those two routes answer the `legion`
+// `commits`, `workingCopyChanged`, `refusal`, `otherImage`, `asked` with each asked claim's
+// `token`, `role`, `answeredAt` and `bound`) and one per claim the release stopped (`token`,
+// `issue`, `role`, `session`, `ended`, `bootStarts`, `detail`), and `failure`. Those two routes answer the `legion`
 // command, which is built from the daemon's own commit, so their bodies are no row of answers.go's
 // Answers, as the operator's pause and resume are none, and the request body is a row of the routes
 // no plugin sends a body to. `outcome`, `endedBy` and `ended` are closed sets of words

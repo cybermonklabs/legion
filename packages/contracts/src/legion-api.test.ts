@@ -4670,7 +4670,7 @@ test("a project release's asked role and stopped claim take any role of the step
           kind: "issue",
           issue: "LEGION-213",
           outcome: "waiting",
-          asked: [{ role: asked }],
+          asked: [{ token: `legion-legion-legion-213-${asked}`, role: asked }], // fixture-secret: claim token, not a credential; no client holds it
         },
       ],
       claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
@@ -4694,6 +4694,37 @@ test("a project release's asked role and stopped claim take any role of the step
       LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
       `${asked} asked, ${stopped} stopped`
     ).toBeFalse();
+  }
+});
+
+// Each asked entry on a project release's pod line carries its claim token (`token`), so two
+// agents of one role on one issue are distinct; an entry without a token or with an empty token is
+// refused.
+test("a project release's asked entry requires a non-empty claim token", () => {
+  const release = (asked: unknown[]) => ({
+    result: {
+      sandboxes: [
+        {
+          name: "legion-legion-legion-214",
+          kind: "issue",
+          issue: "LEGION-214",
+          outcome: "waiting",
+          asked,
+        },
+      ],
+      claims: [],
+    },
+  });
+  expect(
+    LegionProjectReleaseResponse.safeParse(
+      release([
+        { token: "legion-legion-legion-214-implementer-1", role: "implementer" }, // fixture-secret: claim token, not a credential; no client holds it
+        { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true }, // fixture-secret: claim token, not a credential; no client holds it
+      ])
+    ).success
+  ).toBeTrue();
+  for (const bad of [{ role: "implementer" }, { token: "", role: "implementer" }]) {
+    expect(LegionProjectReleaseResponse.safeParse(release([bad])).success).toBeFalse();
   }
 });
 

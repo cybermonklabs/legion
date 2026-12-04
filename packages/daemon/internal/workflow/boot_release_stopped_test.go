@@ -650,3 +650,102 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 		})
 	}
 }
+
+// A keyed agent the project release stopped is decided by whether its claim token works an open
+// step of its issue (OpenRoleSteps, workersOf), as the boot's resume by rule decides it: a keyed
+// agent working a step of another role starts behind that step's entry with that step's work, and
+// a claim that works no open step — even one whose stored role matches the open step's role —
+// starts as a member with no phase and no task.
+func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t *testing.T) {
+	t.Parallel()
+	const (
+		key  = "LEGION-208"
+		work = "Test the widget against its spec."
+	)
+	seedKeyedPlan := func(t *testing.T, pool *pgxpool.Pool, worker claim.Token, agent claim.Agent) {
+		t.Helper()
+		seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: key, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedTreeLifecycle(t, pool, key)
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build and test the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: agent},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: "testing", Agent: agent},
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		})
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, Entry: seededEntry, EntryTask: work,
+			EntryRaisedAt: seededRaisedAt, StepTask: "a", StepPlace: 2})
+	}
+	seedStopped := func(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, given int64) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry)
+			values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $5)`,
+			string(token), key, string(role), "ses-"+string(token), given); err != nil {
+			t.Fatalf("seed stopped claim %s: %v", token, err)
+		}
+	}
+
+	t.Run("a keyed agent working a step of another role starts behind that step's entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		worker, err := claim.AgentToken("legion", key, claim.Agent("worker-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
+		// The claim's stored role is its earlier step's (implementer), while its token works the
+		// open tester step.
+		seedStopped(t, pool, worker, claim.RoleImplementer, seededEntry-1)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := roleStartsOf(t, pool, key, claim.RoleTester)
+		if len(starts) != 1 {
+			t.Fatalf("the boot left the tester step the starts %+v (implementer starts: %+v), want one start on the step it works",
+				starts, roleStartsOf(t, pool, key, claim.RoleImplementer))
+		}
+		if start := starts[0]; start.Phase != phase.Testing || start.Entry != seededEntry || start.Task != work || !start.RuleResume || start.ResumeTask {
+			t.Fatalf("the boot's start = %+v, want entry %d's work %q in testing, marked ruleResume", start, seededEntry, work)
+		}
+		if implStarts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(implStarts) != 0 {
+			t.Fatalf("the boot also wrote member starts %+v for the earlier role, want none", implStarts)
+		}
+	})
+
+	t.Run("a claim that works no open step starts as a member", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		worker, err := claim.AgentToken("legion", key, claim.Agent("worker-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := claim.AgentToken("legion", key, claim.Agent("tester-2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
+		// tester-2's stored role matches the open step's role (tester), yet worker-a works that
+		// step, so tester-2 works no open step and starts as a member.
+		seedStopped(t, pool, other, claim.RoleTester, seededEntry-1)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := roleStartsOf(t, pool, key, claim.RoleTester)
+		if len(starts) != 1 {
+			t.Fatalf("the boot left tester-2 the starts %+v, want one member start", starts)
+		}
+		if start := starts[0]; start.Phase != "" || start.Task != "" || start.Entry != 0 || !start.RuleResume || start.NeedsSlot {
+			t.Fatalf("the boot's start of a claim working no open step = %+v, want a member start with no phase, no task, no entry, ruleResume and no slot", start)
+		}
+	})
+}

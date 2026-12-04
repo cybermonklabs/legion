@@ -1678,18 +1678,18 @@ const legionConsumerLag = z.object({
   unavailable: nonEmptyString.optional(),
 });
 
-/** `api.ReleasedAsk` — one role on a project release's pod line, which until the bound names each
- * role the release's ask was written to, and from the bound only those the ask reached a session
- * of before the bound or that answered: when it answered, or `bound` once the bound passed with no
- * answer; neither while it may still answer, and neither on a dry run, which names the roles a
- * release would ask. No plugin code reads the release (`LEGION_ANSWER_READS`), so every field of
- * it and of the lines below is optional, as the pause's are: a body that leaves one out is read,
- * and one that carries a field of a type the contract does not describe, or a word an enum does
- * not name, is refused. Its `role` is read by the role grammar (`legionStepRole`), not
- * `LEGION_ROLES`: the release asks every role its pods run, a role the deployment defines among
- * them, and its entry follows the deployment roles' contract entry, so the daemon declares the
- * field no enumeration. */
+/** `api.ReleasedAsk` — one asked claim on a project release's pod line, which until the bound
+ * names each claim the release's ask was written to, and from the bound only those the ask reached
+ * a session of before the bound or that answered: its `token` (telling two agents of one role
+ * apart), its `role`, and when it answered, or `bound` once the bound passed with no answer;
+ * neither while it may still answer, and neither on a dry run, which names the claims a release
+ * would ask. `token` is required, since no released build emits this entry's shape; the other
+ * fields stay optional, as the pause's are. Its `role` is read by the role grammar
+ * (`legionStepRole`), not `LEGION_ROLES`: the release asks every role its pods run, a role the
+ * deployment defines among them, and its entry follows the deployment roles' contract entry, so
+ * the daemon declares the field no enumeration. */
 const legionReleasedAsk = z.object({
+  token: nonEmptyString,
   role: stepRole.optional(),
   answeredAt: timestamp.optional(),
   bound: z.boolean().optional(),

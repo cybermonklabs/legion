@@ -2606,7 +2606,7 @@ A project release stores each claim it stopped as suspended by `project_release`
 An earlier daemon reads `project_release` as a source it does not know.
 Its boot starts no such claim, and the first event its machine handles for one retires the task the release kept for it.
 A workflow start, the controller keeper or an operator's `legion claims resume` still brings such a claim back, without that task.
-So where `legion claims list` shows a claim `suspended:project_release`, boot this release once and let it start the claims, and roll back after that.
+So where `legion claims list` shows a claim `suspended:project_release`, boot this release once and let it start the claims, and roll back after that; that boot also finishes any queued `update_ask` rows the release left (including rows naming `claim` for a keyed agent, which an earlier release's strict decoder refuses).
 
 **Nothing in the database needs a statement.**
 This release's migration adds the `project_releases` table and lets the claims' suspension source hold `project_release`.
@@ -11907,7 +11907,7 @@ The release does five things, in this order:
    A shim of an image older than the read refuses it.
    A pod where only the reviewer runs has no read to ask on: its reviewer is asked when it is in a turn or reports running background work.
    A role reports running background work when its activity report names a running subagent or background job, or when it has sent no report since its last turn: it is asked and waited for as a role in a turn is, as an update round reads that report since cybermonklabs/legion#4556 ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
-   The ask reaches each role once, on the role's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`).
+   The ask reaches each running claim once, on that claim's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`), and the pod's line keys each asked entry by its claim token (`token`), telling two agents of one role apart.
    It gives the moment the daemon deletes the pod, and says that work not pushed by then goes with the pod.
    It asks the role to push to `legion/<KEY>`, to let its subagents and background jobs finish and push what they made, to answer with the `legion` tool's `ready_for_update` naming the ask's round (`release:<id>`), and to end its turn.
    It tells the reviewer, which creates no commit, that it pushes nothing, as an update round's ask does.

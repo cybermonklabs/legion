@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -139,6 +141,7 @@ type projectReleaseStore interface {
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	Claims(ctx context.Context) ([]supervise.Claim, error)
+	IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
 	PullRequestMerged(ctx context.Context, issue string) (bool, error)
@@ -147,15 +150,21 @@ type projectReleaseStore interface {
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
-// releasingStore is the daemon's store as a project release reads it: the store itself, and whether
+// releasingStore is the daemon's store as a project release reads it: the store itself, whether
 // the record holds an issue's pull request merged, read as the per-issue read reads the pull
-// request's record (issueRecord). An issue the record does not hold, and one with no pull request
-// recorded, has none merged.
+// request's record (issueRecord), and every stored claim of an issue (record.Store.IssueClaims).
+// An issue the record does not hold, and one with no pull request recorded, has none merged.
 type releasingStore struct{ *store.Store }
 
 func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
 	_, pr, err := issueRecord(ctx, s.Pool(), record.NewStore(), issue)
 	return pr != nil && pr.State == record.PullRequestMerged, err
+}
+
+func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {
+	return store.ReadOnly(ctx, s.Pool(), "read the claims of "+issue, func(ctx context.Context, tx pgx.Tx) ([]record.IssueClaim, error) {
+		return record.NewStore().IssueClaims(ctx, tx, project, issue)
+	})
 }
 
 // projectReleaser is the daemon's project release (dispatch://INFRA-3583 R6): the operator's
@@ -299,15 +308,14 @@ type releaseRun struct {
 	recording sync.Mutex
 }
 
-// releaseAsk is where one asked claim's answer goes: its pod's line, which names the claim's role
-// (role) once, since an issue has one claim per role and a pod is asked once, and the pod's nudge,
-// which wakes the pod's wait at once. A claim is in run.asked exactly while its role is on that
-// line. reached is whether the outbox's publish of the ask reached a session of the claim's role
-// before the bound (reach): only such a role, or one that answered, stays on the line at the bound
-// (passBound).
+// releaseAsk is where one asked claim's answer goes: its pod's line, which names the claim once by
+// its token, since a pod is asked once and two agents of one role on one issue hold two tokens,
+// and the pod's nudge, which wakes the pod's wait at once. A claim is in run.asked exactly while
+// it is on that line. reached is whether the outbox's publish of the ask reached a session of the
+// claim before the bound (reach): only such a claim, or one that answered, stays on the line at
+// the bound (passBound).
 type releaseAsk struct {
 	line    int
-	role    claim.Role
 	nudge   chan struct{}
 	reached bool
 }
@@ -515,7 +523,7 @@ func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session
 	asked, ok := run.asked[token]
 	entry := -1
 	if ok {
-		entry = slices.IndexFunc(run.result.Sandboxes[asked.line].Asked, func(ask api.ReleasedAsk) bool { return ask.Role == held.Role })
+		entry = slices.IndexFunc(run.result.Sandboxes[asked.line].Asked, func(ask api.ReleasedAsk) bool { return ask.Token == token })
 	}
 	if entry < 0 {
 		run.mu.Unlock()

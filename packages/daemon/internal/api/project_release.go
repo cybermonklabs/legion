@@ -169,15 +169,17 @@ type ReleasedSandbox struct {
 // deleted outcomes, any other Sandbox as ReleaseDeleted. A line left, or still waiting, is not.
 func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
 
-// ReleasedAsk is one role of a pod's line (ReleasedSandbox.Asked): when it answered, or Bound once
-// the bound passed with no answer; neither while it may still answer, and neither on a dry run. The
-// line keeps a role at the bound only when the ask reached a session of it before the bound or it
-// answered, so a role with Bound set is one the ask reached. An answer that comes once Bound is set
-// is not recorded, so the two are never both set.
+// ReleasedAsk is one asked claim on a pod's line (ReleasedSandbox.Asked): its token, its role, and
+// when it answered, or Bound once the bound passed with no answer; neither while it may still
+// answer, and neither on a dry run. The token tells two agents of one role on one issue apart. The
+// line keeps a claim at the bound only when the ask reached a session of it before the bound or it
+// answered, so a claim with Bound set is one the ask reached. An answer that comes once Bound is
+// set is not recorded, so the two are never both set.
 type ReleasedAsk struct {
-	Role       claim.Role `json:"role"`
-	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
-	Bound      bool       `json:"bound,omitempty"`
+	Token      claim.Token `json:"token"`
+	Role       claim.Role  `json:"role"`
+	AnsweredAt *time.Time  `json:"answeredAt,omitempty"`
+	Bound      bool        `json:"bound,omitempty"`
 }
 
 // ReleasedClaimEnd is how a claim of the stop set ended as its own record holds it at the

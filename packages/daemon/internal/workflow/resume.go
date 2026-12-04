@@ -411,11 +411,14 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 
 // startStoppedClaim gives a claim the project release stopped, of an issue in the workflow whose
 // tree runs, its one start of the boot, unless a queued start covers it (startReleaseStopped): a
-// phase owner's carries the entry it is behind, or else its phase's resume task.
+// claim that works an open step of the issue (OpenRoleSteps, workersOf) carries the entry it is
+// behind, or else that step's phase's resume task; every other claim starts as a member with no
+// phase and no task.
 func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
-	owns := role != claim.RoleArchitect && issue.WorkerAt(issue.Phase) == role
-	if owns {
+	var owned *record.RunningStep
+	var workers stepWorkers
+	if steps := OpenRoleSteps(issue); len(steps) > 0 {
 		// A phase its own terminating fact has met has no owner, as the resume by rule and the
 		// promotion read it (suspendedPhaseOwners, startMidPhaseMembers): its role comes back
 		// with no work, like a role of an earlier phase.
@@ -423,40 +426,71 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped relea
 		if err != nil {
 			return err
 		}
-		owns = !finished
+		if !finished {
+			workers, err = e.workersOf(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			for i, step := range steps {
+				token, err := workers.of(step.Role)
+				if err != nil {
+					return err
+				}
+				if token == stopped.held.Token {
+					owned = &steps[i]
+					break
+				}
+			}
+		}
 	}
-	request := record.ReleaseStoppedStart(issue.Tree, role, issue.Generation)
-	if owns {
-		if !StartFor(run, root, issue.Generation, issue.Phase) {
+	if owned != nil {
+		stepIssue, stepRole := IssueAtStep(issue, *owned), owned.Role
+		stepRun := run
+		if stepRole != role {
+			var err error
+			if stepRun, err = e.store.RoleRun(ctx, tx, stopped.held.Token, issue.Key, stepRole, issue.Generation); err != nil {
+				return err
+			}
+		}
+		if !StartFor(stepRun, root, issue.Generation, stepIssue.Phase) {
 			return nil
 		}
-		row, err := e.phaseRow(ctx, tx, issue, role)
+		row, err := e.phaseRow(ctx, tx, stepIssue, stepRole)
 		if err != nil {
 			return err
 		}
-		if OwedEntry(run, root, row.Entry) {
-			if err := e.sendOwedEntry(ctx, tx, issue, role, row, nil, startMarks{ruleResume: true}); err != nil {
+		if OwedEntry(stepRun, root, row.Entry) {
+			if err := e.sendOwedEntry(ctx, tx, stepIssue, stepRole, row, &workers, startMarks{ruleResume: true}); err != nil {
 				return err
 			}
 			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped behind the entry its phases row names on that entry's work",
-				"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry)
+				"issue", issue.Key, "role", stepRole, "phase", stepIssue.Phase, "entry", row.Entry)
 			return nil
 		}
 		// Level with its entry: the phase's resume task rides this start, so readyWorkerTask finds
 		// the task held once the worker reports ready and writes no second start.
-		resume, err := e.ResumeTask(ctx, tx, issue)
+		resume, err := e.resumeTaskFrom(ctx, tx, stepIssue, &workers)
 		if err != nil {
 			return err
 		}
-		request.Phase, request.Task, request.ResumeTask = issue.Phase, resume, true
-	} else if !StartFor(run, root, issue.Generation, "") || !StartFor(run, root, issue.Generation, issue.Phase) {
+		request := record.ReleaseStoppedStart(issue.Tree, stepRole, issue.Generation)
+		request.Phase, request.Task, request.ResumeTask = stepIssue.Phase, resume, true
+		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", stepRole,
+			"phase", stepIssue.Phase, "ownsPhase", true)
 		return nil
 	}
+	if !StartFor(run, root, issue.Generation, "") || !StartFor(run, root, issue.Generation, issue.Phase) {
+		return nil
+	}
+	request := record.ReleaseStoppedStart(issue.Tree, role, issue.Generation)
 	if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", role,
-		"phase", issue.Phase, "ownsPhase", owns)
+		"phase", issue.Phase, "ownsPhase", false)
 	return nil
 }
 

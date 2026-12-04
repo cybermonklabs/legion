@@ -40,6 +40,7 @@
         "projectRelease.result.sandboxes.*.asked.*.answeredAt",
         "projectRelease.result.sandboxes.*.asked.*.bound",
         "projectRelease.result.sandboxes.*.asked.*.role",
+        "projectRelease.result.sandboxes.*.asked.*.token",
         "projectRelease.result.sandboxes.*.commits",
         "projectRelease.result.sandboxes.*.issue",
         "projectRelease.result.sandboxes.*.kind",
