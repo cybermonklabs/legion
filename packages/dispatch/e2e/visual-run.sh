@@ -10,15 +10,21 @@
 # run of the same binaries in the same image, which is the whole point of the layer.
 #
 # A baseline comes from this command alone. A machine with no container, an issue pod among
-# them, takes one from the full lane's run in CI instead:
+# them, takes baselines from a manual CI run instead:
 #
-#   1. gh run download <failed full-lane run id> --repo <owner>/<repo> \
-#        --name dispatch-browser-visual-<attempt>
-#   2. A failed row's -actual.png is under the results directory this script names on a failed
-#      run, at the same path inside the download.
-#   3. Copy it over e2e/__screenshots__/<project>/<route>-<scheme>.png only if every pixel that
-#      moved was meant to and a second run gave the same bytes (else the page is not settled),
-#      and say why in the commit message.
+#   1. gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f visual-update=true
+#   2. Once `dispatch-browser / visual` finishes, download its artifact:
+#        gh run download <run id> --repo cybermonklabs/legion \
+#          --name dispatch-browser-visual-<attempt> --dir <dir>
+#   3. Copy `web/src/features/*/__screenshots__` out of `packages/dispatch/` inside the download
+#      over `packages/dispatch/web/src/features/` only after reading each PNG whole and checking
+#      that every pixel that moved was meant to, commit them, and run a second comparison run
+#      (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>`, with no input) to
+#      confirm the same bytes (else the page is not settled); say why in the commit message.
+#
+# A failed comparison's `-actual.png` is under the results directory this script names on a
+# failed run (`packages/dispatch/e2e/test-results/<row>/<owner>/__screenshots__/<project>/`), at
+# the same path inside the `dispatch-browser-visual-<attempt>` artifact.
 #
 # ONE SEED, NO WRITES. One seed serves the whole run, so a page that writes state as it draws
 # would change what every row after it compares. The review seed writes each read mark a page of

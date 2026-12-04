@@ -1406,10 +1406,13 @@ the multiprocess job has a step that builds the same binary.
 
 ## The visual review, its docker run and its budgets
 
-The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
-set compared against a committed baseline, in light and in dark, at a desktop width and two
-of them again at a phone width. Eighteen pages and two, so forty comparisons, which is the
-number of PNGs under `packages/dispatch/e2e/__screenshots__`.
+The containerised visual review: the 24 desktop shot routes and 7 phone shot routes of
+packages/dispatch/e2e/review-routes.ts, compared in light and in dark by section against
+committed baselines under
+`packages/dispatch/web/src/features/<owner>/__screenshots__/<project>/` (each route's sections
+are listed in packages/dispatch/e2e/visual-sections.ts), plus two full-page shell layouts
+(desktop and phone `not-found`, in light and dark): 206 section PNGs and 4 layout PNGs, 210
+comparisons in all.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
 or a layout regression is refused at the merge rather than found the next morning, and the
@@ -1500,6 +1503,11 @@ that table, 37 s at its maximum, now runs in the producer. The steps without a b
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
 
+With the move to per-section baselines and per-section coverage, independence and granularity
+checks, the browser step's budget (25 minutes) and the job's budget (40 minutes) are provisional:
+not yet measured, set above any expected time so the first runs are not cut, until re-derived
+from measured runs by the rule above.
+
 ## Why the visual job restores go-envoy-test
 
 go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
@@ -1588,10 +1596,12 @@ wrote, whatever any other row draws, and stops the write before any other row ca
 
 ## Why the visual job's upload is always
 
-Always, not on failure alone: a reader of a green run wants the report too, and a run
-that wrote a baseline no tree holds yet - a route this layer gained - leaves it here,
-which is how that file reaches the pull request from a machine with no container. It
-holds the run's results under test-results.
+Always, not on failure alone: a reader of a green run wants the report too, and a manual
+update run (`visual-update=true`) or a run that wrote a baseline no tree holds yet leaves
+the new PNGs here, which is how they reach a branch from a machine with no container. The
+upload collects `packages/dispatch/web/src/features/*/__screenshots__` (the section and
+layout baselines), `packages/dispatch/e2e/__screenshots__` (kept for a base tree without
+the feature-local template), and the run's results under `packages/dispatch/e2e/test-results`.
 
 ## Why the visual upload keeps a pattern that matches no file
 

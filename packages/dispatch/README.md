@@ -1378,12 +1378,19 @@ server for every row of its stack, so the project sets `default: false`, `worker
 
 `e2e/review-routes.ts` lists every route of `web/src/app.tsx`, reviewed or excluded with a
 reason, and two layers read it: the axe scan of `e2e/accessibility.e2e.ts` and the visual review
-of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`;
-`e2e/accessibility-exclusions.ts` takes an entry only where the fix would change what another row
-claims. A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+of `e2e/visual.e2e.ts`. Each shot route's sections are listed in `e2e/visual-sections.ts`, and
+each section's baseline is committed beside the feature that owns it at
+`web/src/features/<owner>/__screenshots__/<project>/<route>-<section>-<scheme>.png` (the two
+full-page shell layouts, desktop and phone `not-found`, live under
+`web/src/features/shell/__screenshots__/<project>/layout-<route>-<scheme>.png`). Before taking
+shots in each colour scheme, every visual row runs coverage, independence and granularity checks
+(`e2e/visual-coverage.ts`) so no visible part of a shot page goes uncovered, growing one section
+never resizes another, and a section that holds separate parts is split or carries its reason. An
+axe finding is fixed in `web/src`; `e2e/accessibility-exclusions.ts` takes an entry only where
+the fix would change what another row claims. A baseline comes only from the pinned container,
+through `e2e/visual-run.sh --update-snapshots` locally or
+`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f visual-update=true` in CI
+on a machine with no container; the script's header says how to take baselines from the artifact.
 
 A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
 `bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
