@@ -1097,9 +1097,10 @@ test("issue header suggests its project's default repository, and a child resolv
     // words, which is what a screen reader hears.
     await expect(control).toHaveValue("");
     await expect(control).toHaveAttribute("placeholder", "acme/widgets");
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    // Where the repository comes from reads "from the project", or "from KEY" where an issue
+    // above it holds one: the design's words (11.2, Code; step 9's review, fix 29), in place of
+    // "inherited or the project's default", which named neither.
+    await expect(control).toHaveAccessibleDescription("acme/widgets, from the project");
     // The box suggests the project's default repository; another project's is not offered.
     await expect.poll(() => repoSuggestions(control)).toEqual(["acme/widgets"]);
 
@@ -1195,9 +1196,7 @@ test("an open issue's header follows its project's default repository as it is s
     await putProjectDefaultRepository("CORE", "acme/gadgets");
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(control).toHaveAttribute("placeholder", "acme/gadgets");
-    await expect(control).toHaveAccessibleDescription(
-      "acme/gadgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/gadgets, from the project");
     await expect.poll(() => repoSuggestions(control)).toEqual(["acme/gadgets"]);
 
     // The default cleared: nothing resolves, and there is nothing to suggest.

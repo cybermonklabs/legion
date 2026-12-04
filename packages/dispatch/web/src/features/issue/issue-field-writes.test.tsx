@@ -2594,7 +2594,8 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
     expect(alert).toHaveTextContent("acme/gadgets cannot be the repository of CORE-1");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(box().value).toBe("");
-    expect(described()).toBe("acme/widgets, inherited or the project's default");
+    // The design's words for where it comes from (11.2, Code; step 9's review, fix 29).
+    expect(described()).toBe("acme/widgets, from the project");
     const [row] = client.getQueryData<IssueSummary[]>(listKey) ?? [];
     expect([row?.repo, row?.resolved_repo]).toEqual([null, "acme/widgets"]);
     // The issue is read again, as Dispatch holds it.
@@ -2615,15 +2616,13 @@ test("an Inherit pick of the repository shows the repository the issue showed be
     await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
     await typeRepo(user, box, "");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ repo: null }]));
-    expect(described()).toBe("acme/gadgets, inherited or the project's default");
+    expect(described()).toBe("acme/gadgets, from the project");
 
     await act(async () => {
       save.resolve({ ...issue, repo: null, resolved_repo: "acme/widgets" });
       await save.promise;
     });
-    await waitFor(() =>
-      expect(described()).toBe("acme/widgets, inherited or the project's default")
-    );
+    await waitFor(() => expect(described()).toBe("acme/widgets, from the project"));
   } finally {
     unmount();
     patchIssue.mockRestore();

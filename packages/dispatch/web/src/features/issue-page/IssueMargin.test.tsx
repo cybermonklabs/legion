@@ -3826,9 +3826,12 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
         // Code; step 9's review, fix 29), so the link stands one press from it.
         const row = await drawnRow(PROPERTY_LABELS.files);
         if (within(row).queryByRole("link", { name: /^notes-02\.md/ }) === null) {
-          within(row)
-            .getByRole("button", { name: new RegExp(`^${PROPERTY_LABELS.files} \\(`) })
-            .click();
+          const count = within(row).getByRole("button", {
+            name: new RegExp(`^${PROPERTY_LABELS.files} \\(`),
+          });
+          // The press opens the list, which is a state change: inside `act`, so React's render
+          // lands before the link is read and the row prints no act message.
+          act(() => count.click());
         }
         return within(row).findByRole("link", { name: /^notes-02\.md/ });
       },

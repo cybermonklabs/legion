@@ -260,6 +260,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^status-icon-rings-/,
       new RegExp(`^select Priority of ${seeded.key}$`),
       /^issue-header$/,
+      // The tree's own row, which carries the navigation control, the crumbs and the header's
+      // acts on one line below 768 px (step 9's review, fix 7; `IssueIdentityRow.tsx`).
+      /^issue-identity$/,
       /^issue-state-actions$/,
       /^issue-pull-line$/,
       /^issue-whose-turn$/,
@@ -283,7 +286,15 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       const header = issueHeader(page);
       const band = identityBand(page);
       const inTheHeader: readonly (readonly [string, Locator, (string | RegExp)?])[] = [
-        ["the project", band.getByText(HEADER_PROJECT, { exact: true }), HEADER_PROJECT],
+        // The project and the "›" after it stand from 768 px up. Below that the tree begins at
+        // the parent, as the design's 18.1 draws it at 390 px ("INFRA-222 › INFRA-481"), and
+        // the navigation this row opens reaches the project's own page (11.1 row 9; step 9's
+        // review, fix 7).
+        ...(width < 768
+          ? []
+          : ([
+              ["the project", band.getByText(HEADER_PROJECT, { exact: true }), HEADER_PROJECT],
+            ] as const)),
         // The link's name is "KEY Title", whole: the breadcrumb carries no tooltip now and says
         // the parent's title in its name instead (Verification v60, row 33; row 28's clause).
         ["the parent", header.getByRole("link", { name: new RegExp(`^${seeded.parentKey}\\b`) })],
@@ -297,6 +308,12 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
         ["the count of what waits", waitingCount(page), /^Waiting on you · \d+$/],
       ];
+      if (width < 768) {
+        await expect(
+          band.getByText(HEADER_PROJECT, { exact: true }),
+          `the project is drawn in the header at ${width} px, where the tree begins at the parent`
+        ).toBeHidden();
+      }
       for (const [name, at, words] of inTheHeader) {
         await expect(at, `${name} is not drawn in the header at ${width} px`).toBeVisible();
         if (words !== undefined) {
@@ -395,8 +412,11 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         `the header draws parts its list does not name at ${width} px`
       ).toEqual([]);
       // The list holds the words the header draws as text, so a property drawn that way is in it.
+      // Below 768 px the project is not among them: the tree begins at the parent there.
       expect(
-        [`text ${HEADER_PROJECT}`, `text ${seeded.key}`].filter((words) => !parts.includes(words)),
+        [...(width < 768 ? [] : [`text ${HEADER_PROJECT}`]), `text ${seeded.key}`].filter(
+          (words) => !parts.includes(words)
+        ),
         `the header's parts leave out the words it draws as text at ${width} px`
       ).toEqual([]);
       // The status's part carries its own word now (`select Status In progress`, row 33), so

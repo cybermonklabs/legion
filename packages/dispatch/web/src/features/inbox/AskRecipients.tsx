@@ -416,17 +416,11 @@ export function AskRecipients({
                       />
                     </span>
                   ) : (
-                    // A session with no title is named by the page's word, never by its id,
-                    // which names nobody (the design's Part 2, 9.2 row 4, root R22; step 9's
-                    // review, fix 25). Its id stays the tooltip, as a named one's does.
-                    <span title={row.id}>
-                      <AgentName
-                        kind="static"
-                        sessionId={row.id}
-                        storedTitle={undefined}
-                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-                      />
-                    </span>
+                    // A role route no session holds is the route itself, named by its own words
+                    // ("role:reviewer"): the page's word for an untitled session names a
+                    // session, and this row names none (`reachRows`: `reaches` is false only
+                    // for a role nobody holds). Its id stays the tooltip.
+                    <span title={row.id}>{row.id}</span>
                   )}
                   <span className="text-xs italic">{row.via}</span>
                   {row.reachUnknown ? (

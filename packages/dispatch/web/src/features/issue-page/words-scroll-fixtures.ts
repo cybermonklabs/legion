@@ -17,10 +17,14 @@ export interface StyleRule {
 
 /**
  * The rules of `styles.css` that give a block in a node's words a sideways scroll of its own
- * (decision 282): each names `[data-node-words]` and declares `overflow-x: auto`. A unit test's
- * DOM applies the rules a test gives it, and `getComputedStyle` reads them back, but it never
- * loads `styles.css`: a case that reads what these rules do appends them itself
- * (`wordsScrollSheet`). Throws where `styles.css` holds none, so no case passes on no rules.
+ * (decision 282): each names a Markdown body (`.dispatch-markdown`, which a node's words draw
+ * their text in) and declares `overflow-x: auto`. The rule covered `[data-node-words]` alone
+ * until step 9's review, fix 28, where a code block clipped at a card's edge moved it onto
+ * every Markdown body - a comment, an ask, a message, a node's words - so one rule now scrolls
+ * them all. A unit test's DOM applies the rules a test gives it, and `getComputedStyle` reads
+ * them back, but it never loads `styles.css`: a case that reads what these rules do appends
+ * them itself (`wordsScrollSheet`). Throws where `styles.css` holds none, so no case passes on
+ * no rules.
  */
 export function wordsScrollRules(): StyleRule[] {
   const css = withoutComments(
@@ -35,7 +39,7 @@ export function wordsScrollRules(): StyleRule[] {
     const declared = new Set(
       ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)
     );
-    return prelude.includes("[data-node-words]") && declared.has("overflow-x: auto")
+    return prelude.includes(".dispatch-markdown") && declared.has("overflow-x: auto")
       ? [{ declared, selectors: prelude }]
       : [];
   });

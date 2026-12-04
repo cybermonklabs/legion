@@ -4,6 +4,7 @@
  * an item's one strip reach every control by touch and by key. Each row runs in the `iphone`
  * project alone (`@phone-only`), at a phone's whole screen.
  */
+import { ASK_CARD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { createAsk, createIssue, createProject, resolveAsk } from "./api";
 import { inboxSearchBox } from "./inbox-filter";
 import {
@@ -14,7 +15,7 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -251,8 +252,10 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await expect(askRow).toContainText("e2e-session-title");
     await expect(askRow.locator("[data-inbox-row-text]")).toContainText(seed.shortQuestion);
     const threadRow = inboxRow(page, seed.thread);
+    // The head names the session: its title where the registry holds one, else the page's word
+    // for a session with no title, never its id (root R22; step 9's review, fix 25).
     await expect(threadRow.locator("[data-inbox-row-head]")).toContainText(
-      `${THREAD_SESSION.session_id.slice(0, 8)}`
+      ASK_CARD_WORDS.unnamed_agent
     );
     await expect(threadRow.locator("[data-inbox-row-text]")).toContainText(
       "Two hours from tonight, after the freeze lifts."

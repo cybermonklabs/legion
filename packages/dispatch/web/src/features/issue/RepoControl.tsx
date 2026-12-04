@@ -183,7 +183,7 @@ export type RepoControlFailure = {
  * The box shows the issue's own repository and nothing else, so the repository it resolves to -
  * its nearest ancestor's in its own project, else the project's default - is its placeholder,
  * which is what an empty box stands for; the description (`aria-describedby`, an `sr-only` span)
- * says the same in words, with `, inherited or the project's default` after it when it is not the
+ * says the same in words, with `, from the project` or `, from KEY` after it when it is not the
  * issue's own, and `No repository` when none resolves. A clear control inside the box, shown only
  * while the issue has a repository of its own, puts it back to inheriting; emptying the box does
  * the same.
@@ -206,7 +206,7 @@ export type RepoControlFailure = {
  * page's words with their marks and carries no `title`. `Repository:` is the page's label, and
  * `inRow` draws the control as the value of a row of Details, which draws the label, so the
  * control draws none of its own. The description says the page's words around the repository,
- * which is the issue's value, and the page's "inherited or the project's default" is drawn beside
+ * which is the issue's value, and the page's "from the project" or "from KEY" is drawn beside
  * the box, or beside the text that takes its place in a row of Details, too, hidden from
  * assistive technology because the description already says it. The clear control's `title` is
  * its description there (`aria-describedby`), so its name stays `Clear the repository of <KEY>`

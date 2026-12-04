@@ -583,10 +583,9 @@ test("RepoControl describes the repository the issue resolves to", async () => {
   const description = () =>
     document.getElementById(box().getAttribute("aria-describedby") ?? "")?.textContent ?? null;
   for (const [own, want] of [
-    [
-      { repo: null, resolvedRepo: "acme/widgets" },
-      "acme/widgets, inherited or the project's default",
-    ],
+    // Where it comes from, in the design's words: the project's default, or an issue above it
+    // by its key (11.2, Code; step 9's review, fix 29).
+    [{ repo: null, resolvedRepo: "acme/widgets" }, "acme/widgets, from the project"],
     [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
     [{ repo: null, resolvedRepo: null }, "No repository"],
   ] as const) {

@@ -9,7 +9,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -141,10 +141,12 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   return (
     <NoTooltips>
       <PublishedReferenceNames published={names.published}>
-        <div
-          className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-          ref={walkRoot}
-        >
+        {/* Dashboard draws no frame of its own: its parts stand on the page's own column, so
+            the one frame a reader sees between that column and a card's words is the card's
+            (step 9's review, visual issue a #8; the design's 21.2 rules 1 and 8). A panel of
+            its own, 16 px and a border inside the page, nested that column a second time and,
+            with the list item's frame under it, stood the words 67 px inside a 390 px window. */}
+        <div className={`space-y-6 ${pagePaperBg} ${pageInkText}`} ref={walkRoot}>
           <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
           <WaitingList
             decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}

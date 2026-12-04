@@ -2467,7 +2467,7 @@ test("row 22: a settled ask names its state once and draws one body @phone", asy
         ASK_DECLINE_WORDS.decline,
         open.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).first(),
       ],
-      ["Referenced by 1", open.getByRole("button", { name: /^Referenced by 1$/ }).first()],
+      ["Referenced by (1)", open.getByRole("button", { name: /^Referenced by \(1\)$/ }).first()],
       ["the fold over the earlier replies", foldOf(open)],
     ] as const) {
       const drawn = await typeOf(control, `the open question ${where}: ${what}`);
@@ -3974,8 +3974,9 @@ const CARD_FIELDS: readonly CardField[] = [
   },
   {
     check: ({ named, scope }) =>
-      // "Referenced by N", with no brackets, a quiet control in the ink (CR-6, row 22).
-      soft(scope.getByRole("button", { name: /^Referenced by 1$/ }), named).toBeVisible(),
+      // "Referenced by (N)", the count in brackets, a quiet control in the ink (the design's
+      // 9.2 row 11; step 9's review, fix 29; CR-6, row 22).
+      soft(scope.getByRole("button", { name: /^Referenced by \(1\)$/ }), named).toBeVisible(),
     name: "Referenced by",
     shapes: ["question"],
   },
@@ -9812,5 +9813,80 @@ test("row 56: grouped by priority, the band says it and every row's issue starts
       [...new Set(starts)],
       `${named}: the x each row's issue starts at, ${starts.join(", ")}`
     ).toHaveLength(1);
+  }
+});
+
+// Step 9's review, visual issue a #8, "phone layout": at 390 px Dashboard drew every card
+// inside three frames - the panel around the whole of Dashboard, the list item's own frame and
+// the card's own - with their edges at about 16, 33 and 46 px, which left a text column of
+// about 265 px of 390 (every 390 px picture of `dashboard-1196-new`, `dashboard-481-new`,
+// `dashboard-6366-new` and `dashboard-2947`; the design's 21.2 rules 1, 8 and 9). One card's
+// chrome, not three: the page's own column is the one inset over the window's edge, the card's
+// own content edge the one inset inside it, and nothing of Dashboard's nests between them.
+test("row 57: at 390 px a Dashboard card's words start one card inset inside the page @phone", async ({
+  page,
+}) => {
+  const seed = await seedOpenAsk({ replies: 0 });
+  // Both hosts of the one list (`dashboard/WaitingList.tsx`): today's page's first tab, and the
+  // new page's opening view.
+  for (const [address, where] of [
+    [`/issues/${seed.issueKey}/dashboard`, "today's page"],
+    [`/issues/${seed.issueKey}/dashboard?issue_page=new`, "the new page"],
+  ] as const) {
+    const named = `Dashboard on ${where} at 390 px`;
+    await at(page, 390);
+    await page.goto(address);
+    const card = page.locator(`[data-testid^="dashboard-item-"] [data-ask-card="${seed.askId}"]`);
+    await expect(card, `${named}: the question's card in the list`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    const nesting = await card.evaluate((node) => {
+      const main = node.closest("main");
+      if (main === null) throw new Error("the card stands in no main");
+      // The page's own column, which carries the page's inset: today's page draws it as
+      // `<main>`'s own padding, the new page as the issue's column inside it
+      // (`issue-page/IssueOutlinePage.tsx`). Every box between that column and the card draws a
+      // frame Dashboard nests inside the page's own.
+      const frames: string[] = [];
+      let column: Element = main;
+      for (let box = node.parentElement; box !== null && box !== main; box = box.parentElement) {
+        if (box.dataset.testid === "issue-column") {
+          column = box;
+          break;
+        }
+        const style = getComputedStyle(box);
+        const inset =
+          Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.borderLeftWidth);
+        if (inset > 0) frames.push(`${box.tagName.toLowerCase()} ${Math.round(inset)} px`);
+      }
+      const style = getComputedStyle(column);
+      const body = node.querySelector("[data-ask-body]");
+      if (body === null) throw new Error("the card draws no ask body");
+      return {
+        columnLeft:
+          column.getBoundingClientRect().left +
+          column.clientLeft +
+          Number.parseFloat(style.paddingLeft),
+        frames,
+        textWidth: body.getBoundingClientRect().width,
+      };
+    });
+    expect(
+      nesting.frames,
+      `${named}: the boxes that nest between the page's column and the card`
+    ).toEqual([]);
+    // One card inset: the card's own 12 px content edge and the 1 px of its frame, which is the
+    // whole of what stands between the page's column and the words.
+    const inset =
+      Math.round((await wordsAtContentEdge(page, seed.askId)).wordsLeft) -
+      Math.round(nesting.columnLeft);
+    expect(
+      inset,
+      `${named}: the card's words start ${inset} px inside the page's column, against one card inset`
+    ).toBeLessThanOrEqual(16);
+    expect(
+      Math.round(nesting.textWidth),
+      `${named}: the card's text column is ${Math.round(nesting.textWidth)} px of 390`
+    ).toBeGreaterThanOrEqual(300);
   }
 });

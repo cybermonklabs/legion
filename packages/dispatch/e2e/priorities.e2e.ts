@@ -3435,8 +3435,13 @@ test("a person places an issue under a priority from the issue and takes it off 
     await openIssueDetails(page);
 
     // The picker after the chips in the Advances row of the header's Details, as the labels' is
-    // after theirs: a tick stages the set and the close writes it.
-    const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
+    // after theirs: a tick stages the set and the close writes it. In a row of Details the
+    // trigger says "Add a priority to KEY" while the issue advances none and "Edit priorities"
+    // once it advances one (the design's 11.2, Where it sits; step 9's review, fix 29), so the
+    // row holds it by either name.
+    const picker = chipsLine(page).getByRole("button", {
+      name: new RegExp(`^(Edit priorities|Add a priority to ${seed.clock})$`),
+    });
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
       .getByRole("option", { exact: true, name: `#2 ${seed.titles[1]}` });

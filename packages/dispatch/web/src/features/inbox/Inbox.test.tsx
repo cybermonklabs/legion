@@ -433,7 +433,9 @@ test("Inbox keeps an agent's latest reply on its Waiting-on-you row", async () =
 
   try {
     await screen.findByText("Which approach?");
-    expect(screen.getByText(wholeText("session:session-… replied"))).toBeTruthy();
+    // A session with no title is named by the page's word, never by its id (root R22; step 9's
+    // review, fix 25), so the chip reads the word and "replied".
+    expect(screen.getByText(wholeText("An agent replied"))).toBeTruthy();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -911,9 +913,10 @@ test("Inbox ?section=needs-you keeps only the agent's asks waiting on the viewer
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)"]);
-    // No live agent carries the title, so the chip falls back to the asks' author label.
+    // No live agent carries the title, and a session with no title is named by the page's word
+    // rather than by its id (root R22; step 9's review, fix 25).
     expect(screen.getByRole("link", { name: "Clear agent filter" }).textContent).toBe(
-      "Asks from session:session-… waiting on you · clear"
+      "Asks from An agent waiting on you · clear"
     );
   } finally {
     view.unmount();
@@ -1658,12 +1661,12 @@ test("an ask card offers backlinks only when the batched count says it has some"
   try {
     const citedCard = await screen.findByTestId("ask-ask-cited");
     const uncitedCard = screen.getByTestId("ask-ask-uncited");
-    expect(within(citedCard).getByRole("button", { name: "Referenced by 2" })).toBeTruthy();
+    expect(within(citedCard).getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
     expect(within(uncitedCard).queryByText(/Referenced by/)).not.toBeInTheDocument();
     // The count came with the list: no card fetches the graph until the reader opens one.
     await waitFor(() => expect(mocks.getReferences).toHaveBeenCalledTimes(0));
 
-    await user.click(within(citedCard).getByRole("button", { name: "Referenced by 2" }));
+    await user.click(within(citedCard).getByRole("button", { name: "Referenced by (2)" }));
     await waitFor(() => expect(mocks.getReferences).toHaveBeenCalledTimes(1));
   } finally {
     unmount();
@@ -1682,7 +1685,7 @@ test("an unavailable backlink list stays quiet beside an ask card", async () => 
 
   try {
     const card = await screen.findByTestId("ask-ask-backlink");
-    await user.click(within(card).getByRole("button", { name: "Referenced by 1" }));
+    await user.click(within(card).getByRole("button", { name: "Referenced by (1)" }));
     expect(await within(card).findByText("Referenced by unavailable.")).toBeTruthy();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Retry" })).toBeTruthy();

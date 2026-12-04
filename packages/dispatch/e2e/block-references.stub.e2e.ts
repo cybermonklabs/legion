@@ -111,10 +111,11 @@ twiceTest(
     // What references the issue is a row of the header's Details, whose control draws the count.
     await openIssueDetails(page);
     // The target's own spec is attached to it, and each citing paragraph counts once.
-    // The control reads "Referenced by N", with no brackets (CR-6 of
+    // The control reads "Referenced by (N)", the count in brackets as the design writes it
+    // (9.2 row 11; step 9's review, fix 29, which took the bare count off CR-6 of
     // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be); the panel's own
     // heading keeps its count in brackets.
-    const toggle = page.getByRole("button", { name: /^Referenced by 3$/ });
+    const toggle = page.getByRole("button", { name: /^Referenced by \(3\)$/ });
     await expect(toggle).toBeVisible();
     await toggle.click();
     const references = page.getByRole("region", { name: "Referenced by" });

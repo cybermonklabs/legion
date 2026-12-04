@@ -314,7 +314,16 @@ export function WaitingList({
         <ol className="space-y-3">
           {shown.map((item) => (
             <li
-              className={`rounded-xl border p-3 ${pageHairBorder}`}
+              // A question and an approval request are the one ask card, which draws the card's
+              // own frame and its own content edge (`issue-page/AskRowCard`): a frame here would
+              // nest a second one around those words, where the design draws one card's chrome
+              // (step 9's review, visual issue a #8; 21.2 rules 1 and 8). Every other item draws
+              // no frame of its own, so the list gives it this one.
+              className={
+                item.kind === "question" || item.kind === "approval"
+                  ? "min-w-0"
+                  : `rounded-xl border p-3 ${pageHairBorder}`
+              }
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >

@@ -80,10 +80,11 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.goto("/");
   // At 390 px the Inbox lists short rows; the question's card is read in the view its row opens.
-  // A card's control reads "Referenced by N" with no brackets: it is a quiet control of the
-  // design language, not a link (CR-6; `refs/ReferencedBy.tsx`'s `ReferencedByToggle`).
+  // A card's control reads "Referenced by (N)", the count in brackets as the design writes it
+  // (9.2 row 11; step 9's review, fix 29): a quiet control of the design language, not a link
+  // (CR-6; `refs/ReferencedBy.tsx`'s `ReferencedByToggle`).
   const phoneCard = await askCard(page, decision.id);
-  await phoneCard.getByRole("button", { name: /^Referenced by 1$/ }).click();
+  await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
     `Message · ${source.key}`
   );
@@ -102,7 +103,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await page.setViewportSize({ height: 900, width: 1440 });
   const desktopCard = await askCard(page, decision.id);
   await expect(desktopCard).toBeVisible();
-  await desktopCard.getByRole("button", { name: /^Referenced by 1$/ }).click();
+  await desktopCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(desktopCard.getByRole("region", { name: "Referenced by" })).toContainText(
     `Message · ${source.key}`
   );
@@ -188,7 +189,7 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
   };
   const live = { timeout: 30_000 };
   await expect(
-    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by 1$/ })
+    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by \(1\)$/ })
   ).toBeVisible(live);
   await expect(
     (await openCard(uncited.id)).getByRole("button", { name: /^Referenced by/ })
@@ -202,10 +203,10 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
   });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(
-    (await openCard(uncited.id)).getByRole("button", { name: /^Referenced by 1$/ })
+    (await openCard(uncited.id)).getByRole("button", { name: /^Referenced by \(1\)$/ })
   ).toBeVisible(live);
   await expect(
-    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by 2$/ })
+    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by \(2\)$/ })
   ).toBeVisible(live);
 
   // A comment that replies to no ask is the other half of #1248's subtraction.
@@ -214,13 +215,13 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
   });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(
-    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by 3$/ })
+    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by \(3\)$/ })
   ).toBeVisible(live);
 
   await editComment(note.id, { body: "Withdrawn; nothing to wait on." });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(
-    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by 2$/ })
+    (await openCard(cited.id)).getByRole("button", { name: /^Referenced by \(2\)$/ })
   ).toBeVisible(live);
 });
 
@@ -272,7 +273,7 @@ test("an answered decision keeps its backlink control and still moves with a lat
   // The page hosts this ask twice — the decision block and the margin sheet; the block is the
   // one the reader answers in, and it keeps rendering the card once the ask is answered.
   const card = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
-  await expect(card.getByRole("button", { name: /^Referenced by 1$/ })).toBeVisible(live);
+  await expect(card.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible(live);
 
   // The compact card's answer box stands in place.
   const answer = card.getByLabel("Your answer");
@@ -282,13 +283,13 @@ test("an answered decision keeps its backlink control and still moves with a lat
   await expect(card).toContainText("Ship it.", live);
   // The answer response is the one ask shape that carries no count: the control the reader was
   // shown must not vanish with it.
-  await expect(card.getByRole("button", { name: /^Referenced by 1$/ })).toBeVisible(live);
+  await expect(card.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible(live);
 
   await createMessage(source.key, {
     body: `Second citation of dispatch://${target.key}/ask/${decision.id}.`,
   });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(card.getByRole("button", { name: /^Referenced by 2$/ })).toBeVisible(live);
+  await expect(card.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible(live);
 });
 
 // An ask's clarification thread is rendered on the card itself; counting those replies as
@@ -322,7 +323,7 @@ test("an Inbox card gains its count when a project document cites the ask", asyn
     content: `# Decision record\n\nWaiting on dispatch://${issue.key}/ask/${decision.id}.\n`,
     name: "Decision record",
   });
-  await expect(askCard.getByRole("button", { name: /^Referenced by 1$/ })).toBeVisible({
+  await expect(askCard.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -352,7 +353,7 @@ test("an Inbox card gains its count when a document edit cites the ask", async (
       },
     ],
   });
-  await expect(askCard.getByRole("button", { name: /^Referenced by 1$/ })).toBeVisible({
+  await expect(askCard.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -462,7 +463,7 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
   await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(20);
   await expect(inboxList(page).getByText("Decision 20?")).toBeVisible();
   const citedCard = await askCard(page, cited.id);
-  const panelControl = citedCard.getByRole("button", { name: /^Referenced by 1$/ });
+  const panelControl = citedCard.getByRole("button", { name: /^Referenced by \(1\)$/ });
   await expect(panelControl).toBeVisible();
   expect(referenceReads).toBe(0);
 
