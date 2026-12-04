@@ -485,8 +485,8 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
   for (const file of configFiles) {
     const settings = object(Bun.YAML.parse(await readFile(file, "utf8")));
     for (const role of Object.keys(object(settings.modelRoles))) roles.add(role);
-    for (const provider of items(settings.disabledProviders)) {
-      if (typeof provider === "string") disabled.add(provider);
+    for (const name of items(settings.disabledProviders)) {
+      if (typeof name === "string") disabled.add(name);
     }
     const modelSettings = JSON.stringify([
       settings.enabledModels,
