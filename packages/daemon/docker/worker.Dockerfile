@@ -990,11 +990,11 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
 # 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
-# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, no
-# rename ran, or a renamer stopped before the runs ended. The number of runs is the one at which the
-# worker image's tar before patch 0004-openat2-eagain-retry.patch showed the race: in the stage's
-# Alpine image on a GitHub-hosted runner, it printed "Resource temporarily unavailable" 55 times in
-# 2000 runs with 2 renamers, in about 9 seconds.
+# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, or
+# if every run passed but no rename ran or a renamer stopped early or wrote no count. The number of
+# runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
+# showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
+# temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
 # A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
 # of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script

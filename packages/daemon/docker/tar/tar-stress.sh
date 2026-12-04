@@ -58,8 +58,10 @@
 # victimdir from victimexp, so that each run's verdict is its own.
 #
 # After the runs it stops the renamers: it creates `stop`, waits for them and sums their counts.
-# When they made no rename, nothing raced the lookups: it says so and exits 3. When a renamer
-# stopped early or wrote no count, renames did not race every run: it says so and exits 3.
+# When every run passed but the renamers made no rename, nothing raced the lookups; when every run
+# passed but a renamer stopped early or wrote no count, it cannot show that renames raced every
+# run. In both cases it says so and exits 3. When a run failed, it prints the result lines and
+# FAIL whatever the renamers did.
 #
 # Each line it prints, but for the result lines below, is a note that starts with
 # `tar-stress (LABEL):`. The notes are TAR's first --version line; the probe's answer; why a run
@@ -90,9 +92,9 @@
 #
 # Exit status: 0 on PASS; 1 on FAIL, or when a setup step fails; 2 for a wrong argument, with the
 # usage on stderr; 3 when the run proves nothing (OPENAT2_ENOSYS names no program, the probe's
-# answer is not a file descriptor, the renamers made no rename, or a renamer stopped early or wrote
-# no count); 130 after SIGINT and 143 after SIGTERM. It is POSIX sh, for Alpine's busybox ash and
-# for Debian's and Ubuntu's dash.
+# answer is not a file descriptor, or every run passed but the renamers made no rename or a renamer
+# stopped early or wrote no count); 130 after SIGINT and 143 after SIGTERM. It is POSIX sh, for
+# Alpine's busybox ash and for Debian's and Ubuntu's dash.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -344,12 +346,12 @@ while [ "$i" -le "$renamers" ]; do
   renames=$((renames + count))
   i=$((i + 1))
 done
-if [ "$renames" -eq 0 ]; then
+if [ "$failed" -eq 0 ] && [ "$renames" -eq 0 ]; then
   note "the renamers made no rename, so nothing raced the lookups: this run proves nothing"
   exit 3
 fi
-if [ "$stopped" -eq 1 ]; then
-  note "a renamer stopped before the runs ended, so renames did not race every run: this run proves nothing"
+if [ "$failed" -eq 0 ] && [ "$stopped" -eq 1 ]; then
+  note "a renamer stopped early or wrote no count, so this run cannot show that renames raced every run: this run proves nothing"
   exit 3
 fi
 
