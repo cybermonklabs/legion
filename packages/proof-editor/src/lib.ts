@@ -21,45 +21,115 @@
  * any app-shell singleton.
  */
 
-import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from "./editor/schema/block-ids";
-import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import { documentFromJSON, type DocumentJSON } from "./document-json";
 import {
-  assertCreatable,
-  blockSchemaPlugins,
-  creatableDomParser,
-  type BlockSchema,
-  type HostBlockRenderer,
-} from "./block-schema";
-import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
-import {
-  Editor,
-  rootCtx,
   defaultValueCtx,
+  Editor,
   editorViewCtx,
   parserCtx,
+  prosePluginsCtx,
   remarkCtx,
+  remarkStringifyOptionsCtx,
+  rootCtx,
   schemaCtx,
   serializerCtx,
-  remarkStringifyOptionsCtx,
-  prosePluginsCtx,
 } from "@milkdown/core";
-import { ParserState } from "@milkdown/transformer";
-import { commonmark, linkSchema } from "@milkdown/preset-commonmark";
-import { gfm } from "@milkdown/preset-gfm";
-import { history } from "@milkdown/plugin-history";
+import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { clipboard } from "@milkdown/plugin-clipboard";
 import {
+  type CollabService,
   collab,
   collabServiceCtx,
-  type CollabService,
   type YSyncOpts,
 } from "@milkdown/plugin-collab";
-import { listener } from "@milkdown/plugin-listener";
 import { cursor } from "@milkdown/plugin-cursor";
-import { clipboard } from "@milkdown/plugin-clipboard";
+import { history } from "@milkdown/plugin-history";
+import { listener } from "@milkdown/plugin-listener";
+import { commonmark, linkSchema } from "@milkdown/preset-commonmark";
+import { gfm } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
+import { ParserState } from "@milkdown/transformer";
+import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
+import {
+  agentCursorCtx,
+  agentCursorPlugin,
+} from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
+import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
+import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
+import {
+  collabCursorBuilder,
+  collabSelectionBuilder,
+} from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
+import { findHighlightsPlugin } from "proof-sdk-upstream/src/editor/plugins/find-highlights";
+import type { HeatMapMode } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
+import {
+  heatmapCtx,
+  heatmapPlugin,
+} from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
+import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
+import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
+import {
+  applyRemoteMarks as applyRemoteMarksMutation,
+  marksPlugins,
+  type StoredMark,
+  setDefaultMarkdownParser,
+} from "proof-sdk-upstream/src/editor/plugins/marks";
+import { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/placeholder";
+import { suggestionsPlugins } from "proof-sdk-upstream/src/editor/plugins/suggestions";
+import { tableKeyboardPlugin } from "proof-sdk-upstream/src/editor/plugins/table-keyboard";
+import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
+import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
+import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
+import { remarkProofMarksPlugin } from "proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
+import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
+import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from "./ask-content";
+import {
+  assertCreatable,
+  type BlockSchema,
+  blockSchemaPlugins,
+  creatableDomParser,
+  type HostBlockRenderer,
+} from "./block-schema";
+import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import type { ProofEditorAccess } from "./dispatch-action-bar";
+import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
+import { configureDispatchLinks } from "./dispatch-links";
+import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
+import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
+import {
+  dispatchMarkHandler,
+  dispatchMarkPlugins,
+  remarkDispatchMarksPlugin,
+} from "./dispatch-marks";
+import { registerPopoverHookInstance } from "./dispatch-popover-hook";
+import { remarkSoftBreakAsSpace } from "./dispatch-soft-breaks";
+import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from "./editor/schema/block-ids";
+import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import type { ChangeDecorations } from "./editor-change-decorations";
+import {
+  setChangeDecorations as applyChangeDecorations,
+  editorChangeDecorationsPlugin,
+} from "./editor-change-decorations";
+import type { BlockMark } from "./editor-highlights";
+import {
+  setBlockMarks as applyBlockMarks,
+  editorHighlightsPlugin,
+  pulseHighlight,
+  setActiveHighlights,
+} from "./editor-highlights";
+import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from "./html-blocks";
+import { libraryRemarkDirectivePlugin } from "./lib-remark-directive-plugin";
+import { libraryRemarkFrontmatterPlugin } from "./lib-remark-frontmatter-plugin";
+import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
+import type { MermaidDrawer } from "./mermaid-svg";
+import { libraryRemarkNestedLinksPlugin } from "./nested-links";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -67,118 +137,61 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
-import { keepTheEditableInItsBox } from "./view-container";
-import type { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
-import type { EditorView } from "@milkdown/kit/prose/view";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
-
-import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
-import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
-import { libraryRemarkFrontmatterPlugin } from "./lib-remark-frontmatter-plugin";
-import { libraryRemarkDirectivePlugin } from "./lib-remark-directive-plugin";
-import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from "./html-blocks";
-import { libraryRemarkNestedLinksPlugin } from "./nested-links";
-import { libraryRemarkKeepAddressesWholePlugin } from "./whole-addresses";
 import { liveTypedBlocksRemarkPlugin } from "./read-only-directives";
-import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from "./ask-content";
-import { remarkProofMarksPlugin } from "proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
-
-import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
-import {
-  heatmapPlugin,
-  heatmapCtx,
-} from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import type { HeatMapMode } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import {
-  agentCursorPlugin,
-  agentCursorCtx,
-} from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
-import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
-import { suggestionsPlugins } from "proof-sdk-upstream/src/editor/plugins/suggestions";
-import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
-import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import { findHighlightsPlugin } from "proof-sdk-upstream/src/editor/plugins/find-highlights";
-import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
-import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
-import type { MermaidDrawer } from "./mermaid-svg";
-import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
-import { tableKeyboardPlugin } from "proof-sdk-upstream/src/editor/plugins/table-keyboard";
-import { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/placeholder";
-import {
-  collabCursorBuilder,
-  collabSelectionBuilder,
-} from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
-import {
-  marksPlugins,
-  setDefaultMarkdownParser,
-  applyRemoteMarks as applyRemoteMarksMutation,
-  type StoredMark,
-} from "proof-sdk-upstream/src/editor/plugins/marks";
-
-import {
-  dispatchMarkPlugins,
-  remarkDispatchMarksPlugin,
-  dispatchMarkHandler,
-} from "./dispatch-marks";
-import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
-import type { ProofEditorAccess } from "./dispatch-action-bar";
-import { registerPopoverHookInstance } from "./dispatch-popover-hook";
-import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
-import { remarkSoftBreakAsSpace } from "./dispatch-soft-breaks";
-import { configureDispatchLinks } from "./dispatch-links";
-import { caretAfterTypingPlugin } from "./caret-after-typing";
-import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
+import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
-  editorHighlightsPlugin,
-  pulseHighlight,
-  setActiveHighlights,
-  setBlockMarks as applyBlockMarks,
-} from "./editor-highlights";
-import type { BlockMark } from "./editor-highlights";
-import {
-  editorChangeDecorationsPlugin,
-  setChangeDecorations as applyChangeDecorations,
-} from "./editor-change-decorations";
-import type { ChangeDecorations } from "./editor-change-decorations";
-import {
-  referenceDecorationsPlugin,
-  setReferences as applyReferences,
-} from "./reference-decorations";
-import type { EditorReferences } from "./reference-decorations";
-import {
-  insertReference as applyReferenceInsertion,
-  referencePickerPlugin,
-  setReferencePicker as applyReferencePicker,
-} from "./reference-picker";
-import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
-import {
-  removeRecordMark,
   remarkRecordMark,
+  removeRecordMark,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
-import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
+import type { EditorReferences } from "./reference-decorations";
+import {
+  setReferences as applyReferences,
+  referenceDecorationsPlugin,
+} from "./reference-decorations";
+import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
+import {
+  insertReference as applyReferenceInsertion,
+  setReferencePicker as applyReferencePicker,
+  referencePickerPlugin,
+} from "./reference-picker";
+import { trailingNewlineInputPlugin } from "./trailing-newline-input";
+import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
+import { keepTheEditableInItsBox } from "./view-container";
+import { libraryRemarkKeepAddressesWholePlugin } from "./whole-addresses";
 
+export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
+export type {
+  BlockAttributeKind,
+  BlockAttributeSchema,
+  BlockSchema,
+  BlockTypeSchema,
+  HostBlockRenderer,
+} from "./block-schema";
+export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
+  PopoverActionKind,
   RecordMarkPlacement,
   SelectionBarActionKind,
-  PopoverActionKind,
 } from "./dispatch-marks";
-export type { ProofEditorAccess } from "./dispatch-action-bar";
+export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
+export {
+  BLOCK_ID_ATTR,
+  BLOCK_ID_DOM_ATTR,
+  blockIdOf,
+  isIdentifiedBlock,
+} from "./editor/schema/block-ids";
+export type { BlockWidget, ChangeDecorations, TextDecoration } from "./editor-change-decorations";
+export type { BlockMark } from "./editor-highlights";
 export type {
   RemarkOutcome,
   RemarkRefusal,
   RetypedMark,
-  RetypeRefusal,
   RetypeOutcome,
+  RetypeRefusal,
 } from "./record-mark-retype";
-export type { BlockWidget, ChangeDecorations, TextDecoration } from "./editor-change-decorations";
 export type {
   EditorReferences,
   OfferedReference,
@@ -190,30 +203,14 @@ export type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
-export type { BlockMark } from "./editor-highlights";
-export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
 export type {
-  BlockAttributeKind,
-  BlockAttributeSchema,
-  BlockSchema,
-  BlockTypeSchema,
-  HostBlockRenderer,
-} from "./block-schema";
-export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
-export {
-  BLOCK_ID_ATTR,
-  BLOCK_ID_DOM_ATTR,
-  blockIdOf,
-  isIdentifiedBlock,
-} from "./editor/schema/block-ids";
-export { createTypedBlockCommands } from "./typed-block-commands";
-export type {
-  TypedBlockAttributeValue,
   TypedBlockAttributes,
+  TypedBlockAttributeValue,
   TypedBlockCommandContext,
   TypedBlockCommands,
   TypedBlockMenuItem,
 } from "./typed-block-commands";
+export { createTypedBlockCommands } from "./typed-block-commands";
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the

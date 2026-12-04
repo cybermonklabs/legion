@@ -9,8 +9,8 @@
  * own route from that attribute. Any other scheme is left to the sanitizer alone.
  */
 
-import { linkAttr } from "@milkdown/preset-commonmark";
 import type { Ctx } from "@milkdown/kit/ctx";
+import { linkAttr } from "@milkdown/preset-commonmark";
 
 const DISPATCH_HREF = /^\s*dispatch:\/\//i;
 

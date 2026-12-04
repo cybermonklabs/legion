@@ -1,14 +1,13 @@
-import { test } from "./harness.js";
 import { history, undo } from "@milkdown/kit/prose/history";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-
-import { createHeadlessProof } from "../lib-headless.js";
-import { createTypedBlockCommands } from "../lib.js";
 import {
   blockIdOf,
   createBlockIdsPlugin,
   setBlockIdGenerator,
 } from "../editor/schema/block-ids.js";
+import { createTypedBlockCommands } from "../lib.js";
+import { createHeadlessProof } from "../lib-headless.js";
+import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);

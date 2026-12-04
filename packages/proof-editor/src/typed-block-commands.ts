@@ -1,6 +1,6 @@
 // The subpath and not the package root, for the reason `block-pointers.ts` gives.
 import { blockPointersProblem, parentProblem } from "@legion/contracts/dispatch-block-ref";
-import type { Node as ProseMirrorNode, NodeType } from "@milkdown/kit/prose/model";
+import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
 import {
@@ -10,11 +10,11 @@ import {
   otherIssueRefusal,
 } from "./block-pointers.js";
 import {
-  creatable,
-  creatableValue,
   type BlockAttributeSchema,
   type BlockSchema,
   type BlockTypeSchema,
+  creatable,
+  creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
 

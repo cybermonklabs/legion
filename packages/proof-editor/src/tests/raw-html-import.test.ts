@@ -1,6 +1,6 @@
-import { test } from "./harness.js";
-import { createHeadlessProof } from "../lib-headless.js";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { createHeadlessProof } from "../lib-headless.js";
+import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);

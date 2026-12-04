@@ -56,19 +56,18 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import type { Code, Construct, Effects, Event, State, TokenizeContext } from "micromark-util-types";
-
 import { ok as assert } from "devlop";
+import { blankLine } from "micromark-core-commonmark";
 import {
-  asciiAlphanumeric,
   asciiAlpha,
-  markdownLineEndingOrSpace,
+  asciiAlphanumeric,
   markdownLineEnding,
+  markdownLineEndingOrSpace,
   markdownSpace,
 } from "micromark-util-character";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { codes, constants, types } from "micromark-util-symbol";
-import { blankLine } from "micromark-core-commonmark";
+import type { Code, Construct, Effects, Event, State, TokenizeContext } from "micromark-util-types";
 
 /** @type {Construct} */
 export const htmlFlowStrict: Construct = {

@@ -1,16 +1,15 @@
-import { test } from "./harness.js";
 import { DISPATCH_BLOCK_POINTER_VALUES } from "@legion/contracts";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
-
 import {
-  typedBlockSpec,
-  validateBlockSchema,
   type BlockSchema,
   type BlockTypeSchema,
+  typedBlockSpec,
+  validateBlockSchema,
 } from "../block-schema.js";
 import { createHeadlessProof } from "../lib-headless.js";
 import { createTypedBlockCommands } from "../typed-block-commands.js";
+import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);

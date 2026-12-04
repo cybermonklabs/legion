@@ -20,20 +20,18 @@
  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
  */
 import type { Ctx } from "@milkdown/kit/ctx";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type {
-  Node as ProseMirrorNode,
   DOMOutputSpec,
+  Node as ProseMirrorNode,
   TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { Transaction } from "@milkdown/kit/prose/state";
-import { AttrStep, Mapping } from "@milkdown/kit/prose/transform";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { Step } from "@milkdown/kit/prose/transform";
+import { AttrStep, Mapping } from "@milkdown/kit/prose/transform";
 import type { NodeSchema } from "@milkdown/kit/transformer";
-import { $prose } from "@milkdown/kit/utils";
 import type { $NodeSchema } from "@milkdown/kit/utils";
-import { withDomAttributes } from "./dom-attributes";
-import { uuidV4 } from "./uuid";
+import { $prose } from "@milkdown/kit/utils";
 import {
   blockquoteSchema,
   bulletListSchema,
@@ -55,6 +53,8 @@ import {
 import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { ySyncPluginKey } from "y-prosemirror";
+import { withDomAttributes } from "./dom-attributes";
+import { uuidV4 } from "./uuid";
 
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";

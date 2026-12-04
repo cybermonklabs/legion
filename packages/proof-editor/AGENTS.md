@@ -12,7 +12,7 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
   edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
   put new behaviour in a module of legion's own that the copy imports.
 
-- A new file of legion's own joins the names the first override of the root `biome.json` excludes, so that Biome checks it.
+- Biome lints and formats every file under `packages/proof-editor/src`.
 
 - `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
   tsc reads the generated `upstream/` declarations, which are never edited by hand.

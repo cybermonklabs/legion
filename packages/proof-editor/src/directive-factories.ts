@@ -34,7 +34,6 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import type { Code, Effects, State, Token, TokenizeContext, TokenType } from "micromark-util-types";
 import { factorySpace } from "micromark-factory-space";
 import { factoryWhitespace } from "micromark-factory-whitespace";
 import {
@@ -44,6 +43,7 @@ import {
   unicodePunctuation,
   unicodeWhitespace,
 } from "micromark-util-character";
+import type { Code, Effects, State, Token, TokenizeContext, TokenType } from "micromark-util-types";
 
 // lib/factory-name.js
 

@@ -8,20 +8,20 @@ import type {
   BlockTypeSchema,
 } from "@legion/contracts";
 import { PARENT_ATTRIBUTE } from "@legion/contracts";
-import { $nodeSchema } from "@milkdown/kit/utils";
 import {
-  DOMParser,
   type DOMOutputSpec,
+  DOMParser,
   type Fragment,
   type Node as ProseMirrorNode,
   type Schema,
 } from "@milkdown/kit/prose/model";
-import type { MarkdownNode as ParsedMarkdownNode, NodeSchema } from "@milkdown/kit/transformer";
+import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
+import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { maxDirectiveNesting } from "./directive-container.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one

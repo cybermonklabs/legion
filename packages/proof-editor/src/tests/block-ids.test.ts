@@ -1,9 +1,6 @@
-import { test } from "./harness.js";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import { splitBlock } from "@milkdown/kit/prose/commands";
+import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import { ySyncPluginKey } from "y-prosemirror";
-
-import { createHeadlessProof } from "../lib-headless.js";
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
@@ -12,6 +9,9 @@ import {
   setBlockIdGenerator,
   withBlockIds,
 } from "../editor/schema/block-ids.js";
+
+import { createHeadlessProof } from "../lib-headless.js";
+import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -203,7 +203,9 @@ await test("a copy of a block, wherever it lands, leaves the id on the block tha
     assert(blockIdOf(holder) === "b-2", `holder id = ${blockIdOf(holder)}`);
     const ids = (doc: typeof state.doc) => {
       const out: string[] = [];
-      doc.forEach((node) => out.push(`${blockIdOf(node)}:${node.textContent}`));
+      doc.forEach((node) => {
+        out.push(`${blockIdOf(node)}:${node.textContent}`);
+      });
       return out.join(" ");
     };
     const holderStart = state.doc.child(0).nodeSize;
@@ -285,7 +287,9 @@ await test("a batch that deletes a block and copies another stamps the copy", as
     const next = state.apply(tr);
     const ids = (document: typeof next.doc) => {
       const out: (string | null)[] = [];
-      document.forEach((node) => out.push(blockIdOf(node)));
+      document.forEach((node) => {
+        out.push(blockIdOf(node));
+      });
       return out;
     };
     const after = ids(next.doc);

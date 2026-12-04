@@ -21,6 +21,33 @@ import {
   remarkStringifyOptionsCtx,
 } from "@milkdown/core";
 import { schema as commonmarkSchema, linkSchema } from "@milkdown/preset-commonmark";
+import { schema as gfmSchema } from "@milkdown/preset-gfm";
+import { type Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
+import { ParserState, SerializerState } from "@milkdown/transformer";
+import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext.js";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter.js";
+import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks.js";
+import {
+  proofMarkHandler,
+  remarkProofMarks,
+} from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
+import remarkInlineLinks from "remark-inline-links";
+import remarkParse from "remark-parse";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import remarkStringify from "remark-stringify";
+import { unified } from "unified";
+import { relaxAskContentCheck } from "./ask-content.js";
+import {
+  type BlockSchema,
+  blockSchemaPlugins,
+  type HostBlockRenderer,
+  remarkTypedBlocks,
+} from "./block-schema.js";
+import { configureDispatchLinks } from "./dispatch-links.js";
+import { dispatchMarkHandler, dispatchMarkPlugins, remarkDispatchMarks } from "./dispatch-marks.js";
+import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import {
   type BlockIdGenerator,
   blockIdSchemas,
@@ -28,42 +55,14 @@ import {
   withBlockIds,
 } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import {
-  blockSchemaPlugins,
-  remarkTypedBlocks,
-  type BlockSchema,
-  type HostBlockRenderer,
-} from "./block-schema.js";
-import { configureDispatchLinks } from "./dispatch-links.js";
-import { schema as gfmSchema } from "@milkdown/preset-gfm";
-import { Schema, type Node as ProseMirrorNode } from "@milkdown/prose/model";
-import { ParserState, SerializerState } from "@milkdown/transformer";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import remarkStringify from "remark-stringify";
-import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import { unified } from "unified";
-
-import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext.js";
-import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter.js";
-import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks.js";
-import {
-  remarkProofMarks,
-  proofMarkHandler,
-} from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from "./dispatch-marks.js";
-import remarkInlineLinks from "remark-inline-links";
-import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
-import { remarkHoistNestedLinks } from "./nested-links.js";
-import { remarkKeepAddressesWhole } from "./whole-addresses.js";
-import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
-import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
+import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import { remarkHoistNestedLinks } from "./nested-links.js";
+import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkReadOnlyDirectives } from "./read-only-directives.js";
 import { remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
-import { relaxAskContentCheck } from "./ask-content.js";
-import { remarkRawHtmlAsText } from "./raw-html.js";
+import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 /**
  * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
@@ -366,13 +365,6 @@ export async function createHeadlessProof(
   return { schema, parseMarkdown, serializeMarkdown };
 }
 
-export {
-  BLOCK_ID_ATTR,
-  blockIdOf,
-  isIdentifiedBlock,
-  withBlockIds,
-} from "./editor/schema/block-ids";
-export type { BlockIdGenerator } from "./editor/schema/block-ids";
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -380,5 +372,12 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema.js";
+export type { BlockIdGenerator } from "./editor/schema/block-ids";
+export {
+  BLOCK_ID_ATTR,
+  blockIdOf,
+  isIdentifiedBlock,
+  withBlockIds,
+} from "./editor/schema/block-ids";
 
 export default createHeadlessProof;

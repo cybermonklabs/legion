@@ -33,14 +33,13 @@
  * whose server anchors the comment by the quote it reads there.
  */
 
-import { $prose } from "@milkdown/kit/utils";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-
-import { comment, suggestReplace, deleteMark } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { $prose } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { createAskMark, removeAskMark } from "./dispatch-marks";
+import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
+import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");

@@ -16,7 +16,6 @@
  * direct transaction and rendered via its own toDOM/CSS.
  */
 
-import { $markSchema, $markAttr, $remark } from "@milkdown/kit/utils";
 import type {
   Attrs,
   MarkType,
@@ -25,11 +24,12 @@ import type {
 } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { ParserState, Root } from "@milkdown/kit/transformer";
-import type { Transformer } from "unified";
+import { $markAttr, $markSchema, $remark } from "@milkdown/kit/utils";
+import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
+import type { Transformer } from "unified";
 
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
 export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
