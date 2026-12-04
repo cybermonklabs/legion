@@ -1,9 +1,9 @@
 // Answering an agent's ask from the Inbox, and where the answer lands. Rebuild it with the command
 // in docs/site/media/README.md. Each narration line was written to its measured clip and starts
 // at the cue it names, once that moment is on screen.
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
-import { sessionIds } from "../../../../packages/dispatch/e2e/session-ids";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "../harness";
 import { highlight, linger, pointTo, ring, scrollBy, type Walkthrough } from "../recording";
 

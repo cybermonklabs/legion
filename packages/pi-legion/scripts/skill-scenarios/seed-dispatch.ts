@@ -4,7 +4,7 @@
 // record of an issue. e2e/api.ts, which this module imports, reads its port (DISPATCH_E2E_PORT)
 // when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
-import { baseUrl, e2eAgentToken } from "../../../dispatch/e2e/api";
+import { baseUrl, e2eAgentToken } from "@legion/dispatch-e2e/api";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
 export const PERSON = "alice";

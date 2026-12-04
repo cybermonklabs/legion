@@ -1,5 +1,5 @@
 {
-  "name": "@sjawhar/dispatch",
+  "name": "@legion/dispatch-web",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -40,7 +40,6 @@
     "lint": "bunx biome check web/src e2e"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
     "@biomejs/biome": "2.5.15",
     "@happy-dom/global-registrator": "^20.14.0",
     "@legion/envoy-client": "workspace:*",

@@ -574,7 +574,7 @@ request, not first in the merge queue.
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
-../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
+@legion/dispatch-e2e/api: the suite reaches it (rig-isolation.test.ts names
 e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
 typecheck compiles it, a program that holds six modules of this directory (api.ts,
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts

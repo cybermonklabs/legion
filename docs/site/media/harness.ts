@@ -7,6 +7,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
+import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
 import {
   type Browser,
   type BrowserContext,
@@ -14,13 +17,6 @@ import {
   devices,
   type Page,
 } from "@playwright/test";
-
-import type {
-  Harness as E2eHarness,
-  HarnessProcess,
-} from "../../../packages/dispatch/e2e/harness-start";
-import { sessionIds } from "../../../packages/dispatch/e2e/session-ids";
-import type { SeededWorkspace } from "../../../packages/dispatch/e2e/workspace";
 
 export const REPO = resolve(import.meta.dir, "../../..");
 const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
@@ -97,7 +93,7 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   // The e2e modules read the switch, and the ports, when they are first evaluated, so they are
   // imported only once the environment holds what they must read.
   delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
-  const { startHarness } = await import("../../../packages/dispatch/e2e/harness-start");
+  const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
   const interrupted = new AbortController();
   const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
   // A stop while the harness starts ends what has started; after, it ends the whole harness.
@@ -116,7 +112,7 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   try {
     started = await starting;
     Object.assign(process.env, started.env);
-    const { resetDatabase } = await import("../../../packages/dispatch/e2e/seed");
+    const { resetDatabase } = await import("@legion/dispatch-e2e/seed");
     return await body({
       baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,
       reset: resetDatabase,
@@ -150,9 +146,9 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
 
 /** The e2e suite's API client (`packages/dispatch/e2e/api.ts`): alice by her session cookie, or
  *  an agent by the harness's bearer. */
-export const dispatchApi = () => import("../../../packages/dispatch/e2e/api");
+export const dispatchApi = () => import("@legion/dispatch-e2e/api");
 /** The fake Envoy's fixtures (`packages/dispatch/e2e/agents.ts`): which sessions are live. */
-export const fakeEnvoy = () => import("../../../packages/dispatch/e2e/agents");
+export const fakeEnvoy = () => import("@legion/dispatch-e2e/agents");
 
 export interface DispatchWorkspace extends SeededWorkspace {
   /** The Reviewer's comment anchored on the workflow spec's "seeded corpus", and alice's reply. */
@@ -186,9 +182,9 @@ Each run starts from an empty database, so no run reads what the run before it l
  *  measures' fixture and the Pipeline page's rows beside it (`e2e/delivery-seed.ts`). Call
  *  `reset()` first. */
 export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
-  const { seedWorkspace } = await import("../../../packages/dispatch/e2e/workspace");
+  const { seedWorkspace } = await import("@legion/dispatch-e2e/workspace");
   const { seedMeasuresFixture, seedPipelineRows } = await import(
-    "../../../packages/dispatch/e2e/delivery-seed"
+    "@legion/dispatch-e2e/delivery-seed"
   );
   const { createComment, editArtifact, getIssue, getIssueCoverage } = await dispatchApi();
   // The e2e suite's 15 s for the seed's two waits: a seed that never settles fails naming what it

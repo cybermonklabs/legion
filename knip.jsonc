@@ -93,34 +93,39 @@
     },
     "packages/dispatch": {
       "entry": [
-        // e2e/acceptance/graph-store.sh.
-        "e2e/acceptance/broker-session.ts",
-        // e2e/acceptance/ci-check.sh.
-        "e2e/acceptance/socket-scope.ts",
-        "e2e/fake-github.ts",
-        // e2e/visual-run.sh.
-        "e2e/harness-up.ts",
-        "e2e/visual-seed.ts",
-        // packages/envoy/scripts/dev-broker.sh.
-        "e2e/job-token-live.ts",
-        "e2e/read-token-live.ts",
-        // e2e/served-addresses.e2e.ts runs it as a process.
-        "e2e/served-hosts-proxy.ts",
-        // .github/scripts/dispatch-browser-reading-rows.sh.
-        "e2e/tools/leg-rows.ts",
-        // e2e/__tests__/row-map.test.ts runs it as a process.
-        "e2e/tools/row-map.ts",
         // web/src/__tests__/act-warnings.test.ts runs each under bun test.
         "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts"
+      ]
+    },
+    "packages/dispatch/e2e": {
+      "entry": [
+        // acceptance/graph-store.sh.
+        "acceptance/broker-session.ts",
+        // acceptance/ci-check.sh.
+        "acceptance/socket-scope.ts",
+        "fake-github.ts",
+        // visual-run.sh.
+        "harness-up.ts",
+        "visual-seed.ts",
+        // packages/envoy/scripts/dev-broker.sh.
+        "job-token-live.ts",
+        "read-token-live.ts",
+        // served-addresses.e2e.ts runs it as a process.
+        "served-hosts-proxy.ts",
+        // .github/scripts/dispatch-browser-reading-rows.sh.
+        "tools/leg-rows.ts",
+        // __tests__/row-map.test.ts runs it as a process.
+        "tools/row-map.ts"
       ],
       "playwright": {
-        // package.json's e2e scripts run `playwright test --config e2e/playwright.config.ts`, whose
-        // testMatch, a regular expression Knip does not read, is every e2e/**/*.e2e.ts.
-        "config": ["e2e/playwright.config.ts"],
-        "entry": ["e2e/**/*.e2e.ts"]
+        // packages/dispatch/package.json's e2e scripts run
+        // `playwright test --config e2e/playwright.config.ts`, whose testMatch, a regular
+        // expression Knip does not read, is every **/*.e2e.ts.
+        "config": ["playwright.config.ts"],
+        "entry": ["**/*.e2e.ts"]
       }
     },
     "packages/claude-envoy": {

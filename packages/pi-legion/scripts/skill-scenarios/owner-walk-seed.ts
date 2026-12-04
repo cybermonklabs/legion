@@ -24,7 +24,6 @@
 //     (Captured), the fixture beside them.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { z } from "zod";
 import {
   answerAsk,
   createHandoff,
@@ -35,7 +34,8 @@ import {
   patchIssue,
   requestApproval,
   withOpenedAsk,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import { z } from "zod";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
 import {
   Captured,

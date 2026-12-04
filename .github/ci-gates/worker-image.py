@@ -10,6 +10,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/proof-editor/package.json',
     'packages/proof-editor/proof-sdk-*.tgz',
     'packages/dispatch/package.json',
+    'packages/dispatch/e2e/package.json',
     'packages/test-fixtures/package.json',
     'docs/site/package.json',
     'packages/daemon/**',

@@ -10,9 +10,9 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { signIn } from "@legion/dispatch-e2e/users";
 import { expect, test } from "@playwright/test";
 
-import { signIn } from "../../../../packages/dispatch/e2e/users";
 import { startMachineLogin, startSecretRequest, waitForOutput } from "./agent";
 import { broker, dispatch, machineLoginPath, operator, printed, rigState } from "./flow";
 

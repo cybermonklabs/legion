@@ -28,6 +28,7 @@
     "packages/claude-envoy",
     "packages/proof-editor",
     "packages/dispatch",
+    "packages/dispatch/e2e",
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site"
@@ -39,6 +40,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
+    "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
     "@types/spdx-expression-parse": "3.0.0",
