@@ -820,9 +820,10 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 // together - are each still read and loaded within the bound on a server that has not loaded them,
 // and a full margin adds at most marginEditAllowance to what a cold one-word edit of the document
 // held before it. The edit replaces a word with one as long, so it is weighed whole - its
-// rendering's elements and its trial load - and taken. Each edit is read by the most heap its
-// server's collections found live while it ran, above idle (coldEditLiveHeap): its resident memory
-// above idle moves by more than a margin adds (memory_live_heap_test.go).
+// rendering's elements and its trial load - and taken. Both edits start from the same stored
+// document; only one has the margin. Each edit is read by the most heap its server's collections
+// found live while it ran, above idle: resident memory above idle moves by more than a margin
+// adds (memory_live_heap_test.go). Independent readings run together on separate clones.
 // What the edit holds without a margin is the element limit's own (logged), which the margin's
 // bounds do not move.
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -831,44 +832,88 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		t.Run(shape.name, func(t *testing.T) {
-			// Each row on a database of its own, so the rows run at the same time: each one's
-			// servers drain and lease that database alone (drainBeforeStart, holdBlockIndexLease).
 			t.Parallel()
-			memory := newMemoryHarness(t)
-			writer := memory.start(t)
-			upload := writer.upload(t, "json", memory.issue, shape.markdown)
-			if upload.status != http.StatusCreated {
-				t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
+			stored := storedCopyForConsumer(t, shape)
+			noMarginDB, artifactID := stored.open(t)
+			dispatchSlots.reserve(t, 4)
+
+			group := atOnce(t)
+			var noMarginAnswer, fullMarginAnswer response
+			noMargin := &memoryWindow{
+				name: "no-margin edit", harness: noMarginDB, kind: liveHeapWindow,
+				during: func(p *memoryServer) error {
+					var err error
+					noMarginAnswer, err = p.tryEdit(artifactID, edit)
+					return err
+				},
 			}
-			memory.waitForSettlement(t, upload)
-			writer.stop(t)
-			alone := memory.coldEditLiveHeap(t, shape.name+" with no margin", upload.artifactID, edit)
-			writer = memory.start(t)
-			taken := 0
-			for {
-				body, err := json.Marshal(map[string]any{
-					"body":       "a suggestion",
-					"anchor":     map[string]any{"artifact": upload.artifactID, "quote": "word", "occurrence": taken},
-					"suggestion": map[string]string{"replace_with": replacement},
-				})
-				if err != nil {
-					t.Fatalf("encode the suggestion: %v", err)
+			group.start(noMargin)
+
+			run := memorySnapshotRunKey(t)
+			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
+				writer := h.start(t)
+				taken := 0
+				for {
+					body, err := json.Marshal(map[string]any{
+						"body":       "a suggestion",
+						"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
+						"suggestion": map[string]string{"replace_with": replacement},
+					})
+					if err != nil {
+						t.Fatalf("encode the suggestion: %v", err)
+					}
+					answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+h.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+					if answer.status == http.StatusCreated && taken < 8 {
+						taken++
+						continue
+					}
+					if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
+						t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
+					}
+					break
 				}
-				answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+memory.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-				if answer.status == http.StatusCreated && taken < 8 {
-					taken++
-					continue
-				}
-				if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
-					t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
-				}
-				break
+				writer.stop(t)
+				h.drainOwed(t, writer.base)
+				return taken
+			})
+			textDB, taken := margin.open(t)
+			text := &memoryWindow{
+				name: "text read", harness: textDB,
+				during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
 			}
-			writer.stop(t)
-			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
+			group.start(text)
 			name := shape.name + " with a full margin"
-			memory.coldReads(t, name, upload.artifactID)
-			if full := memory.coldEditLiveHeap(t, name, upload.artifactID, edit); full-alone > marginEditAllowance {
+			afterWebsocket := memorySnapshot(t, "after websocket "+shape.name+" "+run, &margin.built, func(t *testing.T, h *memoryHarness) struct{} {
+				server := h.start(t)
+				peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
+				recordColdRead(t, name, "websocket load", peak)
+				server.stop(t)
+				return struct{}{}
+			})
+			fourDB, _ := afterWebsocket.open(t)
+			fullMarginDB, _ := afterWebsocket.open(t)
+			four := &memoryWindow{
+				name: "four text reads", harness: fourDB,
+				during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
+			}
+			fullMargin := &memoryWindow{
+				name: "full-margin edit", harness: fullMarginDB, kind: liveHeapWindow,
+				during: func(p *memoryServer) error {
+					var err error
+					fullMarginAnswer, err = p.tryEdit(artifactID, edit)
+					return err
+				},
+			}
+			group.start(four, fullMargin)
+			group.wait()
+
+			alone, full := noMargin.peak, fullMargin.peak
+			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
+			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
+			recordColdRead(t, name, "text read", text.peak)
+			recordFourColdReads(t, name, four.peak)
+			recordColdLiveEdit(t, name, fullMarginAnswer, full)
+			if full-alone > marginEditAllowance {
 				t.Errorf("%s: a cold one-word edit held %d MiB of live heap above idle, %d MiB more than with no margin, want at most %d MiB more", name, full>>20, (full-alone)>>20, marginEditAllowance>>20)
 			}
 		})

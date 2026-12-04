@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -190,17 +188,9 @@ func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) 
 // kill ends the server at once, as a crash does: its shutdown runs nothing, so it compacts no room.
 func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
-	select {
-	case <-p.exited:
-		return
-	default:
+	if err := p.tryEnd(t, true); err != nil {
+		t.Fatal(err)
 	}
-	served, cpuSec, busyShare := p.endReadings()
-	signalAt := time.Now()
-	_ = p.command.Process.Signal(syscall.SIGKILL)
-	<-p.exited
-	endDur := time.Since(signalAt)
-	p.logEnd(t, "kill", served, endDur, cpuSec, busyShare)
 }
 
 // storedUpdateBytes is the size of the document's stored update log.

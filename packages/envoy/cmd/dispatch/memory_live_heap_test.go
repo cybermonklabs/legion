@@ -3,9 +3,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"testing"
 )
@@ -66,21 +67,20 @@ var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, 
 var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
 
 // collections are the collections output's trace lines report, in order.
-func collections(t *testing.T, output string) []collection {
-	t.Helper()
+func collections(output string) ([]collection, error) {
 	var found []collection
 	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
-			t.Fatalf("read collection %q: %v", match[1], err)
+			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
 		}
 		live, err := strconv.ParseInt(match[4], 10, 64)
 		if err != nil {
-			t.Fatalf("read collection %d's live heap %q: %v", number, match[4], err)
+			return nil, fmt.Errorf("read collection %d's live heap %q: %w", number, match[4], err)
 		}
 		found = append(found, collection{number: number, live: live << 20})
 	}
-	return found
+	return found, nil
 }
 
 // liveHeapAboveIdle runs during on a server started under liveHeapServerEnv and reports the most
@@ -90,32 +90,59 @@ func collections(t *testing.T, output string) []collection {
 // live heap unknown, which fails the test rather than reading lower.
 func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 	t.Helper()
-	release := p.holdBlockIndexLease(t)
-	defer release()
-	idle, opened := p.collect(t)
-	during()
-	last, _ := p.collect(t)
+	held, err := p.measureWindow(liveHeapWindow, func() error { during(); return nil }, nil)
+	if err != nil {
+		reportMemoryWindowError(t, "", err)
+		t.FailNow()
+	}
+	return held
+}
+
+func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
+	idle, opened, err := p.tryCollect()
+	if err != nil {
+		return 0, err
+	}
+	operationErr := during()
+	last, _, err := p.tryCollect()
+	if err != nil {
+		return 0, errors.Join(operationErr, err)
+	}
+	if onClose != nil {
+		onClose()
+	}
 	window := p.outputFrom(opened)
-	requireNoBlockIndexPass(t, window)
+	if err := noBlockIndexPass(window); err != nil {
+		return 0, errors.Join(operationErr, err)
+	}
+	held, err := liveHeapFromTrace(idle, last, window)
+	return held, errors.Join(operationErr, err)
+}
+
+func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
+	trace, err := collections(window)
+	if err != nil {
+		return 0, err
+	}
 	held := max(idle.live, last.live)
 	next := idle.number + 1
-	for _, cycle := range collections(t, window) {
+	for _, cycle := range trace {
 		// The first collection's own line can follow its report, and the last's can still be on
 		// its way; their reports already carry both.
 		if cycle.number <= idle.number || cycle.number >= last.number {
 			continue
 		}
 		if cycle.number != next {
-			t.Fatalf("the server's trace reports collection %d after %d, so the most heap the window held live is unknown:\n%s", cycle.number, next-1, window)
+			return 0, fmt.Errorf("the server's trace reports collection %d after %d, so the most heap the window held live is unknown:\n%s", cycle.number, next-1, window)
 		}
 		held = max(held, cycle.live)
 		next++
 	}
 	if next != last.number {
-		t.Fatalf("the server's trace reports collections %d to %d of the window's %d to %d, so the most heap it held live is unknown: is GODEBUG gctrace=1 set, and is its line still %q?\n%s",
+		return 0, fmt.Errorf("the server's trace reports collections %d to %d of the window's %d to %d, so the most heap it held live is unknown: is GODEBUG gctrace=1 set, and is its line still %q?\n%s",
 			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
 	}
-	return held - idle.live
+	return held - idle.live, nil
 }
 
 // coldEditLiveHeap is coldEdit read by the server's live heap (liveHeapAboveIdle) rather than its
@@ -123,16 +150,21 @@ func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 // unless it is taken, and logs and returns the most heap the server held live above idle.
 func (h *memoryHarness) coldEditLiveHeap(t *testing.T, name, artifactID string, edit map[string]any) int64 {
 	t.Helper()
-	env := h.env
-	h.env = append(slices.Clone(env), liveHeapServerEnv...)
-	server := h.start(t)
-	h.env = env
+	server := h.launch(t, liveHeapServerEnv...)
+	if err := server.awaitReady(t, nil); err != nil {
+		t.Fatal(err)
+	}
 	var answer response
 	held := server.liveHeapAboveIdle(t, func() { answer = server.edit(t, artifactID, edit) })
 	server.stop(t)
+	recordColdLiveEdit(t, name, answer, held)
+	return held
+}
+
+func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {
+	t.Helper()
 	t.Logf("%s: a cold one-word edit answered %d, %d MiB of live heap above idle", name, answer.status, held>>20)
 	if answer.status != http.StatusOK {
 		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
 	}
-	return held
 }
