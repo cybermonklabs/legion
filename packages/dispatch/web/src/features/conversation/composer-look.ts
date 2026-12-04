@@ -3,6 +3,7 @@ import {
   calloutInfoBg,
   calloutInfoBorder,
   focusBorder,
+  pageComposer,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
@@ -19,6 +20,7 @@ import {
 } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
+import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
 /** The body's field and label, and the composer's muted lines, by the host's palette. */
@@ -133,6 +135,34 @@ export function composerFormClass(compact: boolean, docked: boolean, pickerOpen:
     return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t px-4 py-2 sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
   }
   return `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
+}
+
+export function composerFormPresentation(
+  outline:
+    | { readonly names?: { readonly form: string }; readonly answers?: { readonly late: string } }
+    | undefined,
+  compact: boolean,
+  docked: boolean,
+  pickerOpen: boolean,
+  held: HeldSend | undefined,
+  onStop: () => void,
+  quietTone: string
+) {
+  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
+  return {
+    ariaLabel: outline?.names?.form ?? "Comment composer",
+    className:
+      outline === undefined ? composerFormClass(compact, docked, pickerOpen) : pageComposer.box,
+    late:
+      held?.status === "late"
+        ? {
+            message: outline?.answers?.late ?? COMPOSER_WORDS.late,
+            onStop,
+            quietTone,
+            stopping: held.stopping,
+          }
+        : undefined,
+  };
 }
 
 export function composerFieldsetClass(compact: boolean, docked: boolean): string {

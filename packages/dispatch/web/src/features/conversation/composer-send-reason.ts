@@ -1,9 +1,9 @@
 import { ApiError } from "../../api/client";
 import { postDeletion } from "../refs/post-marks";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { ComposerKind, ReplyParent, ReplyTarget } from "./composer-model";
+import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
 import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
-import type { DeliveryPlan, SentDraft } from "./send-request";
+import { addressWords, type DeliveryPlan, type SentDraft, type SentRequest } from "./send-request";
 import { DELIVERY_COMMANDS } from "./send-words";
 import type { OfferedDraft } from "./useKeptDrafts";
 
@@ -50,6 +50,32 @@ export function resolveDeletedReply(
   const { parentKind } = replyTo;
   if (answersDeletedReply !== undefined) return answersDeletedReply[parentKind];
   return COMPOSER_WORDS.deletedReply[parentKind] + (standing ? "" : ` ${DELETED_REPLY_WAY}`);
+}
+
+/** Why Send refuses a draft kept for another address. */
+export function elsewhereReasonOf(
+  elsewhere: string | undefined,
+  held: SentRequest | undefined,
+  listingOf: (reply: ReplyTarget) => ReplyListing,
+  words:
+    | {
+        readonly address: { readonly after: string; readonly before: string };
+        readonly gone: Readonly<
+          Record<
+            ReplyTarget["parentKind"],
+            Readonly<Record<Exclude<ReplyListing, "standing">, string>>
+          >
+        >;
+        readonly reply: string;
+      }
+    | undefined
+): string | undefined {
+  if (elsewhere === undefined || held === undefined || words === undefined) return elsewhere;
+  if (held.replyTo === null) {
+    return `${words.address.before}${addressWords(held, "for")}${words.address.after}`;
+  }
+  const listing = listingOf(held.replyTo);
+  return listing === "standing" ? words.reply : words.gone[held.replyTo.parentKind][listing];
 }
 
 interface SubmitReasonInput {

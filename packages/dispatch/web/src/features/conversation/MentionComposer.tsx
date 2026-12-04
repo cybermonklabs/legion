@@ -97,7 +97,7 @@ import {
   composerBodyLabel,
   composerFieldsetClass,
   composerFootInsetActive,
-  composerFormClass,
+  composerFormPresentation,
   composerOwnLabel,
   composerPickerScope,
   composerSendBusy,
@@ -124,6 +124,7 @@ import { composerNameOf } from "./composer-names";
 import { createComposerRequest } from "./composer-request";
 import {
   composerDiscardLabel,
+  elsewhereReasonOf,
   resolveDeletedReply,
   resolveOutlineReason,
   resolveSubmitReason,
@@ -132,7 +133,6 @@ import {
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { keepFocusOnPress, sendOnEnter } from "./held-composer";
-import type { HeldSend } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -378,21 +378,6 @@ function outlineDeafMessage(
   const listing = sessions.filter((session) => session.capabilities.length > 0);
   if (listing.length === 0) return words.unlisted[oneOrMany(sessions)];
   return listing.length === sessions.length ? words.unknown[oneOrMany(sessions)] : words.mixed;
-}
-
-/** Why Send refuses a draft kept for another address. */
-function elsewhereReasonOf(
-  elsewhere: string | undefined,
-  held: SentRequest | undefined,
-  listingOf: (reply: ReplyTarget) => ReplyListing,
-  words: OutlineAnswers["elsewhere"] | undefined
-): string | undefined {
-  if (elsewhere === undefined || held === undefined || words === undefined) return elsewhere;
-  if (held.replyTo === null) {
-    return `${words.address.before}${addressWords(held, "for")}${words.address.after}`;
-  }
-  const listing = listingOf(held.replyTo);
-  return listing === "standing" ? words.reply : words.gone[held.replyTo.parentKind][listing];
 }
 
 function heldPickedOf(
@@ -835,10 +820,6 @@ export function MentionComposer({
     changeDraftBody(change);
     dismissDiscardPrompt();
   };
-  const onReplacementChange = (value: string) => {
-    setReplacement(value);
-    dismissDiscardPrompt();
-  };
   const addAskOption = () => {
     addDraftAskOption();
     dismissDiscardPrompt();
@@ -867,7 +848,10 @@ export function MentionComposer({
   const answers = outline?.answers;
   const { refusalWords, deliveryWords } = composerWords(answers);
   const clearDraft = makeClearDraft(replaceDraft, setAskOptions, seedMentions, owner);
-  const pills = useComposerDraftPills(body, compact, outlined, owner, replyTo, anchor);
+  // The pills under the draft read it as a reader of the stored text will (`useDraftPills`),
+  // with the record the write will have (`draftSource`). A compact box - an inline reply, an
+  // edit - and the issue page's line show no pills and ask nothing for them.
+  const pills = useDraftPills(compact || outlined ? "" : body, draftSource(owner, replyTo, anchor));
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
   // pick, or a reply that moves the message to another channel - the live draft takes the new
@@ -1293,12 +1277,13 @@ export function MentionComposer({
           docked={docked}
           inline={inline}
           kindSwitch={kindSwitch}
-          onReplacementChange={onReplacementChange}
           optionLabelFields={optionLabelFields}
           pills={pills}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
+          setConfirmingDiscard={setConfirmingDiscard}
+          setReplacement={setReplacement}
           standing={standing}
           title={title}
           tones={tones}
@@ -1306,46 +1291,6 @@ export function MentionComposer({
       )}
     </ComposerForm>
   );
-}
-
-function composerFormPresentation(
-  outline: OutlineLook | undefined,
-  compact: boolean,
-  docked: boolean,
-  pickerOpen: boolean,
-  held: HeldSend | undefined,
-  onStop: () => void,
-  quietTone: string
-) {
-  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
-  return {
-    ariaLabel: outline?.names?.form ?? "Comment composer",
-    className:
-      outline === undefined ? composerFormClass(compact, docked, pickerOpen) : pageComposer.box,
-    late:
-      held?.status === "late"
-        ? {
-            message: outline?.answers?.late ?? COMPOSER_WORDS.late,
-            onStop,
-            quietTone,
-            stopping: held.stopping,
-          }
-        : undefined,
-  };
-}
-
-// Read the draft with the record the write will have. Compact boxes (inline replies and edits)
-// and the issue page's line show no pills and ask nothing for them.
-function useComposerDraftPills(
-  body: string,
-  compact: boolean,
-  outlined: boolean,
-  owner: ComposerOwner,
-  replyTo: ReplyTarget | null,
-  anchor: ComposerAnchor | undefined
-) {
-  const source = draftSource(owner, replyTo, anchor);
-  return useDraftPills(compact || outlined ? "" : body, source);
 }
 
 function outlineUploadRefusal(outline: OutlineLook, homes: DraftHomes): string | undefined {
@@ -1551,7 +1496,23 @@ function OutlineControls({
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
   readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
-  const { drop, paste, upload } = controls.homes;
+  const {
+    body,
+    bodyLabel,
+    box,
+    changed,
+    field,
+    homes,
+    offered,
+    onBodyChange,
+    pickerIssue,
+    pickerProject,
+    sending,
+    setPickerOpen,
+    writes,
+  } = controls;
+  const { upload } = homes;
+  const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
     <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
       {outline.target === undefined ? null : (
@@ -1570,37 +1531,34 @@ function OutlineControls({
           phone the kinds and Send under the field while it holds the caret. */}
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
-          body={controls.body}
+          body={body}
           description={outline.names?.description}
-          fieldRef={controls.field}
-          held={controls.sending}
-          issueKey={controls.pickerIssue}
-          label={controls.bodyLabel}
+          fieldRef={field}
+          held={sending}
+          issueKey={pickerIssue}
+          label={bodyLabel}
           labelHidden
           look={pageComposer.field}
-          onChange={controls.onBodyChange}
-          onDrop={drop}
+          onChange={onBodyChange}
+          onDrop={homes.drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
             // A draft whose file is still uploading sends nothing.
             sendOnEnter(event, pickerOpen, () => {
               if (upload.pending === 0) event.currentTarget.form?.requestSubmit();
             })
           }
-          onPaste={paste}
-          onPickerOpenChange={controls.setPickerOpen}
+          onPaste={homes.paste}
+          onPickerOpenChange={setPickerOpen}
           pickerWords={outline.picker}
           placeholder={outline.placeholder}
-          project={controls.pickerProject}
-          readOnly={controls.changed !== undefined || controls.offered !== undefined}
+          project={pickerProject}
+          readOnly={changed !== undefined || offered !== undefined}
           targets={
             outline.names === undefined
               ? undefined
-              : {
-                  label: outline.names.targets,
-                  nameOf: (target) => targetNameOf(target, options, text.sessionShown),
-                }
+              : { label: outline.names.targets, nameOf: targetName }
           }
-          writing={dispatchWritingBox(controls.box, controls.writes)}
+          writing={dispatchWritingBox(box, writes)}
         />
         {/* A press here leaves the focus where it is (`keepFocusOnPress`), so on a phone the
             line keeps its form under the pointer and the press lands where it was aimed. */}
@@ -1718,6 +1676,7 @@ function renderComposerAskOptionRow(
   askFields: AskFields
 ): ReactNode {
   const { pickerIssue, pickerProject, sending } = controls;
+  const { addAskOption, updateAskOption } = askFields;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
       <div className="space-y-2">
@@ -1731,7 +1690,7 @@ function renderComposerAskOptionRow(
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
-          onChange={(change) => askFields.updateAskOption(index, "label", change.body)}
+          onChange={(change) => updateAskOption(index, "label", change.body)}
           onKeyDown={(event) => {
             // With the picker open its own listener took this Enter and stopped it
             // before this ran: the key takes the row under it rather than adding an
@@ -1740,7 +1699,7 @@ function renderComposerAskOptionRow(
             // (`inputMethodKey`).
             if (event.key === "Enter" && !inputMethodKey(event)) {
               event.preventDefault();
-              askFields.addAskOption();
+              addAskOption();
             }
           }}
           placeholder="Label"
@@ -1754,7 +1713,7 @@ function renderComposerAskOptionRow(
           issueKey={pickerIssue}
           label={`Option ${index + 1} description`}
           labelHidden
-          onChange={(change) => askFields.updateAskOption(index, "description", change.body)}
+          onChange={(change) => updateAskOption(index, "description", change.body)}
           placeholder="Description (optional)"
           project={pickerProject}
           writing={dispatchWritingBox("ask-option-description", "ask")}
@@ -1782,12 +1741,13 @@ function ComposerControls({
   docked,
   inline,
   kindSwitch,
-  onReplacementChange,
   optionLabelFields,
   pills,
   replacement,
   replacementField,
   replyQuote,
+  setConfirmingDiscard,
+  setReplacement,
   standing,
   title,
   tones,
@@ -1801,17 +1761,33 @@ function ComposerControls({
   readonly docked: boolean;
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
-  readonly onReplacementChange: (replacement: string) => void;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
+  readonly setConfirmingDiscard: (value: boolean) => void;
+  readonly setReplacement: (value: string) => void;
   readonly standing: boolean;
   readonly title: string;
   readonly tones: (typeof TONES)[keyof typeof TONES];
 }): ReactNode {
-  const { drop, paste, upload } = controls.homes;
+  const {
+    body,
+    bodyLabel,
+    box,
+    changed,
+    field,
+    homes,
+    offered,
+    onBodyChange,
+    pickerIssue,
+    pickerProject,
+    sending,
+    setPickerOpen,
+    writes,
+  } = controls;
+  const { upload } = homes;
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1836,36 +1812,39 @@ function ComposerControls({
         <MentionField
           body={replacement}
           fieldRef={replacementField}
-          held={controls.sending}
-          issueKey={controls.pickerIssue}
+          held={sending}
+          issueKey={pickerIssue}
           label="Replacement"
-          onChange={(change) => onReplacementChange(change.body)}
+          onChange={(change) => {
+            setReplacement(change.body);
+            setConfirmingDiscard(false);
+          }}
           onKeyDown={submitOnModifiedEnter}
-          project={controls.pickerProject}
-          readOnly={controls.offered !== undefined}
+          project={pickerProject}
+          readOnly={offered !== undefined}
           writing={dispatchWritingBox("suggestion-replacement", "suggestion")}
         />
       ) : null}
       <MentionField
-        body={controls.body}
+        body={body}
         fieldClassName={tones.field}
-        fieldRef={controls.field}
-        held={controls.sending}
+        fieldRef={field}
+        held={sending}
         inline={inline}
-        issueKey={controls.pickerIssue}
-        label={controls.bodyLabel}
+        issueKey={pickerIssue}
+        label={bodyLabel}
         labelClassName={tones.label}
         labelHidden={compact}
-        onChange={controls.onBodyChange}
-        onDrop={drop}
+        onChange={onBodyChange}
+        onDrop={homes.drop}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
           submitOnModifiedEnter(event, { disabled: upload.pending > 0 })
         }
-        onPaste={paste}
-        onPickerOpenChange={controls.setPickerOpen}
-        project={controls.pickerProject}
-        readOnly={controls.changed !== undefined || controls.offered !== undefined}
-        writing={dispatchWritingBox(controls.box, controls.writes)}
+        onPaste={homes.paste}
+        onPickerOpenChange={setPickerOpen}
+        project={pickerProject}
+        readOnly={changed !== undefined || offered !== undefined}
+        writing={dispatchWritingBox(box, writes)}
       />
       {controls.keptOffers}
       {controls.deliveryNotices}
