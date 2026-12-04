@@ -54,7 +54,7 @@ var connectionTerms = []connectionTerm{
 // size, each purpose pool's Size as its Purpose declares it, the registry's own pool and the
 // listeners. Each Purpose is held to the size constant beside it, so a pool whose declaration
 // changes without its size, or the reverse, fails here, and the sum of the terms is held to
-// ConnectionsPerProcess, which is 123 at this writing.
+// ConnectionsPerProcess, which is 124 at this writing.
 func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	for _, purpose := range []struct {
@@ -81,8 +81,8 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	if sum != ConnectionsPerProcess {
 		t.Errorf("the declared pools and listeners sum to %d connections and ConnectionsPerProcess is %d: a term of one is missing from the other", sum, ConnectionsPerProcess)
 	}
-	if ConnectionsPerProcess != 123 {
-		t.Errorf("ConnectionsPerProcess = %d, want 123: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", ConnectionsPerProcess)
+	if ConnectionsPerProcess != 124 {
+		t.Errorf("ConnectionsPerProcess = %d, want 124: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", ConnectionsPerProcess)
 	}
 }
 

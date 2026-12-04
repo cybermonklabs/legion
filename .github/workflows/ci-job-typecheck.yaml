@@ -60,7 +60,7 @@ jobs:
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
       # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
-      # sandbox/live*_test.go), which run on the devbox against a real cluster.
+      # sandbox/live*_test.go), which a caller runs against a real cluster.
       - name: Vet the Go daemon, its e2e-tagged live proofs included
         run: go vet -tags e2e ./...
         working-directory: packages/daemon

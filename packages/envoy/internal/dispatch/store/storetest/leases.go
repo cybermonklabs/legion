@@ -16,7 +16,7 @@ import (
 // duty.LeasePoolSize, which this package cannot import, since duty's tests import this package. A
 // test reserves whatever it needs, so the count only bounds the connections its reservations take
 // at once, as the server's pool bounds its callers'.
-const LeasePoolSize = 32
+const LeasePoolSize = 33
 
 // testLeaseCallers numbers the reservations Leases takes, so that two in one test are two
 // callers: the lease pool refuses one name twice.
