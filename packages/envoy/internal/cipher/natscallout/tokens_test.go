@@ -51,6 +51,7 @@ func issuedBy(issuer string) string {
 // refused. The kubernetes provider's own NATS verifier over two named issuers takes a token of
 // each and answers its issuer's name.
 func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://first.example", "https://second.example"}, caller: identity.Caller{
 		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour),
@@ -120,6 +121,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // 1: Google's tokens name accounts.google.com both with and without a scheme, and the auth service
 // takes only the spelling its verifier holds).
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
+	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://cluster.example"}}
 	googleTokens := &stubVerifier{kind: google.Kind, issuers: []string{"https://accounts.google.com"}, caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, Expiry: time.Now().Add(time.Hour),
@@ -144,6 +146,7 @@ func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 // logs for a sound Google identity token that names no verified account, byte for byte as it read
 // before the identity registry, through the google provider's own verifier.
 func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
