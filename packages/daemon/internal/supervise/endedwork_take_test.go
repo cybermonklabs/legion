@@ -116,6 +116,15 @@ func TestTakeGoesBackUnstartedWhenItsProcessDiesDuringCompaction(t *testing.T) {
 }
 
 func TestTakeGoesBackInterruptedWhenItsTurnDiesAfterAFalseCompactionDeath(t *testing.T) {
+	testTakeAfterFalseCompactionDeath(t, true)
+}
+
+func TestTakeGoesBackUnstartedWhenItsProcessDiesAfterAFalseCompactionDeath(t *testing.T) {
+	testTakeAfterFalseCompactionDeath(t, false)
+}
+
+func testTakeAfterFalseCompactionDeath(t *testing.T, startTurn bool) {
+	t.Helper()
 	h, sent := takenBeforeACompaction(t)
 	locator, generation := h.locator(), h.generation()
 	release, compacted := h.compactHeld()
@@ -138,17 +147,19 @@ func TestTakeGoesBackInterruptedWhenItsTurnDiesAfterAFalseCompactionDeath(t *tes
 		t.Fatalf("running verdict left process gone=%t, locator=%+v; want the original process running", c.ProcessGone, c.Locator)
 	}
 
-	h.must(StreamTurnStart{Claim: h.token})
+	if startTurn {
+		h.must(StreamTurnStart{Claim: h.token})
+	}
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
 	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
-		if e := c.EndedWork; !e.Died || e.Generation != generation || !e.TaskTurn {
-			t.Errorf("ended work = %+v; want the death of generation %d with the task's turn cut off", e, generation)
+		if e := c.EndedWork; !e.Died || e.Generation != generation || e.Turn != startTurn || e.TaskTurn != startTurn {
+			t.Errorf("ended work = %+v; want the death of generation %d with Turn and TaskTurn both %t", e, generation, startTurn)
 		}
 		if p := c.Pending; p == nil || p.ID != sent.DeliveryID || p.Number != sent.Number ||
-			p.taken() || p.TurnStarted || !p.Interrupted {
-			t.Errorf("pending = %+v; want task %d given back interrupted", p, sent.Number)
+			p.taken() || p.TurnStarted || p.Interrupted != startTurn {
+			t.Errorf("pending = %+v; want task %d given back with TurnStarted false and Interrupted %t", p, sent.Number, startTurn)
 		}
 	}
 }

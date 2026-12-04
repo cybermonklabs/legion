@@ -2569,6 +2569,9 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 // The decision and its bookkeeping are beginTurn's, which the agent_start of a turn recorded from
 // the agent's word makes too (turnStartedWhileBusy).
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
+	if m.keepsTakeBookkeeping() {
+		m.lostCompaction = nil
+	}
 	m.claim.State = StateWorking
 	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
 		return m.startOfTurn(ctx)
@@ -2726,6 +2729,9 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
+	if m.keepsTakeBookkeeping() {
+		m.lostCompaction = nil
+	}
 	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
 		if m.admittedByAnswer {
 			m.admittedByAnswer = false
@@ -2881,6 +2887,9 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
+	if m.compacting == nil && m.keepsTakeBookkeeping() {
+		m.lostCompaction = nil
+	}
 	if takeRow || ranTake {
 		m.resetPromptBudgets()
 		if !ranTake {

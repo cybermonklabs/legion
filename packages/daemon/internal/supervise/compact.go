@@ -253,14 +253,15 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // let-go, which a parked relaunch makes at the wake's turn. The compaction put the claim in
 // working with no turn running (compactStart), and with nothing left to say so that record would
 // read the working as a turn cut off and tell the next process its turn was interrupted. So the
-// dropped compaction stays on the machine until the let-go clears it (Machine.lostCompaction,
-// endState), and a second gone verdict over the same dead process, which finds no compaction
-// in flight, leaves it as it is.
+// dropped compaction stays on the machine for the let-go (Machine.lostCompaction, endState),
+// and a second gone verdict over the same dead process, which finds no compaction in flight,
+// leaves it as it is.
 //
 // The controller's turn limit (endTurnPastBound) and stall backstop (backstopStalledTurn) also
 // read endState. For a take, recordGoneEnd, interruptedTake, reportMissedAtDeadline and
-// suspendTakeAtTimeout read it through cutsTurn. A running verdict over a numbered task
-// clears the dropped compaction (reportedProcess), so a later end does not read it.
+// suspendTakeAtTimeout read it through cutsTurn. letGo and build clear the dropped compaction.
+// Where the claim keeps take bookkeeping, a turn starting over it or ending and taking the claim
+// out of working clears it too. A running verdict leaves it in place (reportedProcess).
 //
 // What the drop gives up is the compaction's one reader that is not its end or those of
 // endState: a late agent_end from the dead connection is no longer recorded on the compaction
