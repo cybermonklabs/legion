@@ -14,7 +14,24 @@ When the selected history changes under the same session ID, the plugin clears t
 A linear compaction adds the summary without repeating turns the viewer already saw.
 Native event rows show the recorded conversation text and its source even when Oh My Pi hides the message in its terminal.
 IRC rows name the sending agent and show its original words rather than the model's envelope.
-The view shows a typed skill command as a person's turn, using the command the host recorded, not the expanded skill.
+For a Legion-managed RPC session, the view shows committed user turns as **Legion daemon** events.
+Terminal input stays a person’s turn. A verified Dispatch Send keeps its Dispatch message ID, even when its text matches a daemon prompt.
+A typed skill invocation shows the command that Oh My Pi recorded, not the expanded skill.
+
+The plugin classifies actual message notifications using Oh My Pi’s `ctx.mode` and the verified Dispatch tag.
+The host’s `input` hook runs before admission and has no message identity (`rpc-mode.ts`, `dispatchOrderedUserInput`).
+A local command or cancelled input cannot leave an origin for the next turn.
+The plugin joins a notification to the journal by message kind, timestamp and tag, then writes an `envoy-user-turn-origin` entry keyed by the journal entry ID.
+That entry holds only the ID and origin. It adds no model message.
+Replay reads origin entries from every branch and defaults an older unmarked managed turn to the daemon unless it matches a Dispatch Send.
+
+When a managed session opens in a terminal, the plugin notes existing user entry IDs.
+This keeps a new terminal turn ordinary even if its journal commit reaches a viewer before its notification.
+
+The pinned host does not persist the `input` source or text before command and template expansion (`agent-session.ts`, `#dispatchPrompt`).
+An untagged extension call that creates a user message in managed RPC mode has no distinct origin at that boundary.
+The view shows the committed message text and does not attempt to recover words that the host replaced.
+
 Shell and Python runs appear only when they enter model context, and the stream carries their command and output without tool metadata.
 File mentions show the text sent to the model, with placeholders for pictures.
 The first time the context hook inserts Dispatch-first instructions in the active conversation, it records those words on the branch.

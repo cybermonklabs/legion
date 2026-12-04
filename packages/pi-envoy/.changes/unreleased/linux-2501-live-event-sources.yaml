@@ -6,3 +6,5 @@ body: |-
   Replay restores events from the retained transcript without sending raw metadata or image data.
   The view keeps journal order when display timestamps disagree. Switching to a different branch
   replaces the live and replayed conversation with the selected branch.
+  Legion-managed prompts name the daemon. A terminal prompt or verified Dispatch Send keeps
+  the person's attribution.

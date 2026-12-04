@@ -4,6 +4,14 @@ import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
+export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
+export type UserTurnOrigin = "legion-daemon" | "interactive" | "dispatch" | "rpc" | "ordinary";
+
+export interface UserTurnOriginRecord {
+  readonly message_entry_id: string;
+  readonly origin: UserTurnOrigin;
+}
+
 function fields(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
@@ -96,6 +104,149 @@ export function ordinaryStreamMessage(raw: unknown): boolean {
     default:
       return false;
   }
+}
+
+export interface NativeUserTurn {
+  readonly role: "user" | "custom";
+  readonly timestamp: number;
+  readonly content: unknown;
+  readonly tag?: string;
+}
+
+function isTypedSkill(message: Record<string, unknown>): boolean {
+  return message.customType === "skill-prompt" && message.attribution === "user";
+}
+
+/** An actual user message, not the host's synthetic or agent-attributed context. */
+export function nativeUserTurn(message: unknown): message is NativeUserTurn {
+  const value = fields(message);
+  if (typeof value?.timestamp !== "number" || !Number.isFinite(value.timestamp)) return false;
+  return (
+    (value.role === "user" && ordinaryStreamMessage(value)) ||
+    (value.role === "custom" && isTypedSkill(value))
+  );
+}
+
+export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
+  const entry = fields(raw);
+  if (entry?.type === "message" && nativeUserTurn(entry.message)) return entry.message;
+  if (entry?.type !== "custom_message" || !isTypedSkill(entry)) return undefined;
+  const timestamp = entryTime(entry);
+  if (!Number.isFinite(timestamp)) return undefined;
+  return {
+    role: "custom",
+    timestamp,
+    content: entry.content,
+    ...(typeof entry.tag === "string" && { tag: entry.tag }),
+  };
+}
+
+function userTurnKey(message: NativeUserTurn): string {
+  const tag = typeof message.tag === "string" ? message.tag : "";
+  return `${message.role}:${message.timestamp}:${tag}`;
+}
+
+/** Join notifications to committed records by the host's message timestamp and optional tag.
+ * The durable key is the entry id, which survives branch moves and detached notifications. */
+export class UserTurnOrigins {
+  readonly #written = new Map<string, UserTurnOrigin>();
+  readonly #observed = new Map<string, { origin: UserTurnOrigin; bound: boolean }>();
+  #historicalTerminalTurns: Set<string> | undefined;
+
+  restore(entries: readonly unknown[], managedTerminal: boolean): void {
+    // A terminal journal commit can precede both notifications. Only already loaded turns
+    // can be legacy daemon turns in this host mode, including ones on a different branch.
+    const historical =
+      managedTerminal && this.#historicalTerminalTurns === undefined
+        ? new Set<string>()
+        : undefined;
+    this.#historicalTerminalTurns ??= historical;
+    this.#written.clear();
+    for (const raw of entries) {
+      const entry = fields(raw);
+      if (historical !== undefined && journalUserTurn(entry) !== undefined) {
+        const id = transcriptEntryId(entry);
+        if (id !== undefined) historical.add(id);
+      }
+      if (entry?.type !== "custom" || entry.customType !== USER_TURN_ORIGIN_ENTRY) continue;
+      const data = fields(entry.data);
+      const origin = data?.origin;
+      if (
+        typeof data?.message_entry_id === "string" &&
+        (origin === "legion-daemon" ||
+          origin === "interactive" ||
+          origin === "dispatch" ||
+          origin === "rpc" ||
+          origin === "ordinary")
+      ) {
+        this.#written.set(data.message_entry_id, origin);
+      }
+    }
+  }
+
+  observe(message: NativeUserTurn, origin: UserTurnOrigin): void {
+    const key = userTurnKey(message);
+    const previous = this.#observed.get(key);
+    if (previous === undefined) this.#observed.set(key, { origin, bound: false });
+    else if (origin === "dispatch") previous.origin = origin;
+  }
+
+  finish(message: NativeUserTurn): void {
+    this.#observed.delete(userTurnKey(message));
+  }
+
+  bindIfCommitted(
+    message: NativeUserTurn,
+    readBranch: () => readonly unknown[],
+    write: (data: UserTurnOriginRecord) => void
+  ): boolean {
+    const key = userTurnKey(message);
+    const observed = this.#observed.get(key);
+    if (observed === undefined || observed.bound) return true;
+    const entry = readBranch().findLast((raw) => {
+      const turn = journalUserTurn(raw);
+      return turn !== undefined && userTurnKey(turn) === key;
+    });
+    if (entry === undefined) return false;
+    this.originOf(entry, message, write, observed.origin === "dispatch");
+    return true;
+  }
+
+  originOf(
+    entry: unknown,
+    message: NativeUserTurn,
+    write: (data: UserTurnOriginRecord) => void,
+    dispatch: boolean
+  ): UserTurnOrigin | undefined {
+    const id = transcriptEntryId(entry);
+    if (id === undefined) return dispatch ? "dispatch" : undefined;
+    const observed =
+      this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
+    if (observed !== undefined) observed.bound = true;
+    const existing = this.#written.get(id);
+    if (existing !== undefined) return dispatch ? "dispatch" : existing;
+    const newTerminalTurn =
+      this.#historicalTerminalTurns !== undefined && !this.#historicalTerminalTurns.has(id);
+    if (observed === undefined && !newTerminalTurn) return dispatch ? "dispatch" : undefined;
+    const origin = dispatch ? "dispatch" : (observed?.origin ?? "interactive");
+    write({ message_entry_id: id, origin });
+    this.#written.set(id, origin);
+    return origin;
+  }
+}
+
+function daemonTurn(entry: unknown, message: NativeUserTurn): AgentStreamEvent | undefined {
+  const id = transcriptEntryId(entry);
+  if (id === undefined) return undefined;
+  return {
+    id: `omp:${id}`,
+    origin: "Legion daemon",
+    role: "event",
+    timestamp: message.timestamp,
+    get content(): ConversationContent {
+      return conversationContent(message.content);
+    },
+  };
 }
 
 function customEventOrigin(message: Record<string, unknown>): string | undefined {
@@ -197,7 +348,7 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
 /** The host marks direct /skill: invocations with attribution "user" and stores the typed
  * prompt separately from the expanded skill. Older records have only the name and arguments. */
 function typedSkillMessage(entry: Record<string, unknown>, message: Record<string, unknown>) {
-  if (message.customType !== "skill-prompt" || message.attribution !== "user") return undefined;
+  if (!isTypedSkill(message)) return undefined;
   const id = transcriptEntryId(entry);
   const timestamp = entryTime(entry);
   if (id === undefined || !Number.isFinite(timestamp)) return undefined;
@@ -212,7 +363,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   }
   const command = words;
   return {
-    role: "user",
+    role: "user" as const,
     streamId: `u:omp:${id}`,
     timestamp,
     ...(typeof message.tag === "string" && { tag: message.tag }),
@@ -349,15 +500,17 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
 }
 
 /** Project one journal record, sharing the ordinary message keys with live notifications. */
-export function transcriptMessage(raw: unknown): unknown {
+export function transcriptMessage(raw: unknown, daemon = false): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
-  if (ordinaryStreamMessage(message)) return message;
+  if (ordinaryStreamMessage(message)) {
+    return daemon && nativeUserTurn(message) ? daemonTurn(entry, message) : message;
+  }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
     const typed = typedSkillMessage(entry, custom);
-    if (typed !== undefined) return typed;
+    if (typed !== undefined) return daemon ? daemonTurn(entry, typed) : typed;
   }
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
@@ -383,7 +536,8 @@ export function transcriptMessage(raw: unknown): unknown {
  *  but it does not start a new conversation. Read only marker metadata before the cut. */
 export function transcriptMessages(
   branch: readonly unknown[],
-  live: readonly unknown[]
+  live: readonly unknown[],
+  isDaemon?: (entry: unknown) => boolean
 ): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
   const messages: unknown[] = [];
   let hasDispatchFirst = false;
@@ -398,7 +552,7 @@ export function transcriptMessages(
     break;
   }
   for (const entry of live) {
-    const message = transcriptMessage(entry);
+    const message = transcriptMessage(entry, isDaemon?.(entry));
     if (message !== undefined) messages.push(message);
   }
   return { hasDispatchFirst, messages };

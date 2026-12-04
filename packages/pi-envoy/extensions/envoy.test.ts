@@ -431,6 +431,7 @@ async function bootDirectSession(
     /** The host's `pi.getCommands`. */
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
+    readonly mode?: "rpc" | "tui";
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
     /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
@@ -572,6 +573,7 @@ async function bootDirectSession(
   const base = sessionContext("ses_delivery");
   const context: SessionContext = {
     ...base,
+    ...(options.mode !== undefined && { mode: options.mode }),
     ...(options.idle !== undefined && { isIdle: options.idle }),
     ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
     ...(options.cwd !== undefined && { cwd: options.cwd }),
@@ -18230,6 +18232,218 @@ console.log(JSON.stringify(args));
       const resumed = await replayedFrames("inbox-conversation-resumed");
       expect(conversation(resumed)).toEqual(expected);
       expect(JSON.stringify(resumed)).not.toContain("private ");
+    });
+
+    const managedOriginRecord = {
+      customType: "legion-managed-session",
+      data: { session_id: "ses_delivery" },
+      id: "managed",
+      type: "custom",
+    };
+    const journalUser = (id: string, message: { readonly timestamp: number }) => ({
+      id,
+      message,
+      timestamp: new Date(message.timestamp).toISOString(),
+      type: "message",
+    });
+    const originRows = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) => {
+        if (frame.kind !== "message") return [];
+        const { dispatchMessageId, id, parts } = frame.message;
+        return [[id, parts.map((part) => "text" in part && part.text), dispatchMessageId ?? null]];
+      });
+    const liveOriginRows = () =>
+      originRows(
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame)
+      );
+
+    test("daemon origin separates native RPC from a verified Dispatch Send with identical words", async () => {
+      const branch: unknown[] = [managedOriginRecord];
+      const words = "Take the assigned review.";
+      const { accepts, agent, context, delivered, fixture, inputs } = await bootDirectSession(
+        "daemon-origin-rpc",
+        {
+          accept: acceptOnce(words),
+          branch,
+          entries: branch,
+          mode: "rpc",
+          sendUserInput: async () => ({ handled: "prompt" }),
+        }
+      );
+      await attachViewer();
+      const input = fixture.handlers.get("input");
+      // An extension input that never produced a message cannot lend its source to the daemon.
+      await input?.({ source: "extension", text: "/model" }, context);
+      await input?.({ source: "rpc", text: "/model" }, context); // local command: no turn
+      await input?.({ source: "rpc", text: "Withdrawn before admission." }, context);
+      await input?.({ source: "rpc", text: words }, context);
+      agent.push(directDispatchEnvelope("steer", "daemon-origin-send"));
+      await delivered(1);
+      expect(accepts).toHaveLength(1);
+      expect(inputs).toEqual([
+        { options: { origin: "outside", tag: DIRECT_MESSAGE_ID }, text: words },
+      ]);
+      await input?.({ source: "extension", text: words }, context);
+
+      const daemon = { attribution: "user", content: words, role: "user", timestamp: 101 };
+      const send = { ...daemon, tag: DIRECT_MESSAGE_ID };
+      await fixture.handlers.get("message_start")?.({ message: daemon }, context);
+      expect(liveOriginRows()).toEqual([]);
+      // The notification can arrive before persistence and is not the journal's object.
+      const ended = fixture.handlers.get("message_end")?.(
+        { message: structuredClone(daemon) },
+        context
+      );
+      branch.push(journalUser("daemon-turn", structuredClone(daemon)));
+      await ended;
+      await fixture.handlers.get("message_start")?.({ message: send }, context);
+      branch.push(journalUser("dispatch-turn", structuredClone(send)));
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(send) }, context);
+
+      const expected = [
+        ["e:omp:daemon-turn", ["Legion daemon:", words], null],
+        [`u101:${DIRECT_MESSAGE_ID}`, [words], DIRECT_MESSAGE_ID],
+      ];
+      expect(liveOriginRows()).toEqual(expected);
+      expect(originRows(await replayedFrames("inbox-daemon-origin-live"))).toEqual(expected);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-user-turn-origin")
+      ).toEqual([
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "daemon-turn", origin: "legion-daemon" },
+          type: "custom",
+        },
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "dispatch-turn", origin: "dispatch" },
+          type: "custom",
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([]);
+      const entries = context.sessionManager.getEntries();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await bootDirectSession("daemon-origin-rpc-resumed", { branch, entries, mode: "rpc" });
+      await attachViewer();
+      expect(originRows(await replayedFrames("inbox-daemon-origin-rpc-resumed"))).toEqual(expected);
+    });
+
+    test("daemon origin keeps terminal input ordinary and attributes older managed input on restore", async () => {
+      const older = { content: "Older managed turn.", role: "user", timestamp: 10 };
+      const legacySend = {
+        content: "A previously verified Send.",
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 11,
+      };
+      const branch: unknown[] = [
+        managedOriginRecord,
+        journalUser("legacy-turn", older),
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          id: "legacy-attempt",
+          type: "custom",
+        },
+        journalUser("legacy-send", legacySend),
+      ];
+      const { context, fixture } = await bootDirectSession("daemon-origin-terminal", {
+        branch,
+        entries: branch,
+        mode: "tui",
+      });
+      await attachViewer();
+      const typed = { content: "I typed this.", role: "user", timestamp: 20 };
+      await fixture.handlers.get("input")?.(
+        { source: "interactive", text: typed.content },
+        context
+      );
+      branch.push(journalUser("typed-turn", structuredClone(typed)));
+      // A watcher can read a new terminal journal entry before the notification reaches Envoy.
+      const expected = [
+        ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
+        [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID],
+        ["u20", [typed.content], null],
+      ];
+      expect(originRows(await replayedFrames("inbox-daemon-origin-before-end"))).toEqual(expected);
+      await fixture.handlers.get("message_start")?.({ message: typed }, context);
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(typed) }, context);
+      const skill = {
+        attribution: "user",
+        content: "Expanded skill context is not the typed command.",
+        customType: "skill-prompt",
+        details: { prompt: "/skill:demo" },
+        display: true,
+        role: "custom",
+        timestamp: 30,
+      };
+      await fixture.handlers.get("input")?.(
+        { source: "interactive", text: skill.details.prompt },
+        context
+      );
+      await fixture.handlers.get("message_start")?.({ message: skill }, context);
+      branch.push({
+        attribution: skill.attribution,
+        content: skill.content,
+        customType: skill.customType,
+        details: skill.details,
+        display: skill.display,
+        id: "typed-skill",
+        timestamp: new Date(skill.timestamp).toISOString(),
+        type: "custom_message",
+      });
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(skill) }, context);
+      const skillRow = ["u:omp:typed-skill", [skill.details.prompt], null];
+      expect(liveOriginRows()).toEqual([expected[2], skillRow]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-user-turn-origin")
+      ).toEqual([
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "typed-turn", origin: "interactive" },
+          type: "custom",
+        },
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "typed-skill", origin: "interactive" },
+          type: "custom",
+        },
+      ]);
+      const entries = context.sessionManager.getEntries();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await bootDirectSession("daemon-origin-terminal-resumed", { branch, entries, mode: "rpc" });
+      await attachViewer();
+      const resumed = originRows(await replayedFrames("inbox-daemon-origin-terminal-resumed"));
+      expect(resumed).toEqual([...expected, skillRow]);
+      expect(JSON.stringify(resumed)).not.toContain(skill.content);
+    });
+
+    test("daemon origin does not reclassify an unrelated RPC host", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("daemon-origin-unmanaged-rpc", {
+        branch,
+        entries: branch,
+        mode: "rpc",
+      });
+      await attachViewer();
+      const message = { content: "Ordinary RPC prompt.", role: "user", timestamp: 101 };
+      await fixture.handlers.get("input")?.({ source: "rpc", text: message.content }, context);
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      branch.push(journalUser("ordinary-rpc", message));
+      await fixture.handlers.get("message_end")?.({ message }, context);
+
+      const expected = [["u101", [message.content], null]];
+      expect(liveOriginRows()).toEqual(expected);
+      expect(originRows(await replayedFrames("inbox-daemon-origin-unmanaged"))).toEqual(expected);
+      expect(fixture.entries).toContainEqual({
+        customType: "envoy-user-turn-origin",
+        data: { message_entry_id: "ordinary-rpc", origin: "rpc" },
+        type: "custom",
+      });
     });
 
     test("replays idle context in journal order, not command completion order", async () => {

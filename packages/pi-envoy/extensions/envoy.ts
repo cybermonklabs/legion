@@ -268,10 +268,17 @@ import { gatedLogger } from "../src/stop-gates";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   DISPATCH_FIRST_ENTRY,
+  journalUserTurn,
+  type NativeUserTurn,
+  nativeUserTurn,
   ordinaryStreamMessage,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
+  USER_TURN_ORIGIN_ENTRY,
+  type UserTurnOrigin,
+  type UserTurnOriginRecord,
+  UserTurnOrigins,
 } from "../src/transcript-messages";
 import { TypedPictures } from "../src/typed-pictures";
 import {
@@ -1216,7 +1223,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
     // the cut is read (`liveContext`).
     const live = liveContext(branch);
-    restoreAgentStream(sessionID, branch, live, entries);
+    restoreAgentStream(sessionID, context, branch, live, entries);
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
     // follows. The notices it records held and not handed, which a
@@ -3146,6 +3153,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const restoredAgentStreams = new Set<string>();
   /** Last journal entry inspected on each ring's branch. */
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
+  const agentStreamUserOrigins = new WeakMap<AgentStreamPublisher, UserTurnOrigins>();
   /** The active conversation already records its first Dispatch-first insertion. */
   const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
@@ -3166,16 +3174,84 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         journalOrder: true,
         publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
       });
+      agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);
     }
     return ring;
   };
+  const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
+    session === sessionID
+      ? legionManaged(session)
+      : legionRoleClaimBridge().managedSessions.has(session) ||
+        readBranch().some(isLegionManagedEntry);
+
+  // The pinned RPC host tags a Dispatch Send. Never offer an untagged daemon prompt to
+  // the legacy text matcher, even if the two inputs contain the same words.
+  const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) =>
+    daemonRpc && nativeUserTurn(message) && messageTag(message) === undefined
+      ? undefined
+      : matchInjectedUserTurn(session, message);
+
+  const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
+    const tag = messageTag(message);
+    return tag !== undefined && handled.has(tag) ? tag : undefined;
+  };
+
+  const writeUserTurnOrigin = (
+    context: SessionContext,
+    session: string,
+    data: UserTurnOriginRecord
+  ): void => {
+    if (shuttingDown || context.sessionManager.getSessionId() !== session) return;
+    try {
+      pi.appendEntry(USER_TURN_ORIGIN_ENTRY, data);
+    } catch (error) {
+      logger.warn("envoy: could not record the user turn origin", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const isDaemonTurn = (
+    stream: AgentStreamPublisher,
+    context: SessionContext,
+    session: string,
+    entry: unknown,
+    turn: NativeUserTurn,
+    managed: boolean,
+    dispatch: boolean
+  ): boolean => {
+    const origin = agentStreamUserOrigins
+      .get(stream)
+      ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
+    return origin === "legion-daemon" || (origin === undefined && managed);
+  };
+
   const projectStreamBranch = (
     stream: AgentStreamPublisher,
     branch: readonly unknown[],
-    live: readonly unknown[]
+    live: readonly unknown[],
+    context: SessionContext,
+    session: string,
+    dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
-    const { hasDispatchFirst, messages } = transcriptMessages(branch, live);
+    const managed = managedStreamSession(session, () => branch);
+    const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
+      const turn = journalUserTurn(entry);
+      return (
+        turn !== undefined &&
+        isDaemonTurn(
+          stream,
+          context,
+          session,
+          entry,
+          turn,
+          managed,
+          dispatchIdOf(turn) !== undefined
+        )
+      );
+    });
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
     else agentStreamDispatchFirst.delete(stream);
     return messages;
@@ -3191,6 +3267,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // ring is held already keeps it, and records its turns as they end.
   const restoreAgentStream = (
     session: string,
+    context: SessionContext,
     branch: readonly unknown[],
     live: readonly unknown[],
     entries: readonly unknown[]
@@ -3199,12 +3276,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     restoredAgentStreams.add(session);
     const handled = handledMessages(entries);
     const stream = agentStreamOf(session);
+    agentStreamUserOrigins
+      .get(stream)
+      ?.restore(entries, context.mode === "tui" && legionManaged(session));
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(stream, tip);
-    stream.restore(projectStreamBranch(stream, branch, live), (message) => {
-      const tag = messageTag(message);
-      return tag !== undefined && handled.has(tag) ? tag : undefined;
-    });
+    const dispatchIdOf = (message: unknown) => recordedDispatchTurn(handled, message);
+    const messages = projectStreamBranch(stream, branch, live, context, session, dispatchIdOf);
+    stream.restore(messages, dispatchIdOf);
   };
 
   /** Read new records in journal order. A branch move or reset replaces the conversation;
@@ -3238,25 +3317,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           entry.type === "reset_boundary";
       }
       const subject = agentStreamFramesSubject(session);
-      if (replace) {
-        const handled = handledMessages(context.sessionManager.getEntries());
-        const messages = projectStreamBranch(stream, branch, liveContext(branch));
-        stream.replaceConversation(subject, messages, (message) => {
-          const tag = messageTag(message);
-          return tag !== undefined && handled.has(tag) ? tag : undefined;
-        });
+      const managed = managedStreamSession(session, () => branch);
+      const daemonRpc = managed && context.mode === "rpc";
+      let handled: ReadonlySet<string> | undefined;
+      if (replace || from === -1) {
+        const entries = context.sessionManager.getEntries();
+        handled = handledMessages(entries);
+        agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
+      }
+      const dispatchIdOf = (message: unknown) => {
+        const live = replace ? undefined : matchStreamTurn(session, message, daemonRpc);
+        if (live !== undefined || messageTag(message) === undefined) return live;
+        handled ??= handledMessages(context.sessionManager.getEntries());
+        return recordedDispatchTurn(handled, message);
+      };
+      if (replace || from === -1) {
+        const messages = projectStreamBranch(
+          stream,
+          branch,
+          liveContext(branch),
+          context,
+          session,
+          dispatchIdOf
+        );
+        if (replace) stream.replaceConversation(subject, messages, dispatchIdOf);
+        else {
+          for (const message of messages) {
+            stream.record(subject, message, false, dispatchIdOf(message), "journal");
+          }
+        }
       } else {
-        const restored =
-          from === -1 ? projectStreamBranch(stream, branch, liveContext(branch)) : undefined;
-        for (let index = from + 1; index < (restored?.length ?? branch.length); index += 1) {
-          const message =
-            restored === undefined ? transcriptMessage(branch[index]) : restored[index];
+        for (let index = from + 1; index < branch.length; index += 1) {
+          const entry = branch[index];
+          const turn = journalUserTurn(entry);
+          const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
+          const daemon =
+            turn !== undefined &&
+            isDaemonTurn(stream, context, session, entry, turn, managed, dispatch !== undefined);
+          const message = transcriptMessage(entry, daemon);
           if (message === undefined) continue;
           stream.record(
             subject,
             message,
             false,
-            matchInjectedUserTurn(session, message),
+            turn === undefined ? dispatchIdOf(message) : dispatch,
             "journal"
           );
         }
@@ -3628,8 +3732,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     source?: "update"
   ): boolean => {
     if (sessionID === "" || host === "") return false;
-    if (!ordinaryStreamMessage(message)) {
-      // A typed skill is shown at its journal entry. Keep its Send match for that row.
+    const userTurn = nativeUserTurn(message) ? message : undefined;
+    const ordinary = ordinaryStreamMessage(message);
+    if (!ordinary && userTurn === undefined) {
+      // Retain the Send match for custom notifications whose journal entry has the typed shape.
       if (
         typeof message === "object" &&
         message !== null &&
@@ -3640,15 +3746,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       return false;
     }
+    const stream = agentStreamOf(host);
+    const daemonRpc =
+      userTurn !== undefined &&
+      context.mode === "rpc" &&
+      managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+    const dispatch = matchStreamTurn(host, message, daemonRpc);
+    if (userTurn !== undefined) {
+      let origin: UserTurnOrigin = "ordinary";
+      if (dispatch !== undefined) origin = "dispatch";
+      else if (daemonRpc) origin = "legion-daemon";
+      else if (context.mode === "tui") origin = "interactive";
+      else if (context.mode === "rpc") origin = "rpc";
+      // The ingress "input" event can be consumed or cancelled. Only emitted turns carry
+      // a stamp that also reaches the journal. TUI and native RPC are different host modes.
+      agentStreamUserOrigins.get(stream)?.observe(userTurn, origin);
+    }
     // The host can add context after the context hook and before its first response snapshot.
     recordStreamBranchEvents(host, context);
-    agentStreamOf(host).record(
-      agentStreamFramesSubject(host),
-      message,
-      streaming,
-      matchInjectedUserTurn(host, message),
-      source
-    );
+    // Daemon turns and typed skills have journal entry ids, not notification timestamp keys.
+    if (ordinary && (!daemonRpc || dispatch !== undefined)) {
+      stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
+    }
     return true;
   };
   /** The session the host is on as an event reports it, else as this instance last saw it. */
@@ -3676,9 +3795,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { message } = event;
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
-    if (!recordAgentStreamMessage(message, false, host, context)) {
-      // Let the host's queued synchronous writes settle, even for an idle batch with no next
-      // request. The context hook also reads committed entries before the next response.
+    const userTurn = nativeUserTurn(message) ? message : undefined;
+    const mayMatchDispatch =
+      userTurn === undefined ||
+      messageTag(message) !== undefined ||
+      context.mode !== "rpc" ||
+      !managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+    const recorded = recordAgentStreamMessage(message, false, host, context);
+    const stream = userTurn === undefined ? undefined : agentStreams.get(host);
+    const origins = stream === undefined ? undefined : agentStreamUserOrigins.get(stream);
+    if (origins !== undefined && userTurn !== undefined) {
+      const write = (data: UserTurnOriginRecord) => writeUserTurnOrigin(context, host, data);
+      const readBranch = () => context.sessionManager.getBranch?.() ?? [];
+      // The committed entry may already exist when the detached notification arrives.
+      // Bind it before yielding, including when a branch read already advanced the cursor.
+      if (
+        context.sessionManager.getSessionId() === host &&
+        !origins.bindIfCommitted(userTurn, readBranch, write)
+      ) {
+        // Otherwise give the host's separate persistence tail a turn to commit the message.
+        await setImmediate();
+        if (context.sessionManager.getSessionId() === host) {
+          const branch = readBranch();
+          recordStreamBranchEvents(host, context, () => branch);
+          origins.bindIfCommitted(userTurn, () => branch, write);
+        }
+      }
+      origins.finish(userTurn);
+    } else if (!recorded) {
+      // Let the host's queued writes settle, even for an idle batch with no next request.
       await setImmediate();
       recordStreamBranchEvents(host, context);
     }
@@ -3690,7 +3835,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       context.sessionManager.getSessionId(),
       () => context.sessionManager.getBranch?.() ?? []
     );
-    await unwritten.written(message);
+    if (mayMatchDispatch) await unwritten.written(message);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its
   // background compaction off, but never these two: handling them changes nothing it does. A
