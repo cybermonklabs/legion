@@ -2741,9 +2741,18 @@ Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and 
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
 
 **Upgrading a database that predates the retired fills' triggers.**
-If the database predates the triggers that maintain session titles, document search, embedding project keys or search coverage, first run `legion-envoy-v35.87.0`, the newest release at this change's merge base that still runs all four fills.
-Wait for all four fills to finish before upgrading to this build.
-This build does not run those fills, and search reads `document_search` without falling back to the original documents.
+If the database predates the triggers that maintain session titles, document search, embedding project keys or search coverage, first run any release from `legion-envoy-v35.42.0` up to, but not including, the release that removes the four fills.
+Wait for all four fills to finish before upgrading to the release that removes them.
+
+- `select count(*) from public.session_titles_backfill` returns `0`; the fill deletes its cursor row when no session sorts after its cursor.
+
+- `select done from public.document_search_backfill` returns `t`.
+
+- `select done from public.embeddings_project_key_backfill` returns `t`.
+
+- `select done_at from public.search_coverage_filled` returns a timestamp.
+
+Search reads `document_search` without falling back to the original documents.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
@@ -2782,7 +2791,7 @@ CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.sq
 For pull requests opened before the SQL lint, the same guide describes which added migrations CI admits without an owner line or Squawk run.
 Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
 For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
-Choose a release that no longer needs the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+Choose a release that works without the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
 The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
 The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
 
@@ -3754,10 +3763,9 @@ A function and a trigger are the migration's only two statements, which exempts 
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
 Its census answers `0`: a trigger runs only on later inserts and rewrites no row already stored.
 
-Migration `20261117100016_session_titles_backfill` creates `session_titles_backfill`, the cursor table used to copy titles from events stored before `20261117100015`'s trigger.
+Migration `20261117100016_session_titles_backfill` creates `session_titles_backfill`, the cursor table for copying titles from events that predate `20261117100015`'s trigger.
 It writes no `session_titles` row and reads no other table, so it locks only the table it creates; its census answers `0`.
-The original release copied the titles in batches before listening, while the trigger kept the table current for new events.
-Current builds do not run that fill or read its cursor at boot.
+The server neither reads nor writes this cursor; the trigger keeps `session_titles` current for new events.
 
 Migration `20261126203311_delivery_run_jobs_failed` builds `delivery_run_jobs_failed` on `delivery_run_jobs (repo, run_id) where conclusion = 'failure'`, the failed jobs alone.
 The Delivery reads of a deploy run's jobs name the jobs they read (`delivery.ListRunJobsForRuns`, `name = any($3)`, a descent of the primary key for each run and name), where the read with no name read every job of each run, 660 ms a call at ten times the stated run rate.
@@ -4377,7 +4385,7 @@ Migration `20261124011834_search_coverage_counts` creates the counts `GET /api/v
 `search_coverage_counts` is the folded base, one row per class (`kind`, `model`, `matched`, `dead`) with how many items it holds;
 `search_coverage_deltas` holds one row per class a write statement moved, which the counts loop folds into the base, with `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 10000`, since each fold leaves every row it folds dead while the table's live rows stay near zero;
 `search_coverage_issues` holds each issue's row of the report, with two partial indexes the route reads the oldest lacking issue from.
-The migration also creates `search_coverage_filled`, the former completion marker, which current builds neither read nor write.
+The migration also creates `search_coverage_filled`, a completion marker that the coverage loop neither reads nor writes.
 The triggers are ordinary ones, since the census admits no `enable always trigger`, so a write under `session_replication_role = replica` fires none of them and the next recount follows it.
 On `embeddings` three statement triggers, after insert, update and delete, write one delta row per window class a statement moved and refresh the state row of each issue whose row the statement wrote, an update only where it changed `embedding is null`, `embedded_hash`, `model`, `dead` or `pending_since`, so the queue's claims, which move `next_attempt_at` alone, refresh nothing;
 `components`, `artifact_versions`, `check_results` and `handoffs` each carry two statement triggers, after insert and after delete;

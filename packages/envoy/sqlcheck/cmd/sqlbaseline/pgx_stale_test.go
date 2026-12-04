@@ -9,11 +9,9 @@ import (
 	"testing/fstest"
 )
 
-// A dispatch-pgx-in-stores baseline glob exempts a file that imports pgx today
-// (dispatch://INFRA-7373 R1, "The pgx rule"). A glob that outlives that file,
-// or that file's pgx import, exempts whatever later takes the path: a new file
-// there imports pgx outside a store with no new glob, and the step that holds
-// the globs to the base's sees no growth.
+// Each dispatch-pgx-in-stores baseline glob must match a file that imports pgx.
+// Otherwise a replacement file could import pgx at that path without adding a glob,
+// which the comparison with the base would not detect.
 func TestThePGXBaselineHoldsNoGlobOfAFileThatImportsNoPGX(t *testing.T) {
 	const glob = "'!${config-path}/api/handler.go'"
 	config := []byte(`linters:

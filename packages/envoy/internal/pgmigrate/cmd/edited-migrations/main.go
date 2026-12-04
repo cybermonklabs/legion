@@ -162,9 +162,8 @@ func loadBaseRecords(repository, base string) (*tables.Set, error) {
 	return tables.LoadRecords(records, owners)
 }
 
-// loadStore loads the base's set of dir, every file of dir as the base commit holds it, and this
-// tree's, both with pgmigrate.Load. A base that has no dir but has former holds the set there
-// under the store's former directory.
+// loadStore uses pgmigrate.Load to read the migration sets from the base commit and this tree.
+// It reads the base's fallback directory when the base lacks dir and a fallback is set.
 func loadStore(repository, base, dir, former string) (baseSet, head []pgmigrate.Migration, err error) {
 	baseDir := dir
 	if former != "" {

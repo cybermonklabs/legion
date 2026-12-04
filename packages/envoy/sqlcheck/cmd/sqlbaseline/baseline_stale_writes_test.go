@@ -8,11 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// The baseline stays exact (dispatch://INFRA-7373 R1, Verification v10's
-// "Stale allowances"). A line keys its holder's sites and the tables they
-// write. A line that still names a table its holder no longer writes lets that
-// holder write the table again with no new line, so the step refuses it as it
-// refuses a count above the holder's sites.
+// The baseline step refuses a listed table absent from the holder's current writes
+// and a site count above the current count. Either allowance would let a new site
+// or write pass without a new baseline entry.
 func TestTheBaselineStepRefusesALineThatNamesATableItsHolderNoLongerWrites(t *testing.T) {
 	const file = tables.BaselineDir + "/api.txt"
 	const lintPackages = envoyPath + "internal/dispatch/tables/" + tables.LintPackagesFile

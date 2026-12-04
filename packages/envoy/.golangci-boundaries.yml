@@ -355,7 +355,7 @@ linters:
             # shared
           deny:
             - pkg: github.com/jackc/pgx/v5
-              desc: Dispatch imports pgx only from store packages, platform or test support (dispatch://INFRA-7373)
+              desc: Dispatch imports pgx only from store packages, platform or test support
     forbidigo:
       analyze-types: true
       forbid:
@@ -375,8 +375,8 @@ linters:
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
-      # main's ec2ebf335 (INFRA-6273) reads whether nats.go's own connection is connected, under
-      # nats.go's lock: the bus client's Connected answers from a flag and waits on no lock.
+      # The intake reads nats.go's connection state under nats.go's lock.
+      # The bus client's Connected reads a flag without taking that lock.
       - path: ^internal/dispatch/delivery/intake_delivery\.go$
         linters: [forbidigo]
         text: ^use of `d\.nats\.Connection`
@@ -394,12 +394,12 @@ linters:
       - path: ^cmd/dispatch/redeliver\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS|Conn)`
-      # cistore since #6734 (main), which reads the listener's webhook marks: dispatch://INFRA-7179.
+      # The reconcile worker reads the listener's webhook marks from cistore. Removal: dispatch://INFRA-7179.
       - path: ^internal/dispatch/cireconcile/cireconcile\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      # main's 0983ec2c6 (#6695): the merge window's test harness fakes the CI records in cistore's
-      # types (dispatch://INFRA-7179), with Envoy's GitHub fake and test clock.
+      # The merge window's test harness fakes CI records in cistore's types with Envoy's
+      # GitHub fake and test clock. Removal: dispatch://INFRA-7179.
       - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore|clock/clocktest|githubtest)'

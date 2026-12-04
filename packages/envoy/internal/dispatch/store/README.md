@@ -27,7 +27,7 @@ For a `one-time` lifecycle, set `retire` to the condition that must hold before 
 CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.
 Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
 For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
-Choose a release that no longer needs the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+Choose a release that works without the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
 The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
 The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
 
@@ -46,7 +46,7 @@ The command adds new lines and globs only for the named files; it does not incre
 
 The baseline step refuses exact pgx globs for files that do not exist or import no pgx.
 Remove the glob in the same change that removes the file or its last pgx import.
-It refuses a SQL baseline line if its count exceeds the holder's sites at the head, if it names a table the holder no longer writes, or if the holder has no sites.
+The baseline step refuses a SQL baseline line if its count exceeds the holder's sites at the head, if it names a table absent from the holder's writes, or if the holder has no sites.
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
 If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
 Merge `main` forward, then run the same command again.

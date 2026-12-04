@@ -23,7 +23,8 @@ The view returns only the members `state.go` decodes, and a daemon of an earlier
 The Dispatch README ("The Legion state intake") describes the stores the intake drops, the message that holds an owed read, its bounds and the intake's logs.
 The intake takes no starting point while an earlier Dispatch build that still reads each daemon whole once a minute is in the fleet (`processes.EarlierLegionIntake`, a `server_processes` row at `legion_state_intake` 0 whose last heartbeat was within 10 minutes).
 A whole read runs on the project's own runner and never interleaves with a message that the project applies.
-The read records its result and reason in `legion_reads` (kind `read`) and writes every changed value and a `null` for each field a good read no longer carries to `legion_observations`, at the read's time or 1 µs after the project's newest row when that is later.
+The read records its result and reason in `legion_reads` (kind `read`) and writes every changed value to `legion_observations`, including `null` for each stored field absent from a successful read.
+It timestamps the observations at the read's time or 1 µs after the project's newest row, whichever is later.
 `state.go` defines the observed fields; the decoder ignores new fields from a later daemon.
 A trigger keeps the newest row of each field in `legion_current` in the same transaction, so writes and `ReadCurrent` read it rather than the history.
 `ReadCurrent` answers the board's cards and the set of issues the daemon reported in one statement.

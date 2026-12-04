@@ -65,7 +65,6 @@ The constraint trigger `events_session_title` on `events` (`20261117100015_event
 It replaces a stored title only with the title of a later `created_at`, so an event that stamps no title takes no title away.
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title.
 Two transactions of one session that start in the same microsecond also give their events one `created_at`: the one that commits first keeps the title, and a later titled event of the session replaces either.
-Boot no longer copies titles from events stored before the trigger; `session_titles_backfill` remains in the migration history but the server does not use it.
 The partial index `issues_open_p0` on `issues (project_key) where priority = 0 and status <> 'done'` (`20261117100010_issues_unowned_p0`, built `concurrently`) holds the open issues whose own priority is 0, and no other row.
 The partial index `issues_done_p0` on `issues (key) where priority = 0 and status = 'done'` (`20261127112234_issues_done_p0`, built `concurrently`) holds the done issues whose own priority is 0, which pass P0 to an open child all the same.
 `delivery.ListUnownedP0`, `delivery.CountUnownedP0` and `delivery.OpenP0Keys` descend from both (`openP0Descent` in `delivery/unowned.go`, built by `refs.IssueInheritingDescent`).

@@ -203,11 +203,9 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 		`select count(*)::int `+where)
 }
 
-// censusExempt are the uuid columns named artifact_id whose value is no record of the document it
-// names, so the census reads past them. document_search_backfill.artifact_id is the search fill's
-// keyset cursor (migration 20261101182501): a position in the fill, the highest document id the
-// pass had covered, not a record of that document. The table stays for rollback to a release
-// that still reads its cursor at boot (dispatch://INFRA-4018).
+// censusExempt lists the UUID columns named artifact_id whose value is not a document record.
+// document_search_backfill.artifact_id is a position in key order. Keep it for rollback
+// to a release that reads the cursor at boot.
 var censusExempt = []artifactColumn{{table: "document_search_backfill", column: "artifact_id"}}
 
 // assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
@@ -975,9 +973,8 @@ func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 	return said.String()
 }
 
-// A release that still runs the document search fill after rollback needs its cursor row even
-// if the cursor names a document this release removed (dispatch://INFRA-4018). A cursor is a
-// position in the key order, not a record of the document, so the removal leaves it unchanged.
+// A release that runs the document search fill after rollback needs its cursor row even if
+// the document it names is missing. The cursor is a position in key order, so deletion leaves it intact.
 func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

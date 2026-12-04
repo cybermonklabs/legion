@@ -450,6 +450,24 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
 	}
+
+	t.Run("settling the document search fill leaves the queue empty", func(t *testing.T) {
+		drainSearchItems(t, store)
+		if pending, err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil || pending != 0 {
+			t.Fatalf("settle the document search fill: got %d unfinished, %v; want 0, nil", pending, err)
+		}
+		var queued int
+		if err := store.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&queued); err != nil {
+			t.Fatalf("read the search items queue: %v", err)
+		}
+		if queued != 0 {
+			t.Errorf("settling the document search fill queued %d items, want 0", queued)
+		}
+		seedSearchItemsExec(t, store, "remove the progress record table", `drop table document_search_backfill`)
+		if pending, err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil || pending != 0 {
+			t.Errorf("settle without a progress record table: got %d unfinished, %v; want 0, nil", pending, err)
+		}
+	})
 }
 
 // searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several

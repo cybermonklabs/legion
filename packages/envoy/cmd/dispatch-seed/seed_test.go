@@ -601,14 +601,28 @@ func checksumOf(t *testing.T, database *store.Store, table, query string) string
 	return sum
 }
 
-// assertNoOwedWork checks the settled queues and the trigger-maintained document search rows.
-// A boot that changes those rows would make a before-and-after measurement read different data.
+// assertNoOwedWork checks the settled queues and the trigger-maintained document search rows
+// and confirms that the fill's progress record prevents a boot from rewriting the index.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale, search int
+	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	var atLastDocument int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where not done),
+		       count(*) filter (where done and artifact_id = (
+		           select artifact_id from artifact_versions where markdown is not null
+		           order by artifact_id desc limit 1
+		       ))
+		from document_search_backfill
+	`).Scan(&docSearchFill, &atLastDocument); err != nil {
+		t.Fatalf("read the document_search fill's progress: %v", err)
+	}
+	if atLastDocument != 1 {
+		t.Error("the document_search fill must be done with its cursor on the last seeded document")
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
@@ -634,6 +648,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"mentions whose excerpt is older than their document's latest version", stale},
+		{"document_search fills not finished", docSearchFill},
 		{"latest markdown versions missing their document search row or its current vector", staleSearchDocuments},
 		{"items owed a search table row", search},
 	} {

@@ -718,3 +718,32 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: time.Since(locked)}, nil
 }
+
+// SettleSeedDocumentSearchFill records completion without rewriting the search index. Use it
+// only on a database seeded from empty, where the version trigger indexes every document.
+// It returns the number of unfinished fills, or zero when the schema has no progress table.
+func (s *Store) SettleSeedDocumentSearchFill(ctx context.Context) (int, error) {
+	var present bool
+	if err := s.Pool.QueryRow(ctx, `select to_regclass('document_search_backfill') is not null`).Scan(&present); err != nil {
+		return 0, fmt.Errorf("look for the document_search fill record: %w", err)
+	}
+	if !present {
+		return 0, nil
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		update document_search_backfill p
+		set artifact_id = coalesce(
+		        (select v.artifact_id from artifact_versions v
+		         where v.markdown is not null and v.artifact_id > p.artifact_id
+		         order by v.artifact_id desc limit 1),
+		        p.artifact_id),
+		    done = true
+		where not p.done`); err != nil {
+		return 0, fmt.Errorf("mark the document_search fill done: %w", err)
+	}
+	var pending int
+	if err := s.Pool.QueryRow(ctx, `select count(*) from document_search_backfill where not done`).Scan(&pending); err != nil {
+		return 0, fmt.Errorf("count the unfinished document_search fills: %w", err)
+	}
+	return pending, nil
+}

@@ -9,18 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settleOwedWork leaves the database in the state a settled system is in: nothing a Dispatch
-// server starts up and drains. The writers the seed calls settle most of it as they run -
-// refs.PlanBlocks's plan records the document's blocks at its latest version once the seed runs
-// it, refs.IndexItem clears each item's owed_at and stores its body_sha256, and
-// refs.WriteDocumentWindows and refs.WriteItemWindows write the windows those blocks stand in,
-// which no write of this build writes for itself any more (INFRA-988) - and this settles what
-// is left, then proves the invariant rather than trusting it.
-//
-// A server that drained owed work would rewrite the seeded rows: the block index would reindex
-// documents, task progress would count issues again, reference excerpts would be rewritten, and
-// the search items worker would write the search table's rows. A before-and-after measurement
-// taken across that churn would be two readings of two data sets.
+// settleOwedWork clears the background work that would rewrite seeded rows at boot. The seed
+// uses refs.PlanBlocks and refs.IndexItem to index blocks, and refs.WriteDocumentWindows
+// and refs.WriteItemWindows to write embedding windows. It drains the remaining queues and
+// checks that both builds can start without reindexing the seeded data. A boot that rewrites
+// those rows would make the before-and-after measurement read two different data sets.
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
@@ -28,9 +21,13 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
-	// buildTermStatistics drains the related-terms refresh queue filled by the seed's writes.
-	// The document search trigger writes the index directly; only the search items queue needs
-	// to be drained here.
+	documentSearchFill, err := r.database.SettleSeedDocumentSearchFill(ctx)
+	if err != nil {
+		return err
+	}
+	// The version trigger writes document_search, and the seed marks its fill done without
+	// rewriting those rows. buildTermStatistics drains the related-terms refresh queue after
+	// this step; drain the separate search items queue here.
 	searchItems, err := r.schemaCarriesSearchItems(ctx)
 	if err != nil {
 		return err
@@ -40,7 +37,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
+	if err := r.checkNoOwedWork(ctx, searchItems, documentSearchFill); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
@@ -89,11 +86,9 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 }
 
-// owedWorkCounts returns the counts of documents owed a block index, bodies owed a grammar
-// pass, items owed a block index, mentions owed an excerpt, and mentions with stale excerpts.
-// The third reads the three state tables that block index reconciliation reads
-// (docs/block_index.go). The fifth counts a mention whose excerpt version is below the
-// document's latest version: refs.MarkStaleExcerpts would queue that mention again.
+// owedWorkCounts counts the unsettled work in tables every seed schema has.
+// The item count reads the same three state tables as block index reconciliation.
+// refs.MarkStaleExcerpts queues mentions whose excerpt version is below the document's latest.
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
@@ -106,16 +101,12 @@ const owedWorkCounts = `
 	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
 	                                     where v.artifact_id = r.from_id::uuid))`
 
-// searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
-// which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
-// statement of its own because a schema migrated
-// from the release before has no such table (searchItemsQueueTable), and a statement that names a
-// table that is not there fails whole.
+// searchItemsOwed counts the rows a search items worker would write. It is a separate query
+// because a measurement database can lack search_items_queue.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-// checkNoOwedWork holds the database to the counts of owedWorkCounts, and to searchItemsOwed where
-// searchItems says the schema carries the search table's queue.
-func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
+// checkNoOwedWork checks for unfinished work that either measurement build would pick up.
+func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool, docSearchFill int) error {
 	var blocks, grammar, items, excerpts, stale, search int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
@@ -125,9 +116,9 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|stale|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, stale, search)
+	if blocks|grammar|items|excerpts|stale|docSearchFill|search != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version, %d document_search fills not finished and %d items owed a search table row",
+			blocks, grammar, items, excerpts, stale, docSearchFill, search)
 	}
 	return nil
 }

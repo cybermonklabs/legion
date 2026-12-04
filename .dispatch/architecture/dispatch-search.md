@@ -8,5 +8,5 @@ paths:
   - packages/envoy/internal/dispatch/searchorigin
   - packages/envoy/dispatchwire/search
 ---
-The search module maintains the keyword and meaning data used to find Dispatch items and records where search requests came from.
+The search module maintains the data for keyword and meaning searches of Dispatch items and records each search request's origin.
 The search items writer in `store/search_items.go` owns the keyword projection, the queue of changes to apply, and the cursor of the initial fill.

@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// golangci-lint drops every issue on a line under a //nolint directive and in a
-// file with a generated-code header, so a new one of either lets a new SQL site
-// or pgx import pass the blocking step with no baseline line. R1 of
-// dispatch://INFRA-7373 lets a site of today pass only while the baseline lists
-// it, and the baseline step is the step that holds the baseline to the base's.
+// The baseline step rejects new suppressions that would let SQL or pgx
+// violations pass without a baseline entry.
 func TestTheBaselineStepRefusesANewLintEscape(t *testing.T) {
 	const handler = "packages/envoy/internal/dispatch/api/handler.go"
 	const plain = "package api\n\nfunc Handle() string {\n\treturn \"delete from entries\"\n}\n"
