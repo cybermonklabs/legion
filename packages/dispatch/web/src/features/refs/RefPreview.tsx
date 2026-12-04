@@ -535,9 +535,8 @@ const BLOCK_HOLDER_LABELS: Record<BlockItemKind, string> = {
  *  (`useBlockDocument`), a comment's pin naming a revision of the comment and an ask part's a
  *  revision of the ask's parts; its text is the one its graph node carries, as a document
  *  block's is. A block of a post its author edited carries the post's ` · edited`; a block of a
- *  post its author deleted has no text left to show, and its card says the post is deleted
- *  (`blockDeletion`): the block read answers 404 and the post's own read carries the mark, and
- *  a node that carried the mark itself would read the same. */
+ *  post its author deleted has no text left: its own read carries the mark after the block's
+ *  404. A deleted document's block read carries the mark in its 410 refusal. */
 function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
@@ -548,12 +547,18 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       ? undefined
       : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
-  if (holder !== undefined && block === undefined && blockDeletion !== null) {
+  if (block === undefined && blockDeletion !== null) {
     return (
       <>
         <Heading>
-          <span className={`font-normal ${textMutedOnSurface}`}>{documentOwner(route)} · </span>
-          {holder}
+          {holder === undefined ? (
+            shortForm(route)
+          ) : (
+            <>
+              <span className={`font-normal ${textMutedOnSurface}`}>{documentOwner(route)} · </span>
+              {holder}
+            </>
+          )}
         </Heading>
         <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
       </>

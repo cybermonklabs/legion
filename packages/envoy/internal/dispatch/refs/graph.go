@@ -608,9 +608,10 @@ type TargetName struct {
 // One entry per target that resolves for who: a target with no entry is one nothing addresses
 // now — its node was deleted, or its kind is one this build cannot address (resolveNodes) — or
 // one who may not see, which each kind's loader leaves out as it leaves out a node that does not
-// exist (visibility.go). A caller draws either as a reference whose target is gone. A block of a
-// document its delete marked resolves to nothing (loadBlockNodes), and has no entry. A block of a
-// deleted comment or message resolves to nothing too, since the delete indexes the empty body,
+// exist (visibility.go). A caller draws either as a reference whose target is gone. A deleted
+// document's block resolves to nothing here (loadBlockNodes); the reference-targets read then
+// checks DeletedDocumentBlockNames, which can also check pinned versions. A block of a deleted
+// comment or message resolves to nothing too, since the delete indexes the empty body,
 // which takes every block out of its post (api's planEditedItem, in clearDeletedPostBody), but it
 // has an entry: Gone, with no name and its post's marks, the delete's and, where its author
 // edited the post before deleting it, the last edit's time, as a block read of it is refused
@@ -752,6 +753,66 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 		}
 	}
 	return nil
+}
+
+// DocumentBlockAddress is a block of a document by its ref_key and block id. A zero Pin names
+// the current block; any other pin names the block as an indexed version held it.
+type DocumentBlockAddress struct {
+	Document string
+	Block    string
+	Pin      int
+}
+
+// DeletedDocumentBlockNames answers delete marks, keyed by index in blocks, for recorded blocks
+// of visible deleted documents that the reader may see. The latest index verifies a current
+// block; a pin checks the indexed version and the last record at or before that version. The
+// query returns only the document's mark, never the block's text. It runs once per batch of
+// unresolved blocks and not at all when every block was named by TargetNames.
+func DeletedDocumentBlockNames(ctx context.Context, q Queryer, who model.Actor, blocks []DocumentBlockAddress) (map[int]TargetName, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	documents, ids, pins := make([]string, len(blocks)), make([]string, len(blocks)), make([]int64, len(blocks))
+	for index, block := range blocks {
+		documents[index], ids[index], pins[index] = block.Document, block.Block, int64(block.Pin)
+	}
+	rows, err := q.Query(ctx, `
+		select b.n, a.deleted_at, a.deleted_by
+		from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as b (document, block_id, pin, n)
+		join artifacts a on a.ref_key = b.document and a.deleted_at is not null
+		where `+VisibleKind("artifact", "a.ref_key", "$4")+` and
+		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+`
+		  and case when b.pin = 0 then exists (
+		      select 1 from document_blocks d where d.artifact_id = a.id and d.block_id = b.block_id
+		  ) else exists (
+		      select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = b.pin
+		  ) and coalesce((
+		      select t.text is not null from document_block_texts t
+		      where t.artifact_id = a.id and t.block_id = b.block_id and t.version <= b.pin
+		      order by t.version desc limit 1
+		  ), false) end`, documents, ids, pins, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("name blocks of deleted documents: %w", err)
+	}
+	defer rows.Close()
+	var names map[int]TargetName
+	for rows.Next() {
+		var ordinal int
+		var deletedAt *time.Time
+		var deletedBy []byte
+		if err := rows.Scan(&ordinal, &deletedAt, &deletedBy); err != nil {
+			return nil, fmt.Errorf("scan a deleted document block's mark: %w", err)
+		}
+		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+		if err != nil {
+			return nil, fmt.Errorf("decode a deleted document block's mark: %w", err)
+		}
+		if names == nil {
+			names = make(map[int]TargetName)
+		}
+		names[ordinal-1] = TargetName{DeletedAt: at, DeletedBy: by}
+	}
+	return names, rows.Err()
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored

@@ -2805,7 +2805,7 @@ export const dispatchToolSpecs = [
       "and appends artifact.removed to the issue's history, or to a project document's own events. " +
       "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
       "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
-      "while its events, comments, asks, reviews and links still read as for a live document; " +
+      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
       "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
       "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
       "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
@@ -2828,10 +2828,11 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
-      "It reads again with every version, comment, ask, review and link it kept: the asks its delete withdrew open again on an open issue, " +
+      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
       "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
       "A restore of a live document changes nothing and prints the document. " +
-      "Name the deleted document by its artifact id, slug, or filename, as before its delete: while it is deleted, every read and write of it is refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
+      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
       "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
       "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
       OWNER_REFERENCE,

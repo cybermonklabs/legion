@@ -8298,8 +8298,10 @@ Each item below names a path with its method and identity, then its purpose.
   The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`.
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
 
-  - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews and references, which answer as for a live document.
+  - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews, check results and references, which answer as for a live document.
     The lists, the issue read and both arms of search leave it out, and a reference read carries `deleted_at` and `deleted_by` on its node.
+    Both versions of `/reference-targets` also mark links to its blocks with the same `deleted_at` and `deleted_by`, without the block's text or `text_tree`.
+    A read of a block's text still answers `410 ARTIFACT_DELETED`, even when the link pins a version.
     A read at a past time gives the document as it stood at the cut.
 
   - The delete withdraws each open block ask of the document and each open approval request of it.
@@ -8314,7 +8316,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Restore a deleted document, on an open or a closed issue.
   The restore takes the credentials and the optional body `{actor?}` that the delete takes.
-  It clears the deleted mark, so the document reads again with every version, comment, ask, review and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
+  It clears the deleted mark, so the document reads again with every version, comment, ask, review, check result and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
   On an open issue, and for a project document, the asks its delete withdrew open again.
   On a closed issue they become `withdrawn`, so the issue's reopen opens them, and the restore appends for each an `ask.resolved` marked `quiet`, which notifies no one, as the delete's does.
   The settlement that the document owed at its delete runs, so an edit typed before the delete that no settlement saved is in the document again.
@@ -9217,7 +9219,7 @@ Each item below names a status and code, then its meaning.
 - `410 ARTIFACT_DELETED`
 
   The document is deleted (`DELETE /api/v1/artifacts/{id}`, Routes above).
-  Every route keyed by the document answers it, but for its events, comments, asks, reviews and references, and so does an upload under its name or its slug.
+  Every route keyed by the document answers it, but for its events, comments, asks, reviews, check results and references, and so does an upload under its name or its slug.
   The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
   The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
 

@@ -48,6 +48,7 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
+  Actor,
   ArtifactVersionContent,
   ArtifactVersionText,
   AuthenticatedUser,
@@ -135,6 +136,8 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  deleted_at?: string;
+  deleted_by?: Actor;
 }
 
 export class ApiError extends Error {
@@ -164,6 +167,9 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The document's delete mark on a 410 ARTIFACT_DELETED refusal. */
+  readonly deletedAt: string | undefined;
+  readonly deletedBy: Actor | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
@@ -177,6 +183,8 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.deletedAt = payload.deleted_at;
+    this.deletedBy = payload.deleted_by;
   }
 }
 

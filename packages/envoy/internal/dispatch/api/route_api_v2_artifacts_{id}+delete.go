@@ -17,8 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"document's own events. The delete withdraws each open block ask of the document and each open approval " +
 			"request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and " +
 			"appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who " +
-			"deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live " +
-			"document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers " +
+			"deleted it and when, but its events, comments, asks, reviews, check results and references, which answer as " +
+			"for a live document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers " +
 			"it and changes nothing. The issue's primary document and a document that plays a role are 409 " +
 			"ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 " +
 			"ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private " +
