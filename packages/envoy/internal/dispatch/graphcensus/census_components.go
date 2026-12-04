@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,7 +38,7 @@ var componentProjections = []projection{{
 	unmarked: `
 		select count(*) from components c
 		where c.parent is not null
-		  and ` + markerAbsent(store.ComponentNodeJoin),
+		  and ` + markerAbsent(store.ComponentNodeMarker, store.ComponentNodeKey),
 	emptyAgrees: true,
 }, {
 	name:     "component_depends",
@@ -90,19 +89,16 @@ var componentBackfills = []backfillPass{
 // or its parent's, is no node of the store and is left out (componentFits).
 const componentRowUnmarked = `(component_node.id is null or (c.parent is not null and ` + store.ComponentParentMoved + `))`
 
-// issueLinkUnmarked and memberUnmarked are the tests that the issue_links row aliased l and the
-// issue_component_members row aliased m are rows their marker does not mark: each has no marker row
-// (store.IssueLinkNodeJoin, store.MemberNodeJoin), which graph_edges' old arm answers.
-var (
-	issueLinkUnmarked = markerAbsent(store.IssueLinkNodeJoin)
-	memberUnmarked    = markerAbsent(store.MemberNodeJoin)
-)
+// memberUnmarked is the test that the issue_component_members row aliased m is a row its marker
+// does not mark: it has no issue_component_member_nodes row (store.MemberNodeMarker), which
+// graph_edges' old arm answers.
+var memberUnmarked = markerAbsent(store.MemberNodeMarker, store.MemberNodeKey)
 
-// markerAbsent is the test that the row a marker join of the store names (store.IssueNodeJoin and
-// its siblings) has no marker row: a probe of the marker by the join's own condition, its primary
-// key.
-func markerAbsent(join string) string {
-	marker, key, _ := strings.Cut(join, " on ")
+// markerAbsent is the test that the row a marker of the store keys has no marker row: a probe of
+// marker, the marker's table and alias (store.IssueNodeMarker and its siblings), by key, the
+// condition that binds the marker's primary key to the row (store.IssueNodeKey and its siblings),
+// the two the marker's join (store.IssueNodeJoin) is made of.
+func markerAbsent(marker, key string) string {
 	return `not exists (select 1 from ` + marker + `
 	                  where ` + key + `)`
 }

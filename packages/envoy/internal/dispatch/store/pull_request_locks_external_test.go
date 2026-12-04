@@ -96,20 +96,21 @@ func runTypedBlockSupertagsStep(t *testing.T, locks *store.PullRequestLocks) sto
 // graphcensus.RunViewArmsStep, which states graph_edges again, and
 // graphcensus.RunTypedBlockSupertagsStep, which states two functions graph_edges calls.
 //
-// The test applies the store's migrations in version order, each as the runner applies it with its
-// schema_migrations record, from the first to the last of the issue tree release's
-// (issueTreeReleaseMigrations), the schema of the release before standing when its first one
-// runs, and then runs the two steps, each as the boot runs it, in the order it runs them, after an
-// announcement of the fleet before that each step's path that writes requires
-// (announceBootStepKinds). Each step takes that path: before it the catalog holds what it changes,
-// graph_edges' four old arms or a function that reads document_blocks, and after it neither, and
-// the view step logs its deletion. It reads in pg_locks the locks each of the set's migrations'
-// and each step's session holds or waits for (store.PullRequestLocks): a transactional
-// migration's and a step's just before its transaction commits, a concurrent index build's while it
-// waits at its last phase, and any one's at a wait for a lock another session holds. It logs one
-// LOCK line, the migration or the step, the mode and the relation, for each lock on a relation
-// that stood before the set, and fails on each ACCESS EXCLUSIVE lock among them on a relation
-// notHeldRelations does not name, and on each lock one of them waits for.
+// The test applies the issue tree release's migrations (issueTreeReleaseMigration) alone, in
+// version order, each as the runner applies it with its schema_migrations record, the schema of
+// the release before standing when its first one runs: every other migration that sorts at or
+// before the set's last (store.NewPullRequestLocks). It then runs the two steps, each as the boot
+// runs it, in the order it runs them, after an announcement of the fleet before that each step's
+// path that writes requires (announceBootStepKinds). Each step takes that path: before it the
+// catalog holds what it changes, graph_edges' four old arms or a function that reads
+// document_blocks, and after it neither, and the view step logs its deletion. It reads in pg_locks
+// the locks each of the set's migrations' and each step's session holds or waits for
+// (store.PullRequestLocks): a transactional migration's and a step's just before its transaction
+// commits, a concurrent index build's while it waits at its last phase, and any one's at a wait
+// for a lock another session holds. It logs one LOCK line, the migration or the step, the mode and
+// the relation, for each lock on a relation that stood before the set, and fails on each ACCESS
+// EXCLUSIVE lock among them on a relation notHeldRelations does not name, and on each lock one of
+// them waits for.
 func TestThisPullRequestsMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	locks := store.NewPullRequestLocks(t)

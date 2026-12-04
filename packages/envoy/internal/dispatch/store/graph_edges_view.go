@@ -196,10 +196,16 @@ func tupleArmFilter(classes string) string {
 `
 }
 
-// IssueNodeJoin is the join of the issues row aliased i to its marker, its issue_nodes row aliased
-// issue_node, by the marker's primary key: the alias IssueParentMoved reads. A caller writes `join`
-// or `left join` before it, as before each join of a marker below.
-const IssueNodeJoin = `issue_nodes issue_node on issue_node.issue_key = i.key`
+// IssueNodeMarker is the marker of the issues row aliased i, its issue_nodes row aliased
+// issue_node, IssueNodeKey the condition that binds the marker's primary key to that row, and
+// IssueNodeJoin the join of the two: the alias IssueParentMoved reads. A caller writes `join` or
+// `left join` before the join, as before each join of a marker below, and a probe of the marker
+// alone (graphcensus' markerAbsent) reads the marker and its key, as it reads each marker's below.
+const (
+	IssueNodeMarker = `issue_nodes issue_node`
+	IssueNodeKey    = `issue_node.issue_key = i.key`
+	IssueNodeJoin   = IssueNodeMarker + ` on ` + IssueNodeKey
+)
 
 // IssueParentMoved is the test that the issues row aliased i, whose issue_nodes row aliased
 // issue_node names its node, names a parent its node does not hang under: the newest child_of
@@ -225,17 +231,32 @@ const IssueParentMoved = `not exists (
       where newest.asserted
       offset 0)`
 
-// ComponentNodeJoin is the join of the components row aliased c to its marker, its component_nodes
-// row aliased component_node, by the marker's primary key: the alias ComponentParentMoved reads.
-const ComponentNodeJoin = `component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id`
+// ComponentNodeMarker is the marker of the components row aliased c, its component_nodes row
+// aliased component_node, ComponentNodeKey the condition that binds the marker's primary key to
+// that row, and ComponentNodeJoin the join of the two: the alias ComponentParentMoved reads.
+const (
+	ComponentNodeMarker = `component_nodes component_node`
+	ComponentNodeKey    = `component_node.project_key = c.project_key and component_node.id = c.id`
+	ComponentNodeJoin   = ComponentNodeMarker + ` on ` + ComponentNodeKey
+)
 
-// IssueLinkNodeJoin is the join of the issue_links row aliased l to its marker, its issue_link_nodes
-// row aliased link_node, by the marker's primary key.
-const IssueLinkNodeJoin = `issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key`
+// IssueLinkNodeMarker is the marker of the issue_links row aliased l, its issue_link_nodes row
+// aliased link_node, IssueLinkNodeKey the condition that binds the marker's primary key to that
+// row, and IssueLinkNodeJoin the join of the two.
+const (
+	IssueLinkNodeMarker = `issue_link_nodes link_node`
+	IssueLinkNodeKey    = `link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key`
+	IssueLinkNodeJoin   = IssueLinkNodeMarker + ` on ` + IssueLinkNodeKey
+)
 
-// MemberNodeJoin is the join of the issue_component_members row aliased m to its marker, its
-// issue_component_member_nodes row aliased member_node, by the marker's primary key.
-const MemberNodeJoin = `issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id`
+// MemberNodeMarker is the marker of the issue_component_members row aliased m, its
+// issue_component_member_nodes row aliased member_node, MemberNodeKey the condition that binds
+// the marker's primary key to that row, and MemberNodeJoin the join of the two.
+const (
+	MemberNodeMarker = `issue_component_member_nodes member_node`
+	MemberNodeKey    = `member_node.issue_key = m.issue_key and member_node.component_id = m.component_id`
+	MemberNodeJoin   = MemberNodeMarker + ` on ` + MemberNodeKey
+)
 
 // ComponentParentMoved is IssueParentMoved for a component's parent: the test that the components
 // row aliased c, whose component_nodes row aliased component_node names its node, names a parent

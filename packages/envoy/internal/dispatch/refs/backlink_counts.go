@@ -305,36 +305,40 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // component_depends row the depends_on of its own pair and an issue_component_members row the
 // affects of its own issue and component.
 func projectionCarries(table, fromKind, alias string) string {
-	marker, row, named, pair := "", "", "projected", ""
+	marker, row, pair := "", "", ""
 	switch table {
 	case "issues":
 		marker = `
 		join issue_nodes projected_node on projected_node.issue_key = projected.key`
-		row, named = `projected.key = `+alias+`.from_id and `, "projected_node"
+		row = `projected.key = ` + alias + `.from_id and `
 		pair = ` and projected.parent_key = ` + alias + `.to_id`
 	case "issue_links":
 		marker = `
 		join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
 			and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key`
-		row, named = `projected.issue_key = `+alias+`.from_id and projected.kind = 'blocked_by' and `, "projected_node"
+		row = `projected.issue_key = ` + alias + `.from_id and projected.kind = 'blocked_by' and `
 		pair = ` and projected.target_key = ` + alias + `.to_id`
 	case "components":
 		marker = `
 		join component_nodes projected_node on projected_node.project_key = projected.project_key
 			and projected_node.id = projected.id`
-		row, named = `projected.project_key || '/' || projected.id = `+alias+`.from_id and `, "projected_node"
+		row = `projected.project_key || '/' || projected.id = ` + alias + `.from_id and `
 		pair = ` and projected.project_key || '/' || projected.parent = ` + alias + `.to_id`
 	case "issue_component_members":
 		marker = `
 		join issue_component_member_nodes projected_node on projected_node.issue_key = projected.issue_key
 			and projected_node.component_id = projected.component_id`
-		row, named = `projected.issue_key = `+alias+`.from_id and `, "projected_node"
+		row = `projected.issue_key = ` + alias + `.from_id and `
 		pair = ` and projected.project_key || '/' || projected.component_id = ` + alias + `.to_id`
 	// kept for one release: asks-arms
 	case "ask_followers":
 		pair = ` and projected.session_id = ` + alias + `.to_id`
 	case "component_depends":
 		pair = ` and projected.project_key || '/' || projected.from_id = ` + alias + `.from_id and projected.project_key || '/' || projected.to_id = ` + alias + `.to_id`
+	}
+	named := "projected"
+	if marker != "" {
+		named = "projected_node"
 	}
 	return `exists (select 1 from ` + table + ` projected` + marker + `
 		where ` + row + named + `.node_kind = '` + fromKind + `' and ` + named + `.node_address = ` + alias + `.from_id` + pair + `)`

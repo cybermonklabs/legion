@@ -179,6 +179,16 @@ test("brief cuts only a reading from a commit that counts at no basis", () => {
   expect(outside).toContain(`${long.slice(0, 200)}… (result pass-1)`);
 });
 
+test("brief cuts a reading by code point, so a character across the cut prints whole", () => {
+  const reading = "a".repeat(199) + "😀" + "tail";
+  const outside = render(
+    { results: [{ ...pass, observed: reading, commit_stands: { answer: "other_commit" } }] },
+    true
+  );
+  expect(outside).toContain(`Reading: ${"a".repeat(199)}😀… (result pass-1)`);
+  expect(outside).not.toContain("\\ud83d");
+});
+
 test("a before-merge check keeps its existing result head wording", () => {
   expect(
     render({

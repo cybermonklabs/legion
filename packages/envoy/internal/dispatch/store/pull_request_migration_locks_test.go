@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,70 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// issueTreeReleaseMigrations names, in version order, the migrations of the release that ships the
-// issue tree: every <timestamp>_issue_tree_<what> migration (issueTreeMigrations) and the ones that
-// ship beside them, the block pointers' (20261116081010_block_pointer_targets_present,
-// 20261117042519_block_moved_to_lens), the lens catalogue's and the interaction source's type
-// nodes, two graph_nodes index builds and the lens change's two restatements of graph_edges
-// (20261126050002, 20261126050007). A migration of that release added, renamed or dropped is added,
-// renamed or dropped here.
-var issueTreeReleaseMigrations = []string{
-	"20261116081010_block_pointer_targets_present.up.sql",
-	"20261116092210_issue_tree_markers.up.sql",
-	"20261116092211_issue_tree_issue_nodes.up.sql",
-	"20261116092212_issue_tree_artifact_nodes.up.sql",
-	"20261116092213_issue_tree_issue_link_nodes.up.sql",
-	"20261116092214_issue_tree_component_nodes.up.sql",
-	"20261116092215_issue_tree_issue_component_member_nodes.up.sql",
-	"20261116172615_graph_nodes_proposed_index.up.sql",
-	"20261117042519_block_moved_to_lens.up.sql",
-	"20261117045607_issue_tree_rooms.up.sql",
-	"20261118165901_issue_tree_block_moved_to_room.up.sql",
-	"20261118230000_issue_tree_room_blocks_key.up.sql",
-	"20261120130000_issue_tree_block_stated.up.sql",
-	"20261120220000_issue_tree_version_renders.up.sql",
-	"20261120220100_issue_tree_version_render_digest.up.sql",
-	"20261121060000_issue_tree_views.up.sql",
-	"20261122230406_interaction_source.up.sql",
-	"20261122230407_graph_nodes_interaction_live_index.up.sql",
-	"20261123174710_lens_catalogue.up.sql",
-	"20261123174720_lens_catalogue_further_kinds.up.sql",
-	"20261123174750_issue_tree_query_supertags.up.sql",
-	"20261124060000_issue_tree_issue_changes.up.sql",
-	"20261124060100_issue_tree_unvoiced_comments.up.sql",
-	"20261125090000_issue_tree_query_marks.up.sql",
-	"20261125120000_issue_tree_review_carries.up.sql",
-	"20261125120100_issue_tree_asks_block_artifact_id_index.up.sql",
-	"20261125120101_issue_tree_related_checks_source_artifact_id_index.up.sql",
-	"20261125120102_issue_tree_user_document_reads_artifact_id_index.up.sql",
-	"20261125120103_issue_tree_write_suggestions_source_artifact_id_index.up.sql",
-	"20261125120104_issue_tree_issue_room_blocks_document_id_index.up.sql",
-	"20261125140000_issue_tree_comment_node_anchors.up.sql",
-	"20261125150000_issue_tree_block_node_listed.up.sql",
-	"20261125160000_issue_tree_node_search.up.sql",
-	"20261126050001_issue_tree_graph_edges_both_arms.up.sql",
-	"20261126050002_graph_edges_asks_and_store_class.up.sql",
-	"20261126050003_issue_tree_relations.up.sql",
-	"20261126050004_issue_tree_components.up.sql",
-	"20261126050005_issue_tree_artifact_refs.up.sql",
-	"20261126050006_issue_tree_graph_edges_after_tuple_arm_filter.up.sql",
-	"20261126050007_graph_edges_store_class_last.up.sql",
-	"20261126050008_issue_tree_graph_edges_after_store_class_last.up.sql",
-	"20261126050009_issue_tree_graph_edges_block_node_listed.up.sql",
-	"20261126050010_issue_tree_block_schema.up.sql",
-	"20261127120803_issue_tree_head.up.sql",
-	"20261127120804_issue_tree_reply_parent.up.sql",
-	"20261128054905_issue_tree_head_view_indexes.up.sql",
-	"20261129150000_issue_tree_version_render_chain.up.sql",
-	"20261203134807_issue_tree_marker_rules.up.sql",
+// issueTreeReleaseMigration is whether migration is one of the release that ships the issue tree:
+// a <timestamp>_issue_tree_<what> migration (issueTreeMigrationName), or one of #4193's that ship
+// beside them (siblingMigrationsNotOnMain): the block pointers' two, the type nodes of the lens
+// catalogue and of the interaction source, two graph_nodes index builds and the lens change's two
+// restatements of graph_edges. A new <timestamp>_issue_tree_<what> migration joins the release
+// with no edit, as one of #4193's does once siblingMigrationsNotOnMain names it.
+func issueTreeReleaseMigration(migration pgmigrate.Migration) bool {
+	return issueTreeMigrationName.MatchString(migration.Name) ||
+		slices.Contains(siblingMigrationsNotOnMain, strings.TrimSuffix(migration.Name, ".up.sql"))
 }
 
-// notHeldRelations are the relations that stood before issueTreeReleaseMigrations on which one of
-// them, or one of the boot's steps the lock test runs (PullRequestLocks.RunBootStep), may take
-// ACCESS EXCLUSIVE, each with its reason: no long read of the release before holds it, so the lock
-// waits only for that release's short statements on it, or a sample of the deployment's locks
-// found it free often enough that the runner's retries with a short lock wait take it. An index or
-// a TOAST table of a table named here goes with its table.
+// notHeldRelations are the relations that stood before the issue tree release's migrations
+// (issueTreeReleaseMigration) on which one of them, or one of the boot's steps the lock test runs
+// (PullRequestLocks.RunBootStep), may take ACCESS EXCLUSIVE, each with its reason: no long read of
+// the release before holds it, so the lock waits only for that release's short statements on it,
+// or a sample of the deployment's locks found it free often enough that the runner's retries with a
+// short lock wait take it. An index or a TOAST table of a table named here goes with its table.
 var notHeldRelations = map[string]string{
 	"component_depends": "it takes a nullable node column pair with no default, a catalog change, " +
 		"and is not one of the tables the release before's long reads hold",
@@ -381,24 +335,27 @@ func (p *PullRequestLocks) concurrentBuildLocks(ctx context.Context, t *testing.
 	}
 }
 
-// PullRequestLocks is a database every migration before the first of issueTreeReleaseMigrations is
-// applied to, in version order, the schema of the release before, with the relations that stood
-// then, and the store the work under read runs on (workStore). The lock test (package store_test,
-// which runs the boot's steps of graphcensus, a package that imports this one) applies the
-// migrations from there to the set's last to it (ApplyEach) and runs each boot step that takes a
-// lock (RunBootStep), and reads the locks of each of the set's migrations and of each step.
+// PullRequestLocks is a database every migration outside the issue tree release's
+// (issueTreeReleaseMigration) that sorts at or before the set's last is applied to, in version
+// order, the schema of the release before, with the relations that stood then, and the store the
+// work under read runs on (workStore). The lock test (package store_test, which runs the boot's
+// steps of graphcensus, a package that imports this one) applies the set's migrations to it
+// (ApplyEach) and runs each boot step that takes a lock (RunBootStep), and reads the locks of each
+// of the set's migrations and of each step.
 type PullRequestLocks struct {
 	store, work *Store
 	migrations  []pgmigrate.Migration
-	// pending is every migration from the first of issueTreeReleaseMigrations to its last, in
-	// version order.
+	// pending is the issue tree release's migrations, in version order.
 	pending    []pgmigrate.Migration
 	prior      map[uint32]storedRelation
 	priorNames map[string]bool
 }
 
-// NewPullRequestLocks opens an empty database and applies to it every migration before the first
-// of issueTreeReleaseMigrations, in version order, as the runner applies them.
+// NewPullRequestLocks opens an empty database and applies to it, in version order, as the runner
+// applies them, every migration outside the issue tree release's (issueTreeReleaseMigration) that
+// sorts at or before the set's last: the release before holds them when the set runs, and the
+// runner applies the set's older versions after them, as release_step_census_test.go has it. No
+// migration after the set's last is applied, so a later migration of main cannot break the test.
 func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 	t.Helper()
 	ctx := context.Background()
@@ -406,21 +363,20 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	at := make([]int, len(issueTreeReleaseMigrations))
-	for index, name := range issueTreeReleaseMigrations {
-		at[index] = slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == name })
-		if at[index] < 0 {
-			t.Fatalf("issueTreeReleaseMigrations names %s, which no embedded migration is", name)
+	var release []pgmigrate.Migration
+	last := -1
+	for index, migration := range migrations {
+		if issueTreeReleaseMigration(migration) {
+			release, last = append(release, migration), index
 		}
 	}
-	if !slices.IsSorted(at) {
-		t.Fatalf("issueTreeReleaseMigrations is not in version order: %v", issueTreeReleaseMigrations)
+	if len(release) == 0 {
+		t.Fatal("no embedded migration is of the issue tree release, so the set read here is the wrong one")
 	}
-	first, last := at[0], at[len(at)-1]
 
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, withoutMigrations(t, migrationFiles, migrations[first:])); err != nil {
-		t.Fatalf("migrate every migration before %s: %v", migrations[first].Name, err)
+	if err := store.migrate(ctx, withoutMigrations(t, migrationFiles, slices.Concat(release, migrations[last+1:]))); err != nil {
+		t.Fatalf("migrate every migration outside the issue tree release's through %s: %v", migrations[last].Name, err)
 	}
 	prior := storedRelations(ctx, t, store)
 	priorNames := map[string]bool{}
@@ -431,7 +387,7 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 		t.Fatalf("prepare schema migrations table for the whole set: %v", err)
 	}
 	return &PullRequestLocks{
-		store: store, work: workStore(t, store), migrations: migrations, pending: migrations[first : last+1],
+		store: store, work: workStore(t, store), migrations: migrations, pending: release,
 		prior: prior, priorNames: priorNames,
 	}
 }
@@ -439,29 +395,13 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 // Store is the database.
 func (p *PullRequestLocks) Store() *Store { return p.store }
 
-// ApplyEach applies, in version order, every migration from the first of
-// issueTreeReleaseMigrations to its last: each of the set as Apply applies it, requiring each
-// report of t, and each other one, which another branch sorted among them, as the runner applies it
-// (applyMigration), reading no lock; a relation such a migration creates counts as one that stood
-// before the set, as every relation of a migration before the set's first does. No migration after
-// the set's last is applied.
+// ApplyEach applies the issue tree release's migrations alone, in version order, each as Apply
+// applies it, requiring each report of t. Every other migration through the set's last stood
+// before the set's first (NewPullRequestLocks), and none after it is applied.
 func (p *PullRequestLocks) ApplyEach(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
 	for _, migration := range p.pending {
-		if slices.Contains(issueTreeReleaseMigrations, migration.Name) {
-			p.Apply(t, migration).Require(t)
-			continue
-		}
-		standing := storedRelations(ctx, t, p.store)
-		if err := p.store.applyMigration(ctx, p.migrations, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		for id, relation := range storedRelations(ctx, t, p.store) {
-			if _, stood := standing[id]; !stood {
-				p.prior[id], p.priorNames[relation.name] = relation, true
-			}
-		}
+		p.Apply(t, migration).Require(t)
 	}
 }
 
@@ -519,10 +459,10 @@ func (p *PullRequestLocks) RunBootStep(t *testing.T, name string, step func(ctx 
 
 // LockReport is what the read of one migration's or one boot step's locks comes to: a LOCK line,
 // the work, the mode and the relation, for each lock its session held or waited for on a relation
-// that stood before issueTreeReleaseMigrations - where it did, or where it carries the name of one
-// that did, since the release before reads its relations by name - sorted, or `LOCK <work> none`;
-// and a finding for each such ACCESS EXCLUSIVE lock it held on a relation notHeldRelations does
-// not name, and for each lock it waited for.
+// that stood before the issue tree release's migrations - where it did, or where it carries the
+// name of one that did, since the release before reads its relations by name - sorted, or
+// `LOCK <work> none`; and a finding for each such ACCESS EXCLUSIVE lock it held on a relation
+// notHeldRelations does not name, and for each lock it waited for.
 type LockReport struct {
 	Lines    []string
 	Findings []string

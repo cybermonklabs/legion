@@ -33,7 +33,7 @@ var issueProjections = []projection{{
 		where i.parent_key is not null`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleChildOf+`'`, graphstore.KindIssue),
 	unmarked: `
-		select count(*) from issues i where i.parent_key is not null and ` + markerAbsent(store.IssueNodeJoin),
+		select count(*) from issues i where i.parent_key is not null and ` + markerAbsent(store.IssueNodeMarker, store.IssueNodeKey),
 	emptyAgrees: true,
 }, {
 	name:     "issue_link",
@@ -54,6 +54,11 @@ var issueProjections = []projection{{
 		  and ` + issueLinkUnmarked,
 	emptyAgrees: true,
 }}
+
+// issueLinkUnmarked is the test that the issue_links row aliased l is a row its marker does not
+// mark: it has no issue_link_nodes row (store.IssueLinkNodeMarker), which graph_edges' old arm
+// answers.
+var issueLinkUnmarked = markerAbsent(store.IssueLinkNodeMarker, store.IssueLinkNodeKey)
 
 // issueBackfills are the backfill's passes over the relations between issues (backfillPasses),
 // after the project pass, whose object pass gave every issue row its node and stated its
