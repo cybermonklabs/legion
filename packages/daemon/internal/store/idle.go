@@ -72,20 +72,18 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
-// A kept role message, a row the daemon publishes with keep and no source session, whose claim —
-// for a hook prompt and a phase-ended message the claim that works the step of the row's role, as
-// record.WorkerClaim gives it, and for the review round cap's prompt the claim the row carries and
-// its executor publishes to (record.CapPrompt.Claim), which can be another role's — the issue does
-// not have, or whose claim failed, was retired or was suspended for any cause but an idle release
-// (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
-// resume, the operator's or the controller's, and either brings a pod of its own, so a release
-// under the row loses it nothing: the row waits on and ends undelivered once its hour has passed,
-// as its executor ends it (the daemon's keptRoleMessageEnded). A claim that runs or is starting
-// holds the pod, since its session is in this pod or coming to it, and so does a claim an idle
-// release suspended, since the row's own first attempt wakes it (the daemon's wakeForDelivery).
-// The row's attempts go on either way, about one a minute on its backoff, and the Envoy listener
-// answers each `404` with a WARN request line, a refusal exception and a role wake report. A pod
-// held for such a row would stand idle for all that time.
+// A kept role message, a row the daemon publishes with keep and no source session, whose claim
+// the issue does not have, or whose claim failed, was retired or was suspended for any cause but an
+// idle release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
+// Such a claim comes back only by a start or a resume, the operator's or the controller's, and
+// either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
+// ends undelivered once its hour has passed, as its executor ends it (the daemon's
+// keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
+// this pod or coming to it, and so does a claim an idle release suspended, since the row's own
+// first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
+// about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
+// line, a refusal exception and a role wake report. A pod held for such a row would stand idle for
+// all that time.
 //
 // All three reads take this one rule, so the rule that holds a pod and the rules that cancel its
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
