@@ -17,7 +17,7 @@ import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
-import { pagePillShapeClassName } from "../../components/Chip";
+import { pillShapeClassName } from "../../components/Pill";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -369,11 +369,11 @@ function FocusBranchList(): ReactNode {
   });
 }
 
-// Focus branch is a switch in the page's pill (INFRA-7677's census row 29): it stays a toggle
+// Focus branch is a switch in the one-line pill (INFRA-7677's census row 29): it stays a toggle
 // button named by its words, Tab reaches it first in the list, a press turns it on, and it draws
-// the page's pill (`pagePillShapeClassName`) with no padding, font size or line height of its own
-// over it.
-test("Focus branch keeps its name, Tab and pressed state and takes the page's pill shape", async () => {
+// the shared one-line pill (`pillShapeClassName`) with no padding, font size or line height of its
+// own over it.
+test("Focus branch keeps its name, Tab and pressed state and takes the pill shape", async () => {
   const user = userEvent.setup();
   const view = render(
     createElement(
@@ -397,7 +397,7 @@ test("Focus branch keeps its name, Tab and pressed state and takes the page's pi
     expect(focusBranch).toHaveAttribute("aria-pressed", "false");
     await user.keyboard(" ");
     expect(focusBranch).toHaveAttribute("aria-pressed", "true");
-    expectShape(focusBranch, pagePillShapeClassName);
+    expectShape(focusBranch, pillShapeClassName);
   } finally {
     view.unmount();
   }

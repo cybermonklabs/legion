@@ -73,8 +73,9 @@ const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[
 
 /** A chip a page builds for itself: a `<button>` whose opening tag, read as the list filter's
  *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. A switch with a
- *  knob, as the contents panel's Focus branch, takes the page's pill from `components/Chip.tsx`
- *  (`pagePillShapeClassName`) as any other toggle does, so the mark has no exception. */
+ *  knob, as the contents panel's Focus branch, takes a shared pill's shape (`pillShapeClassName`
+ *  from `components/Pill.tsx`) and writes no `rounded-full` of its own, so the mark has no
+ *  exception. */
 const HAND_BUILT_CHIP: Mark = {
   what: "writes a chip of its own (a `<button>` with `rounded-full` and `aria-pressed`) — draw `components/Chip.tsx`",
   pattern: new RegExp(
@@ -579,8 +580,9 @@ describe("no page builds a control or an address of its own", () => {
     expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
   });
 
-  // The contents panel's Focus branch switch draws the page's pill (`pagePillShapeClassName`), so
-  // its file is excepted from nothing: a pill toggle written by hand there is refused.
+  // The contents panel's Focus branch switch draws the shared one-line pill
+  // (`pillShapeClassName`), so its file is excepted from nothing: a pill toggle written by hand
+  // there is refused.
   test("the chip mark refuses a pill toggle written by hand in IssueContents.tsx", () => {
     const file = "features/issue-page/IssueContents.tsx";
     expect(

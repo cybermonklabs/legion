@@ -151,7 +151,7 @@ const PILL_SHAPES: readonly Shape[] = [
     font: 12,
     line: 16,
   },
-  { name: "pillCompactShapeClassName", padding: [0, 8, 0, 8], font: 12, line: 16 },
+  { name: "pillCompactShapeClassName", padding: [0, 4, 0, 4], font: 12, line: 16 },
   CONTROL_SHAPES.pageStatus,
   CONTROL_SHAPES.floating,
 ];
@@ -269,7 +269,7 @@ const CENSUS_CONTROLS: readonly CensusControl[] = [
     control: "IssueContents.tsx Focus branch",
     role: "button",
     name: new RegExp(`^${CONTROL_LABELS.focus_branch}$`),
-    shape: CONTROL_SHAPES.pagePill,
+    shape: CONTROL_SHAPES.pill,
   },
   {
     row: 31,
@@ -536,14 +536,24 @@ interface View {
   readonly passes: readonly Pass[];
 }
 
+/** The sidebar's Inbox link once it draws its count, which arrives after the page. */
+function sidebarInboxCounted(page: Page): Locator {
+  return page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { name: /^Inbox\s*\d+$/ });
+}
+
 /** Waits for the shell's counts, which arrive after the page: from 1280 px the sidebar's Inbox
  *  count and its unread reply, and below it the phone bar's Peek, Inbox count and unread reply on
  *  a page that draws that bar. */
 async function shellCounted(page: Page, width: number, phoneBarDrawn: boolean): Promise<void> {
   if (width >= 1280) {
-    const navigation = page.getByRole("navigation", { name: "Navigation" });
-    await expect(navigation.getByRole("link", { name: /^Inbox\s*\d+$/ })).toBeVisible();
-    await expect(navigation.getByRole("link", { name: /New reply 1$/ })).toBeVisible();
+    await expect(sidebarInboxCounted(page)).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
+        name: /New reply 1$/,
+      })
+    ).toBeVisible();
   } else if (phoneBarDrawn) {
     const bar = phoneBar(page.locator("body"));
     await expect(bar.getByRole("button", { name: /^Peek at the inbox/ })).toBeVisible();
@@ -552,15 +562,25 @@ async function shellCounted(page: Page, width: number, phoneBarDrawn: boolean): 
   }
 }
 
+/** Opens the Inbox and waits for its own count and the seed's question. From 1280 px the Inbox
+ *  opens its first row in the reading column by itself, and where that row is the agent's reply
+ *  the reading marks it read, so the shell's unread reply is gone from then on, in this view and
+ *  every view after it. The seed does not fix which row the Inbox lists first, so this waits for
+ *  no unread reply (`shellCounted`'s), and the views that open the Inbox are the walk's last
+ *  (`VIEWS`). */
 async function openInbox(page: Page, seed: PillSeed, width: number): Promise<void> {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ })).toBeVisible();
   await expect(inboxRow(page, seed.askId)).toBeVisible();
-  // From 1280 px the Inbox opens its first row in the reading column by itself.
-  if (width >= 1280) await expect(inboxPane(page)).toBeVisible();
-  await shellCounted(page, width, false);
+  if (width >= 1280) {
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(sidebarInboxCounted(page)).toBeVisible();
+  }
 }
 
+/** The pages the rows read, in the order the control row walks them. The Inbox and the search
+ *  palette, which opens over the Inbox, come last: the Inbox may read the agent's reply as it
+ *  opens (`openInbox`), and every view before them waits for that reply in the shell. */
 const VIEWS: readonly View[] = [
   {
     title: "the default issue page",
@@ -643,33 +663,6 @@ const VIEWS: readonly View[] = [
     ],
   },
   {
-    title: "the Inbox",
-    newIssuePage: true,
-    passes: [{ name: "inbox", reach: openInbox }],
-  },
-  {
-    title: "the search palette",
-    newIssuePage: true,
-    passes: [
-      {
-        name: "search",
-        reach: async (page, seed, width) => {
-          await openInbox(page, seed, width);
-          await page.locator("body").focus();
-          await page.keyboard.press("Control+k");
-          const dialog = page.getByRole("dialog", { name: "Search" });
-          await expect(dialog).toBeVisible();
-          await page.getByRole("combobox", { name: "Search" }).fill(SEARCH_TERM);
-          await expect(
-            dialog.locator(`[role="presentation"][aria-label="${seed.key}: ${TITLE}"]`)
-          ).toBeVisible();
-          await expect(dialog.getByRole("option").first()).toBeVisible();
-        },
-        root: (page) => page.getByRole("dialog", { name: "Search" }),
-      },
-    ],
-  },
-  {
     title: "the Architecture page",
     newIssuePage: true,
     passes: [
@@ -742,6 +735,33 @@ const VIEWS: readonly View[] = [
           ).toBeVisible();
           await shellCounted(page, width, true);
         },
+      },
+    ],
+  },
+  {
+    title: "the Inbox",
+    newIssuePage: true,
+    passes: [{ name: "inbox", reach: openInbox }],
+  },
+  {
+    title: "the search palette",
+    newIssuePage: true,
+    passes: [
+      {
+        name: "search",
+        reach: async (page, seed, width) => {
+          await openInbox(page, seed, width);
+          await page.locator("body").focus();
+          await page.keyboard.press("Control+k");
+          const dialog = page.getByRole("dialog", { name: "Search" });
+          await expect(dialog).toBeVisible();
+          await page.getByRole("combobox", { name: "Search" }).fill(SEARCH_TERM);
+          await expect(
+            dialog.locator(`[role="presentation"][aria-label="${seed.key}: ${TITLE}"]`)
+          ).toBeVisible();
+          await expect(dialog.getByRole("option").first()).toBeVisible();
+        },
+        root: (page) => page.getByRole("dialog", { name: "Search" }),
       },
     ],
   },

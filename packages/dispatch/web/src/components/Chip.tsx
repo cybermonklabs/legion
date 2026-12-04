@@ -95,9 +95,7 @@ const pageChipColours: Record<ChipLook, string> = {
 /** The page's pill (the prototype's chip): its shape, type, focus ring and forced-colours mark.
  *  Its colours are the page's colours of the chip's look, as `Chip`'s own shape takes them inside
  *  `NoTooltips`: at rest the page's hairline, paper and muted words, the words in its failed red
- *  where the chip warns; selected, its ink, or the page's colour of its tone. A host that must
- *  stay its own element (the contents panel's Focus branch switch, which holds a switch track)
- *  takes this shape too, with its own colours, so it is the same pill as `Chip`'s. */
+ *  where the chip warns; selected, its ink, or the page's colour of its tone. */
 export const pagePillShapeClassName = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
 
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours

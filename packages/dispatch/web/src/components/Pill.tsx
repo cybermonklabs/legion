@@ -59,11 +59,13 @@ export function pillWrapShapeClassName(wrapped = false): string {
 }
 
 /** The pill's shape for a pill inside a line whose height must not grow, such as a count beside
- *  a link of the rail or a New mark beside a name: 20 px tall, the height of a `text-sm` line,
- *  with no vertical padding, so the line keeps its height whether the pill is drawn or not. It
- *  has no colour of its own, as `pillShapeClassName` has none. */
+ *  a link of the rail, a New mark beside a name or an ask card's state label: 20 px tall, the
+ *  height of a `text-sm` line, with no vertical padding, so the line keeps its height whether the
+ *  pill is drawn or not, and 4 px of padding a side, so the margin card's header keeps its whole
+ *  line beside its label (`features/ask-body/AskHeader.tsx`). It has no colour of its own, as
+ *  `pillShapeClassName` has none. */
 export const pillCompactShapeClassName =
-  "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium whitespace-nowrap";
+  "inline-flex h-5 shrink-0 items-center rounded-full px-1 text-xs font-medium whitespace-nowrap";
 
 /** An issue's status as the new issue page draws it (the prototype's pill), in the margin and
  *  around the status `<select>` of the page's properties row: 12 px type on an 18 px line with
