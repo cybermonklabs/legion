@@ -1937,43 +1937,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return promise;
   };
 
-  const refusePendingCommand = (
+  const refuseCommand = (
     delivery: DispatchDelivery,
-    receipt: PendingCommand,
+    address: CommandAddress,
     state: "refuse" | "shell-too-late"
   ): Promise<true> =>
     answerCommand(
-      receipt,
+      address,
       async () => {
         // A failed reply can be retried; the command cannot become runnable again.
-        markCommand(receipt, state);
+        markCommand(address, state);
         if (state === "shell-too-late") {
-          typedPictures.withdraw(receipt.message_id);
-          await postTypedInputReply(delivery, receipt.session_id, SHELL_COMMAND_LATE_REPLY);
+          typedPictures.withdraw(address.message_id);
+          await postTypedInputReply(delivery, address.session_id, SHELL_COMMAND_LATE_REPLY);
         } else {
-          await postDispatchReply(delivery, { body: MOVED_COMMAND_REFUSAL }, receipt.session_id);
+          await postDispatchReply(delivery, { body: MOVED_COMMAND_REFUSAL }, address.session_id);
         }
       },
       true
     );
 
+  const replyToReturnedCommand = async (
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    state: "refuse" | "shell-too-late"
+  ): Promise<void> => {
+    try {
+      await refuseCommand(delivery, address, state);
+    } catch (error) {
+      logger.warn("envoy: could not reply to a command returned by a closed relay", {
+        attempt: address.attempt,
+        error: messageFor(error),
+        messageID: address.message_id,
+      });
+    }
+  };
+
   const returnedCommandReplies = new Set<Promise<void>>();
-  const replyToReturnedCommand = (
+  const startReturnedCommandReply = (
     { delivery, receipt }: PendingCommandHandoff,
     state: "refuse" | "shell-too-late"
   ): void => {
-    const reply = refusePendingCommand(delivery, receipt, state)
-      .then(
-        () => undefined,
-        (error: unknown) => {
-          logger.warn("envoy: could not reply to a command returned by a closed relay", {
-            attempt: receipt.attempt,
-            error: messageFor(error),
-            messageID: receipt.message_id,
-          });
-        }
-      )
-      .finally(() => returnedCommandReplies.delete(reply));
+    const reply = replyToReturnedCommand(delivery, receipt, state).finally(() =>
+      returnedCommandReplies.delete(reply)
+    );
     returnedCommandReplies.add(reply);
   };
 
@@ -1995,21 +2002,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (command === undefined) return;
     owner.pendingCommands.delete(key);
     if (command.kind === "slash") {
-      replyToReturnedCommand(command, "refuse");
+      startReturnedCommandReply(command, "refuse");
       return;
     }
     if (shuttingDown) return;
     const scoped = commandAnswerKey(command.receipt);
     const remaining = pendingShellTimeLeft(command.receipt);
     if (remaining <= 0) {
-      replyToReturnedCommand(command, "shell-too-late");
+      startReturnedCommandReply(command, "shell-too-late");
       return;
     }
     // Keep the accepting session's credential until the command returns or its reply starts.
     holdSession(command.receipt.session_id);
     const timer = setTimeout(
       () => {
-        replyToReturnedCommand(command, "shell-too-late");
+        startReturnedCommandReply(command, "shell-too-late");
         cancelReturnedShell(scoped);
       },
       Math.min(remaining, PENDING_SHELL_MAX_AGE_MS)
@@ -2498,26 +2505,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       owner.pendingCommands.set(key, { receipt, delivery, kind });
       rememberCommand(key, receipt);
+    } else if (kind === "slash") {
+      // The relay closed during the accept. Keep the reply in the promise shutdown awaits.
+      await replyToReturnedCommand(delivery, address, "refuse");
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
       markCommand(address, "refuse");
-      if (kind === "shell") {
-        // Keep the shell's explicit refusal, even when the host has already left. If this
-        // reply fails, the returned frame can retry the refusal, never the command.
-        try {
-          const body = shuttingDown
-            ? shellCommandShutdownReport(turn.body)
-            : shellCommandMovedReport(turn.body);
-          await answerCommand(address, () =>
-            postDispatchReply(delivery, { body }, address.session_id)
-          );
-        } catch (error) {
-          logger.warn("envoy: a person's shell command from Dispatch was not answered", {
-            attempt: address.attempt,
-            error: messageFor(error),
-            messageID: address.message_id,
-          });
-        }
+      // Keep the shell's explicit refusal, even when the host has already left. If this
+      // reply fails, the returned frame can retry the refusal, never the command.
+      try {
+        const body = shuttingDown
+          ? shellCommandShutdownReport(turn.body)
+          : shellCommandMovedReport(turn.body);
+        await answerCommand(address, () =>
+          postDispatchReply(delivery, { body }, address.session_id)
+        );
+      } catch (error) {
+        logger.warn("envoy: a person's shell command from Dispatch was not answered", {
+          attempt: address.attempt,
+          error: messageFor(error),
+          messageID: address.message_id,
+        });
       }
     }
     return accepted;
@@ -2899,7 +2907,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (envelope !== undefined) noteInbox(envelope);
           const pending = owner.pendingCommands.get(commandKey);
           if (pending === undefined) {
-            const answer = refusePendingCommand(direct, command, "shell-too-late");
+            const answer = refuseCommand(direct, command, "shell-too-late");
             cancelReturnedShell(commandAnswerKey(command));
             finishCommand(answer);
             return;
@@ -2917,7 +2925,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         if (command.state === "pending" && resumedCommand !== undefined) {
-          finishCommand(refusePendingCommand(direct, command, "refuse"));
+          finishCommand(refuseCommand(direct, command, "refuse"));
           return;
         }
       }

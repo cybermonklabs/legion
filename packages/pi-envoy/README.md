@@ -273,8 +273,9 @@ not returned at the deadline and Pi is still running, the original session repli
 command did not run. A later return neither runs it nor posts another reply.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
-that it did not run, without waiting for the host or redelivery. Pi still refuses a command on
-return if the recipient check stopped its first accept POST. When a `!` accept answers after
+that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
+after the relay closes, Pi replies as soon as the accept succeeds. Pi still refuses a command
+on return if the recipient check stopped its first accept POST. When a `!` accept answers after
 the host has left, Pi replies that it did not run and never runs it on return. A host without
 `sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
 

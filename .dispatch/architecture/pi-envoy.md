@@ -37,6 +37,8 @@ If that relay also closes before launch, Pi uses the original confirmation time 
 Before launch, Pi checks that the relay still belongs to the open recipient and that its shell slot is free.
 Pi reads the working directory only after the relay check.
 Closing the relay for a pending `/` posts one moved refusal as the original session, without waiting for the receipt flush, earlier host work, or redelivery.
+If Dispatch confirms the `/` after the relay closes, Pi posts the same refusal as soon as the accept succeeds.
+At shutdown, Pi waits for this reply within the existing deadline for in-flight accepts.
 Pi writes a receipt before launching the shell so that a stop at launch cannot cause a repeat.
 A second receipt records when the shell process starts.
 On redelivery, Pi waits for any live reply for that attempt without blocking later handoffs.

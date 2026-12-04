@@ -16642,35 +16642,54 @@ console.log(JSON.stringify(args));
 
       // The host leaves before the accept answers, but the attempt still names the old session.
       test("returns a typed Send after a deferred accept under the session that began it", async () => {
+        const slug = "typed-input-accept-reply-session";
+        const body = "/new";
+        const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+        const broker = stubBroker(slug);
         const accepted = Promise.withResolvers<AcceptAnswer>();
         const acceptRequested = Promise.withResolvers<void>();
-        const { accepts, agent, fixture, inputs, replies } = await bootDirectSession(
-          "typed-input-accept-reply-session",
-          {
+        try {
+          const { accepts, agent, fixture, replies, sends } = await bootDirectSession(slug, {
             accept: () => {
               acceptRequested.resolve();
               return accepted.promise;
             },
+            dispatch: broker.trade,
+            dispatchCredential: "broker",
             sendUserInput: async () => ({ handled: "terminal-only" }),
-          }
-        );
+          });
+          broker.watch();
 
-        agent.push(directDispatchEnvelope("steer", "typed-input-accept-reply-session"));
-        await acceptRequested.promise;
-        await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_after_accept"));
-        const returned = deliveryHandback("dispatch-typed-input-accept-reply-session");
-        accepted.resolve({ accepted: true, body: "/new" });
-        await returned;
+          agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await settled("the slash command's accept POST", acceptRequested.promise);
+          await fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            sessionContext("ses_after_accept")
+          );
+          const returned = deliveryHandback(`dispatch-${slug}`);
+          accepted.resolve({ accepted: true, body });
+          await returned;
 
-        expect(accepts).toEqual([
-          expect.objectContaining({
-            body: expect.objectContaining({
-              actor: { id: "ses_delivery", kind: "session" },
-            }),
-          }),
-        ]);
-        expect(replies).toEqual([]);
-        expect(inputs).toEqual([]);
+          expect(accepts.map((accept) => accept.body)).toEqual([
+            { actor: { id: "ses_delivery", kind: "session" } },
+          ]);
+          expect(replies).toEqual([
+            {
+              path: replyPath,
+              body: {
+                actor: { id: "ses_delivery", kind: "session" },
+                attempt: 1,
+                body: "The message was not sent: this session closed before the command ran.",
+              },
+            },
+          ]);
+          expect(broker.presented.filter(({ path }) => path === replyPath)).toEqual([
+            { signedAs: "ses_delivery", path: replyPath },
+          ]);
+          expect(sends).toEqual([]);
+        } finally {
+          broker.stop();
+        }
       });
 
       // On an idle session the host answers only once the run it started ends, which can be
