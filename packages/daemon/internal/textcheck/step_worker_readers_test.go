@@ -73,7 +73,7 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		how:  "the fallback of the start row's own claim and of its task's running step (record.StepWorkerClaimOf), for a row naming neither its claim nor a task with a running step of its role",
 		test: "TestFinishFencedStartsReadsEachTasksStepsAgent"},
 	{file: "internal/api/stepworker.go", fn: "server.workerToken"}: {calls: 1,
-		how:  "the fallback of the agent the plan names for the step of the request's task, or of the one running step of its role (record.PlanAgentClaim), for a plan of one task, a run with no plan rows and a task with no step of the role",
+		how:  "the fallback of the agent the plan names for the step of the request's task, or of the one running step of its role (record.PlanAgentClaim), for a plan of one task, a run with no plan rows and a step no plan step names an agent for (a merge, a retro, the key owner's); a planTask that is no task of the plan, or has no step of the role, is refused before it (planTaskOfRole) and reads no row",
 		test: "TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.workerToken"}: {calls: 1,
 		how:  "the merger, which works the merge of the task that merges, a place no plan step names (mergeQueueRemoval, its one caller)",

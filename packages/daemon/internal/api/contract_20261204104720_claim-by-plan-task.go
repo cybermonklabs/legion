@@ -14,8 +14,13 @@ package api
 // neither a `planTask` nor (at the agent door) a `claim`, it is refused `409` naming those tasks
 // and records nothing: the spawn with its sentence alone (`spawn refused: the implementer works a
 // step of each of tasks a, b of <KEY> ...`), the agent door with the code `TASK_REQUIRED`. A
-// `planTask` whose task has no step of the role, an issue whose plan holds one task and an issue
-// with no plan rows read the claim the role's phases row names, as before.
+// `planTask` that is no task of the plan, or whose task has no step of the role (the plan names
+// none for it and the issue runs none of the role's on it), is refused `409` the same way, naming
+// the plan's tasks or the tasks that have a step of the role, and records nothing: the spawn with
+// its sentence alone (`spawn refused: planTask bb is no task of the plan of <KEY> ...`), the agent
+// door with the code `PLAN_TASK_NOT_OF_ROLE`, a `claim` in the body or not; it never reads the
+// role's phases row, which names whichever task's agent completed last. An issue whose plan holds
+// one task and an issue with no plan rows read the claim the role's phases row names, as before.
 //
 // A request with no `planTask` is byte for byte the request of the release before (`omitempty`),
 // so a caller built before this entry speaks to this daemon as it always has while at most one

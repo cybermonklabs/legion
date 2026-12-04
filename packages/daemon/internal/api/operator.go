@@ -31,7 +31,8 @@ const invalidOperatorToken = "Invalid operator token"
 // Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
 // PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
 // an issue whose plan holds several tasks needs where two or more of them run a step of Role
-// (workerToken).
+// (workerToken); on such an issue one that is no task of the plan, or whose task has no step of
+// Role, is refused 409.
 type SpawnRequest struct {
 	Tree     string     `json:"tree"`
 	Issue    string     `json:"issue"`
@@ -111,8 +112,13 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
-	if errors.As(err, &several) {
+	var notOfRole *planTaskNotOfRole
+	switch {
+	case errors.As(err, &several):
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
+		return
+	case errors.As(err, &notOfRole):
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
 		return
 	}
 	if err != nil {

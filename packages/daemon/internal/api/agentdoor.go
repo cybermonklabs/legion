@@ -24,7 +24,10 @@ import (
 // step, as it did before that entry; a daemon below it refuses the member as unknown.
 // PlanTask, when set, names the task of the issue's plan whose step of Role the request reaches;
 // an issue whose plan holds several tasks needs it, or Claim, where two or more of them run a step
-// of Role (workerToken), and is refused 409 TASK_REQUIRED naming those tasks without either.
+// of Role (workerToken), and is refused 409 TASK_REQUIRED naming those tasks without either. On
+// such an issue a PlanTask that is no task of the plan, or whose task has no step of Role, is
+// refused 409 PLAN_TASK_NOT_OF_ROLE, naming the plan's tasks or the tasks that have one, with a
+// Claim or without.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`
@@ -192,7 +195,11 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	worker, err := s.workerToken(r.Context(), req.Issue, role, req.PlanTask)
 	var several *tasksOfRole
+	var notOfRole *planTaskNotOfRole
 	switch {
+	case errors.As(err, &notOfRole):
+		s.writeFailure(w, r, http.StatusConflict, "PLAN_TASK_NOT_OF_ROLE", notOfRole.Error())
+		return claimTarget{}, false
 	case errors.As(err, &several) && req.Claim == "":
 		s.writeFailure(w, r, http.StatusConflict, "TASK_REQUIRED", several.Error())
 		return claimTarget{}, false
