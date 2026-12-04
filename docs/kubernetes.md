@@ -110,9 +110,10 @@ It carries:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
   The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
-  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
+  A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
-  What grows with the push is the list of its commit ids, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
+  A tag of the push is read whole, one tag of its chain at a time, as a commit's object is.
+  What grows with the push is the list of its commit ids and the set of the ids it has read, which starts with every tag, blob and tree id the destination advertises that the clone has, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -7059,8 +7060,9 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 
 - neither: no leak guard at all, and every write is cleared with nothing read; the daemon says so in two boot lines, one that no leak check is configured and one that no rule file is named.
 
-Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
+Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
+A tag object, a blob or a tree counts as held only where the destination advertises its id, at a ref or as what a tag peels to, and the clone has it.
 
 For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
 A commit a parent tag tip reaches counts as held if the clone has that tip.
@@ -7145,7 +7147,20 @@ A push has these records:
 
 - The ref name, labelled `the ref name`.
 
+- Each annotated tag that an update's ref is at, and each tag that tag is of in turn, down to the first object that is not a tag: its name, labelled `tag <sha7> name`, its tagger, labelled `tag <sha7> tagger`, each other header, its name with its value, labelled `tag <sha7> <name>` for a name git itself writes and `tag <sha7> header` for any other, and its message, labelled `tag <sha7> message`.
+  The guard asks git the type of the ref's object with `git cat-file -t` and reads each tag with `git cat-file tag`, both with `GIT_NO_LAZY_FETCH=1`, and follows a tag's first `object` and `type` lines to the next object.
+  A tag that the destination advertises at a ref and that the clone has, or that the push has read already, ends the walk.
+
+- A blob or a tree that an update's ref, or the last tag of its chain, is at, which no commit gives a path.
+  A blob is read as the lines of an added file, each labelled `blob <sha7>`, and a tree as a root commit's files are, against the tree that holds nothing: each path it holds, and each line of each of its files, labelled by the path.
+  The rules of an added line below hold for both: a blob whose first 8,000 bytes hold a zero byte adds no line, since no path gives it an attribute, and a text blob or a text file of a tree above 32 MiB refuses the push as a setup failure that names it, its size and the bound, and `legion leak-check pre-push` exits 2.
+  A blob or a tree that the destination advertises at a ref and that the clone has is not read.
+
 - Each commit's author, committer and message, labelled `commit <sha7> author`, `commit <sha7> committer` and `commit <sha7> message`.
+
+- Each other header of each commit, as one `git cat-file --batch` for the push answers the commit's object: its name with its value, its continuation lines joined to it, labelled `commit <sha7> <name>` for a name git itself writes (`tree`, `parent`, `author`, `committer`, `encoding`, `mergetag`, `gpgsig`, `gpgsig-sha256`) and `commit <sha7> header` for any other.
+  A `tree` or `parent` line with one whole object id, and an `author` or `committer` line that holds the identity `git show` gives and a date alone, adds no record.
+  So the `mergetag` header that `git merge` of a tag signed with `git tag -s` writes, which holds the whole tag with its tagger and its message, is read.
 
 - Each added or renamed path, labelled by the path.
 
