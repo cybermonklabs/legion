@@ -349,6 +349,71 @@ test("the decisions' region follows its card's height when the card resizes, wit
   }
 });
 
+// A card is placed against where the region starts, and the region starts lower once what stands
+// above it in the margin grows: the asks of `Needs you` arrive with the Inbox read, which can
+// answer after the document has reported where its blocks stand. The card is placed again when a
+// box that holds the region resizes, with no render of the list: placed once, it kept the offset
+// it was given against the higher start and stood below its place by the asks' whole height.
+test("the decisions' region places its card again when what stands above it moves the region, with no render", () => {
+  const resize = installResizeObserver();
+  let regionTop = 100;
+  const bounds = (top: number) =>
+    ({
+      bottom: top,
+      height: 0,
+      left: 0,
+      right: 0,
+      toJSON: () => ({}),
+      top,
+      width: 0,
+      x: 0,
+      y: top,
+    }) as DOMRect;
+  // On Element, the prototype that owns the method, as `Margin.landing.test.tsx` stubs it.
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    if (this.getAttribute("aria-label") === "Decisions") return bounds(regionTop);
+    if (this.getAttribute("data-block-id") === "p-plan") return bounds(390);
+    return bounds(0);
+  });
+  const block = document.createElement("p");
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(block);
+  const view = render(
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 290 }]])}
+        decisions={[item({})]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const region = screen.getByRole("region", { name: "Decisions" });
+    const wrapper = region.firstElementChild;
+    if (!(wrapper instanceof HTMLElement)) throw new Error("the card has no wrapper");
+    const holder = region.parentElement;
+    if (holder === null) throw new Error("the region stands in no box");
+    // Beside its block: the block 290 px below where the region starts.
+    expect(wrapper.style.top).toBe("290px");
+    // The asks arrive above the region, which now starts below the block: the card goes to the
+    // region's top, where the stack places a card whose block is above it.
+    regionTop = 782;
+    resize.resize(holder);
+    expect(wrapper.style.top).toBe("0px");
+  } finally {
+    view.unmount();
+    block.remove();
+    rect.mockRestore();
+    resize.restore();
+  }
+});
+
 /** The two statements the cards below shaped: the address each tie names, where the card links
  *  it, and the words the names read answers for it. */
 const SHAPED = [

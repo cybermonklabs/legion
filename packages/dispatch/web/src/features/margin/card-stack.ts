@@ -41,7 +41,12 @@ export interface CardStack {
  * each at the height it wants beside the document (`wantedTop`, read against the region's own
  * origin, `regionOrigin`), below the card before it where the two would overlap, and below the
  * card before it for one that wants no height yet. The tops and the region's height are read in
- * one pass, again whenever a card resizes, so the region follows a card the moment it changes.
+ * one pass, again whenever a card resizes, so the region follows a card the moment it changes,
+ * and again whenever a box that holds the region resizes, so the cards follow the region's origin
+ * when what stands above the region grows or shrinks. The asks of `Needs you` arrive with the
+ * Inbox read, which can answer after the document has reported where its blocks stand: read only
+ * when a card resized, a card placed before they arrived kept its offset from the higher origin
+ * and stood that much below its place, out of the margin's view.
  * Read at render instead, the height held a card's height from the render before: a reply
  * composer's picker that opened and closed inside a card left the region its open height, until
  * an unrelated render - the hover a pointer makes on its way to Send - read it again and the
@@ -84,6 +89,14 @@ export function useCardStack<Card>(
     const observer = new ResizeObserver(measure);
     for (const box of boxes.current.values()) {
       observer.observe(box);
+    }
+    const root = region.current?.ownerDocument.documentElement;
+    for (
+      let holder = region.current?.parentElement ?? null;
+      holder !== null && holder !== root;
+      holder = holder.parentElement
+    ) {
+      observer.observe(holder);
     }
     return () => observer.disconnect();
   }, [measure]);
