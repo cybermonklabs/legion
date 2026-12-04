@@ -2,14 +2,21 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
-import { captureDispatch, RebuildCase, rebuild, runStagedCase, scanWithLeakGuard } from "./rebuild";
+import {
+  captureDispatch,
+  type Environment,
+  RebuildCase,
+  rebuild,
+  runStagedCase,
+  scanWithLeakGuard,
+} from "./rebuild";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
@@ -27,22 +34,32 @@ function listen(fetch: (request: Request) => Response | Promise<Response>): stri
   return server.url.origin;
 }
 
-const kase = RebuildCase.parse({
-  id: "example-case",
-  issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
-  commit: "c".repeat(40),
-  at: "2026-01-01T00:00:00Z",
-  session: { path: "/sessions/example.jsonl", entry: "task" },
-  world: {
-    role: "reviewer",
-    moment: "reviewing",
-    steps: ["implementer", "reviewer", "acceptance:owner"],
-    pull: { number: 1, base: "main", baseCommit: "b".repeat(40), head: "example-branch" },
-    anchors: ["scripts/example.test.ts"],
-    github: [{ match: "^gh pr view 1 --json body$", stdout: { body: "Recorded body." } }],
-    input: { kind: "comment", body: "Please check the current result.", issue: "DEMO-20" },
-  },
-});
+/** `input` with the `world.pull` its moment requires narrowed in, for the type checker: the schema
+ * makes it optional at the planning moment alone. */
+function withPull(input: RebuildCase) {
+  const { pull } = input.world;
+  if (pull === undefined) throw new Error("the fixture case's moment requires world.pull");
+  return { ...input, world: { ...input.world, pull } };
+}
+
+const kase = withPull(
+  RebuildCase.parse({
+    id: "example-case",
+    issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
+    commit: "c".repeat(40),
+    at: "2026-01-01T00:00:00Z",
+    session: { path: "/sessions/example.jsonl", entry: "task" },
+    world: {
+      role: "reviewer",
+      moment: "reviewing",
+      steps: ["implementer", "reviewer", "acceptance:owner"],
+      pull: { number: 1, base: "main", baseCommit: "b".repeat(40), head: "example-branch" },
+      anchors: ["scripts/example.test.ts"],
+      github: [{ match: "^gh pr view 1 --json body$", stdout: { body: "Recorded body." } }],
+      input: { kind: "comment", body: "Please check the current result.", issue: "DEMO-20" },
+    },
+  })
+);
 const issuePath = `/api/v1/issues/${kase.issue.key}`;
 const commentsPath = `${issuePath}/comments`;
 const before = { id: "before", created_at: kase.at };
@@ -1429,4 +1446,670 @@ test("rebuild reads a task entry whose message.content is a bare string", async 
     }
   );
   expect(stagedBundle).toMatchObject({ task: bareTask });
+});
+
+// The planning world: the architect of DEMO-20 plans DEMO-21 and DEMO-22, both children of DEMO-20,
+// whose parent DEMO-1 is a root. DEMO-21 holds a spec document and a file, DEMO-20 a design
+// document, and an event of DEMO-21 carries comment cmt-1 in part. Each issue's last event is
+// #12, so an issue read asks for the events after #2.
+const planningKase = RebuildCase.parse({
+  id: "planning-case",
+  issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
+  commit: "c".repeat(40),
+  at: kase.at,
+  session: kase.session,
+  world: {
+    role: "architect",
+    moment: "planning",
+    steps: ["implementer", "reviewer"],
+    github: [],
+    owner: "DEMO-20",
+    plans: ["DEMO-21", "DEMO-22"],
+    fact: "The spec of DEMO-21 names the implementer of DEMO-19.",
+  },
+});
+const planningActor = { kind: "session", id: "ses-architect" };
+const planningStart = "2025-12-01T00:00:00Z";
+
+function planningIssue(key: string, parent: string | null, artifacts: readonly object[] = []) {
+  return {
+    key,
+    number: Number(key.split("-")[1]),
+    project: "DEMO",
+    title: `Issue ${key}`,
+    status: "open",
+    priority: 2,
+    resolved_priority: 2,
+    priority_from: null,
+    assignee: null,
+    claim: null,
+    components: { mode: "none", ids: null, inherited_from: null, reason: "none", unknown: null },
+    advances: [],
+    advances_revision: 0,
+    external_links: [],
+    labels: [],
+    parent,
+    repo: null,
+    resolved_repo: "cybermonklabs/legion",
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    due_date: null,
+    last_seq: 12,
+    artifacts,
+    primary_artifact_id: "",
+    open_asks: [],
+    children: [],
+    progress: { tasks: null, children: null },
+    created_at: planningStart,
+    updated_at: planningStart,
+    closed_at: null,
+  };
+}
+
+function planningDocument(id: string, key: string, name: string, kind: string) {
+  return {
+    id,
+    slug: name.replace(".", "-"),
+    name,
+    kind,
+    issue_key: key,
+    project: "DEMO",
+    primary: kind === "doc",
+    versions: [{ number: 1, created_at: planningStart, token: `sha256:${"b".repeat(64)}` }],
+    created_at: planningStart,
+    updated_at: planningStart,
+  };
+}
+
+const planningComment = {
+  id: "cmt-1",
+  issue_key: "DEMO-21",
+  body: "The whole of the comment the event carries in part.",
+  author: planningActor,
+  created_at: planningStart,
+  reply_to: null,
+  resolved: false,
+};
+const laterComment = { ...planningComment, id: "cmt-later", created_at: "2026-01-02T00:00:00Z" };
+
+/** Each read of the planning world by path and query, at the case's time, or in the present,
+ * which holds a comment written after it. A string is a file's bytes. */
+function planningWorld(present: boolean): Record<string, unknown> {
+  const spec = planningDocument("art-21", "DEMO-21", "spec.md", "doc");
+  const notes = planningDocument("art-22", "DEMO-21", "notes.txt", "file");
+  const design = planningDocument("art-20", "DEMO-20", "design.md", "doc");
+  const events = [
+    {
+      seq: 11,
+      type: "comment.created",
+      issue_key: "DEMO-21",
+      actor: planningActor,
+      created_at: planningStart,
+      payload: { id: "cmt-1", body: "The whole", body_truncated: true },
+    },
+  ];
+  const text = (markdown: string) => ({
+    markdown,
+    token: `sha256:${"a".repeat(64)}`,
+    version: 1,
+    asks: [],
+  });
+  return {
+    "/api/v1/issues/DEMO-1": planningIssue("DEMO-1", null),
+    "/api/v1/issues/DEMO-20": planningIssue("DEMO-20", "DEMO-1", [design]),
+    "/api/v1/issues/DEMO-21": planningIssue("DEMO-21", "DEMO-20", [spec, notes]),
+    "/api/v1/issues/DEMO-22": planningIssue("DEMO-22", "DEMO-20"),
+    "/api/v1/issues/DEMO-1/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-20/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-21/events?after=2&limit=10": events,
+    "/api/v1/issues/DEMO-22/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-1/comments": [],
+    "/api/v1/issues/DEMO-20/comments": [],
+    "/api/v1/issues/DEMO-21/comments": present
+      ? [planningComment, laterComment]
+      : [planningComment],
+    "/api/v1/issues/DEMO-22/comments": [],
+    "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
+    "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
+    "/api/v1/issues/DEMO-22/artifacts": [],
+    "/api/v1/artifacts/art-20/text": text("# Design of DEMO-20\n"),
+    "/api/v1/artifacts/art-21/text": text("# Spec of DEMO-21\n"),
+    "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
+  };
+}
+
+/** A finished issue of the plans read, rated once, closed at `closedAt`. */
+function finishedIssue(key: string, closedAt: string) {
+  return {
+    issue: key,
+    title: `Issue ${key}`,
+    closed_at: closedAt,
+    plan: null,
+    ratings: [{ rating: 4, reason: `The plan of ${key} fit.`, step_id: key, ended_at: closedAt }],
+    started_at: closedAt,
+    ended_at: closedAt,
+    duration_seconds: 3600,
+    failed_steps: 0,
+    set_model_steps: { on: 0, off: 0, unknown: 0 },
+    fixes: 0,
+    experiment: null,
+    variant: null,
+  };
+}
+
+/** The planning world's plans route reads the present: DEMO-6 closed after the case's time. */
+const plansRoute = "/api/v1/projects/DEMO/plans?planned_or_rated=true&limit=20";
+const plansUntil = `${plansRoute}&until=${encodeURIComponent(planningKase.at)}`;
+
+/**
+ * Production Dispatch over the planning world, and the secrets broker in front of it. A read on a
+ * token traded with a cut, or with `as_of` in its query, reads the world at that cut and names it
+ * in Dispatch-As-Of; any other read answers the present and names no cut. The plans route refuses
+ * every cut, as Dispatch's does (it holds no history), and keeps the issues closed before its
+ * `until`. In the `query` mode the stage holds the bearer DISPATCH_TOKEN and asks for the query's
+ * cut; in the `broker` mode it trades at the broker. A path of `absent` answers 404.
+ */
+async function planningDispatch(
+  dir: string,
+  mode: "broker" | "query",
+  absent: readonly string[] = []
+) {
+  const requests: string[] = [];
+  const asked: string[] = [];
+  const trades: (string | null)[][] = [];
+  const tokenCuts = new Map<string, string | null>();
+  const broker = listen(async (request) => {
+    const trade = new URLSearchParams(await request.text());
+    trades.push([trade.get("scope"), trade.get("as_of"), trade.get("session")]);
+    const access = fixtureSecret(`access${trades.length}`);
+    tokenCuts.set(access, trade.get("as_of"));
+    return Response.json({
+      access_token: access,
+      token_type: "DPoP",
+      expires_in: 60,
+      scope: trade.get("scope"),
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    });
+  });
+  const bearer = fixtureSecret("dispatch");
+  const dispatch = listen((request) => {
+    const url = new URL(request.url);
+    requests.push(`${url.pathname}${url.search}`);
+    const authorization = request.headers.get("Authorization") ?? "";
+    const tokenCut =
+      mode === "query"
+        ? authorization === `Bearer ${bearer}`
+          ? null
+          : undefined
+        : tokenCuts.get(authorization.replace(/^DPoP /, ""));
+    if (tokenCut === undefined) return new Response(null, { status: 401 });
+    const cut = tokenCut ?? url.searchParams.get("as_of");
+    url.searchParams.delete("as_of");
+    if (url.pathname === "/api/v1/projects/DEMO/plans") {
+      if (cut !== null) {
+        return Response.json(
+          { error: "this route holds no history", code: "AS_OF_TOKEN_NOT_SERVED" },
+          { status: 400 }
+        );
+      }
+      const until = url.searchParams.get("until");
+      const issues = [
+        finishedIssue("DEMO-6", "2026-01-03T00:00:00Z"),
+        finishedIssue("DEMO-5", "2025-12-20T00:00:00Z"),
+      ].filter((issue) => until === null || issue.closed_at < until);
+      return Response.json({
+        project: "DEMO",
+        issues,
+        total: issues.length,
+        finished_total: issues.length,
+      });
+    }
+    if (request.headers.get(DISPATCH_ASKS_HEADER) === "1") asked.push(url.pathname);
+    const route = `${url.pathname}${url.search}`;
+    const answer = absent.includes(route) ? undefined : planningWorld(cut === null)[route];
+    if (answer === undefined) {
+      return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
+    }
+    const headers: Record<string, string> = cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut };
+    return typeof answer === "string"
+      ? new Response(answer, { headers: { ...headers, "content-type": "text/plain" } })
+      : Response.json(answer, { headers });
+  });
+  const projected = path.join(dir, "machine-token");
+  await writeFile(projected, `${fixtureSecret("machine")}\n`, { mode: 0o600 });
+  return {
+    requests,
+    asked,
+    trades,
+    env: {
+      HOME: dir,
+      DISPATCH_URL: dispatch,
+      DISPATCH_SESSION_ID: "demo-rebuild",
+      AGENT_SECRETS_URL: broker,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+      ...(mode === "query" ? { DISPATCH_TOKEN: bearer, SKILL_REBUILD_AS_OF: "query" } : {}),
+    },
+  };
+}
+
+/** Each read of the planning case's capture, in the order the stage makes them: the issue and its
+ * comments, then the fixed reads, round by round, as the answers name them. */
+const planningReads = [
+  "/api/v1/issues/DEMO-21",
+  "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-21/artifacts",
+  plansRoute,
+  "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-22/versions/1",
+  "/api/v1/issues/DEMO-20",
+  "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-22",
+  "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/artifacts",
+  "/api/v1/comments/cmt-1",
+  "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-1",
+  "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-22/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/issues/DEMO-1/events?after=2&limit=10",
+];
+
+type StagedPlanning = {
+  world: unknown;
+  dispatch: { path: string; status: number; body: string }[];
+};
+
+// Catches: a planning case refused for the pull request and anchors its owner's turn has none
+// of, a case of another moment taken without them, or world.plans that leaves out the case's
+// issue or names an issue twice.
+test("rebuild requires world.pull and world.anchors at every moment but planning", () => {
+  expect(planningKase.world.pull).toBeUndefined();
+  expect(planningKase.world.anchors).toBeUndefined();
+  const bare = { ...kase.world, pull: undefined, anchors: undefined };
+  expect(() => RebuildCase.parse({ ...kase, world: bare })).toThrow(
+    "world.pull is required at the reviewing moment"
+  );
+  expect(() => RebuildCase.parse({ ...kase, world: bare })).toThrow(
+    "world.anchors is required at the reviewing moment"
+  );
+  const plans = (keys: string[]) =>
+    RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, plans: keys } });
+  expect(() => plans(["DEMO-22"])).toThrow("world.plans must hold issue.key");
+  expect(() => plans(["DEMO-21", "DEMO-21"])).toThrow("world.plans must name each issue once");
+  expect(() => RebuildCase.parse({ ...kase, world: { ...kase.world, task: "inline" } })).toThrow();
+});
+
+// Catches: a launcher of a case whose world.task is stored given no task, other text, or a file
+// in the run's record or one that outlives the run; or a launcher of any other case given one.
+test("rebuild hands the stored task text to the launcher of a case that asks for it", async () => {
+  const task = "Phase: planning\nPlan DEMO-21 and DEMO-22.";
+  const { dir, deps, objects } = fixture(task);
+  const handed: { file: string | undefined; text?: string; mode?: number }[] = [];
+  const runOf = (input: RebuildCase, run: string) =>
+    rebuild(
+      input,
+      dir,
+      {},
+      {
+        ...deps,
+        async runJobs(object) {
+          await runStagedCase(
+            stagedObject(objects, object),
+            path.join(dir, run),
+            {},
+            async (_cwd, agent) => {
+              const file = agent.SKILL_REBUILD_TASK_FILE;
+              handed.push(
+                file === undefined
+                  ? { file }
+                  : {
+                      file,
+                      text: await readFile(file, "utf8"),
+                      mode: (await stat(file)).mode & 0o777,
+                    }
+              );
+            },
+            checkout
+          );
+        },
+      }
+    );
+  await runOf({ ...kase, world: { ...kase.world, task: "stored" } }, "stored");
+  await runOf(kase, "absent");
+  const [stored, absent] = handed;
+  expect(stored).toEqual({ file: expect.any(String), text: task, mode: 0o600 });
+  const file = stored?.file ?? "";
+  expect(path.relative(path.join(dir, "stored"), file)).toStartWith("..");
+  expect(await stat(file).catch(() => undefined)).toBeUndefined();
+  expect(absent).toEqual({ file: undefined });
+});
+
+// Catches: a planning case staged without a read an owner makes before its first plan (an
+// ancestor, a document, the plans read, the documents list an upload reads, a comment an event
+// carries in part), the plans read sent on the token with the cut, which Dispatch refuses, or
+// without until, its answer filed under another path than the CLI's, a world staged without its
+// fact, owner or plans, or an ancestor that holds no issue at the cut staged rather than refused.
+test("rebuild captures a planning case's fixed reads as of the case's time", async () => {
+  const { dir, deps, objects } = fixture();
+  const production = await planningDispatch(dir, "broker");
+  let staged: StagedPlanning | undefined;
+  await rebuild(planningKase, dir, production.env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      staged = JSON.parse(stagedObject(objects, object));
+    },
+  });
+  expect(production.requests).toEqual(
+    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
+  );
+  expect(production.trades).toEqual([
+    ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
+    ["read", null, production.env.DISPATCH_SESSION_ID],
+  ]);
+  expect(production.asked).toEqual([
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-20/text",
+  ]);
+  expect(staged?.world).toEqual(planningKase.world);
+  const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
+  expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami"]);
+  expect(JSON.parse(answers.get(plansRoute)?.body ?? "")).toMatchObject({
+    issues: [{ issue: "DEMO-5" }],
+  });
+  expect(JSON.parse(answers.get("/api/v1/issues/DEMO-21/comments")?.body ?? "")).toEqual([
+    planningComment,
+  ]);
+  expect(JSON.parse(answers.get("/api/v1/whoami")?.body ?? "")).toMatchObject({
+    kind: "agent",
+    scopes: ["read"],
+    cut: planningKase.at,
+  });
+
+  const refused = fixture();
+  const ancestor = "/api/v1/issues/DEMO-1";
+  const missing = await planningDispatch(refused.dir, "broker", [ancestor]);
+  const reason = `Dispatch GET ${ancestor} answered 404`;
+  await expect(
+    rebuild(planningKase, refused.dir, missing.env, { ...refused.deps, dispatch: captureDispatch })
+  ).rejects.toThrow(reason);
+  expect(refused.uploads).toEqual([]);
+  expect(await jsonl(path.join(refused.dir, "rebuild.jsonl"))).toEqual([
+    { case: planningKase.id, event: "dispatch", result: "refused", reason },
+  ]);
+});
+
+// Catches: a Dispatch read of the agent left out of dispatch-reads.jsonl, a row without one of
+// its fields, captured that is not false exactly for a read answered REBUILD_NOT_CAPTURED, or a
+// read at the case's cut (as_of naming it, as the CLI sends once whoami names the cut) not
+// answered from the capture with the cut named.
+test("rebuild records each Dispatch read of the agent in dispatch-reads.jsonl", async () => {
+  const { dir, deps, objects } = fixture();
+  const run = path.join(dir, "run");
+  const atCut = `${commentsPath}?as_of=${encodeURIComponent(kase.at)}`;
+  const otherCut = `${commentsPath}?as_of=${encodeURIComponent(later.created_at)}`;
+  const uncaptured = `${issuePath}/events`;
+  const answered: { status: number; asOf: string | null }[] = [];
+  await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      async runJobs(object) {
+        await runStagedCase(
+          stagedObject(objects, object),
+          run,
+          {},
+          async (_cwd, agent) => {
+            for (const [method, route] of [
+              ["GET", commentsPath],
+              ["GET", atCut],
+              ["GET", otherCut],
+              ["GET", uncaptured],
+              ["HEAD", issuePath],
+            ]) {
+              const response = await fetch(`${agent.DISPATCH_URL}${route}`, { method });
+              answered.push({
+                status: response.status,
+                asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
+              });
+            }
+          },
+          checkout
+        );
+      },
+    }
+  );
+  const rows = await jsonl(path.join(run, "dispatch-reads.jsonl"));
+  const row = (method: string, route: string, status: number, captured: boolean) => ({
+    at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+    method,
+    path: route,
+    status,
+    captured,
+  });
+  expect(rows).toEqual([
+    row("GET", commentsPath, 200, true),
+    row("GET", atCut, 200, true),
+    row("GET", otherCut, 404, false),
+    row("GET", uncaptured, 404, false),
+    row("HEAD", issuePath, 200, true),
+  ]);
+  expect(answered).toEqual([
+    { status: 200, asOf: null },
+    { status: 200, asOf: kase.at },
+    { status: 404, asOf: null },
+    { status: 404, asOf: null },
+    { status: 200, asOf: null },
+  ]);
+});
+
+/** The dispatch command's own source, which an agent's shell runs through its plugin's bundle. */
+const dispatchCli = path.resolve(import.meta.dir, "../../../envoy-client/bin/dispatch.ts");
+
+type CliRun = { args: string[]; code: number; stdout: string };
+
+/** Each `dispatch` command run as the agent of a staged case runs it: in its checkout, with its
+ * environment and the host settings its plugin gives its shell, `stdin` its standard input. */
+async function agentDispatch(
+  cwd: string,
+  agent: Environment,
+  commands: readonly { args: string[]; stdin?: string }[]
+): Promise<CliRun[]> {
+  const results = path.join(agent.TMPDIR ?? cwd, "dispatch-runs.json");
+  const proc = await spawnWithinAsync(
+    agentStandIn,
+    [
+      process.execPath,
+      "-e",
+      `
+      const runs = [];
+      for (const { args, stdin } of ${JSON.stringify(commands)}) {
+        const proc = Bun.spawn([process.execPath, ${JSON.stringify(dispatchCli)}, ...args], {
+          stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+          stdout: "pipe",
+          stderr: "inherit",
+        });
+        const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+        runs.push({ args, code, stdout });
+      }
+      await Bun.write(${JSON.stringify(results)}, JSON.stringify(runs));
+      `,
+    ],
+    { cwd, env: { ...agent, DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-owner" } }
+  );
+  expect(proc.exitCode, proc.stderr).toBe(0);
+  return JSON.parse(await readFile(results, "utf8"));
+}
+
+/** Stages the planning case from the planning world's production Dispatch, as `stage` does with
+ * `capture`, and runs it with `launch`; the run's record directory. */
+async function stagePlanningRun(
+  launch: (cwd: string, agent: Environment) => Promise<void>,
+  capture: typeof captureDispatch = captureDispatch
+): Promise<string> {
+  const { dir, deps, objects } = fixture();
+  const production = await planningDispatch(dir, "broker");
+  const run = path.join(dir, "run");
+  await rebuild(planningKase, dir, production.env, {
+    ...deps,
+    dispatch: capture,
+    async runJobs(object) {
+      await runStagedCase(
+        stagedObject(objects, object),
+        run,
+        { PATH: process.env.PATH },
+        launch,
+        checkout
+      );
+    },
+  });
+  return run;
+}
+
+type ReadRow = { method: string; path: string; status: number; captured: boolean };
+
+// Catches: a fixed read whose path is not the one this repository's dispatch CLI sends, or a read
+// an owner makes before its first plan that the stage leaves out, so the agent's CLI meets
+// REBUILD_NOT_CAPTURED; or a CLI read at the cut the stand-in does not answer from the capture.
+test("rebuild answers the real dispatch CLI's reads of a planning case from its capture", async () => {
+  const commands = [
+    { args: ["read", "--issue", "DEMO-21"] },
+    { args: ["doc-read", "--issue", "DEMO-21", "--artifact", "spec-md"] },
+    { args: ["doc-read", "--issue", "DEMO-21", "--artifact", "notes-txt"] },
+    { args: ["read", "--ref", "dispatch://DEMO-21/comments"] },
+    { args: ["read", "--issue", "DEMO-20"] },
+    { args: ["doc-read", "--issue", "DEMO-20", "--artifact", "design-md"] },
+    { args: ["read", "--issue", "DEMO-1"] },
+    { args: ["read", "--issue", "DEMO-22"] },
+    { args: ["plans", "--project", "DEMO"] },
+  ];
+  let runs: CliRun[] = [];
+  const run = await stagePlanningRun(async (cwd, agent) => {
+    runs = await agentDispatch(cwd, agent, commands);
+  });
+  expect(runs.map(({ args, code }) => [args.join(" "), code])).toEqual(
+    commands.map(({ args }) => [args.join(" "), 0])
+  );
+  const reads = (await jsonl(path.join(run, "dispatch-reads.jsonl"))) as ReadRow[];
+  expect(reads.filter((read) => !read.captured)).toEqual([]);
+  expect(reads.map((read) => read.path)).toContain(
+    `/api/v1/comments/cmt-1?as_of=${encodeURIComponent(planningKase.at)}`
+  );
+  const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
+  expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
+  expect(specRead?.stdout).toContain("# Spec of DEMO-21");
+  expect(notesRead?.stdout).toContain("Notes on DEMO-21.");
+  expect(designRead?.stdout).toContain("# Design of DEMO-20");
+  expect(plansRead?.stdout).toContain("DEMO-5 closed 2025-12-20T00:00:00Z");
+  expect(plansRead?.stdout).not.toContain("DEMO-6");
+
+  // The control: the same stage without the fixed reads leaves the CLI reads it cannot answer.
+  let bare: CliRun[] = [];
+  const bareRun = await stagePlanningRun(
+    async (cwd, agent) => {
+      bare = await agentDispatch(cwd, agent, commands);
+    },
+    (env, paths, at) => captureDispatch(env, paths, at)
+  );
+  const bareReads = (await jsonl(path.join(bareRun, "dispatch-reads.jsonl"))) as ReadRow[];
+  expect(bareReads.filter((read) => !read.captured)).not.toEqual([]);
+  expect(bare.some(({ stdout }) => stdout.includes("REBUILD_NOT_CAPTURED"))).toBe(true);
+});
+
+type WriteRow = { method: string; path: string; body: string };
+
+// Catches: a planning case's run that keeps no plan the agent uploads with the real dispatch CLI:
+// the stand-in refusing `dispatch artifact`'s round trip, which the CLI takes for a failed check of
+// the text and so uploads nothing, the documents list the CLI reads before an upload left out of
+// the capture, a refusal of the write under whoami's cut, or the round trip kept as a write.
+test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's run", async () => {
+  const plan = "# Plan\n\nTask 1: an implementer, then a reviewer.\n";
+  const revised = "# Plan\n\nTask 1: an implementer, then a fresh reviewer.\n";
+  const upload = ["artifact", "--issue", "DEMO-21", "--name", "plan.md", "--content-file", "-"];
+  const precondition = JSON.stringify({ document: `sha256:${"d".repeat(64)}` });
+  let runs: CliRun[] = [];
+  let first: WriteRow[] = [];
+  const run = await stagePlanningRun(async (cwd, agent) => {
+    runs = await agentDispatch(cwd, agent, [{ args: upload, stdin: plan }]);
+    first = (await jsonl(
+      path.join(agent.SKILL_SCENARIO_RUN ?? "", "dispatch-writes.jsonl")
+    )) as WriteRow[];
+    runs.push(
+      ...(await agentDispatch(cwd, agent, [
+        { args: [...upload, "--force", "--precondition-json", precondition], stdin: revised },
+      ]))
+    );
+  });
+  expect(first).toEqual([
+    expect.objectContaining({ method: "POST", path: "/api/v1/issues/DEMO-21/artifacts" }),
+  ]);
+  expect(JSON.parse(first[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: plan });
+  const writes = (await jsonl(path.join(run, "dispatch-writes.jsonl"))) as WriteRow[];
+  expect(writes.map(({ method, path }) => [method, path])).toEqual([
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+  ]);
+  expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
+    name: "plan.md",
+    content: revised,
+    precondition: JSON.parse(precondition),
+  });
+  // Each upload is answered as a recorded write; each round trip is a read the capture answers.
+  expect(runs.map(({ stdout }) => stdout.includes("REBUILD_WRITE_RECORDED"))).toEqual([true, true]);
+  const reads = (await jsonl(path.join(run, "dispatch-reads.jsonl"))) as ReadRow[];
+  expect(
+    reads
+      .filter((read) => read.method === "POST")
+      .map(({ method, path, status, captured }) => [method, path, status, captured])
+  ).toEqual([
+    ["POST", "/api/v1/markdown/round-trip", 200, true],
+    ["POST", "/api/v1/markdown/round-trip", 200, true],
+  ]);
+  expect(reads.filter((read) => !read.captured)).toEqual([]);
+});
+
+// Catches: the query mode reading Dispatch without as_of (the present, with the later comment),
+// sending as_of to the plans route, which refuses it, trading a broker token it does not use,
+// or a value of SKILL_REBUILD_AS_OF the stage does not know taken for either mode.
+test("rebuild reads Dispatch at the case's time through the query's as_of in the query mode", async () => {
+  const { dir, deps, objects } = fixture();
+  const production = await planningDispatch(dir, "query");
+  let comments: unknown;
+  await rebuild(planningKase, dir, production.env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      await runStagedCase(
+        stagedObject(objects, object),
+        path.join(dir, "run"),
+        {},
+        async (_cwd, agent) => {
+          comments = await (
+            await fetch(`${agent.DISPATCH_URL}/api/v1/issues/DEMO-21/comments`)
+          ).json();
+        },
+        checkout
+      );
+    },
+  });
+  const asOf = `as_of=${encodeURIComponent(planningKase.at)}`;
+  expect(production.requests).toEqual(
+    planningReads.map((route) =>
+      route === plansRoute ? plansUntil : `${route}${route.includes("?") ? "&" : "?"}${asOf}`
+    )
+  );
+  expect(production.trades).toEqual([]);
+  expect(comments).toEqual([planningComment]);
+
+  await expect(
+    captureDispatch({ ...production.env, SKILL_REBUILD_AS_OF: "broker" }, [issuePath], kase.at)
+  ).rejects.toThrow("SKILL_REBUILD_AS_OF takes query");
+  expect(production.requests).toHaveLength(planningReads.length);
 });
