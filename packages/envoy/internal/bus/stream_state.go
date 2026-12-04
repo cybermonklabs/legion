@@ -28,7 +28,8 @@ func (s sessionStreamState) streamID() (string, error) {
 	return s.id, nil
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState).
+// sessionStreamReadWait bounds one read of the stream's state (streamState) on a client that set no
+// WithRequestWait (streamReadWait).
 const sessionStreamReadWait = 5 * time.Second
 
 // sessionStreamReadOverlap is how long the stream read in flight holds the next one back
@@ -102,9 +103,9 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 }
 
 // readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
-// own and within sessionStreamReadWait (sendStreamRead), until none waits. Each read starts once
-// the one before it has answered or has been out sessionStreamReadOverlap, so reads overlap only
-// while one stalls, and then at most one starts per sessionStreamReadOverlap.
+// own and within the client's streamReadWait (sendStreamRead), until none waits. Each read starts
+// once the one before it has answered or has been out sessionStreamReadOverlap, so reads overlap
+// only while one stalls, and then at most one starts per sessionStreamReadOverlap.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -126,10 +127,10 @@ func (s *SessionConsumers) readStreamStates() {
 	}
 }
 
-// sendStreamRead makes read, within sessionStreamReadWait, and hands its answer to every call
-// waiting on it.
+// sendStreamRead makes read, within the client's streamReadWait (WithRequestWait's, or
+// sessionStreamReadWait), and hands its answer to every call waiting on it.
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
-	ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
+	ctx, cancel := context.WithTimeout(context.Background(), s.client.streamReadWait())
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
 	close(read.done)
@@ -165,9 +166,9 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 }
 
 // StreamID reads the stream's identity, its StreamIDMetadataKey metadata, with one stream info
-// within ctx's bound (storedMessageWait when ctx sets none), and answers ErrNoStreamID for a stream
-// that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell the
-// stream its expiry notices' cursor counts in from one created again since
+// within ctx's bound (the client's confirmedWait when ctx sets none), and answers ErrNoStreamID for
+// a stream that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell
+// the stream its expiry notices' cursor counts in from one created again since
 // (internal/dispatch/outbox, keptExpiryStart): a cursor's sequence names a message of the stream
 // it was read from and no other, and a stream with no identity cannot be told from another. The
 // read is the one SessionConsumers makes (streamState), over a subject the listener's and
