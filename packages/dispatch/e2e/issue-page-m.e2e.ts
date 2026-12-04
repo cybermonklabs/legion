@@ -185,6 +185,7 @@ import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
@@ -2679,8 +2680,9 @@ test("a link Show more focused that leaves the page as a live update draws its w
       `${FILED_LATER} was filed before the row filed it, so the row proves nothing`
     ).toBe(404);
     await expect(filedLink, `${FILED_LATER} is a link before it is filed`).toHaveCount(0);
-    // The cited issue's name lands in the focused link itself, which puts no element anew.
-    await expect(link).toContainText(CITED_BY_REQUEST);
+    // The cited issue's status and title land in the focused link itself, as its status mark
+    // and its accessible name (`expectIssueReference`), which puts no link anew.
+    await expectIssueReference(link, cited);
     await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
     await expect(link, "the focus left the link before the live update").toBeFocused();
     // The focused link is held by its element, so the row can show that the words drawn again
