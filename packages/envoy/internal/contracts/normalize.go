@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/google/go-github/v93/github"
 )
 
 type GithubEnvelopeInput struct {
@@ -307,11 +305,8 @@ func IsGithubAppID(id string) bool {
 // "check_suite") to the observation the CI store records under owner/repo and pull request
 // number. ok is false when the object carries nothing recordable.
 //
-// object is the object itself, not the webhook body that carries it: GitHub's REST listing
-// GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns the same shape outside any webhook,
-// so a reconcile pass over that listing and the webhook produce the same observation for the same
-// object. The number comes from the caller, because that listing returns a short check_suite with
-// no head_branch to attribute by.
+// The object is the check itself, not the webhook body that carries it. The caller supplies
+// the pull request number. REST reconciliation uses the same normalization rules.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
 	obs := CIObservation{
 		Owner:      owner,
@@ -342,48 +337,12 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		}
 		obs.ObservedAt = stringValue(object["updated_at"])
 	}
-	return normalizeCIObservation(obs, run)
+	return NormalizeCIObservation(obs, run)
 }
 
-// GithubCheckRunObservation maps a typed REST check run by the webhook's rules.
-func GithubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (CIObservation, bool) {
-	id := run.GetID()
-	if id <= 0 {
-		return CIObservation{}, false
-	}
-	return normalizeCIObservation(CIObservation{
-		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
-		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
-		CheckRunID: uint64(id), URL: run.GetHTMLURL(),
-		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
-	}, true)
-}
-
-// GithubCheckSuiteObservation maps a typed REST check suite by the webhook's rules.
-func GithubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (CIObservation, bool) {
-	return normalizeCIObservation(CIObservation{
-		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
-		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
-		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
-		ObservedAt:              restGitHubTime(suite.UpdatedAt),
-	}, false)
-}
-
-func restGitHubID(id int64) string {
-	if id == 0 {
-		return ""
-	}
-	return strconv.FormatInt(id, 10)
-}
-
-func restGitHubTime(at *github.Timestamp) string {
-	if at == nil {
-		return ""
-	}
-	return at.Format(time.RFC3339Nano)
-}
-
-func normalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
+// NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
+// A check run needs an ID and name; a check suite needs a suite ID.
+func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	if obs.SHA == "" || (run && (obs.CheckRunID == 0 || obs.CheckName == "")) || (!run && obs.SuiteID == "") {
 		return CIObservation{}, false
 	}
@@ -444,32 +403,20 @@ func TerminalStatusState(state string) bool {
 // no head, and for one in a state the record does not keep (TerminalStatusState): a pending status
 // is never recorded, so a newer pending status leaves the recorded one in place.
 //
-// object is in the shape GitHub's REST answer GET /repos/{owner}/{repo}/commits/{ref}/status lists
-// each status in: context, state, created_at, target_url and description. Dispatch's CI reconcile
-// maps a status its GraphQL query read into that same shape, as it maps a check run into the
-// webhook's, so one status read either way maps to one observation. The sha and the number come
-// from the caller, because a listed status carries neither. The state is lower-cased, since
-// GraphQL's StatusState is upper case (SUCCESS) where REST's is lower case (success). Each text is
-// capped as a check run's is (GithubCIObservation), and a context past the cap keeps a digest of
-// the whole context after its ellipsis (checkName), because the record is keyed by context.
+// The object is the status itself, with context, state, created_at, target_url and description.
+// The caller supplies the sha and pull request number. REST reconciliation uses the same
+// normalization rules.
 func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
-	return normalizeStatusObservation(StatusObservation{
+	return NormalizeStatusObservation(StatusObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: sha,
 		Context: stringValue(object["context"]), State: stringValue(object["state"]),
 		CreatedAt: stringValue(object["created_at"]), URL: stringValue(object["target_url"]), Description: stringValue(object["description"]),
 	})
 }
 
-// GithubRepoStatusObservation maps a typed REST status by the webhook's rules.
-func GithubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (StatusObservation, bool) {
-	return normalizeStatusObservation(StatusObservation{
-		Owner: owner, Repo: repo, Number: number, SHA: sha,
-		Context: status.GetContext(), State: status.GetState(),
-		CreatedAt: restGitHubTime(status.CreatedAt), URL: status.GetTargetURL(), Description: status.GetDescription(),
-	})
-}
-
-func normalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
+// NormalizeStatusObservation lowercases the state, keeps only terminal statuses with a SHA
+// and context, and caps text from a webhook or REST read.
+func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
 	if obs.SHA == "" || obs.Context == "" || !TerminalStatusState(obs.State) {

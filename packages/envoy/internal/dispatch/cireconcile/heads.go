@@ -1,8 +1,10 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -146,14 +148,14 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 }
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
-// status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
+// status maps to no observation (contracts.NormalizeStatusObservation) and is not recorded, so a
 // context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
 // change and no error, so a write error here is one a later read can retry.
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
-		observation, mapped := contracts.GithubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
+		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
 		if !mapped {
 			continue
 		}
@@ -190,7 +192,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
-		observation, mapped := contracts.GithubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
+		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
@@ -215,7 +217,7 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
-		observation, mapped := contracts.GithubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
+		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || observation.Status != "completed" ||
 			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue
@@ -267,4 +269,48 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 // no error, and records nothing of it.
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
+}
+
+func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
+	id := run.GetID()
+	if id <= 0 {
+		return contracts.CIObservation{}, false
+	}
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
+		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
+		CheckRunID: uint64(id), URL: run.GetHTMLURL(),
+		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+	}, true)
+}
+
+func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (contracts.CIObservation, bool) {
+	return contracts.NormalizeCIObservation(contracts.CIObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
+		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
+		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
+		ObservedAt:              restGitHubTime(suite.UpdatedAt),
+	}, false)
+}
+
+func githubRepoStatusObservation(status *github.RepoStatus, owner, repo, number, sha string) (contracts.StatusObservation, bool) {
+	return contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		Context: status.GetContext(), State: status.GetState(),
+		CreatedAt: restGitHubTime(status.CreatedAt), URL: status.GetTargetURL(), Description: status.GetDescription(),
+	})
+}
+
+func restGitHubID(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
+}
+
+func restGitHubTime(at *github.Timestamp) string {
+	if at == nil {
+		return ""
+	}
+	return at.Format(time.RFC3339Nano)
 }
