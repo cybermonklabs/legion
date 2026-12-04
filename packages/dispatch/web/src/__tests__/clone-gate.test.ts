@@ -1,0 +1,190 @@
+/**
+ * The marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its part (2);
+ * dispatch://INFRA-7675): a copy kept on purpose passes only between a start mark whose own
+ * comment says why the copy stays and an end mark, and the gate reads marks in the files its scan
+ * reads, so a test file, which the scan leaves out, holds no mark the gate reads.
+ *
+ * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
+ * packages/dispatch and packages/proof-editor are, with a baseline that holds no clone, and with
+ * the head commit as the ratchet's base, so only the scan and the marks decide the row.
+ *
+ * The marks are spelled by joining their halves, so this file holds no mark for the gate to read.
+ */
+import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+
+const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
+const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
+const START = ["jscpd", "ignore-start"].join(":");
+const END = ["jscpd", "ignore-end"].join(":");
+
+/** git and node themselves, never a mise shim, since each row's home is its own: jscpd's
+ *  launcher runs under `#!/usr/bin/env node`. */
+const GIT = hostTool("git");
+const NODE = hostTool("node");
+
+/** The jscpd that `bun install` linked, where the gate itself looks for it. */
+const JSCPD = Bun.which("jscpd", {
+  PATH: [
+    join(PACKAGE_DIR, "node_modules", ".bin"),
+    join(PACKAGE_DIR, "..", "..", "node_modules", ".bin"),
+  ].join(":"),
+});
+
+const scratch = temporaryDirectories("clone-gate-marks-");
+
+/** A function of well over the gate's 50 tokens, which the rows copy. */
+const ORIGINAL = [
+  "export function summarize(rows: { name: string; size: number; tags: string[] }[]): string[] {",
+  "  const out: string[] = [];",
+  "  for (const row of rows) {",
+  "    const label = row.name.trim().toLowerCase();",
+  '    if (label === "" || row.size <= 0) continue;',
+  '    const tags = row.tags.filter((tag) => tag.length > 0).join(", ");',
+  '    out.push(label + ": " + String(row.size) + " bytes" + (tags === "" ? "" : " (" + tags + ")"));',
+  "  }",
+  "  return out.sort((a, b) => a.localeCompare(b));",
+  "}",
+];
+
+interface Repository {
+  dispatch: string;
+  env: Record<string, string>;
+}
+
+function run(cwd: string, env: Record<string, string>, cmd: string[]): string {
+  const done = Bun.spawnSync({ cmd, cwd, env, stdout: "pipe", stderr: "pipe" });
+  const out = `${done.stdout.toString()}${done.stderr.toString()}`;
+  if (done.exitCode !== 0) throw new Error(`${cmd.join(" ")} exited ${done.exitCode}: ${out}`);
+  return out;
+}
+
+/** A repository whose one commit holds the gate, an empty baseline, the original function under
+ *  the dashboard's src and a small file under the proof editor's. */
+function repository(): Repository {
+  if (GIT === null || NODE === null) throw new Error("this host has no git or no node");
+  if (JSCPD === null) throw new Error("jscpd is not installed: run `bun install`");
+  const root = scratch("repo");
+  const env = {
+    ...versionControlEnvironment(scratch("home")),
+    PATH: [dirname(GIT), dirname(NODE), process.env.PATH ?? ""].join(":"),
+  };
+  const dispatch = join(root, "packages", "dispatch");
+  for (const dir of ["web/scripts", "web/src", "node_modules/.bin"]) {
+    mkdirSync(join(dispatch, dir), { recursive: true });
+  }
+  mkdirSync(join(root, "packages", "proof-editor", "src"), { recursive: true });
+  copyFileSync(GATE, join(dispatch, "web", "scripts", "clone-gate.ts"));
+  writeFileSync(
+    join(dispatch, "web", "scripts", "jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: {} }, null, 2)}\n`
+  );
+  writeFileSync(join(dispatch, "web", "src", "original.ts"), `${ORIGINAL.join("\n")}\n`);
+  writeFileSync(
+    join(root, "packages", "proof-editor", "src", "editor.ts"),
+    "export const editor = 1;\n"
+  );
+  writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+  symlinkSync(JSCPD, join(dispatch, "node_modules", ".bin", "jscpd"));
+  run(root, env, [GIT, "init", "-q"]);
+  run(root, env, [GIT, "add", "-A"]);
+  run(root, env, [
+    GIT,
+    "-c",
+    "user.name=Legion Test",
+    "-c",
+    "user.email=legion-test@example.invalid",
+    "commit",
+    "-q",
+    "-m",
+    "fixture",
+  ]);
+  return { dispatch, env };
+}
+
+/** `lines` written to a file below packages/dispatch, left untracked as a change under review is. */
+function plant(repo: Repository, path: string, lines: string[]): void {
+  const file = join(repo.dispatch, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${lines.join("\n")}\n`);
+}
+
+function gate(repo: Repository): { code: number; out: string } {
+  const done = Bun.spawnSync({
+    cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), "--base", "HEAD"],
+    cwd: repo.dispatch,
+    env: repo.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { code: done.exitCode, out: `${done.stdout.toString()}${done.stderr.toString()}` };
+}
+
+test("a copy with no mark fails, naming both files", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", ORIGINAL);
+  const { code, out } = gate(repo);
+  expect(out).toMatch(/clone scan: read [1-9]\d* files; found 1 clones, 1 new/);
+  expect(out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(code).toBe(1);
+});
+
+test("a copy between a start mark that says why and an end mark passes", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", [
+    `// ${START} -- kept to show that a mark with a reason passes`,
+    ...ORIGINAL,
+    `// ${END}`,
+  ]);
+  const { code, out } = gate(repo);
+  expect(out).toMatch(/clone scan: read [1-9]\d* files; found 0 clones, 0 new/);
+  expect(out).toContain(`clone marks: 1 ${START} marks, 0 without a reason`);
+  expect(code).toBe(0);
+});
+
+test("a start mark whose line says nothing fails, naming its file and line", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", [`// ${START}`, ...ORIGINAL, `// ${END}`]);
+  const { code, out } = gate(repo);
+  expect(out).toContain(
+    `packages/dispatch/web/src/planted.ts:1: this ${START} mark gives no reason`
+  );
+  expect(code).toBe(1);
+});
+
+test("a start mark whose comment closes before code on its line gives no reason", () => {
+  // The code after `*/` is not a reason: the copy it opens stays for no reason given.
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", [
+    `/* ${START} */ export const after = 1;`,
+    ...ORIGINAL,
+    `/* ${END} */`,
+  ]);
+  const { code, out } = gate(repo);
+  expect(out).toContain(
+    `packages/dispatch/web/src/planted.ts:1: this ${START} mark gives no reason`
+  );
+  expect(code).toBe(1);
+});
+
+test("a mark in a file the scan leaves out is no mark the gate reads", () => {
+  // The scan leaves out `*.test.*` and `__tests__/**`, so a mark there opens no copy the gate
+  // could pass, and the gate refuses nothing for it.
+  const repo = repository();
+  plant(repo, "web/src/helper.test.ts", [`// ${START}`, "export const helper = 1;", `// ${END}`]);
+  plant(repo, "web/src/__tests__/fixture.ts", [
+    `// ${START}`,
+    "export const fixture = 1;",
+    `// ${END}`,
+  ]);
+  const { code, out } = gate(repo);
+  expect(out).toMatch(/clone scan: read [1-9]\d* files; found 0 clones, 0 new/);
+  expect(out).not.toContain("gives no reason");
+  expect(code).toBe(0);
+});
