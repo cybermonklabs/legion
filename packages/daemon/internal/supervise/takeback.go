@@ -111,7 +111,7 @@ func (m *Machine) giveBackTake(c *Claim, p *Delivery) (claimMoved bool) {
 // delivery's, written with the take, so a daemon restarted between a take and its give-back reads
 // what that take told rather than every record that names the id. The one record told by no take
 // is the old session's record of a let-go, which the abandonment of that session ends
-// (forgetSession), and no take-back untells it.
+// (forgetStored), and no take-back untells it.
 func (m *Machine) untell(c *Claim, p *Delivery) bool {
 	moved, told := false, p.TakeTold
 	p.TakeTold = Sentences{}

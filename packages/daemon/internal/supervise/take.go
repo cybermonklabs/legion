@@ -686,7 +686,7 @@ func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err 
 // records are the claim's fields and the mark is the delivery's, so they go in the same write as
 // the take, and a restart reads all of them or none. The one record told anywhere else is the
 // old session's record of a let-go, which the abandonment of that session ends by no delivery
-// (forgetSession, where that rule is written).
+// (forgetStored, where that rule is written).
 //
 // A task of the entry the claim's handshake names records its confirmation there too, the first
 // one only (Claim.Handshake, EntryHandshake.confirmed): the delivery's own ConfirmedAt goes with
@@ -830,7 +830,7 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 // (dropUpdateTask), and the next take after the end drops an ask of any other round here.
 //
 // A relaunch's record that no longer tells leaves its delivery nothing to say. The claim holds
-// one in that state when its session is abandoned before the delivery is taken (forgetSession),
+// one in that state when its session is abandoned before the delivery is taken (forgetStored),
 // and a take of it would tell the fresh agent the old session's record in the text it was queued
 // with.
 //
