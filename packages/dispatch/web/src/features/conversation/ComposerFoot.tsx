@@ -7,7 +7,7 @@ export function ComposerFoot({
   children,
   compact,
   footId,
-  mutedLineTone,
+  footTone,
   pills,
   sendBusy,
   submitReason,
@@ -16,7 +16,7 @@ export function ComposerFoot({
   readonly children: ReactNode;
   readonly compact: boolean;
   readonly footId: string;
-  readonly mutedLineTone: string;
+  readonly footTone: string;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly sendBusy: string | undefined;
   readonly submitReason: string | undefined;
@@ -26,7 +26,7 @@ export function ComposerFoot({
     <>
       {compact ? null : (
         <>
-          <p className={`text-xs ${mutedLineTone}`}>
+          <p className={`text-xs ${footTone}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
           <DraftPills pills={pills} />
@@ -42,7 +42,7 @@ export function ComposerFoot({
         {title}
       </RefusableButton>
       {/* Say why Send refuses without requiring a hover, or show how to send if it can go. */}
-      <p className={`text-xs ${mutedLineTone}`} id={footId}>
+      <p className={`text-xs ${footTone}`} id={footId}>
         {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
       </p>
     </>

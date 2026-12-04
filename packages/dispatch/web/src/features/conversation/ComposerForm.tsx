@@ -9,12 +9,8 @@ export function ComposerForm({
   formRef,
   frame,
   frameRef,
-  lateMessage,
-  onStop,
+  late,
   outlined,
-  quietTone,
-  showLate,
-  stopping,
   submit,
 }: {
   readonly ariaLabel: string;
@@ -23,12 +19,13 @@ export function ComposerForm({
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
-  readonly lateMessage: string;
-  readonly onStop: () => void;
+  readonly late?: {
+    readonly message: string;
+    readonly onStop: () => void;
+    readonly quietTone: string;
+    readonly stopping: boolean;
+  };
   readonly outlined: boolean;
-  readonly quietTone: string;
-  readonly showLate: boolean;
-  readonly stopping: boolean;
   readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
 }): ReactNode {
   const form = (
@@ -40,14 +37,7 @@ export function ComposerForm({
       ref={formRef}
     >
       {children}
-      {showLate ? (
-        <ComposerLateStatus
-          message={lateMessage}
-          onStop={onStop}
-          quietTone={quietTone}
-          stopping={stopping}
-        />
-      ) : null}
+      {late === undefined ? null : <ComposerLateStatus {...late} />}
     </form>
   );
   return frame === undefined ? (

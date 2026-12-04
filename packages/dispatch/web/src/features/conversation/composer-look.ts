@@ -110,7 +110,6 @@ export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
   const tones = TONES[palette];
   return {
     tones,
-    textMutedOnSurfaceMuted: tones.foot,
     mutedTone: outlined ? pageMutedText : textMutedOnSurface,
     quietTone: outlined ? pageMutedText : tones.foot,
     failedTone: outlined ? pageFailedText : dangerText,

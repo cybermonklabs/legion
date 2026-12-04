@@ -1,16 +1,15 @@
-import type { KeyboardEvent, RefObject, SubmitEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, SubmitEvent, SyntheticEvent } from "react";
 
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";
-import type { MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
 import type { ComposerSend } from "./useComposerSend";
 
 interface HeldSendInput {
   readonly canSubmit: boolean;
   readonly clearDraft: () => void;
+  readonly closePicker: () => void;
   readonly dismissDiscardPrompt: () => void;
-  readonly field: RefObject<MentionFieldHandle | null>;
   readonly forgetUnsent: () => void;
   readonly inline: boolean;
   readonly onClose: () => void;
@@ -21,11 +20,11 @@ interface HeldSendInput {
   readonly sentRequest: (refused: HeldSend | undefined) => SentRequest;
 }
 
-export function useHeldSend({
+export function createHeldSend({
   canSubmit,
   clearDraft,
+  closePicker,
   dismissDiscardPrompt,
-  field,
   forgetUnsent,
   inline,
   onClose,
@@ -52,7 +51,7 @@ export function useHeldSend({
   const send = () =>
     outgoing.send((refused) => {
       dismissDiscardPrompt();
-      field.current?.closePicker();
+      closePicker();
       forgetUnsent();
       return sentRequest(refused);
     });
@@ -76,5 +75,16 @@ export function useHeldSend({
     else refusedPress();
   };
 
-  return { landed, send, stopHeldComposerInput, stopHeldComposerKey, submit };
+  // The fieldset is held, never disabled: capture refuses input while each field stays read-only.
+  // Disabling the fieldset would move focus from its control to the page.
+  const heldFieldset = {
+    "aria-disabled": outgoing.sending || undefined,
+    onChangeCapture: stopHeldComposerInput,
+    onClickCapture: stopHeldComposerInput,
+    onDropCapture: stopHeldComposerInput,
+    onInputCapture: stopHeldComposerInput,
+    onKeyDownCapture: stopHeldComposerKey,
+    onPasteCapture: stopHeldComposerInput,
+  };
+  return { heldFieldset, landed, send, submit };
 }

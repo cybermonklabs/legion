@@ -19,17 +19,27 @@ import {
   seededDraft,
 } from "./composer-draft";
 import type { ComposerOwner } from "./composer-model";
-import type { MentionFieldChange } from "./MentionField";
+import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
 import type { MountDraft } from "./useKeptDrafts";
 
 interface DraftFieldsInput {
+  readonly dismissDiscardPrompt: () => void;
+  readonly field: RefObject<MentionFieldHandle | null>;
   readonly initial: MountDraft;
   readonly previousBodyRef: RefObject<string>;
+  readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replySeedsRef: RefObject<readonly SeededMention[]>;
 }
 
-export function useDraftFields({ initial, previousBodyRef, replySeedsRef }: DraftFieldsInput) {
+export function useDraftFields({
+  dismissDiscardPrompt,
+  field,
+  initial,
+  previousBodyRef,
+  replacementField,
+  replySeedsRef,
+}: DraftFieldsInput) {
   const [body, setBody] = useState(initial.body);
   const [replacement, setReplacement] = useState(initial.replacement);
   /** The edited comment's blocks as the field's edits moved them, while the blocks route has
@@ -45,7 +55,7 @@ export function useDraftFields({ initial, previousBodyRef, replySeedsRef }: Draf
    *  wrote it, included - is theirs, and the line's end of the reply leaves it. It is read at the
    *  reader's edit and never from an effect over the body, which would read a draft put in the
    *  field (`replaceDraft`) before the mentions set with it. */
-  const onBodyChange = (change: MentionFieldChange, dismissDiscardPrompt: () => void) => {
+  const onBodyChange = (change: MentionFieldChange) => {
     followedBlocks.current = followEdit(
       followedBlocks.current,
       change.body,
@@ -59,8 +69,25 @@ export function useDraftFields({ initial, previousBodyRef, replySeedsRef }: Draf
     setBody(change.body);
     dismissDiscardPrompt();
   };
+  const onReplacementChange = (value: string) => {
+    setReplacement(value);
+    dismissDiscardPrompt();
+  };
 
-  return { body, replacement, setBody, setReplacement, followedBlocks, onBodyChange };
+  return {
+    body,
+    replacement,
+    setBody,
+    setReplacement,
+    followedBlocks,
+    onBodyChange,
+    onReplacementChange,
+    closePicker: () => field.current?.closePicker(),
+    readBody: () => field.current?.textarea()?.value ?? body,
+    readFollowedBlocks: () => followedBlocks.current,
+    readReplacement: () => replacementField.current?.textarea()?.value ?? replacement,
+    readReplySeeds: () => replySeedsRef.current,
+  };
 }
 
 /** The option rows an ask's fields show for `ask`, as a draft keeps it: its options, or one empty
@@ -78,23 +105,19 @@ export function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDra
 // Separate from the body fields so the composer's replaceDraft callback stays between them.
 export function useAskFields(
   initialAsk: MountDraft["ask"],
-  focusAddedOptionRef: RefObject<boolean>
+  focusAddedOptionRef: RefObject<boolean>,
+  dismissDiscardPrompt: () => void
 ) {
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initialAsk));
   const [multiple, setMultiple] = useState(initialAsk?.multiple ?? false);
   const [urgency, setUrgency] = useState<AskUrgency>(initialAsk?.urgency ?? "med");
 
-  const addAskOption = (dismissDiscardPrompt: () => void) => {
+  const addAskOption = () => {
     focusAddedOptionRef.current = true;
     setAskOptions((current) => [...current, emptyAskOption()]);
     dismissDiscardPrompt();
   };
-  const updateAskOption = (
-    index: number,
-    field: "description" | "label",
-    value: string,
-    dismissDiscardPrompt: () => void
-  ) => {
+  const updateAskOption = (index: number, field: "description" | "label", value: string) => {
     setAskOptions((current) =>
       current.map((option, currentIndex) =>
         currentIndex === index ? { ...option, [field]: value } : option

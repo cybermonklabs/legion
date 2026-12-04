@@ -1,71 +1,60 @@
-import type { MouseEventHandler, ReactNode } from "react";
+import type { ReactNode } from "react";
 
-import { QueryError } from "../../components/QueryError";
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
-import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import { awayKey } from "./ComposerKeptDrafts";
+import { keepFocusOnPress } from "./held-composer";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
-interface SendStateProps extends Pick<DraftHomes, "landedElsewhere" | "pastedElsewhere"> {
+interface SendStateProps {
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
+  readonly landedElsewhere: DraftHomes["landedElsewhere"];
   readonly notice: ReactNode;
   readonly onDiscard: () => void;
-  readonly onDiscardMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly outline?: {
     readonly kept?: { readonly issue: string; readonly statement: string };
-    readonly pastedElsewhereRefusal: ReactNode;
-    readonly sendRefusal: ReactNode;
-    readonly uploadRefusal: ReactNode;
-    readonly uploadedUnanswered: string;
-    readonly uploading: string;
   };
   readonly outlineReason: string | undefined;
+  readonly pastedElsewhereRefusal: ReactNode;
   readonly quietTone: string;
-  readonly refusalText: string | undefined;
-  readonly retry: (() => void) | undefined;
-  readonly sending: boolean;
-  readonly upload: DraftHomes["upload"] | undefined;
+  readonly sendRefusal: ReactNode | null;
+  readonly uploadStatus: ReactNode;
 }
 
-/** An upload refused for another owner shows that owner's refusal without a Retry. */
-function ComposerUploadStatus({
-  outline,
-  pastedElsewhere,
+/** The issue page supplies the words for an upload into the draft. */
+export function ComposerOutlineUploadStatus({
+  madeUnanswered,
+  pending,
   quietTone,
-  upload,
-}: Pick<SendStateProps, "outline" | "pastedElsewhere" | "quietTone" | "upload">): ReactNode {
+  refusal,
+  uploadedUnanswered,
+  uploading,
+}: {
+  readonly madeUnanswered: boolean;
+  readonly pending: boolean;
+  readonly quietTone: string;
+  readonly refusal: ReactNode;
+  readonly uploadedUnanswered: string;
+  readonly uploading: string;
+}): ReactNode {
   return (
     <>
-      {upload === undefined ? null : outline === undefined ? (
-        <DraftUploadStatus showRefusal={pastedElsewhere === undefined} upload={upload} />
-      ) : (
-        <>
-          {upload.pending > 0 ? (
-            <p className={`text-sm ${quietTone}`} role="status">
-              {outline.uploading}
-            </p>
-          ) : null}
-          {outline.uploadRefusal}
-          {upload.madeUnanswered === null ? null : (
-            <p className={`text-sm ${quietTone}`} data-testid="landed-without-answer" role="status">
-              {outline.uploadedUnanswered}
-            </p>
-          )}
-        </>
-      )}
-      {outline === undefined ? (
-        pastedElsewhere === undefined ? null : (
-          <QueryError message={pastedElsewhere} />
-        )
-      ) : (
-        outline.pastedElsewhereRefusal
-      )}
+      {pending ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          {uploading}
+        </p>
+      ) : null}
+      {refusal}
+      {madeUnanswered ? (
+        <p className={`text-sm ${quietTone}`} data-testid="landed-without-answer" role="status">
+          {uploadedUnanswered}
+        </p>
+      ) : null}
     </>
   );
 }
@@ -73,36 +62,20 @@ function ComposerUploadStatus({
 function ComposerRefusalRow({
   discardLabel,
   onDiscard,
-  onDiscardMouseDown,
   outline,
-  refusalText,
-  retry,
-  sending,
-}: Pick<
-  SendStateProps,
-  | "discardLabel"
-  | "onDiscard"
-  | "onDiscardMouseDown"
-  | "outline"
-  | "refusalText"
-  | "retry"
-  | "sending"
->): ReactNode {
-  if (refusalText === undefined) return null;
+  sendRefusal,
+}: Pick<SendStateProps, "discardLabel" | "onDiscard" | "outline" | "sendRefusal">): ReactNode {
+  if (sendRefusal === null) return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
-      {outline === undefined ? (
-        <QueryError message={refusalText} onRetry={retry} retrying={sending} />
-      ) : (
-        outline.sendRefusal
-      )}
+      {sendRefusal}
       {discardLabel === undefined ? null : (
         <button
           className={`text-sm font-medium underline ${
             outline === undefined ? dangerText : `${pageFailedText} ${pageComposerControl}`
           }`}
           onClick={onDiscard}
-          onMouseDown={onDiscardMouseDown}
+          onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
           type="button"
         >
           {discardLabel}
@@ -120,25 +93,18 @@ export function ComposerSendState({
   landedElsewhere,
   notice,
   onDiscard,
-  onDiscardMouseDown,
   outline,
   outlineReason,
-  pastedElsewhere,
+  pastedElsewhereRefusal,
   quietTone,
-  refusalText,
-  retry,
-  sending,
-  upload,
+  sendRefusal,
+  uploadStatus,
 }: SendStateProps): ReactNode {
   const kept = outline?.kept;
   return (
     <>
-      <ComposerUploadStatus
-        outline={outline}
-        pastedElsewhere={pastedElsewhere}
-        quietTone={quietTone}
-        upload={upload}
-      />
+      {uploadStatus}
+      {pastedElsewhereRefusal}
       {landedElsewhere.map(({ key, text }) => (
         <p className={`text-sm ${quietTone}`} key={key} role="status">
           {text}
@@ -166,11 +132,8 @@ export function ComposerSendState({
       <ComposerRefusalRow
         discardLabel={discardLabel}
         onDiscard={onDiscard}
-        onDiscardMouseDown={onDiscardMouseDown}
         outline={outline}
-        refusalText={refusalText}
-        retry={retry}
-        sending={sending}
+        sendRefusal={sendRefusal}
       />
     </>
   );

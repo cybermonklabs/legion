@@ -41,7 +41,7 @@ export function resolvePlainDelivery(
     if (option !== undefined) targetOptions.push(option);
   }
   const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
-  return { effectiveTargets, targetOptions, plainMode };
+  return { targetOptions, plainMode };
 }
 
 interface OutboundDeliveryInput {
@@ -122,8 +122,6 @@ export function resolveOutboundDelivery(input: OutboundDeliveryInput) {
       unsupportedOptions.every((option) => option.capabilities.includes(mode))
   );
   return {
-    sendsPlain,
-    inheritedDelivery,
     outbound,
     outboundMode,
     unsupportedOptions,

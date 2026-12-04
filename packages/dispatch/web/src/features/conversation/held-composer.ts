@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, MouseEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 
@@ -26,24 +26,6 @@ export function heldFromBrowser(event: KeyboardEvent): boolean {
   if (key === "Enter" || key === "Escape") return true;
   if (event.ctrlKey || event.metaKey) return key.toLowerCase() === "k";
   return key.length === 1 || key === "Backspace" || key === "Delete";
-}
-
-/** The fieldset is held, never disabled: capture refuses input while each field stays read-only.
- *  Disabling the fieldset would move focus from its control to the page. */
-export function createHeldFieldsetProps(
-  sending: boolean,
-  stopHeldComposerInput: (event: SyntheticEvent) => void,
-  stopHeldComposerKey: (event: KeyboardEvent) => void
-) {
-  return {
-    "aria-disabled": sending || undefined,
-    onChangeCapture: stopHeldComposerInput,
-    onClickCapture: stopHeldComposerInput,
-    onDropCapture: stopHeldComposerInput,
-    onInputCapture: stopHeldComposerInput,
-    onKeyDownCapture: stopHeldComposerKey,
-    onPasteCapture: stopHeldComposerInput,
-  };
 }
 
 /** A press on a control of the issue page's box leaves the focus where it is, as a row's own

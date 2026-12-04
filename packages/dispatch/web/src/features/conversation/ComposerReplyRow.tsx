@@ -2,18 +2,18 @@ import type { ReactNode } from "react";
 
 export function ComposerReplyRow({
   cancelReply,
+  footTone,
   replyQuote,
   sending,
   standing,
-  textMutedOnSurfaceMuted,
 }: {
   readonly cancelReply: () => void;
-  readonly replyQuote: ReactNode;
+  readonly footTone: string;
+  readonly replyQuote: ReactNode | null;
   readonly sending: boolean;
   readonly standing: boolean;
-  readonly textMutedOnSurfaceMuted: string;
 }): ReactNode {
-  if (!replyQuote) return null;
+  if (replyQuote === null) return null;
   return (
     <div className="flex items-center gap-1">
       {replyQuote}
@@ -25,7 +25,7 @@ export function ComposerReplyRow({
         <button
           aria-disabled={sending || undefined}
           aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${textMutedOnSurfaceMuted}`}
+          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`}
           onClick={cancelReply}
           type="button"
         >
