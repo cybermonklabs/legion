@@ -6,6 +6,4 @@ paths:
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
-  - packages/envoy/dispatchwire/checks
 ---
-The checks module reconciles CI observations and reads and reports the results of evaluation and specification checks.

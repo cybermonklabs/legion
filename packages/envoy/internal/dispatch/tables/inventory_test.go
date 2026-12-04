@@ -1,7 +1,8 @@
 package tables
 
-//ci:reads .dispatch/architecture/** The inventory tests read the architecture notes to resolve module claims and the shared-package list.
+//ci:reads .dispatch/architecture/** The inventory tests read the architecture notes to resolve module claims.
 //ci:reads packages/envoy/internal/dispatch/tables/lint-packages.txt TestTheLintCoversEveryDispatchPackage compares the lint input with the notes.
+//ci:reads packages/envoy/internal/dispatch/tables/shared-packages.txt TestEveryDispatchPackageBelongsToOneModule reads the shared-package list.
 
 import (
 	"errors"
@@ -88,22 +89,21 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	}
 
 	shared := map[string]bool{}
-	for _, note := range model.Components {
-		if note.ID != "dispatch-server" {
-			continue
+	data, err := os.ReadFile("shared-packages.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineNumber := 0
+	for line := range strings.Lines(string(data)) {
+		lineNumber++
+		name, reason, ok := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if !ok || name == "" || reason == "" || strings.Contains(reason, "\t") {
+			t.Fatalf("shared-packages.txt:%d: expected a non-empty path and reason separated by one tab", lineNumber)
 		}
-		inList := false
-		for line := range strings.Lines(note.Prose) {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "## ") {
-				inList = line == "## Shared packages"
-			}
-			if item, ok := strings.CutPrefix(line, "- `"); inList && ok {
-				name, _, _ := strings.Cut(item, "`")
-				shared[name] = true
-			}
+		if shared[name] {
+			t.Fatalf("shared-packages.txt:%d: duplicate path %q", lineNumber, name)
 		}
-		break
+		shared[name] = true
 	}
 
 	// These are the 19 paths outside internal/dispatch from F-dispatch-server-233.

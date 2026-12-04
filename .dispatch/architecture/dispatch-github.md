@@ -6,6 +6,4 @@ paths:
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads
   - packages/envoy/internal/dispatch/githubapp
-  - packages/envoy/dispatchwire/github
 ---
-The GitHub module makes authenticated GitHub App calls, proxies GitHub reads, and records the reads Dispatch makes under its background leases.

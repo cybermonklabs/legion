@@ -4,12 +4,6 @@ parent: dispatch-identity
 depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
 paths: [packages/envoy/internal/dispatch/auth]
 ---
-`auth` holds browser session cookies, parsing of the sign-in callback, and the people store interface.
-People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`), and the membership check that names a person by email is `identity` (`dispatch-identity`).
-`dispatch-github` holds `githubapi`, `githubapp`, and `githubreads`, including the GitHub App client that uses `auth` for its credentials and the read-through proxy for pull requests, issues, check runs, and workflow runs.
-The proxy keeps each answer briefly and uses the API code package and the access log.
-The GitHub App installation client posts reviews and comments and mints the installation token the web app uses for its reads.
-Its `Dir` lists only entries the platform's architecture note rule keeps (`notes.IsNote`), and `DirFiles` holds each note to the 1 MiB bound (`notes.CheckSize`).
 
 Dispatch's ordinary installation token requests only the permissions in `readPermissions` that its installation grants, narrowed to read.
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, only the delivery reconcile's close step mints a separate installation token to comment on and close a stale pull request.

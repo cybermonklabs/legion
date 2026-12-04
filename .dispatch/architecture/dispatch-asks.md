@@ -5,6 +5,4 @@ depends_on: [dispatch-documents, dispatch-issues, dispatch-graph, dispatch-proje
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow
-  - packages/envoy/dispatchwire/asks
 ---
-The asks module tracks who follows a question and provides the shared read window for answers.

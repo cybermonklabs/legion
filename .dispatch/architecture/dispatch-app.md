@@ -5,9 +5,6 @@ depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identi
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-seed
-  - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---
-The app module assembles the Dispatch server and owns the seed commands and tests that need the whole API.
-It starts the search coverage recount after the process has joined the registry and started listening, without delaying readiness for the count.

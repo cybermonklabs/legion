@@ -4,18 +4,6 @@ parent: dispatch-deploys
 depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/internal/dispatch/prclose]
 ---
-The Delivery page keeps its record of pull requests, workflow runs and deploys from two GitHub sources.
-The intakes consume GitHub notifications from NATS on durable consumers, with one binder per durable and the other process standing by.
-`Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run.
-`StopDelivering` hands its queued messages back to NATS for the next holder.
-While delivery settings are saved, `Intake` also hands each branch push to the architecture importer so a component source is imported when its branch moves, without recording a delivery fact.
-It reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`).
-Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156).
-The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed.
-`measures` computes the DORA and pipeline figures from the stored rows.
-The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read.
-Each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0.
-Delivery reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-github`), and decodes envelopes with the generated Go contracts (`contracts`).
 
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, `prclose` runs after the head refresh even without delivery settings.
 It considers attributed pull requests from branches in the same repository: those whose own issue is `done` or has been in `backlog` for at least an hour and has no unfinished Legion phase, and those of other issues that advance a live priority, have no running Legion tree or live or unresponsive session claim, and have not changed on GitHub for more than seven days.
