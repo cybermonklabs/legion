@@ -7,7 +7,7 @@ title: Merge window
 An empty list turns the window off.
 The worker refuses repository names that start with `.` or `-`.
 Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DISABLED=1` is set with a nonempty list.
-`DISPATCH_MERGE_WINDOW_WORKER_URL` is the conflict worker's address (`cmd/merge-window`, `packages/envoy/README.md`, "Merge window conflict worker"), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
+`DISPATCH_MERGE_WINDOW_WORKER_URL` is the [conflict worker's address](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/README.md#merge-window-conflict-worker), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
 
 Roll the listener before Dispatch.
@@ -159,12 +159,13 @@ Every verdict is `completed`:
 | --- | --- | --- |
 | Free | success | `No ready pull request of higher delivery rank conflicts with #<n>` |
 | Queued | success | `In the merge queue: #<n> lands` |
-| Conflicts with the default branch | success | `#<n> conflicts with main: GitHub holds it until main is merged in` |
+| Conflicts with the default branch | success | `#<n> conflicts with <default branch>: GitHub holds it until <default branch> is merged in` |
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
+A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, `the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the queue of #<n>`, a holder's readiness (`the state of #<q>`), `the stack of #<n>`, `the approval carry of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself.
+None of these justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 

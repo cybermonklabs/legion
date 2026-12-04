@@ -5,7 +5,7 @@ title: Running locally
 
 Run `bun run dispatch:local` at the repository root.
 It builds this server from the tree, runs it in cookie identity with the dev sign-in route, on a seeded database, and prints the URL that opens the dashboard signed in;
-`packages/dispatch/README.md` ("Local instance") documents it.
+see [Running it on your machine](/legion/dispatch/running-dispatch/#running-it-on-your-machine).
 
 The default listen address is `:8766`.
 Set `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT` to change it; `DISPATCH_LISTEN_HOST` may be an IPv6 literal with or without brackets (`::1` or `[::1]`).
@@ -17,13 +17,14 @@ The server then binds nothing.
 It serves on that socket, and `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT`, when set and not empty, must name the socket's address (`DISPATCH_PORT=0` never does).
 A descriptor that is not a listening TCP socket, or a setting that names another address, refuses the boot, and nothing is bound in its place.
 `DISPATCH_SERVER_URL` is not derived from the socket.
-Either way the server logs the address it serves on once it serves, as `dispatch: listening addr=<host:port> since_start_ms=<n>`, the milliseconds since the process started, which a reader times the counts loop's fill and recount against (Search, below).
+Either way the server logs `msg="dispatch: listening" addr=<host:port> since_start_ms=<n>` once it serves.
+Use the milliseconds since the process started to time the [search coverage fill and recount](/legion/dispatch/server/search/).
 
 ### Profiling
 
 Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) on `127.0.0.1:<port>`, on a mux of its own, apart from the server's routes.
 It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
-`0` serves it on a port the kernel chooses, which the server logs as `dispatch: pprof listening addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
+`0` serves it on a port the kernel chooses, which the server logs as `msg="dispatch: pprof listening" addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
 The profiler binds before anything connects, so a slow boot can be profiled too.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
@@ -74,7 +75,7 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 - `resident_bytes`: the encoded bytes the resident rooms took, each load and every update since: loaded state only.
   It leaves out the updates a room parks after it loaded, while they wait for an edit it has not received;
   parked rows already stored are part of the history a load decodes, so they count.
-  ygo bounds those per room by `MaxPendingItems`, which Dispatch sets to `maxUpdateItems` (1<<20, `internal/dispatch/docs/service.go` `New`):
+  ygo bounds those per room by `MaxPendingItems`, which Dispatch sets to `maxUpdateItems` (1<<20, defined in `internal/dispatch/docs/persistence.go` and set by `New` in `internal/dispatch/docs/service.go`):
   a count of parked items and, separately, of parked delete ranges, not bytes.
 
 - `settlement_wakeups`: the wakes of the waits for a room's appends.

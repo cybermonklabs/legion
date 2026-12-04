@@ -4,7 +4,7 @@ title: CI reconcile
 ## CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
-The redelivery sweep (Webhook redelivery, above) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
 Past that, a run whose end the listener missed holds the head for ever, a head no webhook reached has no record and never settles, and a fork's head has no record at all, since its webhooks name no pull request.
 A commit status reaches no record through a webhook at all: GitHub's `status` event carries a commit and no pull request, and the listener drops it.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
@@ -18,7 +18,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   the listener stays the one owner of that bucket's TTL and its copies, and a pass that finds no bucket says so and reads GitHub nothing.
 
 - **A head an event left unread.**
-  Every 5 minutes (`cireconcile.Interval`, Background loops, below) one Dispatch process, under the lease `ci-reconcile`, takes up the open pull request heads whose CI no pass has looked at since an event moved them: the rows of `pull_request_heads` (migration `20261102122300_pull_request_heads`, Database migrations, below), which each `pull_request` event writes, whose `ci_read_sha` is not their `head_sha` (`cireconcile.unreadHeadsQuery`).
+  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up the open pull request heads whose CI no pass has looked at since an event moved them: the rows of `pull_request_heads` ([migration `20261102122300`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261102122300_pull_request_heads.up.sql)), which each `pull_request` event writes, whose `ci_read_sha` is not their `head_sha` (`cireconcile.unreadHeadsQuery`).
   Every write that moves a row's head leaves `ci_read_sha` as it was (`delivery.UpsertPullRequestHead`), so a new head commit is unread for CI with no writer having to say so.
   A head is taken up only once its event is 10 minutes old (`cireconcile.UnreadGrace`), the listener's own wait before it names a held head, so the head's own check run webhooks reach the listener first; beside a listener that marks records the oldest are taken first, at most 500 a pass (`cireconcile.UnreadPerPass`), and beside one of the release before, where the process knows which listener ran in the last hour, the pass takes up stamped heads too, in the order below (A head the pass reads again beside a listener of the release before).
   For each, the pass asks the CI bucket whether the head's record carries it on by itself, which is no GitHub call (`cistore.Writer.CarriesHead`): a record a webhook marked (`webhook`, `cistore.State.Webhook`) that holds a check run, finished or not, or GitHub Actions' suite waiting for a person to approve its run (below).

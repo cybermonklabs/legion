@@ -31,7 +31,7 @@ The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) desc
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 
 **A table past the census limit still takes a new index.**
-`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
+`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key ([Pre-deploy census](../../../../../docs/site/src/content/docs/dispatch/server/pre-deploy-census.md)), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
 The concurrent mode is the way through: `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts a marked migration from the size limit, so a log that has grown past the limit is indexed by a migration with the first-line marker `-- pgmigrate:non-transactional` and one named, non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, as in `20261102233630_embeddings_window_owner.up.sql`.
 `graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either is one such migration.
 An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
@@ -77,7 +77,7 @@ a consumer ignores an event type or `kind` it does not know, and acks it;
 a member or a kind is removed only after no running build reads it.
 The decoders that make this true are the listener's (`cmd/listener/delivery.go`), the session plugins' (`packages/envoy-client/src/delivery.ts`, `renderInbound`), the Legion daemon's (`packages/daemon/internal/intake/decode.go`) and the delivery intakes' (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
-`../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once").
+[Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.
 
 **Exclude credential columns from the read-only database login before deployment.**
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
@@ -159,7 +159,7 @@ A new version is a new row, and a row is updated in one case alone: the fill's r
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
 The fill writes both tables from the event log while Dispatch serves, under the hold `search-text-versions-fill`.
-It pauses while an answers read that its process serves takes longer than 800 ms (`../../../cmd/dispatch/README.md`, "Background loops").
+It pauses while an answers read that its process serves takes longer than 800 ms (`textversions/pause.go`, `sessionanswers.SlowRead`).
 No migration writes a row of either table.
 
 `TextVersions.SQL()` is the relation of the version of each item that held at `TextVersions.Cut`, for a statement to join as `from <SQL()> v`.

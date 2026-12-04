@@ -5,8 +5,7 @@ title: Webhook redelivery
 
 GitHub does not redeliver a webhook delivery that failed.
 When NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present, Dispatch redelivers them itself, following GitHub's documented approach.
-At start and every two minutes after (Background loops, below:
-each sweep at most two minutes, and more than 0.9 of that, after the last) it lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
+At startup and after each [jittered wait between sweeps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/redeliver/sweep.go), longer than nine tenths of two minutes and at most two minutes, the sweep lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
 a GUID with an `OK` attempt is delivered, whatever its failures, and it asks GitHub to redeliver each other GUID with an attempt whose status is not `OK` (`POST /app/hook/deliveries/{id}/attempts`).
 Both endpoints accept only an App JWT, which is why Dispatch runs this.
 The webhook the App delivers to is the Envoy listener's `/webhook/github`.
@@ -27,7 +26,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 - A rate-limited answer (403 or 429, as GitHub's REST rate-limit documentation describes one) stops the sweep and counts nothing against the delivery.
   No sweep sends GitHub anything until the time GitHub gave (`Retry-After`, or `x-ratelimit-reset` when no requests remain), and at least one minute, doubling while limits follow one another, up to 64 minutes.
   Both live in `github_rate_limits` (migration `0160`), judged by the database's clock:
-  GitHub's own wait under the App's scope, `app`, which every process's App calls obey (Running more than one process, below), and the doubling under the sweep's own, `redelivery`, so a limit met on redelivery requests never holds token mints and installation lookups past GitHub's wait.
+  GitHub's own wait under the App's scope, `app`, which [every process's App calls](/legion/dispatch/server/processes/) obey, and the doubling under the sweep's own, `redelivery`, so a limit met on redelivery requests never holds token mints and installation lookups past GitHub's wait.
   A wait longer than an hour is read as an hour, never as no wait, and a negative `Retry-After` as none (`internal/serverwait`):
   an hour is GitHub's own longest wait, since it counts its primary rate limits per hour, and a longer one would hold every App call of every process for as long, while one cut to an hour costs at most one more request that GitHub answers with a fresh wait.
   Each sweep reads both again right before every request it sends, so one limit stops every sweeper at its next request;
@@ -45,8 +44,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
   If GitHub had already taken the dead process's request, its log shows the redelivery by then:
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
-  A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery
-  outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
+  A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
 - Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
   `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
@@ -114,8 +112,9 @@ It reads the same App credentials and NATS configuration as the server, and open
 it migrates nothing, so it runs against a database the server of its release has already migrated.
 It owns nothing on the bus: unlike the server it neither creates nor updates `ENVOY_NOTIFICATIONS`, and it refuses a NATS server that is not the machine it runs on, naming the URL by its position in `NATS_URLS`.
 It opens the redelivery bucket as the server does, at `ENVOY_NATS_REPLICAS` copies (creating it, or raising one it finds with fewer), so run it with the server's value;
-a value other than a whole number from 1 to 5 stops it before it connects.
-It runs no keeper: the server's keeper raises the bucket back to the server's value every 30 seconds, and a refused raise names the bucket, `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3: context deadline exceeded` under a grant without its stream update.
+a value other than a whole number from 1 to 5 exits with status 1 after opening Postgres but before connecting to NATS.
+It runs no keeper: the server's keeper raises the bucket back to the server's value every 30 seconds.
+A raise that a grant without the stream update refuses ends at once with the server's refusal, which names the stream (`raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3:`) and carries the server's `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`, and the keeper logs that error as `envoy nats keeper could not raise a bucket`.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.

@@ -198,7 +198,7 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 // errSchemaRevoked is the cause a re-check cancels a revoked socket's request context with. ygo
 // reads CloseCode off the cause and sends the peer that close frame before it closes the
 // connection; what that send waits for and what a peer too slow to take it reads instead are in
-// cmd/dispatch/README.md, "Two builds at once".
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once".
 var errSchemaRevoked error = schemaRevoked{}
 
 // schemaRevoked is that cause's type: an error whose CloseCode ygo sends.

@@ -141,8 +141,8 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 }
 
 // statusesUnread names at WARN a head whose commit statuses a read took none of, with cause, the
-// error of the REST read of the listing. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
-// gives operators the line with these four fields; slog writes cause as its Error() text. It
+// error of the REST read of the listing. docs/site/src/content/docs/dispatch/server/ci-reconcile.md
+// names the line, which carries these four fields; slog writes cause as its Error() text. It
 // notes the failed read on the attempt ctx carries (githubreads): the statuses of a head whose
 // token holds Commit statuses are part of the read the deployment configured, and the read gave
 // them up.

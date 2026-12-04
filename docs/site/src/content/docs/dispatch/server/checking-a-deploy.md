@@ -7,9 +7,9 @@ After a deploy, check through the front proxy that the live socket, the keyed wr
 Run the commands from a checkout of this repository with `bun install` run, each against `https://<dispatch>`, the deployment's dashboard origin, and the two sends from a browser signed in to it.
 `<token file>` holds an agent token (the shared one, or a personal `dsp_` token from Settings → Agent tokens), and `<scratch issue>` is the key of an issue the checks may leave comments on.
 
-1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise extended CONNECT (the section above).
+1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise [extended CONNECT](/legion/dispatch/server/live-socket-behind-a-proxy/).
 
-2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build judges `Idempotency-Key` (Keyed writes, below).
+2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build [judges `Idempotency-Key`](/legion/dispatch/server/keyed-writes/).
    The field is a fact of the build, so a `503` for a database or NATS that is down carries it too;
    a body without it is a Dispatch that would make a retried write twice, and the `dispatch` command sends a failed write again under its key and asks nothing first, so that build must not serve.
 
@@ -37,7 +37,6 @@ Run the commands from a checkout of this repository with `bun install` run, each
    The message lands: the row shows it once and the agent receives it once.
 
 8. A broadcast across an outage: tick two live agents, set the browser offline and press Send.
-   After 30 seconds the send's row reads `Still sending to 2 agents — Dispatch has not confirmed it
-   yet. It keeps trying, and the broadcast is made once.` with **Stop trying**.
+   After 30 seconds the send's row reads `Still sending to 2 agents — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.` with **Stop trying**.
    Set the browser online: the page opens the broadcast, which lists each agent once with one delivery.
 

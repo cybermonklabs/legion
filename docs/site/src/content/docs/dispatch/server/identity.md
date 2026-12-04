@@ -17,7 +17,7 @@ title: Identity
   A partial set is still half a sign-in and refuses the boot, naming every setting it misses (`checkSignInSettings`).
   Dev sign-in (`DISPATCH_DEV_SIGNIN`, below) sets none of these either and keeps its cookies: it mints them itself.
 
-  The issuer's discovery document is read in the background from boot, on the service-account issuer's schedule (above), and an issuer that cannot be reached refuses nothing:
+  The issuer's discovery document is read in the background from boot, on the [service-account issuer's schedule](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials), and an issuer that cannot be reached refuses nothing:
   until the document has been read, `/auth/start` and the callback answer `503 SIGNIN_UNAVAILABLE`, and the rest of Dispatch serves.
   A callback whose code exchange the issuer's token endpoint answers `5xx`, `408` or `429`, whatever OAuth error its body names, answers with a body cut off before it arrives whole, or does not answer, is `503 SIGNIN_UNAVAILABLE` too: that closed set is the issuer down.
   Every other answer is the endpoint answering, and the sign-in fails `502`: a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, and a `3xx`.
@@ -79,12 +79,12 @@ title: Identity
 
   A database backup therefore holds no refresh token the pool would accept only once a boot of this release has retired every plain-text token, and then only for the tokens still in `people` when it ran:
   those stop working when the pool revokes them.
-  A plain-text token `0068`'s release removed without revoking (a sign-in that replaced it, or a logout that cleared it) stays valid at the pool until it expires, in any backup that holds it (Database migrations, below).
+  A plain-text token that the release of [migration `0068`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0068_people.up.sql) removed without revoking (a sign-in that replaced it, or a logout that cleared it) stays valid at the pool until it expires, in any backup that holds it.
 
   A rotation of `DISPATCH_SIGNING_KEY` signs nobody out when it is made in three steps, each rolled to every process before the next:
   (a) add the new key second, after the current one; (b) move it first; (c) remove the old key, no sooner than 30 days after (b), the session cookie's lifetime.
   A cookie made under the old key verifies until it expires, and a refresh token sealed under it is sealed again under the new key by the person's next hourly confirmation.
-  Each step passes the boot's key check beside processes still on the step before (Running more than one process, below).
+  Each step passes the [boot's key check](/legion/dispatch/server/processes/) beside processes still on the step before.
   Replacing the key in one step fails that check beside a live process that holds only the old key, and on a lone process signs everyone out.
   The release that first ships the key set is never also the release of a first rotation, and no build older than the key set is rolled back to while the setting holds two values:
   such a build reads `"K1 K0"` as one key, which signs everyone out.

@@ -1060,7 +1060,7 @@ func lockedBy(holders []Session) string {
 
 // diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
 // pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
-// cmd/dispatch/README.md ("Pre-deploy census") for running by hand against a live database.
+// docs/site/src/content/docs/dispatch/server/pre-deploy-census.md for running by hand against a live database.
 const diagnosisQuery = `
 	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
 		l.locktype, l.mode, l.granted, l.relation::regclass::text

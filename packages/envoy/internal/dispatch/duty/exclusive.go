@@ -287,7 +287,7 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 //
 // It opens no transaction. A pass runs for as long as its work takes, and the pre-deploy census
 // refuses a session holding a lock on a table a pending migration touches whose transaction has
-// been open a minute (cmd/dispatch/README.md, "Pre-deploy census"), so a pass that held its lease
+// been open a minute (docs/site/src/content/docs/dispatch/server/pre-deploy-census.md), so a pass that held its lease
 // inside a transaction would fail a deploy taken while it ran.
 //
 // Because the lock belongs to the session, Postgres drops it when that session's backend exits: a

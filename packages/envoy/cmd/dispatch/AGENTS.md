@@ -2,7 +2,8 @@
 
 `cmd/dispatch` builds `envoy-dispatch`: the Dispatch API, document rooms, sign-in and the GitHub read proxy.
 It also serves the web app's build, `packages/dispatch/web/dist`; the web app has its own guide, `packages/dispatch/AGENTS.md`.
-`cmd/dispatch/README.md` has the commands, tests and operator details for migrations, rolling releases and error codes.
+The [server README](README.md) has the commands, tests and the index of the server guides.
+The [Dispatch store README](../../internal/dispatch/store/README.md) has the migration and rolling-release rules, and the [API errors guide](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md) says where the error codes are defined.
 The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) lists the settings.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the routes.
 
@@ -17,7 +18,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
   under jj `jj abandon @`, then `jj edit` of the merge's first parent, or `jj new` on it where it holds work), and refuses a tree that has changes, saying to commit them or stash them with `git stash -u` under git, or to describe them and run `jj new` under jj.
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 
-- Two processes serve one database, and while a release rolls they are of two builds (README, "Running more than one process" and "Two builds at once").
+- Two processes serve one database, and while a release rolls they are of two builds ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md) and [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
   Remove a route only in the release after the one that stops calling it.
   Expand a migration in one release and contract it in the next (`../../internal/dispatch/store/README.md`).
   Keep state a later request needs in Postgres or a signed cookie, never in one process's memory.
