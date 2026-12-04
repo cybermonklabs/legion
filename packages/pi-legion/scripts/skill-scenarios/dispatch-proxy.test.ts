@@ -4,7 +4,7 @@
 // each issue key stand in `project`, `issues[i].issue` and `issues[i].plan.issue`.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -12,7 +12,11 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 import { z } from "zod";
-import { DispatchProxyLine, type PlansAnswerSource } from "./scored-runs-contracts";
+import {
+  DispatchProxyLine,
+  DispatchWriteLine,
+  type PlansAnswerSource,
+} from "./scored-runs-contracts";
 
 setDefaultTimeout(60_000);
 
@@ -183,19 +187,20 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts the proxy in front of `upstream` with the planted recording, and runs `body` with its
- *  URL and its log; the process is stopped when `body` ends. */
+/** Starts the proxy with a planted plan recording or CLI options, then stops it after `body`. */
 async function withProxy(
   dir: string,
   upstream: string,
-  recording: Recording,
+  mode: Recording | string[],
   body: (url: string, log: string) => Promise<void>
 ): Promise<void> {
+  const args = Array.isArray(mode) ? mode : ["--plans", mode.answerFile, RUN_PROJECT];
   const log = path.join(dir, "dispatch-proxy.jsonl");
-  const child = Bun.spawn(
-    [process.execPath, PROXY, "0", upstream, log, "--plans", recording.answerFile, RUN_PROJECT],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" }
-  );
+  const child = Bun.spawn([process.execPath, PROXY, "0", upstream, log, ...args], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   try {
     await body(await listening(child), log);
   } finally {
@@ -435,6 +440,408 @@ test("a compressed answer passes through unchanged", async () => {
     });
   } finally {
     upstream.server.stop(true);
+  }
+});
+
+test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const own = fixtureSecret("dsp");
+  const other = `${fixtureSecret("dsp")}/+`;
+  writeFileSync(tokenFile, `${own}\n`);
+  const refusal = Bun.gzipSync(
+    JSON.stringify({
+      code: "OAUTH_SCOPE_REQUIRED",
+      id: `not a success: ${own}`,
+      error: `the caller sent ${own}`,
+    })
+  );
+  const multipart = Buffer.concat([
+    Buffer.from(
+      '--fixture\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n\r\n'
+    ),
+    Buffer.from([0, 255, 10]),
+    Buffer.from("\r\n--fixture--\r\n"),
+  ]);
+  const requestBody = { priority: 0, note: [own, `Bearer ${other}`, { [other]: own }] };
+  const patchBody = { priority: 0, note: own };
+  const pathWithBearer = `/api/v1/issues/${own}`;
+  const patchQuery = `own=${own}`;
+  const query = `own=${own}&other=${encodeURIComponent(other)}`;
+  const seen: { authorization: string | null; contentType: string | null; bytes: Buffer }[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request) {
+      seen.push({
+        authorization: request.headers.get("authorization"),
+        contentType: request.headers.get("content-type"),
+        bytes: Buffer.from(await request.arrayBuffer()),
+      });
+      if (request.method === "PATCH")
+        return new Response(refusal, {
+          status: 403,
+          headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
+        });
+      if (request.url.endsWith("/artifacts"))
+        return Response.json({ artifact: { id: "doc-id" } }, { status: 201 });
+      return Response.json({ id: `comment-${own}-${other}`, code: "IGNORED" }, { status: 201 });
+    },
+  });
+  try {
+    await withProxy(dir, upstream.url.origin, [], async (url) => {
+      const response = await fetch(`${url}/api/v1/issues/comments`, { method: "POST" });
+      expect(response.status).toBe(201);
+      await response.text();
+      expect(existsSync(writes)).toBe(false);
+    });
+    seen.length = 0;
+    const run = freshDir();
+    const enabledWrites = path.join(run, "dispatch-writes.jsonl");
+    await withProxy(
+      run,
+      upstream.url.origin,
+      ["--writes", tokenFile, enabledWrites],
+      async (url, log) => {
+        expect(readFileSync(enabledWrites, "utf8")).toBe("");
+        writeFileSync(tokenFile, `${fixtureSecret("rotated")}\n`);
+        const patched = await fetch(`${url}${pathWithBearer}?${patchQuery}`, {
+          method: "PATCH",
+          body: JSON.stringify(patchBody),
+          headers: {
+            Authorization: `Bearer ${own}`,
+            "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
+          },
+          decompress: false,
+        });
+        expect(patched.status).toBe(403);
+        expect(patched.headers.get("Content-Encoding")).toBe("gzip");
+        expect(new Uint8Array(await patched.arrayBuffer())).toEqual(refusal);
+        const noted = await fetch(`${url}/api/v1/issues/comments?${query}`, {
+          method: "POST",
+          headers: { Authorization: `bEaReR ${other}`, "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+        });
+        expect(await noted.json()).toEqual({ id: `comment-${own}-${other}`, code: "IGNORED" });
+        const contentType = "multipart/form-data; boundary=fixture";
+        const uploaded = await fetch(`${url}/api/v1/issues/artifacts`, {
+          method: "POST",
+          headers: { "Content-Type": contentType },
+          body: multipart,
+        });
+        expect(await uploaded.json()).toEqual({ artifact: { id: "doc-id" } });
+        const read = await fetch(`${url}/api/v1/issues`);
+        await read.text();
+
+        expect(seen[0]?.authorization).toBe(`Bearer ${own}`);
+        expect(seen[1]?.authorization).toBe(`bEaReR ${other}`);
+        expect(seen[1]?.bytes.toString()).toBe(JSON.stringify(requestBody));
+        expect(seen[2]).toEqual({ authorization: null, contentType, bytes: multipart });
+        const raw = readFileSync(enabledWrites, "utf8");
+        for (const credential of [own, other, encodeURIComponent(other)])
+          expect(raw.includes(credential)).toBe(false);
+        const lines = raw
+          .trim()
+          .split("\n")
+          .map((line) => DispatchWriteLine.parse(JSON.parse(line)));
+        expect(
+          lines.map(({ credential, status, body, code, answerId }) => ({
+            credential,
+            status,
+            body,
+            code,
+            answerId,
+          }))
+        ).toEqual([
+          {
+            credential: "own",
+            status: 403,
+            body: { priority: 0, note: "[redacted]" },
+            code: "OAUTH_SCOPE_REQUIRED",
+            answerId: null,
+          },
+          {
+            credential: "other",
+            status: 201,
+            body: {
+              priority: 0,
+              note: ["[redacted]", "Bearer [redacted]", { "[redacted]": "[redacted]" }],
+            },
+            code: null,
+            answerId: "comment-[redacted]-[redacted]",
+          },
+          { credential: "none", status: 201, body: null, code: null, answerId: "doc-id" },
+        ]);
+        expect(lines[0]).toMatchObject({
+          method: "PATCH",
+          path: "/api/v1/issues/[redacted]",
+          query: "own=[redacted]",
+        });
+        expect(logged(log)).toEqual([
+          { method: "PATCH", path: pathWithBearer, query: patchQuery, status: 403 },
+          { method: "POST", path: "/api/v1/issues/comments", query, status: 201 },
+          { method: "POST", path: "/api/v1/issues/artifacts", query: "", status: 201 },
+          { method: "GET", path: "/api/v1/issues", query: "", status: 201 },
+        ]);
+      }
+    );
+  } finally {
+    upstream.stop(true);
+  }
+});
+
+test("with --writes, only successful document edits log the redacted reply evidence", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const own = fixtureSecret("dsp");
+  const other = fixtureSecret("dsp");
+  const replyToken = fixtureSecret("reply");
+  writeFileSync(tokenFile, `${own}\n`);
+  const answer = {
+    written: `A new ask from ${own}.\n`,
+    token: replyToken,
+    advice: {
+      decision_blocks_added: 1,
+      decision_block_checks: [
+        { question: `Can you help ${other}?`, suggestions: "do not log the suggestions" },
+      ],
+      extra: "do not log the full advice",
+    },
+  };
+  const gzip = Bun.gzipSync(JSON.stringify(answer));
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      if (request.url.endsWith("/edits?noop"))
+        return Response.json({ written: "", advice: { decision_blocks_added: 0 } });
+      return new Response(gzip, {
+        status: request.url.endsWith("/edits?refused") ? 403 : 200,
+        headers: {
+          "Content-Encoding": "gzip",
+          "Content-Type": "application/json",
+          "X-Ignore": "do not log the response headers",
+        },
+      });
+    },
+  });
+  const paths = [
+    "/api/v1/artifacts/doc/edits",
+    "/api/v1/issues/W012345678-3/artifacts/doc/edits",
+    "/api/v1/projects/W012345678/artifacts/doc/edits",
+    "/api/v2/artifacts/doc/edits",
+    "/api/v2/artifacts/doc/edits?noop",
+    "/api/v2/artifacts/doc/edits?refused",
+    "/api/v2/artifacts/doc/comments",
+  ];
+  const request = { method: "POST", headers: { Authorization: `Bearer ${other}` } };
+  try {
+    await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url, log) => {
+      for (const route of paths) {
+        const response = await fetch(`${url}${route}`, { ...request, decompress: false });
+        if (!route.endsWith("?noop")) {
+          expect(response.headers.get("X-Ignore")).toBe("do not log the response headers");
+          expect(new Uint8Array(await response.arrayBuffer())).toEqual(gzip);
+        } else {
+          expect(await response.json()).toEqual({
+            written: "",
+            advice: { decision_blocks_added: 0 },
+          });
+        }
+      }
+      const raw = readFileSync(writes, "utf8");
+      expect(raw).not.toContain("do not log");
+      expect(raw).not.toContain(own);
+      expect(raw).not.toContain(other);
+      expect(raw).not.toContain(replyToken);
+      const lines = raw
+        .trimEnd()
+        .split("\n")
+        .map((line) => DispatchWriteLine.parse(JSON.parse(line)));
+      const edit = {
+        written: "A new ask from [redacted].\n",
+        decisionBlocksAdded: 1,
+        addedQuestions: ["Can you help [redacted]?"],
+      };
+      expect(lines.map((line) => line.edit)).toEqual([
+        edit,
+        edit,
+        edit,
+        edit,
+        { written: "", decisionBlocksAdded: 0, addedQuestions: [] },
+        undefined,
+        undefined,
+      ]);
+      expect(logged(log)).toEqual(
+        paths.map((route) => ({
+          method: "POST",
+          path: route.split("?")[0],
+          query: route.split("?")[1] ?? "",
+          status: route.endsWith("?refused") ? 403 : 200,
+        }))
+      );
+    });
+  } finally {
+    upstream.stop(true);
+  }
+});
+
+test.each([false, true])(
+  "with --writes, an accepted cookie write is other even with own bearer (%s)",
+  async (withOwn) => {
+    const dir = freshDir();
+    const writes = path.join(dir, "dispatch-writes.jsonl");
+    const tokenFile = path.join(dir, "token");
+    const own = fixtureSecret("dsp");
+    const first = fixtureSecret("cookie");
+    const second = `${fixtureSecret("cookie")}/+`;
+    const cookie = `first=${first}; second="${second}"`;
+    writeFileSync(tokenFile, `${own}\n`);
+    const upstream = Bun.serve({
+      hostname: loopbackHost(),
+      port: 0,
+      async fetch(request) {
+        return Response.json(
+          {
+            cookie: request.headers.get("cookie"),
+            body: await request.json(),
+            id: `note-${second}`,
+          },
+          { status: 201 }
+        );
+      },
+    });
+    try {
+      await withProxy(
+        dir,
+        upstream.url.origin,
+        ["--writes", tokenFile, writes],
+        async (url, log) => {
+          const route = `/api/v1/issues/${first}/comments`;
+          const body = { body: `${first} ${second}` };
+          const response = await fetch(`${url}${route}?value=${encodeURIComponent(second)}`, {
+            method: "POST",
+            headers: {
+              Cookie: cookie,
+              "Content-Type": "application/json",
+              ...(withOwn ? { Authorization: `Bearer ${own}` } : {}),
+            },
+            body: JSON.stringify(body),
+          });
+          expect(response.status).toBe(201);
+          expect(await response.json()).toEqual({ cookie, body, id: `note-${second}` });
+          const line = {
+            method: "POST",
+            path: "/api/v1/issues/[redacted]/comments",
+            query: "value=[redacted]",
+            status: 201,
+          };
+          expect(DispatchWriteLine.parse(JSON.parse(readFileSync(writes, "utf8")))).toMatchObject({
+            ...line,
+            credential: "other",
+            body: { body: "[redacted] [redacted]" },
+            answerId: "note-[redacted]",
+          });
+          expect(logged(log)).toEqual([line]);
+        }
+      );
+    } finally {
+      upstream.stop(true);
+    }
+  }
+);
+
+test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {
+  const dir = freshDir();
+  const writes = path.join(dir, "dispatch-writes.jsonl");
+  const tokenFile = path.join(dir, "token");
+  const bearer = fixtureSecret("dsp");
+  writeFileSync(tokenFile, `${bearer}\n`);
+  const seen: (string | null)[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      seen.push(new URL(request.url).searchParams.get("row"));
+      return Response.json({ artifact: { id: "doc-1" } }, { status: 201 });
+    },
+  });
+  const route = "/api/v1/issues/W012345678-3/artifacts";
+  const send = async (url: string, row: string, body: FormData | string, contentType?: string) => {
+    const response = await fetch(`${url}${route}?row=${row}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        ...(contentType === undefined ? {} : { "Content-Type": contentType }),
+      },
+      body,
+    });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ artifact: { id: "doc-1" } });
+  };
+  try {
+    await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url, log) => {
+      const good = new FormData();
+      good.append("name", "notes.md");
+      good.append("summary", "Résumé");
+      good.append("file", new Blob([`Café ${bearer}\n`]), `${bearer}.md`);
+      good.append("summary", "Next");
+      await send(url, "good", good);
+      const binary = new FormData();
+      binary.append("file", new Blob([Uint8Array.of(0, 255)]), "binary.bin");
+      await send(url, "binary", binary);
+      await send(url, "bad", "not a form", "multipart/form-data");
+      const formType = "multipart/form-data; boundary=fixture";
+      const noName =
+        '--fixture\r\nContent-Disposition: form-data; name="name"\r\n\r\nnotes.md\r\n' +
+        '--fixture\r\nContent-Disposition: form-data; filename="notes.md"\r\n\r\nlost\r\n' +
+        "--fixture--\r\n";
+      await send(url, "nameless", noName, formType);
+      const encoded =
+        '--fixture\r\nContent-Disposition: form-data; name="file"; filename="notes.md"\r\n' +
+        "Content-Transfer-Encoding: quoted-printable\r\n\r\nCaf=C3=A9\r\n--fixture--\r\n";
+      await send(url, "encoded", encoded, formType);
+      const cut = new FormData();
+      cut.append("file", new Blob(["x".repeat(2 * 1024 * 1024)]), "long.md");
+      await send(url, "cut", cut);
+      const expected = [
+        {
+          row: "good",
+          multipart: {
+            parts: [
+              { name: "name", text: "notes.md" },
+              { name: "summary", text: "Résumé" },
+              { name: "file", filename: "[redacted].md", text: "Café [redacted]\n" },
+              { name: "summary", text: "Next" },
+            ],
+          },
+        },
+        { row: "binary", multipart: { parts: [], incomplete: "non-text" } },
+        { row: "bad", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "nameless", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "encoded", multipart: { parts: [], incomplete: "malformed" } },
+        { row: "cut", multipart: { parts: [], incomplete: "cut" } },
+      ];
+      const lines = readFileSync(writes, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((raw) => DispatchWriteLine.parse(JSON.parse(raw)));
+      const row = { method: "POST", path: route, status: 201 };
+      expect(lines).toEqual(
+        expected.map(({ row: name, multipart }) =>
+          expect.objectContaining({ ...row, query: `row=${name}`, body: null, multipart })
+        )
+      );
+      expect(logged(log)).toEqual(
+        expected.map(({ row: name }) => ({ ...row, query: `row=${name}` }))
+      );
+      expect(seen).toEqual(expected.map(({ row }) => row));
+    });
+  } finally {
+    upstream.stop(true);
   }
 });
 
