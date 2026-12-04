@@ -635,6 +635,63 @@ test("ProofDocument shows the deleted document's page and drops the saved edits 
   }
 });
 
+// The count a read that finds the document deleted drops the saved edits through is the one this
+// tab last read, not one its editor read in this mount: a page that read the document at a count,
+// left the editor and opens it again, its admission read answered `410`, drops the rows written at
+// that count or lower. A row at a higher count is a tab's that read the document after a restore
+// this tab has not heard of, and stays with that tab, which may not have sent it yet.
+test("ProofDocument drops the saved edits through the count this tab read in an earlier mount when its admission read finds the document deleted", async () => {
+  // A document of this row alone: the tab's record of the counts it read outlives each row.
+  const document = { ...artifact, id: "artifact-410-drops-through-tab-count" };
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+    [3, 2],
+  ] as const) {
+    const stored = await openPendingEdits(document.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(1));
+  try {
+    const read = renderProofDocument({ document });
+    await waitFor(() => expect(read.connections).toHaveLength(1));
+    expect(read.callbacks[0]?.deleteCount).toBe(1);
+    read.view.unmount();
+    expect(await pendingEditCount(document.id)).toBe(3);
+
+    getArtifactText.mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted by user bob",
+      })
+    );
+    const { connections, view } = renderProofDocument({ document });
+    await screen.findByText(
+      "This document could not load: artifact spec.md was deleted by user bob"
+    );
+    await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(1));
+    const higher = await openPendingEdits(document.id, 9, 2);
+    if (higher === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    try {
+      expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([3]);
+    } finally {
+      higher.close();
+    }
+    expect(connections).toHaveLength(0);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
+    await deletePendingEdits(document.id);
+  }
+});
+
 // A close of this kind and a socket the server refuses as outside the schema end in one read of
 // the text, so one run of refusals counts both, and a server that keeps closing the sockets is
 // given up on after the same five tries.

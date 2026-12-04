@@ -219,24 +219,52 @@ function firstDocumentSocketAnswer(page: Page, id: string): () => number | null 
   return () => answeredAt;
 }
 
-/** One read of the document on a process: its text, its blocks - each block's id, type, span of
- *  the markdown and token, which is its content's - and when both had answered. */
+/** What a read of the document on a process answers: its text, or its blocks - each block's id,
+ *  type, span of the markdown and token, which is its content's. */
+type DocumentPart = "text" | "blocks";
+
+/** One read of a part of the document on a process: what it answered, and when. */
 interface DocumentRead {
   readonly at: number;
-  readonly markdown: string;
-  readonly blocks: string;
+  readonly answer: string;
 }
 
-async function readDocumentOn(open: OpenDocument, target: DispatchProcess): Promise<DocumentRead> {
-  const { markdown } = await getArtifactText(open.id, { process: target });
-  const blocks = await getArtifactBlocks(open.id, { process: target });
-  return {
-    at: Date.now(),
-    blocks: JSON.stringify(
-      blocks.map(({ from, id, to, token, type }) => ({ from, id, to, token, type }))
-    ),
-    markdown,
-  };
+async function readDocumentOn(
+  open: OpenDocument,
+  target: DispatchProcess,
+  part: DocumentPart
+): Promise<DocumentRead> {
+  const answer =
+    part === "text"
+      ? (await getArtifactText(open.id, { process: target })).markdown
+      : JSON.stringify(
+          (await getArtifactBlocks(open.id, { process: target })).map(
+            ({ from, id, to, token, type }) => ({ from, id, to, token, type })
+          )
+        );
+  return { answer, at: Date.now() };
+}
+
+/** Reads `part` of the document on A for as long as A's outlived room is open, since a read could
+ *  take from that room at any moment of that time, and nothing marks such a moment, and answers
+ *  the reads once A has closed the room. A read on A reaches the room through the one door to a
+ *  room, which closes it as stale, and a read after that meets it closed or not at all, so each
+ *  row reads one part: no read of the other part has closed the room before that part's first. */
+async function readsOnAUntilStaleRoomCloses(
+  open: OpenDocument,
+  stale: StaleRoom,
+  part: DocumentPart
+): Promise<DocumentRead[]> {
+  const reads: DocumentRead[] = [];
+  let closes = stale.closesBefore;
+  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
+    reads.push(await readDocumentOn(open, "a", part));
+    closes = await roomClosesOnA(open);
+    // A quarter second between two reads while the room is open: a sampling interval.
+    if (closes === stale.closesBefore) await sleep(250);
+  }
+  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
+  return reads;
 }
 
 // SLOW(>=2s): three pages mount the live editor around a stop of Dispatch A, and the row waits for
@@ -323,34 +351,41 @@ test("a live write on A while A holds a room that outlived its delete and restor
 });
 
 // SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row reads the
-// document on A until A's hold of its appends has ended and its outlived room has closed.
-test("reads of the text and the blocks on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
+// document's text on A until A's hold of its appends has ended and its outlived room has closed.
+test("reads of the text on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
   browser,
 }) => {
   const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
   // B holds no room of the document, so what it reads is what the store holds.
-  const stored = await readDocumentOn(open, "b");
+  const stored = await readDocumentOn(open, "b", "text");
   const stale = await staleRoomOnA(browser, open);
 
-  // The row reads the document on A for as long as A's outlived room is open, since a read could
-  // take from that room at any moment of that time, and nothing marks such a moment.
-  const reads: DocumentRead[] = [];
-  let closes = stale.closesBefore;
-  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
-    reads.push(await readDocumentOn(open, "a"));
-    closes = await roomClosesOnA(open);
-    // A quarter second between two rounds of reads while the room is open: a sampling interval.
-    if (closes === stale.closesBefore) await sleep(250);
-  }
-  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
-  expect(reads[0]?.at, "A answered the first reads while its room held").toBeLessThan(
+  const reads = await readsOnAUntilStaleRoomCloses(open, stale, "text");
+  expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
     stale.heldUntil
   );
   expect
-    .soft([...new Set(reads.map((each) => each.markdown))], "the texts A answered")
-    .toEqual([stored.markdown]);
+    .soft([...new Set(reads.map((each) => each.answer))], "the texts A answered")
+    .toEqual([stored.answer]);
+  await open.alice.close();
+});
+
+// SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row reads the
+// document's blocks on A until A's hold of its appends has ended and its outlived room has closed.
+test("reads of the blocks on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
+  browser,
+}) => {
+  const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
+  // B holds no room of the document, so what it reads is what the store holds.
+  const stored = await readDocumentOn(open, "b", "blocks");
+  const stale = await staleRoomOnA(browser, open);
+
+  const reads = await readsOnAUntilStaleRoomCloses(open, stale, "blocks");
+  expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
+    stale.heldUntil
+  );
   expect
-    .soft([...new Set(reads.map((each) => each.blocks))], "the blocks A answered")
-    .toEqual([stored.blocks]);
+    .soft([...new Set(reads.map((each) => each.answer))], "the blocks A answered")
+    .toEqual([stored.answer]);
   await open.alice.close();
 });
