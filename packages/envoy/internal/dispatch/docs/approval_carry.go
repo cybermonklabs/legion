@@ -749,9 +749,11 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 
 // restoredTextRead is restoresApprovedText's read of version $2 of document $1 where it holds
 // document text (versions.IsDocument): that text (versions.TextOf) only where its size
-// (versions.DocumentSizeOf) is $3 or its renderer version is not $4, and its renderer version.
+// (versions.DocumentSizeOf) is $3 or its renderer version is not $4, its renderer version, and the
+// schema version it declares (versions.SchemaVersionOf), 0 for none.
 var restoredTextRead = `
-		select case when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4 then ` + versions.TextOf("v") + ` end, v.renderer_version
+		select case when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4 then ` + versions.TextOf("v") + ` end, v.renderer_version,
+			coalesce(` + versions.SchemaVersionOf("v") + `, 0)
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
@@ -759,30 +761,32 @@ var restoredTextRead = `
 // with, holds the stored text of its version earlier, the one a person approved, by the rule a
 // latest version holds a rendering (holdsRendering): byte for byte, or, where another renderer
 // version stored that text or none stamped it (pmdoc.OtherRenderer), as stored text this build
-// reads and renders again as markdown (readsAs), so a renderer change between the two versions
-// leaves the text held. A version that stores no markdown, a file's, holds no text and compares
-// false. The text compared against it is the caller's own, which it holds already - the version it
-// just wrote or queued - so only the earlier version is read, and that version is a stored one by
+// reads and renders again as markdown (readsAs), which a stored text declaring a schema version
+// this build does not read never is, so a renderer change between the two versions leaves the
+// text held. A version that stores no markdown, a file's, holds no text and compares false. The
+// text compared against it is the caller's own, which it holds already - the version it just
+// wrote or queued - so only the earlier version is read, and that version is a stored one by
 // construction: the version of a review NewestReview read from artifact_reviews, or the version an
 // open approval request names for a settlement's move (MoveApprovalAsk). One read takes the stored
-// text's stamp, and the text itself only where its size is markdown's (versions.DocumentSizeOf,
-// which reads a stored text's size without reading the text) or another renderer version stored it
-// or none stamped it: a version this renderer version wrote is read only for a text of its size,
-// so the write of any other text reads no document, and the version of another renderer version is
-// parsed and rendered only once its bytes are not markdown's. It writes nothing, so a transaction
-// whose writes are queued runs it in its read phase, and that parse and render hold no
-// transaction id.
+// text's stamp and declaration, and the text itself only where its size is markdown's
+// (versions.DocumentSizeOf, which reads a stored text's size without reading the text) or another
+// renderer version stored it or none stamped it: a version this renderer version wrote is read
+// only for a text of its size, so the write of any other text reads no document, and the version
+// of another renderer version is parsed and rendered only once its bytes are not markdown's. It
+// writes nothing, so a transaction whose writes are queued runs it in its read phase, and that
+// parse and render hold no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
 	var stored *string
 	var stamp *int
-	err := tx.QueryRow(ctx, restoredTextRead, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
+	var declared int
+	err := tx.QueryRow(ctx, restoredTextRead, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp, &declared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read document version %d: %w", earlier, err)
 	}
-	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
+	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open
@@ -941,12 +945,17 @@ var turnCases = []carryCase{attributeRemovalCase}
 // settlement, changes no more than that when the answer, resolve, decline or reopen is that
 // version's whole change. Text a person was editing in the browser and settled into the same
 // version makes this false, and the request goes back to its agent. A nil tree is markdown's
-// read-back, parsed here; a version holding no ask block differs in no ask attribute. Its reads
-// run where it is called, and its lines go to the logger of the service whose ledger ctx holds
-// (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+// read-back, parsed here once markdown is admitted by declared, the schema version the stored
+// version that markdown is declares (pmdoc.AdmitDeclared), 0 for a markdown that is no stored
+// version's or declares none; a version holding no ask block differs in no ask attribute. Its
+// reads run where it is called, and its lines go to the logger of the service whose ledger ctx
+// holds (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, declared int, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
+		if err := pmdoc.AdmitDeclared(declared); err != nil {
+			return false, skipUnreadableVersion(logger, artifactID, number, err)
+		}
 		parsed, err := pmdoc.ParseRendering(markdown)
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
@@ -1018,7 +1027,8 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // pmdoc.OtherRenderer); and whether that version could be read: a version outside the Proof schema
 // is logged, to logger, and not readable, a number below 1, before the document's first version,
 // is no version and not readable either, and a version holding an element this build does not
-// know is an error (skipUnreadableVersion). A version that stores no markdown is not readable: a
+// know, or declaring a schema version it does not read (versions.Stored.Admit, before any parse),
+// is an error (skipUnreadableVersion). A version that stores no markdown is not readable: a
 // document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
@@ -1032,6 +1042,9 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifa
 	}
 	if stored.File {
 		return carryInput{}, false, nil
+	}
+	if err := stored.Admit(); err != nil {
+		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	tree, err := pmdoc.ParseRendering(stored.Text)
 	if err != nil {

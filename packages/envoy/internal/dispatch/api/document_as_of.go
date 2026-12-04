@@ -23,11 +23,12 @@ import (
 // do not give (leaveOut).
 
 // versionAtTheCutStatement reads the newest version of document $1 that the artifact_versions
-// shadow gives at the cut: its text (versions.TextOf, the empty text for a file version) and the
-// document token that its writer stored with it, null for a version stored with no token. A
-// document with no version then reads no row.
+// shadow gives at the cut: its text (versions.TextOf, the empty text for a file version), the
+// schema version it declares (versions.SchemaVersionOf, 0 for none) and the document token that
+// its writer stored with it, null for a version stored with no token. A document with no version
+// then reads no row.
 var versionAtTheCutStatement = `
-		select coalesce(` + versions.TextOf("v") + `, ''), v.document_token
+		select coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1`
 
@@ -52,17 +53,18 @@ const blockIndexAtTheCutStatement = `
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 
 // versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
-// ("" for a document with no version then) and the document token stored with it (nil for none).
-// With blocks it also reads what the block index recorded of that version's blocks: the text of
-// each block, by block id (blockIndexAtTheCutStatement). One batch sends the statements; each
-// caller names the batch's error.
-func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, *string, map[string]string, error) {
-	var markdown string
+// ("" for a document with no version then) with the schema version it declares, which admits it
+// before a parse of it, and the document token stored with it (nil for none). With blocks it also
+// reads what the block index recorded of that version's blocks: the text of each block, by block
+// id (blockIndexAtTheCutStatement). One batch sends the statements; each caller names the batch's
+// error.
+func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (versions.Stored, *string, map[string]string, error) {
+	var stored versions.Stored
 	var token *string
 	var texts map[string]string
 	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&markdown, &token); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := row.Scan(&stored.Text, &stored.SchemaVersion, &token); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil
@@ -81,9 +83,9 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 		})
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
-		return "", nil, nil, err
+		return versions.Stored{}, nil, nil, err
 	}
-	return markdown, token, texts, nil
+	return stored, token, texts, nil
 }
 
 // artifactTextAtTheCut is the text route's document at the cut ctx carries: the markdown of
@@ -95,14 +97,14 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 // the markdown itself for each version this build's renderer wrote: the one reading of the
 // version gives the markdown, its blocks and its asks.
 func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
-	markdown, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
+	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
 	if token == nil {
 		leaveOut(ctx, "/token")
 	}
-	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, markdown, blocks, kept)
+	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, stored, blocks, kept)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
@@ -119,13 +121,14 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 }
 
 // artifactBlocksAtTheCut is the answer of a block route at the cut ctx carries: the blocks of
-// document artifactID's newest version then (blocksAtTheCut).
+// document artifactID's newest version then (blocksAtTheCut), admitted by the schema version it
+// declares before it is parsed (docs.VersionRenderingBlocks).
 func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
-	rendered, blocks, err := docs.VersionRenderingBlocks(markdown)
+	rendered, blocks, err := docs.VersionRenderingBlocks(stored)
 	if err != nil {
 		return nil, err
 	}

@@ -131,8 +131,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if markdown == nil {
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
-		// invalid markdown.
-		parsed, parseErr := pmdoc.ParseRendering(latest.markdown)
+		// invalid markdown; so is a version that declares a schema version this build does not
+		// read, which is refused before any parse (latestVersionRow.tree).
+		parsed, parseErr := latest.tree()
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -211,9 +212,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// introduces over the latest version is checked: the rules that read a check block alone
 		// first, then those that read the database. That version is read back as the tree before
 		// the write; one that does not read back holds no pointer, no check block and no reading.
-		// The check blocks the write introduces are found once, for both refusals that read them.
+		// A version this build cannot read because a newer build wrote it - it holds an element
+		// this build does not know, or declares a schema version this build does not read - is
+		// refused as the rebuild from it is (DOC_NEWER_CONTENT): a rebuild would replace content
+		// this build cannot read (cmd/dispatch/README.md, "No route repairs, replaces or rebuilds
+		// such a document"). The check blocks the write introduces are found once, for both
+		// refusals that read them.
+		latestTree, err := latest.tree()
+		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
+			return RebuildReport{}, VersionResult{}, newer
+		}
 		var prior *pmdoc.Node
-		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
+		if err == nil {
 			prior = latestTree
 		}
 		introduced := introducedCIChecks(tree, prior)

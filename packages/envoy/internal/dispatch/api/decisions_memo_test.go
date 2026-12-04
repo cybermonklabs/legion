@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // heldKeys is the keys memo keeps, the most recently used first: each stored version by its
@@ -53,8 +55,10 @@ func TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound(t *testing
 	const artifactID = "2e5d211a-b79d-48a7-9e08-3eece00fffed"
 	entry := int64(markdownBytes + documentCutOverheadBytes)
 	memo := newDocumentCutMemo(3 * entry)
+	// key is the key cut gives version number of the document: cut names the installed manifest's
+	// schema version in each key it reads and keeps (documentCutKey).
 	key := func(number int) documentCutKey {
-		return documentCutKey{artifactID: artifactID, number: number}
+		return documentCutKey{artifactID: artifactID, number: number, schema: pmdoc.SchemaVersion()}
 	}
 	// markdown is version number's text, size bytes long; cutOf is a cut of it with no decisions,
 	// charged its bytes and one overhead.
@@ -134,7 +138,7 @@ func TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound(t *testing
 	// cut is no cut of version 0, the number that names the time before the document's first
 	// version, though the live key leaves its own number at 0. Kept, it drops version 6, the least
 	// recently used, and a second cut of it parses nothing.
-	live := documentCutKey{artifactID: artifactID, live: true}
+	live := documentCutKey{artifactID: artifactID, live: true, schema: pmdoc.SchemaVersion()}
 	standing := markdown(9, markdownBytes)
 	if cut := memo.cut(live, standing); parsed != 3 || cut.markdown != standing {
 		t.Fatalf("the cut of the document as it stands = %#v after %d parses, want it parsed once", cut, parsed)

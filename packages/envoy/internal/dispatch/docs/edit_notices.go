@@ -367,7 +367,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 			// its own ask event, so the window goes with no notice, as a closed issue's does.
 			return drop()
 		}
-		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before, after, editNoticeDiffBytes)
+		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
 	}
 	payload.ArtifactID = artifactID
 	payload.Name = owner.Name
@@ -403,13 +403,20 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 // shape whose reading changed, a document stored before the reader learned to read a blank line
 // inside a typed block in a list item as that item's reading back spread where the live tree is
 // tight. A person's own spacing edit of any other list still sends its notice. A version that
-// does not read back is not judged, and its notice goes.
-func serverStateOnly(before, after string) bool {
-	beforeTree, err := pmdoc.ParseRendering(before)
+// does not read back is not judged, and its notice goes, and so does a version that declares a
+// schema version this build does not read, which is not parsed at all (versions.Stored.Admit).
+func serverStateOnly(before, after versions.Stored) bool {
+	if before.Admit() != nil {
+		return false
+	}
+	beforeTree, err := pmdoc.ParseRendering(before.Text)
 	if err != nil {
 		return false
 	}
-	afterTree, err := pmdoc.ParseRendering(after)
+	if after.Admit() != nil {
+		return false
+	}
+	afterTree, err := pmdoc.ParseRendering(after.Text)
 	if err != nil {
 		return false
 	}
@@ -458,16 +465,16 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-// editNoticeVersionMarkdown reads the markdown of artifactID's version number (versions.Text),
-// the empty text for a version that stores a file, and reports whether that version is stored: a
-// rebuild can leave a notice naming a version that is not.
-func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool, error) {
+// editNoticeVersionMarkdown reads artifactID's version number (versions.Text), whose text is
+// empty for a version that stores a file, and reports whether that version is stored: a rebuild
+// can leave a notice naming a version that is not.
+func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (versions.Stored, bool, error) {
 	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return versions.Stored{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read document version %d: %w", number, err)
+		return versions.Stored{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return stored.Text, true, nil
+	return stored, true, nil
 }

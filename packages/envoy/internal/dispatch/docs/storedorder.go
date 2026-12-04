@@ -638,9 +638,11 @@ const respelledTextsBatch = 32
 // the fold's render it was compared with, whose sum respelled holds by the version's number: this
 // build renders that markdown again (renderAgain, as readsAs does), and the sum of what it renders
 // is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
-// markdown is its renderer's spelling of the fold's tree. The fold compares each version once, at
-// the one update it records, so a version gives at most one mismatch, which its kind and its
-// version's number name. Every other mismatch keeps its place.
+// markdown is its renderer's spelling of the fold's tree. A version that declares a schema
+// version this build does not read (versions.Stored.Admit) is not rendered, as one holding an
+// element it does not know renders nothing, and its mismatch keeps its place. The fold compares
+// each version once, at the one update it records, so a version gives at most one mismatch, which
+// its kind and its version's number name. Every other mismatch keeps its place.
 func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
@@ -656,6 +658,9 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 		}
 		for number, version := range stored {
+			if version.Admit() != nil {
+				continue
+			}
 			if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[number] {
 				readsAsFold[number] = true
 			}

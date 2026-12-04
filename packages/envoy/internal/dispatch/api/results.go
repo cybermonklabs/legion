@@ -1035,7 +1035,11 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 	if err != nil {
 		return nil, err
 	}
-	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
+	tree, err := parseTypedBlocks(artifactID, "check", markdown)
+	if err != nil {
+		return nil, err
+	}
+	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
 }
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its

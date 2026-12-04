@@ -15,10 +15,11 @@ import (
 
 // replayVersionsQuery is every version the block index indexed whose row was written inside the
 // window, with the version that document's index indexed before it, each with its text
-// (Form.TextOf, null for a version that stores a file) and its document's ref_key. Ahead of each
-// windowed version come its document_block_texts rows, each with the text the block's row before
-// it held. The rows come in document and version order, a version's texts before the version
-// itself, so the replay holds one document's last version and one version's texts at a time.
+// (Form.TextOf, null for a version that stores a file), the schema version it declares
+// (Form.SchemaVersionOf, 0 for none) and its document's ref_key. Ahead of each windowed version
+// come its document_block_texts rows, each with the text the block's row before it held. The rows
+// come in document and version order, a version's texts before the version itself, so the replay
+// holds one document's last version and one version's texts at a time.
 //
 // A version's row is dated once, when it is written, and a document's versions are numbered in
 // the order they are written, so the versions inside the window are each document's last ones
@@ -26,7 +27,7 @@ import (
 //
 // form is the database's, read from its catalogue (readSizing): the sizing takes its readings
 // before a release's migrations run, on a database that holds none of the version form's columns,
-// and reads a version's text there as the release before does.
+// and reads a version's text there as the release before does, with no declaration.
 func replayVersionsQuery(form versions.Form) string {
 	return `
 	with indexed as (
@@ -37,12 +38,13 @@ func replayVersionsQuery(form versions.Form) string {
 		join artifact_versions v on v.artifact_id = i.artifact_id and v.number = i.version
 	),
 	replayed as (select artifact_id, version, inside from indexed where inside or followed_inside)
-	select r.artifact_id::text, r.version, 1, a.ref_key, ` + form.TextOf("v") + `, null::text, null::text, null::text
+	select r.artifact_id::text, r.version, 1, a.ref_key, ` + form.TextOf("v") + `, coalesce(` + form.SchemaVersionOf("v") + `, 0),
+	       null::text, null::text, null::text
 	from replayed r
 	join artifact_versions v on v.artifact_id = r.artifact_id and v.number = r.version
 	join artifacts a on a.id = r.artifact_id
 	union all
-	select r.artifact_id::text, r.version, 0, null, null, t.block_id, t.text, earlier.text
+	select r.artifact_id::text, r.version, 0, null, null, 0, t.block_id, t.text, earlier.text
 	from replayed r
 	join document_block_texts t on t.artifact_id = r.artifact_id and t.version = r.version
 	left join lateral (
@@ -51,7 +53,7 @@ func replayVersionsQuery(form versions.Form) string {
 		order by p.version desc limit 1
 	) earlier on true
 	where r.inside
-	order by 1, 2, 3, 6`
+	order by 1, 2, 3, 7`
 }
 
 // replayedParents is what replayParents read: how many blocks the windowed versions moved to
@@ -88,9 +90,9 @@ func replayParents(ctx context.Context, tx pgx.Tx, form versions.Form) (replayed
 	var changes []blockTextChange
 	for rows.Next() {
 		var artifactID string
-		var version, part int
+		var version, part, declared int
 		var refKey, markdown, blockID, text, before *string
-		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &blockID, &text, &before); err != nil {
+		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &declared, &blockID, &text, &before); err != nil {
 			return replayedParents{}, fmt.Errorf("read an indexed version of the window: %w", err)
 		}
 		if artifactID != document {
@@ -101,7 +103,7 @@ func replayParents(ctx context.Context, tx pgx.Tx, form versions.Form) (replayed
 			continue
 		}
 		done.read++
-		later := placeVersion(*refKey, markdown)
+		later := placeVersion(*refKey, markdown, declared)
 		if later == nil {
 			done.unreadable++
 		}
@@ -183,10 +185,11 @@ type placedVersion struct {
 }
 
 // placeVersion parses one version's markdown and places its blocks, and answers nil for a
-// version with no markdown or one that does not parse. The blocks are those of the render, as
-// the index takes them from it, so their ranges index into the render's markdown.
-func placeVersion(refKey string, markdown *string) *placedVersion {
-	if markdown == nil {
+// version with no markdown, one that declares a schema version this build does not read
+// (pmdoc.AdmitDeclared, before any parse), or one that does not parse. The blocks are those of
+// the render, as the index takes them from it, so their ranges index into the render's markdown.
+func placeVersion(refKey string, markdown *string, declared int) *placedVersion {
+	if markdown == nil || pmdoc.AdmitDeclared(declared) != nil {
 		return nil
 	}
 	tree, err := pmdoc.ParseRendering(*markdown)

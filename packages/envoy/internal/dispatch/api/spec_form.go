@@ -578,15 +578,16 @@ type requestTerm struct {
 
 // read reads document's named version and its texts, and under a root keeps each definition
 // under Terms that it holds (defined), with its place as the list names one. A version that the
-// parser refuses (specform.UnreadableError) holds no text: it is one finding of its document,
+// parser refuses (specform.UnreadableError), or that declares a schema version this build does
+// not read (specform.ExtractStoredDocument), holds no text: it is one finding of its document,
 // kept in unreadable, so the judgment that names it refuses it, with its way out: a new version
 // of the document.
 func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (specform.Extracted, error) {
-	markdown, err := specFormMarkdown(ctx, j.q, document.artifact, document.version)
+	markdown, declared, err := specFormMarkdown(ctx, j.q, document.artifact, document.version)
 	if err != nil {
 		return specform.Extracted{}, err
 	}
-	extracted, err := specform.ExtractDocument(document.artifact.Name, document.version, markdown)
+	extracted, err := specform.ExtractStoredDocument(document.artifact.Name, document.version, markdown, declared)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		document.unreadable = &specFormFinding{
 			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
@@ -710,26 +711,28 @@ func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, erro
 	return *j.base, nil
 }
 
-// specFormMarkdown is the markdown of version of artifact as q sees it. When q is a transaction
-// whose writes a ledger queues and version is the one it queued and has not written yet - the
-// version a carry judges inside the version write that makes it (docs.FormGate) - that is the
-// queued markdown (docs.QueuedVersionMarkdown), which no read of artifact_versions sees until the
-// write phase has run; otherwise it is the stored row's text (versions.Text), the empty text for
-// a file version. A version the document does not have is 404 VERSION_NOT_FOUND.
-func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, error) {
+// specFormMarkdown is the markdown of version of artifact as q sees it, with the schema version
+// that version declares. When q is a transaction whose writes a ledger queues and version is the
+// one it queued and has not written yet - the version a carry judges inside the version write that
+// makes it (docs.FormGate) - that is the queued markdown (docs.QueuedVersionMarkdown), which no
+// read of artifact_versions sees until the write phase has run, and which this build wrote, so it
+// declares nothing that a read refuses; otherwise it is the stored row's text (versions.Text), the
+// empty text for a file version, and the schema version the row declares, 0 for none. A version
+// the document does not have is 404 VERSION_NOT_FOUND.
+func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, int, error) {
 	if tx, ok := q.(pgx.Tx); ok {
 		if markdown, queued := docs.QueuedVersionMarkdown(ctx, tx, artifact.ID, version); queued {
-			return markdown, nil
+			return markdown, 0, nil
 		}
 	}
 	stored, err := versions.Text(ctx, q, artifact.ID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
+		return "", 0, errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
 	}
-	return stored.Text, nil
+	return stored.Text, stored.SchemaVersion, nil
 }
 
 // specFormStrings is the one text column query selects, row by row.

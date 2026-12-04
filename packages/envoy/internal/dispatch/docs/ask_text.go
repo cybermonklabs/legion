@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // AskedText is a document as the text routes serve it (TextWithAsks, KeptText): its canonical
@@ -98,8 +99,9 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 // askedText is TextWithAsks, or KeptText where kept.
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
 	var stored *AskedText
+	var declared int
 	if !withBlocks {
-		markdown, token, served, err := s.storedText(ctx, artifactID)
+		markdown, token, schemaVersion, served, err := s.storedText(ctx, artifactID)
 		if err != nil {
 			return AskedText{}, err
 		}
@@ -108,13 +110,13 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 				// kept for one release: stored-ask-state
 				return AskedText{Markdown: markdown, Kept: markdown, Token: token}, nil
 			}
-			stored = &AskedText{Markdown: markdown, Token: token}
+			stored, declared = &AskedText{Markdown: markdown, Token: token}, schemaVersion
 		}
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
 		if stored != nil && errors.Is(err, ErrDocumentUnloadable) {
-			return s.storedAskedText(ctx, artifactID, *stored, err, kept)
+			return s.storedAskedText(ctx, artifactID, *stored, declared, err, kept)
 		}
 		return AskedText{}, err
 	}
@@ -214,40 +216,48 @@ func holdsAskOpener(markdown string) bool {
 
 // storedAskedText is askedText for stored, the markdown and the token of the document's latest
 // version, which a room of this process holds, where the history the room stands behind does not
-// decode (unloadable, the read's error): the version's markdown read back into a tree
-// (pmdoc.ParseRendering), rendered again only where an ask block of it held an attribute the
-// read takes off (servedAskTree), with the version's own token, and the asks of the tree it
-// serves. A markdown that does not read back answers unloadable.
-func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored AskedText, unloadable error, kept bool) (AskedText, error) {
-	tree, err := pmdoc.ParseRendering(stored.Markdown)
+// decode (unloadable, the read's error): the version's markdown read back into a tree, admitted
+// first by declared, the schema version that version declares (ReadStoredVersion), rendered again
+// only where an ask block of it held an attribute the read takes off (servedAskTree), with the
+// version's own token, and the asks of the tree it serves. A version that declares a schema
+// version this build does not read, or holds an element it does not know, is newer content
+// (NewerContentError), as every other read of the document answers it; any other markdown that
+// does not read back answers unloadable.
+func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored AskedText, declared int, unloadable error, kept bool) (AskedText, error) {
+	tree, err := ReadStoredVersion(versions.Stored{Text: stored.Markdown, SchemaVersion: declared})
+	if errors.Is(err, ErrDocNewerContent) {
+		return AskedText{}, err
+	}
 	if err != nil {
 		return AskedText{}, unloadable
 	}
 	return s.servedText(ctx, artifactID, stored, tree, false, kept)
 }
 
-// VersionAskedText is markdown, the text of a version of document artifactID, as the text routes
-// serve a document (TextWithAsks, or KeptText where kept), with its blocks beside it when
-// withBlocks. A markdown that holds no ask block's opener (holdsAskOpener) is served without
-// blocks as it is stored, with no parse, as askedText serves such a document. Every other read
-// reads the markdown back into a tree (pmdoc.ParseRendering) once and serves it from that tree
-// (servedText): rendered again where withBlocks, with its blocks, which for a version that holds
-// no ask block are the version's rendering and its blocks (VersionRenderingBlocks), or where an
-// ask block of it held an attribute the read takes off (servedAskTree), and with the asks of the
-// tree it serves (textAsks). A version that this read cannot read back is refused as its blocks
-// are (documentSchemaError): a NewerContentError for an element this build does not know, an
-// OutsideSchemaError for any other schema refusal. A version that holds an ask block is never
-// served its stored bytes in place of that refusal, since they can hold an answer's words and
-// selection, which the text routes take off. The token is the caller's. The text route reads a
-// version so at a cut (api's artifactTextAtTheCut), where every statement reads the asks as the
-// shadows give them at the cut, so each ask reads its answer as the ask's newest state event at
-// the cut carries it.
-func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error) {
+// VersionAskedText is stored, a version of document artifactID, as the text routes serve a
+// document (TextWithAsks, or KeptText where kept), with its blocks beside it when withBlocks. A
+// markdown that holds no ask block's opener (holdsAskOpener) is served without blocks as it is
+// stored, with no parse, as askedText serves such a document. Every other read reads the markdown
+// back into a tree once (ReadStoredVersion, which admits it by the schema version it declares
+// before the parse) and serves it from that tree (servedText): rendered again where withBlocks,
+// with its blocks, which for a version that holds no ask block are the version's rendering and
+// its blocks (VersionRenderingBlocks), or where an ask block of it held an attribute the read
+// takes off (servedAskTree), and with the asks of the tree it serves (textAsks). A version that
+// this read cannot read back is refused as its blocks are (documentSchemaError): a
+// NewerContentError for a version that declares a schema version this build does not read or
+// holds an element it does not know, an OutsideSchemaError for any other schema refusal. A
+// version that holds an ask block is never served its stored bytes in place of that refusal,
+// since they can hold an answer's words and selection, which the text routes take off. The token
+// is the caller's. The text route reads a version so at a cut (api's artifactTextAtTheCut), where
+// every statement reads the asks as the shadows give them at the cut, so each ask reads its
+// answer as the ask's newest state event at the cut carries it.
+func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
+	markdown := stored.Text
 	if !withBlocks && !holdsAskOpener(markdown) {
 		// kept for one release: stored-ask-state
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := ReadStoredVersion(stored)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}

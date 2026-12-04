@@ -1584,7 +1584,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
 	var version model.Version
-	var stored *string
+	var stored *versions.Stored
 	if artifact.Kind == "doc" {
 		var err error
 		if version, stored, err = s.loadVersion(r.Context(), s.deps.Store.Pool, artifact.ID, number); err != nil {
@@ -1596,7 +1596,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// under its new name, and an older version's carries its number (versionFilename).
 	filename := versionFilename(artifact.Name, stored != nil, number, latest)
 	if stored != nil {
-		markdown := *stored
+		markdown := stored.Text
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read.
@@ -1613,8 +1613,9 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
+			// from, so the answer carries that text, its digest and its size. The version is
+			// admitted by the schema version it declares before it is parsed (docs.VersionBlocks).
+			rendered, listed, err := docs.VersionBlocks(*stored)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1655,23 +1656,6 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
-}
-
-// versionsMarkdown is the stored text of each of numbers that the document has, by number, in
-// one read (versions.Texts), the empty text for a file version; a number the document has no
-// version of has no entry. The change set reads named versions' own text here
-// (twoVersionsMarkdown); the decisions of each named version read it with its renderer version
-// (storedDecisionsQuery).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]string, error) {
-	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, numbers)
-	if err != nil {
-		return nil, err
-	}
-	markdown := make(map[int]string, len(stored))
-	for number, version := range stored {
-		markdown[number] = version.Text
-	}
-	return markdown, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -2725,11 +2709,12 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 
 // loadVersion reads one version of a document with its text (versions.Text), which the content
 // route answers, so its size is that text's length rather than a second read of the column. The
-// text is nil for a version that stores a file's bytes instead (versions.Stored.File), one a
-// document holds from before an upload made it a document (storeArtifact), and nothing more of
+// stored row is nil for a version that stores a file's bytes instead (versions.Stored.File), one
+// a document holds from before an upload made it a document (storeArtifact), and nothing more of
 // the version is read. The text is read first, so a file version costs one statement; a document
-// version's metadata is read after it.
-func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, error) {
+// version's metadata is read after it. The row carries the schema version the version declares,
+// which admits it before a parse of its text (docs.VersionBlocks).
+func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
 	stored, err := versions.Text(ctx, q, artifactID, number)
 	if err != nil {
 		return model.Version{}, nil, err
@@ -2753,7 +2738,7 @@ func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, 
 	}
 	size := len(stored.Text)
 	version.Size = &size
-	return version, &stored.Text, nil
+	return version, &stored, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an

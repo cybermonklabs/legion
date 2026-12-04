@@ -335,11 +335,14 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 
 // ClosedIssueVersion is the latest version of one document of an issue that the issue's reopen
 // follows (ClosedIssueVersions): the version that the open approval request naming the document
-// moves to, and the version that an approval is carried to, in mover's name.
+// moves to, and the version that an approval is carried to, in mover's name, with the markdown it
+// stores and the schema version it declares (declared, 0 for none), which admits that markdown
+// before any parse of it.
 type ClosedIssueVersion struct {
 	artifactID string
 	version    model.Version
 	markdown   string
+	declared   int
 	mover      model.Actor
 }
 
@@ -444,7 +447,7 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
 		}
 		if !owed {
-			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, markdown: latest.markdown, mover: mover})
+			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, markdown: latest.markdown, declared: latest.schemaVersion, mover: mover})
 		}
 	}
 	return versions, nil
@@ -518,7 +521,10 @@ const dropSettledClosedEditSources = `
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
-// followVersion is FollowClosedIssueVersions for one document's version.
+// followVersion is FollowClosedIssueVersions for one document's version. Each parse of the
+// version's stored markdown, the keep-turn rule's (changesAskAttributesAlone) and the carry's,
+// admits it first by the schema version it declares, so one that declares a version this build
+// does not read is refused as newer content (skipUnreadableVersion) before it is parsed.
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
 	// A latest version the request does not name yet was written while the issue was closed,
 	// since every version written while it was open moved the request: by a settlement, or by a
@@ -526,7 +532,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	// a closed issue's version. No stored version says which wrote it, so the move reads it as a
 	// settlement's and keeps the person's turn where that settlement's own version write would
 	// have kept it.
-	if err := MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.mover, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.declared, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -538,6 +544,9 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	}
 	// The answer carry reads the version's blocks from its tree, as the version's own write reads
 	// the live tree it rendered: the stored text's read-back is that tree.
+	if err := pmdoc.AdmitDeclared(latest.declared); err != nil {
+		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
+	}
 	tree, err := pmdoc.ParseRendering(latest.markdown)
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)

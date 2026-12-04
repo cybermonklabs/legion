@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
@@ -47,7 +48,7 @@ type API interface {
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)

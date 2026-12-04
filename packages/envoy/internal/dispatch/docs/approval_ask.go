@@ -136,13 +136,15 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // (recordPendingApproval), so the carry that follows in the same version write reads the request
 // as this move leaves it.
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, origins)
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, 0, nil, mover, nil, bySettlement, origins)
 }
 
 // moveApprovalAsk is MoveApprovalAsk with tree, the tree markdown was rendered from where the
 // caller holds it (nil where it does not, and the keep-turn rule parses markdown when it needs a
-// tree), and keptEditor, the editor a settlement on the document's closed issue kept, set by a
-// settlement's version that adds none of that editor's text and so names SettlementActor as mover
+// tree, once admitted by declared, the schema version the stored version markdown is declares, 0
+// for a markdown that is no stored version's: changesAskAttributesAlone), and keptEditor, the
+// editor a settlement on the document's closed issue kept, set by a settlement's version that
+// adds none of that editor's text and so names SettlementActor as mover
 // (versionWrite.keptEditor). A request that names a version before the one this version follows
 // was moved by none of the versions between, so each was written while the issue was closed
 // (versionWrite.closedIssue), and its move names keptEditor, as the reopen's move to such a
@@ -156,7 +158,7 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // writes at most one version of the document (a settlement's) or none (the reopen's follow). The
 // rule compares with that version, the one the request names, whatever versions a closed issue's
 // settlements wrote since, which moved no request.
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, declared int, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -181,7 +183,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 			return err
 		}
 		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, tree); err != nil {
+			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, declared, tree); err != nil {
 				return err
 			}
 		}

@@ -450,6 +450,20 @@ func SchemaVersion() int {
 	return active.Load().schema.Version
 }
 
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
+func AdmitDeclared(declared int) error {
+	if reads := SchemaVersion(); declared > reads {
+		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+			ErrSchema, ErrUnknownElement, declared, reads)
+	}
+	return nil
+}
+
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
 // whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {

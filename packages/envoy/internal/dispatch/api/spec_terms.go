@@ -128,14 +128,16 @@ func listedWhere(document string, version int, issue string) string {
 
 // approvedSpecTextsQuery is approvedSpecTexts' one statement: each covered document of the issues
 // $1 holds, and the terms.md ($3) of issue $2, with its latest approval's version and that
-// version's number and text (versions.TextOf, the empty text for a file version), the number null
-// where the document has no such version.
+// version's number, text (versions.TextOf, the empty text for a file version) and declared schema
+// version (versions.SchemaVersionOf, 0 for none), the number null where the document has no such
+// version.
 var approvedSpecTextsQuery = `
 		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
-			approved.version, approved.number, approved.markdown
+			approved.version, approved.number, approved.markdown, approved.declared
 		from artifacts covered
 		cross join lateral (
-			select latest.version, stored.number, coalesce(` + versions.TextOf("stored") + `, '') as markdown
+			select latest.version, stored.number, coalesce(` + versions.TextOf("stored") + `, '') as markdown,
+				coalesce(` + versions.SchemaVersionOf("stored") + `, 0) as declared
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
@@ -207,11 +209,12 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		document approvedSpecDocument
 		stored   *int
 		markdown string
+		declared int
 	}
 	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
 		var each approvedVersion
 		document := &each.document
-		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown)
+		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown, &each.declared)
 		return each, err
 	})
 	if err != nil {
@@ -226,7 +229,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		if each.stored == nil {
 			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
-		extracted, err := specform.ExtractDocument(document.name, document.version, each.markdown)
+		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 			approved.unread = append(approved.unread, unreadApproved(document, document.version, err, false))
 			continue
@@ -406,8 +409,9 @@ type definitionOf struct {
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
 // version's text (versions.TextOf, the empty text for a file version), so one query reads every
-// older approved version. The approvals are read from artifact_reviews alone, under that name,
-// since docs.ReviewOrder names its columns so.
+// older approved version, and every approval the schema version its version declares
+// (versions.SchemaVersionOf, 0 for none). The approvals are read from artifact_reviews alone,
+// under that name, since docs.ReviewOrder names its columns so.
 var definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
@@ -417,7 +421,8 @@ var definitionJoinsQuery = `
 		where artifact_id = any($1::uuid[]) and state = 'approved'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
-		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end
+		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end,
+		coalesce(` + versions.SchemaVersionOf("v") + `, 0)
 	from approved ap
 	join unnest($1::uuid[], $2::int[]) as latest(id, version) on latest.id = ap.artifact_id
 	join artifacts a on a.id = ap.artifact_id
@@ -433,8 +438,10 @@ var definitionJoinsQuery = `
 // nothing when contested is empty. A definition joins at the first approval of the earliest
 // approved version from which each later approved version holds its term, or at the arrival of its
 // issue under root (parentHistory.arrival), when that came later. An older approved version that
-// the parser refuses holds no term, so a definition joins at a version that Dispatch can read, and
-// the version is named in unread as one that only orders the list (specFormUnread.orders).
+// the parser refuses, or that declares a schema version this build does not read
+// (specform.ExtractStoredDocument), holds no term, so a definition joins at a version that
+// Dispatch can read, and the version is named in unread as one that only orders the list
+// (specFormUnread.orders).
 func definitionJoins(ctx context.Context, q queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
@@ -474,15 +481,16 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		event      int64
 		approvedAt time.Time
 		markdown   *string
+		declared   int
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown, &declared}, func() error {
 		one.at = moment{event: event}
 		if event == 0 {
 			one.at = moment{at: approvedAt}
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
-			extracted, err := specform.ExtractDocument(byID[id].name, one.version, *markdown)
+			extracted, err := specform.ExtractStoredDocument(byID[id].name, one.version, *markdown, declared)
 			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
 				return nil

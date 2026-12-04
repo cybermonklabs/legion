@@ -3,6 +3,8 @@ package api
 import (
 	"container/list"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // documentCutsBytes bounds what the cuts this process keeps hold (documentCuts): 32 MiB. A cut's
@@ -26,16 +28,21 @@ const documentCutOverheadBytes = 256
 // is parsed at most once while its cut stays here, however many views read it. The bulk of an
 // entry is the bytes of its markdown (documentCutsBytes), so the memo holds the most recently used
 // cuts within that bound and drops the least recently used first. An entry is served only for the
-// markdown it was cut from (get), so a cut never goes stale.
+// markdown it was cut from (get), under the schema version it was cut under (cut), so a cut never
+// goes stale: a refusal of an element a manifest installed since reads is not served under it. A
+// version that declares a schema version this build does not read is refused before this memo is
+// read (scanStoredDecisions).
 var documentCuts = newDocumentCutMemo(documentCutsBytes)
 
 // documentCutKey names the markdown of one document a cut was made from: the document as it
-// stands where live is set, and otherwise its stored version of that number. The document as it
+// stands where live is set, and otherwise its stored version of that number, cut under the
+// manifest of schema version schema (pmdoc.SchemaVersion), which cut sets. The document as it
 // stands is no stored version, so its key names none: its number is 0 and is never read.
 type documentCutKey struct {
 	artifactID string
 	live       bool
 	number     int
+	schema     int
 }
 
 // documentCutEntry is one kept cut with the key that finds it, so eviction can drop the map's
@@ -64,11 +71,12 @@ func newDocumentCutMemo(limit int64) *documentCutMemo {
 	return &documentCutMemo{limit: limit, items: map[documentCutKey]*list.Element{}, order: list.New()}
 }
 
-// cut is key's markdown cut into its decisions: the cut kept for key when it was cut from that
-// markdown, else decisionCuts' parse of it, which is then kept. The parse runs outside the lock,
-// so two views that miss one markdown at once both parse it, and the second cut kept replaces the
-// first.
+// cut is key's markdown cut into its decisions under the manifest installed now: the cut kept for
+// key and that manifest's schema version when it was cut from that markdown, else decisionCuts'
+// parse of it, which is then kept. The parse runs outside the lock, so two views that miss one
+// markdown at once both parse it, and the second cut kept replaces the first.
 func (m *documentCutMemo) cut(key documentCutKey, markdown string) documentCut {
+	key.schema = pmdoc.SchemaVersion()
 	if cut, held := m.get(key, markdown); held {
 		return cut
 	}

@@ -82,24 +82,27 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
 // statement so the version row and the document's stamp are of one snapshot: the latest version's
-// text (versions.TextOf, null for a version that stores a file), its document token and its
-// render stamp, beside the document's DocumentStamp now (documentStampSQL). Every value is null
-// for a document with no version, as the text and the stamp are for a version written before the
-// stamp existed or by a write holding no tree.
+// text (versions.TextOf, null for a version that stores a file), its document token, its render
+// stamp and the schema version it declares (versions.SchemaVersionOf, 0 for none), beside the
+// document's DocumentStamp now (documentStampSQL). Every value is null for a document with no
+// version, as the text and the stamp are for a version written before the stamp existed or by a
+// write holding no tree.
 var storedVersionSQL = `
 		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
-			s.version, s.row_xmin
+			coalesce(v.declared, 0), s.version, s.row_xmin
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
 			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
-				latest.doc_update_row, latest.renderer_version
+				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
 // storedText is the markdown and the document token the document's latest version stored, served
-// as the document's own text without reading or rendering its tree, and whether they were served.
-// A read not served here reads the document as it always has (readDocument).
+// as the document's own text without reading or rendering its tree, with the schema version that
+// version declares (0 for none), which a caller that parses the markdown admits it by first, and
+// whether they were served. A read not served here reads the document as it always has
+// (readDocument).
 //
 // They are the document's text only while the document still stands where that version was
 // written from, which is all of this:
@@ -130,45 +133,46 @@ var storedVersionSQL = `
 // took between the two either reached the store, which moved the stamp this read already holds,
 // or is still owed here. That the room is there at all is read first, so a document no room
 // holds costs this read nothing before it goes the way it always went.
-func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, bool, error) {
+func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, int, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
 	// A failed room's recovery is waited out first, as every read of the document waits for it
 	// (heldTree), so a read of a room this process is rebuilding is refused rather than served
 	// from a version written before the failure.
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		return "", "", false, err
+		return "", "", 0, false, err
 	}
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
 	var markdown, token, row *string
 	var head *int64
 	var renderer *int
+	var declared int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &stamp.Version, &stamp.Row,
+		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
 	); err != nil {
-		return "", "", false, fmt.Errorf("read the document's stored version: %w", err)
+		return "", "", 0, false, fmt.Errorf("read the document's stored version: %w", err)
 	}
 	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
 	// The counts are the room's state's, which outlives the room itself (roomState), so an
 	// update a room that has since been evicted or failed still owes keeps its document off this
 	// path.
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
 	// A room evicted since has no instance for the document this read found (instanceOf), so its
 	// cursor is nil and the read is not served.
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
-		return "", "", false, nil
+		return "", "", 0, false, nil
 	}
-	return *markdown, *token, true, nil
+	return *markdown, *token, declared, true, nil
 }

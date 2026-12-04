@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -554,6 +555,11 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			switch {
 			case ctx.Err() != nil:
 				return false, ctx.Err()
+			case errors.Is(err, ErrDocNewerContent):
+				// Another build wrote an element this build does not know, during a release; a
+				// build that reads it windows the owner, which stays owed until then.
+				s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
+					"owner", owner.name, "id", id, "error", err)
 			case err != nil:
 				s.log().Error("dispatch: block index skipped an owner it could not window",
 					"owner", owner.name, "id", id, "error", err)
@@ -593,9 +599,10 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 // latestDocumentText reads the text (versions.TextOf) of the latest version of document $1 that
-// holds document text (versions.IsDocument), which is the version the block index indexed.
+// holds document text (versions.IsDocument), which is the version the block index indexed, with
+// the schema version it declares (versions.SchemaVersionOf, 0 for none).
 var latestDocumentText = `
-		select ` + versions.TextOf("v") + ` from artifact_versions v
+		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0) from artifact_versions v
 		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 		order by v.number desc limit 1
 	`
@@ -621,7 +628,11 @@ var latestDocumentText = `
 // the version it writes (indexOwedDocument). A version this build cannot read back is windowed
 // as whole text under no block, and a document the server cannot read at all is windowed the
 // same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
-// which is what is embedded.
+// which is what is embedded. A version a newer build wrote - one that declares a schema version
+// this build does not read, admitted before any parse (pmdoc.AdmitDeclared), or that holds an
+// element this build does not know - is no such version: its windows are left to a build that
+// reads it, and the document stays owed, its error ErrDocNewerContent, as the owed-document arm
+// leaves such a document.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	markdown, blocks, err := s.TextWithBlocks(ctx, artifactID)
 	unreadable := false
@@ -645,7 +656,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	var stored string
-	err = tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&stored)
+	var declared int
+	err = tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&stored, &declared)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
@@ -656,6 +668,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
 	case markdown != stored:
+		if err := pmdoc.AdmitDeclared(declared); err != nil {
+			return false, newerContent(err)
+		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {

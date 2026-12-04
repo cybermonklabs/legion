@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Querier is the minimal pgx query interface that *store.Pool and pgx.Tx both implement.
@@ -190,6 +192,15 @@ func (f Form) SearchSizeOf(alias string) string {
 	return SearchSizeOf(alias)
 }
 
+// SchemaVersionOf returns the expression of the row's declared schema version matching f's
+// schema: the schema_version column, or null on a schema that has none, where no row declares one.
+func (f Form) SchemaVersionOf(alias string) string {
+	if f.hasTextForm {
+		return SchemaVersionOf(alias)
+	}
+	return "null::integer"
+}
+
 // IsDocument returns the document-row predicate matching f's schema.
 func (f Form) IsDocument(alias string) string {
 	if f.hasTextForm {
@@ -244,6 +255,14 @@ type Stored struct {
 	File            bool
 	SchemaVersion   int
 	RendererVersion *int
+}
+
+// Admit admits the version by the schema version it declares (pmdoc.AdmitDeclared), which every
+// branch that parses stored version text with a parse that can refuse calls first: a version that
+// declares one this build does not read is refused as an element it does not know, before any
+// parse, and a version that declares none is left to its parse.
+func (s Stored) Admit() error {
+	return pmdoc.AdmitDeclared(s.SchemaVersion)
 }
 
 // NewestRow is the newest version row of an artifact, holding both its Stored fields and the
