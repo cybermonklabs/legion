@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -323,7 +324,7 @@ func lanes(ordinary bool, roles ...string) []string {
 // holder's record no longer carries its lane topic, and an unsubscribe names that topic removed.
 func requireFreed(t *testing.T, rig *epochRouteRig, answer epochRouteAnswer, role string, named bool) {
 	t.Helper()
-	if after := epochLeaderClaim(t, rig.registry, role); after != (store.RoleClaim{}) {
+	if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, store.RoleClaim{}) {
 		t.Fatalf("after the effect the leader holds %+v for %s, want no claim: the effect frees it", after, role)
 	}
 	rig.requireLane(t, role, false)
@@ -435,7 +436,7 @@ func epochRouteEffects() []epochRouteEffect {
 func requireRefused(t *testing.T, effect epochRouteEffect, rig *epochRouteRig, answer epochRouteAnswer, role string, standing store.RoleClaim, laneStays bool) {
 	t.Helper()
 	requireSuperseded(t, effect.id, answer, role)
-	if after := epochLeaderClaim(t, rig.registry, role); after != standing {
+	if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, standing) {
 		t.Fatalf("after the refused effect the leader holds %+v for %s, want %+v at its revision: a refused effect writes no claim, no marker and no mark", after, role, standing)
 	}
 	requireNotRemoved(t, effect.id, answer, epochLane(role))
@@ -571,7 +572,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		requireNoRefusal(t, effect.id, answer)
 		// Today's checks stop at a grant that is not the one the effect read: a renewal's lost
 		// write is dropped, and a release or a mark leaves the new grant standing.
-		if after := epochLeaderClaim(t, rig.registry, role); after != regranted {
+		if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, regranted) {
 			t.Fatalf("after the effect the leader holds %+v for %s, want the new grant %+v it did not read, standing as it landed", after, role, regranted)
 		}
 		requireNotRemoved(t, effect.id, answer, epochLane(role))
@@ -625,7 +626,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		if _, err := rig.registry.Remove(ctx, epochRouteHolder, []string{epochLane(role)}, store.RoleReleaseAuthority{ClientInstanceID: holdingProcess}); err != nil {
 			t.Fatalf("release %s: %v", role, err)
 		}
-		if released := epochLeaderClaim(t, rig.registry, role); released != (store.RoleClaim{}) {
+		if released := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(released, store.RoleClaim{}) {
 			t.Fatalf("UNKNOWN: the release left %+v for %s, not the delete marker, so the row tests nothing", released, role)
 		}
 		claimedAgain := mustGrantEpochRole(t, rig.registry, epochRouteHolder, holdingProcess, role)
@@ -724,7 +725,7 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 								name, answer.status, answer.raw, today.status, today.raw)
 						}
 					}
-					if after := epochLeaderClaim(t, rig.registry, role); after != standing {
+					if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, standing) {
 						t.Fatalf("after the edge's unsubscribes the leader holds %+v for %s, want %+v at its revision: they write nothing for another project's role", after, role, standing)
 					}
 					if state.claimed {

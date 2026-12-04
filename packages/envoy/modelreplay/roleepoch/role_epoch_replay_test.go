@@ -6,6 +6,7 @@ package roleepoch_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -305,7 +306,7 @@ func (r *replayer) compare(state decodedState) error {
 			}
 			continue
 		}
-		if claim != (store.RoleClaim{}) {
+		if !reflect.DeepEqual(claim, store.RoleClaim{}) {
 			return fmt.Errorf("%s holds the claim %+v, the model keeps %s", role, claim, rec.Kind)
 		}
 		msg, err := r.lastMessage(role)

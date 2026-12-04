@@ -17,7 +17,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -437,7 +436,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			} else {
 				renewed.RenewedAt = r.now().UnixMilli()
 			}
-			data, err := json.Marshal(renewed)
+			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return 0, err
 			}

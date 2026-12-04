@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -807,7 +808,7 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 		t.Fatalf("a claim over a claim an hour ahead of the clock answered the error %q; want one saying the epoch of the role's claim record is ahead of this listener's clock and nothing was written, without %q",
 			refusal.Error, store.ErrRoleClaimContended)
 	}
-	if after := epochLeaderClaim(t, rig.registry, role); after != before {
+	if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, before) {
 		t.Fatalf("after the refused claim the leader holds %+v, want the standing claim %+v unchanged: the claim wrote nothing", after, before)
 	}
 	if topics := epochRecordTopics(t, rig.registry, claimant); !slices.Equal(topics, []string{releaseKeptTopic}) {

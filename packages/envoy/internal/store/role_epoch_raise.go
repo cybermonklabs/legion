@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -40,10 +39,12 @@ type HolderEpochRaise struct {
 
 // RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
 // in one conditional write: grant_id becomes `<raise>-<same id>` where it
-// carried an epoch, else holder_epoch takes the raise. A write refused because
-// the claim changed first counts Changed; a record DecodeRoleClaim refuses is
-// left untouched and counts Unreadable; a raise whose clock wait outlasts ctx
-// or a write that fails otherwise counts Failed. Safe to run more than once.
+// carried an epoch, else holder_epoch takes the raise, and every key of the
+// claim this build does not know is written back (encodeRoleClaim). A write
+// refused because the claim changed first counts Changed; a record
+// DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
+// whose clock wait outlasts ctx or a write that fails otherwise counts Failed.
+// Safe to run more than once.
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
 	claims, err := r.roleClaimsUntil(ctx)
 	if err != nil {
@@ -63,7 +64,7 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		}
 		raised := claim
 		applyRaisedEpoch(&raised, newEpoch)
-		data, err := json.Marshal(raised)
+		data, err := encodeRoleClaim(raised)
 		if err != nil {
 			result.Failed++
 			continue

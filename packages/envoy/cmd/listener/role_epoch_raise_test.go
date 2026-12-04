@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -236,7 +237,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 			t.Fatalf("the raise read its registry's clock %d times, want at least %d: it never waited on %s's claim ahead of the clock", reads.Load(), raiseWaitReads, ahead)
 		}
 		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 0, 1), 1)
-		if after := epochLeaderClaim(t, registry, ahead); after != standing {
+		if after := epochLeaderClaim(t, registry, ahead); !reflect.DeepEqual(after, standing) {
 			t.Fatalf("after the raise the leader holds %+v for %s, want the claim ahead of the clock %+v left as it was", after, ahead, standing)
 		}
 		requireRaised(t, registry, before)

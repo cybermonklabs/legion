@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -123,26 +122,33 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // registry's clock), so a claim is live from the instant it lands. A caller with no instance to
 // give states none, and the claim then names no process.
 //
-// The record it writes is a fresh claim and never the standing one amended, so the hand-back
-// mark goes with the claim it was written on (RoleClaim.HandedBack): a role granted again to
-// the very process that handed it back is that process's to renew from this write on, which is
-// how a holder takes back a role it gave up without waiting out the role claim reaper. The
-// record carries a grant id this call draws at random (RoleClaim.GrantID), so a hand-back that
-// read the claim before this one tells the two apart whatever millisecond each was stamped in.
+// The record it writes is a fresh claim and never the standing one amended: every field this
+// build knows is written anew, and only the keys this build does not know are carried over from
+// the claim it read, whichever session holds that claim (RoleClaim.unknown, encodeRoleClaim).
+// So the hand-back mark goes with the claim it was written on (RoleClaim.HandedBack): a role
+// granted again to the very process that handed it back is that process's to renew from this
+// write on, which is how a holder takes back a role it gave up without waiting out the role claim
+// reaper. The record carries a grant id this call draws at random (RoleClaim.GrantID), so a
+// hand-back that read the claim before this one tells the two apart whatever millisecond each was
+// stamped in.
 //
 // Each bucket call waits no longer than ctx (bus.BoundedOn): POST /v1/roles/set passes its request's
-// own context. A call ctx abandoned may still land after this answer. Every claim writes with the
-// revision of the record it read (a create where it read none), so the record it writes over is
-// the one it read. A hard claim that names no IfClaimRevision is not refused for a conflict: it
-// reads the record again and writes again, until ctx ends, and the last write still wins, so two
-// honest concurrent claimants both land, the later write holding the role; one that meets a
-// conflict at every try until ctx ends writes nothing and is ErrRoleClaimContended. A soft
-// claim's write is one try, so it lands only if no other claim did since; the loser of that race
-// is answered *ErrRoleHeld for the holder it then reads, never a storage failure. A claim that
-// names an IfClaimRevision is one try too, hard or soft, since that revision is the precondition
-// described below. Either way the claim that lands makes req.SessionID the holder it asked to be;
-// the interest write is UpsertWithin's. req.BeforeTry runs before each try, on the record that
-// try read.
+// own context. A call ctx abandoned may still land after this answer. Every claim's write is
+// conditional on the entry its claim was read at, from the role bucket stream's leader
+// (readRoleRecordFromLeader): the claim's own revision, the marker of the release that ended the
+// last claim, or no entry at all. So the record it writes over is the one it read, a claim
+// released again since its read among those it refuses, and an abandoned write landing late lands
+// over nothing that came after its read. A hard claim that names no IfClaimRevision is not refused
+// for a conflict: it reads the record again and writes again, until ctx ends, and the last write
+// still wins, so two honest concurrent claimants both land, the later write holding the role; one
+// that meets a conflict at every try until ctx ends writes nothing and is ErrRoleClaimContended. A
+// soft claim's write is one try, so it lands only if no other claim did since; the loser of that
+// race is answered *ErrRoleHeld for the holder it then reads, and the write's own refusal (an
+// error matching nats.ErrKeyExists) where the claim that beat it was released again before that
+// read, so no holder is left to name. A claim that names an IfClaimRevision is one try too, hard
+// or soft, since that revision is the precondition described below. Either way the claim that
+// lands makes req.SessionID the holder it asked to be; the interest write is UpsertWithin's.
+// req.BeforeTry runs before each try, on the record that try read.
 //
 // The claim alone says who holds the role (RolesHeldBy, and role delivery), so the two cleanups
 // that follow are best-effort tidying of interest topics, within ctx like the rest: the rollback of
@@ -241,32 +247,36 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				return Interest{}, RoleClaim{}, hookErr
 			}
 		}
+		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
+		// in it that this build does not know.
 		now := nowTime.UnixMilli()
 		claim = RoleClaim{
 			HolderSessionID:   req.SessionID,
 			ClaimedAt:         now,
 			PreviousSessionID: "",
 			GrantID:           formatEpochGrantID(holderEpoch, randomID),
+			unknown:           oldClaim.unknown,
 			ClientInstanceID:  req.ClientInstanceID,
 			RenewedAt:         now,
 		}
 		if req.Soft {
 			claim.PreviousSessionID = req.PreviousSessionID
 		}
-		data, err := json.Marshal(claim)
+		data, err := encodeRoleClaim(claim)
 		if err != nil {
 			return Interest{}, RoleClaim{}, err
 		}
 		epoch = r.roleViewEpoch()
 		// Every claim writes with the revision of the record it read, from the bucket stream's
-		// leader: 0 where the subject holds no message, the marker's revision over a delete or
-		// purge marker, and the standing claim's revision over a claim. So the record a claim
-		// writes over is the record it read and took E from, and the holder it read - the one
-		// whose takeover record BeforeTry published - is the holder it really replaced. A key
-		// with no message is written with an update conditional on revision 0, which is the
-		// first write of nats.go's Create: Create itself is not used, because it sends the same
-		// bytes again over a delete marker it finds after that write is refused, and those bytes
-		// were computed from another record.
+		// leader (readRoleRecordFromLeader): 0 where the subject holds no message, the marker's
+		// revision over a delete or purge marker that ended the last claim, and the standing
+		// claim's revision over a claim. So the record a claim writes over is the record it read
+		// and took E from, and the holder it read - the one whose takeover record BeforeTry
+		// published - is the holder it really replaced. A key with no message is written with an
+		// update conditional on revision 0, which is the first write of nats.go's Create: Create
+		// itself is not used, because a create refused over a marker updates at that marker's
+		// revision (nats.go@v1.55.0 kv.go:729-739), sending the same bytes, computed from another
+		// record, over a claim and release made after this read.
 		//
 		// A soft claim and a claim carrying IfClaimRevision make one try, because their refusal is
 		// the point: a soft claim read a holder it was allowed to take the role from, and a claim
@@ -436,7 +446,13 @@ const claimCleanupWindow = time.Second
 // claimTriesContext is the context a claim's own reads, merge, hooks and writes run under: ctx
 // ending claimCleanupWindow before ctx's deadline, or a third of the time left when that is less,
 // so the work after the tries (claimCleanupContext) still has ctx's budget left. A ctx with no
-// deadline is used as it is.
+// deadline is used as it is. Under it a claim that meets no conflict makes four NATS round trips
+// on a role no claim has held, for a claimant whose interest record exists: the claim's one leader
+// read (readRoleRecordFromLeader), which answers a claim, a delete or purge marker or no message
+// alike, the interest record's read and write (UpsertWithin) and the claim write. A claimant with
+// no interest record costs a fifth, the delete-marker read its interest record's read makes on a
+// miss (getLatest). On a role another session's claim holds, the claim route's BeforeTry writes
+// that holder's takeover record as well.
 func claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
