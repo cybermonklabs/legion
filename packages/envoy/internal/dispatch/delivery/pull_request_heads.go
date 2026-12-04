@@ -80,6 +80,13 @@ type PullRequestHead struct {
 	// the base branch held this commit (UpsertPullRequestHead).
 	MergeCommitSHA string
 	MergedAt       *time.Time
+	// MergedBy is the GitHub login of the account that merged this pull request, set only for a
+	// merged pull request and only by a writer that read it: a `pull_request` envelope's merged_by,
+	// or GitHub's answer for the one pull request (pullRequestPayload.MergedBy). The list of a
+	// commit's pull requests names none, and a writer that read none leaves it empty, which keeps
+	// the merger the row holds (upsertHeadRow). A merge GitHub names no merger for, and every row
+	// no write has named one for, is what the merger fill asks GitHub about (merger_fill.go).
+	MergedBy string
 	// FromEvent is whether State is GitHub's copy of the pull request at one event (a
 	// `pull_request` envelope), as against its answer to a read of the pull request now. Two
 	// events in one second can arrive in either order, and EventAt, GitHub's updated_at, counts
@@ -653,7 +660,8 @@ const unparkLinkedRead = `
 
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
 // order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
-// and $16 the merge commit and time, and $17 whether the state is an event's copy (FromEvent).
+// and $16 the merge commit and time, $17 whether the state is an event's copy (FromEvent), and
+// $18 the merger's login, null where the write names none, which keeps the merger the row holds.
 //
 // Besides the event-time guard, it refuses any write that says a merged row is not merged. A merge
 // is final and every later event and read says merged, so such a write is from before the merge:
@@ -664,15 +672,16 @@ const unparkLinkedRead = `
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at
+		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, merged_by
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, $18)
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
-		url = excluded.url
+		url = excluded.url,
+		merged_by = coalesce(excluded.merged_by, stored.merged_by)
 	where ` + upsertHeadGuard + `
 	returning 1)
 	select exists (select from written)`
@@ -685,27 +694,66 @@ var upsertHeadQuery = `
 // an applied write can have moved the row's attribution, so that is what UpsertPullRequestHead
 // tests before it appends an event.
 //
-// The merge commit and the merge time are written only for a merged row, and a write that
-// carries neither keeps what the row holds: an envelope of the release before this one carries
-// no merge time, and an edit of a merged pull request is a write too, so a write that carries
-// none says nothing about the merge, which never changes once made. An open row stores neither:
-// GitHub answers a merge_commit_sha for an open pull request too, its test merge (mergeCommitOf),
-// which is no merge.
+// The merge commit, the merge time and the merger are written only for a merged row, and a write
+// that carries none of them keeps what the row holds: an envelope of the release before this one
+// carries no merge time, a commit's pull request list names no merger, and an edit of a merged
+// pull request is a write too, so a write that carries none says nothing about the merge, which
+// never changes once made. An open row stores none: GitHub answers a merge_commit_sha for an open
+// pull request too, its test merge (mergeCommitOf), which is no merge.
+//
+// A merge that names its merger fills the merge's facts even where the event-time guard refused
+// the write (fillMergeFacts): a merge event that reaches Dispatch after a newer observation that
+// named no merger would otherwise write nothing, and the merger would wait for the merger fill's
+// read of GitHub. An applied write wrote them already.
 func upsertHeadRow(ctx context.Context, db Querier, head PullRequestHead) (bool, error) {
-	mergeCommit, mergedAt := "", (*time.Time)(nil)
+	mergeCommit, mergedAt, mergedBy := "", (*time.Time)(nil), (*string)(nil)
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
+		if head.MergedBy != "" {
+			mergedBy = &head.MergedBy
+		}
 	}
 	var applied bool
 	err := db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
-		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent,
+		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent, mergedBy,
 	).Scan(&applied)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
+	if mergedBy != nil && !applied {
+		if err := fillMergeFacts(ctx, db, head.Repo, head.Number, *mergedBy, mergedAt, mergeCommit); err != nil {
+			return false, fmt.Errorf("%w: fill the merge of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		}
+	}
 	return applied, nil
+}
+
+// fillMergeFactsQuery fills, on a merged row, each fact of its merge the row holds none of: $3 the
+// merger's login, $4 the merge time and $5 the merge commit (” for none). It changes no other
+// column, and none the row already holds, whatever the row's event_at: the facts of a merge never
+// change once made, so a merge event older than the row's newest observation still carries them
+// right. It runs in the transaction of the head write (UpsertPullRequestHead), so a failure stores
+// neither.
+const fillMergeFactsQuery = `
+	update pull_request_heads set
+		merged_by = coalesce(merged_by, $3),
+		merged_at = coalesce(merged_at, $4),
+		merge_commit_sha = case when merge_commit_sha = '' then $5 else merge_commit_sha end
+	where repo = $1 and number = $2 and state = 'merged'
+		and (merged_by is null or merged_at is null and $4::timestamptz is not null
+			or merge_commit_sha = '' and $5 <> '')`
+
+// fillMergeFacts runs fillMergeFactsQuery. It is a variable so a test can fail it, to show that a
+// failed fill stores nothing of the head write it belongs to.
+var fillMergeFacts = func(ctx context.Context, db Querier, repo string, number int, mergedBy string, mergedAt *time.Time, mergeCommit string) error {
+	rows, err := db.Query(ctx, fillMergeFactsQuery, repo, number, mergedBy, mergedAt, mergeCommit)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 // upsertHeadUnderCanonicalName writes head, which every caller has already keyed by the
@@ -2035,7 +2083,9 @@ func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, poo
 // The rule that judged it is the write's own (UpsertPullRequestHead binds
 // AttributionRuleVersion). The list form of a pull request carries merged_at but not merged, so
 // a merge is read from whichever of the two GitHub sent; merged_at is also the time the row
-// stores for the merge, so the reconcile's refresh of a merged row fills it (upsertHeadRow).
+// stores for the merge, so the reconcile's refresh of a merged row fills it (upsertHeadRow). The
+// merger is the answer's merged_by, which the list form leaves out, so a list's write keeps the
+// merger the row holds and leaves an unknown one to the merger fill.
 func headRow(repoFull string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
@@ -2043,7 +2093,7 @@ func headRow(repoFull string, payload pullRequestPayload, attributed headAttribu
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
 		AttributionComplete: attributed.complete, Title: payload.Title, URL: payload.HTMLURL,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
-		MergedAt: payload.MergedAt,
+		MergedAt: payload.MergedAt, MergedBy: mergedByLogin(payload),
 	}
 }
 
@@ -2532,6 +2582,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
+		MergedBy:  payload["merged_by"],
 		FromEvent: true, attributionCheck: check,
 	}, given)
 }

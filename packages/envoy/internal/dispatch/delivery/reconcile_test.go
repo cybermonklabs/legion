@@ -771,7 +771,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 	fake.handle("GET /repos/acme/gadgets/pulls/60", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 60, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/60",
-			"state": "closed", "merged": true, "updated_at": "2026-02-07T00:00:00Z",
+			"state": "closed", "merged": true, "merged_by": map[string]any{"login": "sjawhar"}, "updated_at": "2026-02-07T00:00:00Z",
 			"head": map[string]any{
 				"ref": "legion/" + own, "sha": sha,
 				"repo": map[string]any{"full_name": "acme/gadgets"},
@@ -838,7 +838,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
 			"number": 61, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/61",
-			"state": "closed", "merged": true, "updated_at": "2026-02-07T00:00:00Z",
+			"state": "closed", "merged": true, "merged_by": map[string]any{"login": "sjawhar"}, "updated_at": "2026-02-07T00:00:00Z",
 			"head": map[string]any{
 				"ref": "topic", "sha": sha,
 				"repo": map[string]any{"full_name": "acme/gadgets"},

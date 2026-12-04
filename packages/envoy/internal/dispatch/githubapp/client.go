@@ -1443,6 +1443,22 @@ func WithRequestObserver(ctx context.Context, observe func(RequestAnswer)) conte
 	return context.WithValue(ctx, requestObserverKey{}, observe)
 }
 
+// ErrRequestRefused is the error of a request the allowance on its context refused
+// (WithRequestAllowance): nothing of it was sent to GitHub.
+var ErrRequestRefused = errors.New("the request allowance refused the GitHub request")
+
+type requestAllowanceKey struct{}
+
+// WithRequestAllowance asks allow before each HTTP attempt made on ctx, including retries,
+// redirects, App installation lookups and token mints, as WithRequestObserver reports each one:
+// allow answers nil to let the attempt be sent, and an error to refuse it, and a refused attempt
+// is sent nowhere and answers ErrRequestRefused wrapping that error. It is what holds a bounded
+// reader's requests, in every process, to the count it may send (delivery's merger fill). Like the
+// observer, allow can run on a shared cache fetch's goroutine.
+func WithRequestAllowance(ctx context.Context, allow func(*http.Request) error) context.Context {
+	return context.WithValue(ctx, requestAllowanceKey{}, allow)
+}
+
 type requestObserverTransport struct {
 	client *Client
 	base   http.RoundTripper
@@ -1450,6 +1466,15 @@ type requestObserverTransport struct {
 }
 
 func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if allow, _ := req.Context().Value(requestAllowanceKey{}).(func(*http.Request) error); allow != nil {
+		if err := allow(req); err != nil {
+			// A RoundTripper closes the request's body whatever it answers.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, fmt.Errorf("%w: %w", ErrRequestRefused, err)
+		}
+	}
 	observe, _ := req.Context().Value(requestObserverKey{}).(func(RequestAnswer))
 	if observe == nil {
 		return t.base.RoundTrip(req)

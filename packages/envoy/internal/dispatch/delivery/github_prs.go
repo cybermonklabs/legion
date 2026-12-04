@@ -53,11 +53,22 @@ type githubUser struct {
 	Login string `json:"login"`
 }
 
+// mergedByLogin is the login of the account a pull request's answer names as its merger, "" where
+// it names none: an open pull request, a merge GitHub records no merger for, and the list form of
+// a commit's pull requests, which carries no merged_by at all.
+func mergedByLogin(payload pullRequestPayload) string {
+	if payload.MergedBy == nil {
+		return ""
+	}
+	return payload.MergedBy.Login
+}
+
 // pullRequestPayload is a pull request as GitHub's REST API answers it, limited to the fields
 // FetchPullRequest and the pull request head reader (pull_request_heads.go) read:
 // GET /repos/{owner}/{repo}/pulls/{number}, and each element of
 // GET /repos/{owner}/{repo}/commits/{sha}/pulls, which is the same object in its list form (it
-// carries merged_at but no merged, so a merge is read from whichever of the two GitHub sent).
+// carries merged_at but no merged and no merged_by, so a merge is read from whichever of the two
+// GitHub sent, and the list names no merger).
 type pullRequestPayload struct {
 	Number         int           `json:"number"`
 	Title          string        `json:"title"`
@@ -71,8 +82,11 @@ type pullRequestPayload struct {
 	UpdatedAt      *time.Time    `json:"updated_at"`
 	MergedAt       *time.Time    `json:"merged_at"`
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
-	Additions      int           `json:"additions"`
-	Deletions      int           `json:"deletions"`
+	// MergedBy is the account that merged the pull request, null while it is open and where GitHub
+	// records no merger (mergedByLogin).
+	MergedBy  *githubUser `json:"merged_by"`
+	Additions int         `json:"additions"`
+	Deletions int         `json:"deletions"`
 	// Locked reports whether GitHub locked the pull request conversation.
 	Locked bool `json:"locked"`
 	Head   struct {
@@ -171,8 +185,26 @@ func FetchPullRequest(ctx context.Context, client *githubapp.Client, owner, repo
 // githubapp.ErrRepositoryUnreadable, which a caller stamps the row for rather than retrying it
 // every pass (RefreshPullRequestHead).
 func fetchPullRequestPayload(ctx context.Context, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
+	return readPullRequestPayload(owner, repo, number, func(path string) ([]byte, int, http.Header, error) {
+		return readGitHubPage(ctx, client, token, path)
+	})
+}
+
+// fetchPullRequestPayloadOnce is fetchPullRequestPayload asked once: no try of it is asked again,
+// a 5xx included (askGitHubPage asks again on one), so a failed read goes back to its caller, the
+// merger fill, which reads the row again only in a later pass and behind every row not yet tried.
+// Its answer is decoded and its errors mapped exactly as fetchPullRequestPayload's.
+func fetchPullRequestPayloadOnce(ctx context.Context, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
+	return readPullRequestPayload(owner, repo, number, func(path string) ([]byte, int, http.Header, error) {
+		return client.Read(ctx, token, path)
+	})
+}
+
+// readPullRequestPayload is the read of GET /repos/{owner}/{repo}/pulls/{number} through read,
+// with the decoding and the error mapping fetchPullRequestPayload describes.
+func readPullRequestPayload(owner, repo string, number int, read func(path string) ([]byte, int, http.Header, error)) (pullRequestPayload, error) {
 	pullPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
-	body, status, header, err := readGitHubPage(ctx, client, token, pullPath)
+	body, status, header, err := read(pullPath)
 	if err != nil {
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}

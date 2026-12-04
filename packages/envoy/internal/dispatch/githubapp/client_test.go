@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -870,6 +871,105 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed %+v, want %+v", got, want)
+	}
+}
+
+// A request allowance on a context is asked before each HTTP attempt the client makes on it: the
+// installation lookup and the token mint of a cold cache, a read, a redirect the client follows,
+// and a caller's retry of a read, each once. The attempt it refuses is sent nowhere, answers
+// ErrRequestRefused wrapping the allowance's own answer, and every attempt after it on that
+// context is asked again.
+func TestARequestAllowanceRefusesTheAttemptPastIt(t *testing.T) {
+	const pull = "/repos/acme/web/pulls/17"
+	var mu sync.Mutex
+	var received []string
+	base := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			received = append(received, r.Method+" "+r.URL.Path)
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /repos/acme/web/installation":
+				fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","pull_requests":"read"}}`)
+			case "POST /app/installations/7/access_tokens":
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_allowed","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			case "GET /repos/acme/web/pulls/16":
+				w.Header().Set("Location", pull)
+				w.WriteHeader(http.StatusMovedPermanently)
+			case "GET " + pull:
+				fmt.Fprint(w, `{"number":17}`)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	_, pemText := testKeyPEM(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(received)
+	}
+	var asked []string
+	allowed := 0
+	refusal := errors.New("this minute's count is spent")
+	ctx := WithRequestAllowance(t.Context(), func(r *http.Request) error {
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		if allowed == 0 {
+			return refusal
+		}
+		allowed--
+		return nil
+	})
+
+	// A cold cache: the installation lookup and the token mint each ask.
+	allowed = 2
+	token, err := client.RepositoryToken(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("mint the token: %v", err)
+	}
+	// A read the client follows a redirect of asks for both of its attempts, and a caller's retry
+	// of the read asks again.
+	allowed = 4
+	for range 2 {
+		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/16"); err != nil || status != http.StatusOK {
+			t.Fatalf("read through the redirect: status=%d err=%v", status, err)
+		}
+	}
+	want := []string{
+		"GET /repos/acme/web/installation", "POST /app/installations/7/access_tokens",
+		"GET /repos/acme/web/pulls/16", "GET " + pull, "GET /repos/acme/web/pulls/16", "GET " + pull,
+	}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("the allowance was asked for\n%q\nwant\n%q", asked, want)
+	}
+	// One attempt left: the redirect's first attempt is sent, and the attempt it redirects to is
+	// refused, sending nothing.
+	allowed = 1
+	before := len(sent())
+	_, _, _, err = client.Read(ctx, token, "/repos/acme/web/pulls/16")
+	if !errors.Is(err, ErrRequestRefused) || !errors.Is(err, refusal) {
+		t.Fatalf("the read past the allowance: err = %v, want ErrRequestRefused wrapping the allowance's answer", err)
+	}
+	if got := sent()[before:]; !slices.Equal(got, []string{"GET /repos/acme/web/pulls/16"}) {
+		t.Fatalf("GitHub received %q for the read past the allowance, want the redirect's first attempt alone", got)
+	}
+	// Nothing left: the next read sends nothing at all, and the allowance was asked once for it.
+	asked, before = nil, len(sent())
+	if _, _, _, err := client.Read(ctx, token, pull); !errors.Is(err, ErrRequestRefused) {
+		t.Fatalf("a read with the allowance spent: err = %v, want ErrRequestRefused", err)
+	}
+	if got := sent()[before:]; len(got) != 0 {
+		t.Fatalf("GitHub received %q for a read the allowance refused, want nothing", got)
+	}
+	if !slices.Equal(asked, []string{"GET " + pull}) {
+		t.Fatalf("the refused read asked the allowance for %q, want its one attempt", asked)
 	}
 }
 

@@ -536,12 +536,22 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	putStepOK(t, handler, fixture.key, runID, withFields(stepIdentity(daemonSessionOf("BATCH")), map[string]any{
 		"result": "passed", "ended_at": end, "session": sessionActor()["id"], "model": runModel,
 	}))
+	// A merged pull request beside an open one: both pull request statements run in batch 1.
+	mergedAt := time.Now().UTC()
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: "acme/batch", number: 6, state: "merged", issue: fixture.key, eventAt: &mergedAt, mergedAt: &mergedAt,
+			mergeCommit: strings.Repeat("6", 40), mergedBy: "sjawhar"},
+		pullRequestHead{repo: "acme/batch", number: 7, state: "open", issue: fixture.key, eventAt: &mergedAt},
+	)
 	counter.take()
 
 	response := countedIssueRead(t, handler, fixture.key)
 	batched := counter.take()
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if merged, _ := decodeBody[map[string]any](t, response)["merged_pull_requests"].([]any); len(merged) != 1 {
+		t.Errorf("the read lists the merged pull requests %v, want the one merge", merged)
 	}
 	if len(batched) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
@@ -599,12 +609,14 @@ func issueRowReadPath(key string) string {
 // thousands of bytes.
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		issueRowStatement:           "issueRowStatement",
-		issueExternalLinksStatement: "issueExternalLinksStatement",
-		issueArtifactsStatement:     "issueArtifactsStatement",
-		issueBlocksStatement:        "issueBlocksStatement",
-		issueChildrenStatement:      "issueChildrenStatement",
-		issueCommentCountStatement:  "issueCommentCountStatement",
+		issueRowStatement:                "issueRowStatement",
+		issueExternalLinksStatement:      "issueExternalLinksStatement",
+		issueArtifactsStatement:          "issueArtifactsStatement",
+		issueBlocksStatement:             "issueBlocksStatement",
+		issueChildrenStatement:           "issueChildrenStatement",
+		issueCommentCountStatement:       "issueCommentCountStatement",
+		issuePullRequestStatement:        "issuePullRequestStatement",
+		issueMergedPullRequestsStatement: "issueMergedPullRequestsStatement",
 	}
 	names := make([]string, len(statements))
 	for index, statement := range statements {

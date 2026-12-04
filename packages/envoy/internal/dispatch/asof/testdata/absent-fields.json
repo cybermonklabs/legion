@@ -248,6 +248,7 @@
     "/design_gates",
     "/holder_state",
     "/last_seen",
+    "/merged_pull_requests",
     "/open_asks/*/anchor/block_id",
     "/open_asks/*/answer/id",
     "/open_asks/*/approval/documents",

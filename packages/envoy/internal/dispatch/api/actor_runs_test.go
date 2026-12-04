@@ -449,10 +449,11 @@ func wireActorFields() map[actorField]bool {
 }
 
 // Every Actor field of the wire is a field the binding reaches: an entry of actorWrites with the
-// field that holds its write's time and the source of its issue, or a field that binds no run,
-// with its reason. Each entry names an issue source that exists: its own field, a field of a
-// struct that holds its struct in some answer, or the route. A field a later change adds to an
-// answer fails here until it is named.
+// field that holds its write's time and the source of its issue, a field the binding names from a
+// step run itself (actorFieldsOfARun: a bot's merge's session), or a field that binds no run, with
+// its reason. Each entry names an issue source that exists: its own field, a field of a struct
+// that holds its struct in some answer, or the route. A field a later change adds to an answer
+// fails here until it is named.
 func TestEveryActorFieldOfTheWireIsInTheBinding(t *testing.T) {
 	t.Parallel()
 	wire := wireActorFields()
@@ -460,16 +461,22 @@ func TestEveryActorFieldOfTheWireIsInTheBinding(t *testing.T) {
 	for field := range wire {
 		_, bound := actorWriteByField[field]
 		_, noIssue := actorFieldsOfNoIssue[field]
+		_, ofARun := actorFieldsOfARun[field]
 		switch {
-		case bound && noIssue:
-			t.Errorf("%s.%s is named as a binding and as one that binds no run", field.holder, field.field)
-		case !bound && !noIssue:
-			t.Errorf("the answers hold the Actor field %s.%s, which actorWrites names neither with its time and its issue nor as a field that binds no run", field.holder, field.field)
+		case bound && noIssue, bound && ofARun, noIssue && ofARun:
+			t.Errorf("%s.%s is named in more than one of actorWrites, actorFieldsOfARun and the fields that bind no run", field.holder, field.field)
+		case !bound && !noIssue && !ofARun:
+			t.Errorf("the answers hold the Actor field %s.%s, which actorWrites names neither with its time and its issue nor as a field that binds no run, and the binding names from no run", field.holder, field.field)
 		}
 	}
 	for field, reason := range actorFieldsOfNoIssue {
 		if !wire[field] {
 			t.Errorf("%s.%s binds no run (%s), and no answer holds it", field.holder, field.field, reason)
+		}
+	}
+	for field, reason := range actorFieldsOfARun {
+		if !wire[field] {
+			t.Errorf("%s.%s is named from a run (%s), and no answer holds it", field.holder, field.field, reason)
 		}
 	}
 	for _, entry := range actorWrites {

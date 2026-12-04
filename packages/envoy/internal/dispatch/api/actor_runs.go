@@ -189,6 +189,14 @@ var actorFieldsOfNoIssue = map[actorField]string{
 	{typeOf[model.Priority](), "MadeBy"}:               "a priority is a write on no issue",
 }
 
+// actorFieldsOfARun are the Actor fields of the wire that no write stores, which the binding names
+// from a step run itself: a bot's merge's session (issuePullRequestMerger.Session), the session of
+// the one passed merger run of the pull request's own issue whose start and end hold the merge's
+// time (matchMergerRun), with that run.
+var actorFieldsOfARun = map[actorField]string{
+	{typeOf[issuePullRequestMerger](), "Session"}: "the session of the issue's one passed merger run whose window holds the merge, which the binding names with that run",
+}
+
 var (
 	actorWriteByField = func() map[actorField]*actorWrite {
 		table := make(map[actorField]*actorWrite, len(actorWrites))
@@ -203,6 +211,7 @@ var (
 	actorSliceType = reflect.TypeFor[[]model.Actor]()
 	actorTimeType  = reflect.TypeFor[time.Time]()
 	advisedType    = reflect.TypeFor[advisedResponse]()
+	mergerType     = reflect.TypeFor[issuePullRequestMerger]()
 	boundTypes     sync.Map
 	actorHolders   sync.Map
 )
@@ -225,6 +234,10 @@ func holdsActorWrite(t reflect.Type, visiting map[reflect.Type]bool) bool {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return holdsActorWrite(t.Elem(), visiting)
 	case reflect.Struct:
+		// A pull request's merger is where the binding names a bot's merge's session (merger).
+		if t == mergerType {
+			return true
+		}
 		if visiting[t] {
 			return false
 		}
@@ -253,6 +266,9 @@ type actorSite struct {
 	at    time.Time
 	issue string
 	path  string
+	// merger is a bot's merge, whose session the binding names from the merger run that holds
+	// at, where the actor sites' sessions are the ones their writes stored.
+	merger bool
 }
 
 // runWalk walks the values of an answer for the actors of actorWrites. In its collecting form it
@@ -265,8 +281,10 @@ type runWalk struct {
 	routeIssue func() string
 	apply      bool
 	runs       []*model.ActorRun
-	next       int
-	sites      []actorSite
+	// sessions is, beside runs, the session of each merger site's run.
+	sessions []string
+	next     int
+	sites    []actorSite
 }
 
 // walk visits v, an addressable value of an answer, at the place path names.
@@ -297,9 +315,34 @@ func (w *runWalk) walk(v reflect.Value, path string, ancestors []reflect.Value) 
 			w.elements(v, path, ancestors)
 		}
 	case reflect.Struct:
+		if v.Type() == mergerType {
+			w.merger(v, path)
+			return
+		}
 		if mayHoldActorWrite(v.Type()) {
 			w.fields(v, path, append(ancestors[:len(ancestors):len(ancestors)], v), map[string]bool{})
 		}
+	}
+}
+
+// merger visits a pull request's merger, v, a value of the answer: in the collecting walk it lists
+// a bot's merger that names no session yet as a site of the pull request's issue at its merge
+// time; in the applying walk it names, as the merger's session, the session of the run the
+// collecting walk's list gave that site, with that run. A person's merge, and a bot's merge the
+// list gave no run, name no session.
+func (w *runWalk) merger(v reflect.Value, path string) {
+	merger := v.Addr().Interface().(*issuePullRequestMerger)
+	if !merger.Bot || merger.Session != nil || merger.issue == "" || merger.mergedAt == nil {
+		return
+	}
+	if !w.apply {
+		w.sites = append(w.sites, actorSite{at: *merger.mergedAt, issue: merger.issue, path: path + "/session", merger: true})
+		return
+	}
+	run, session := w.runs[w.next], w.sessions[w.next]
+	w.next++
+	if run != nil {
+		merger.Session = &model.Actor{Kind: "session", ID: session, Run: run}
 	}
 }
 
@@ -568,6 +611,35 @@ func matchRun(records map[string]workflowstore.IssueRuns, issue, session string,
 	return &model.ActorRun{ID: found.ID, Issue: issue, Model: found.Model}
 }
 
+// mergerRole and passedResult are the role and the result of the step run that merged a pull
+// request, as the Legion daemon records it.
+const (
+	mergerRole   = "merger"
+	passedResult = "passed"
+)
+
+// matchMergerRun is the run that merged issue's pull request at at, and its session: the one run
+// of issue itself (not a child's) whose record has role merger, result passed and names its
+// session, and whose start and end hold at, both bounds inclusive. None, or two or more, give nil.
+func matchMergerRun(records map[string]workflowstore.IssueRuns, issue string, at time.Time) (*model.ActorRun, string) {
+	var found *workflowstore.Step
+	for index := range records[issue].Steps {
+		step := &records[issue].Steps[index]
+		if step.Role != mergerRole || step.Result != passedResult || step.Session == "" ||
+			step.StartedAt == nil || step.EndedAt == nil || at.Before(*step.StartedAt) || at.After(*step.EndedAt) {
+			continue
+		}
+		if found != nil {
+			return nil, ""
+		}
+		found = step
+	}
+	if found == nil {
+		return nil, ""
+	}
+	return &model.ActorRun{ID: found.ID, Issue: issue, Model: found.Model}, found.Session
+}
+
 // collectSites lists the session actors the answers hold, each with the time of its write and
 // its issue, in the order they stand in the answers.
 func collectSites(routeIssue func() string, paths bool, answers []any) []actorSite {
@@ -590,20 +662,26 @@ func settable(answer any) reflect.Value {
 	return v.Elem()
 }
 
-// applyRuns sets, in the answers, the runs of sites that records name, and does nothing where no
-// site has a run.
+// applyRuns sets, in the answers, the runs of sites that records name, and the session of each
+// bot's merge its merger run names, and does nothing where no site has a run.
 func applyRuns(records map[string]workflowstore.IssueRuns, sites []actorSite, routeIssue func() string, answers []any) {
 	runs := make([]*model.ActorRun, len(sites))
+	sessions := make([]string, len(sites))
 	matched := false
 	for index, site := range sites {
-		if runs[index] = matchRun(records, site.issue, site.id, site.at); runs[index] != nil {
+		if site.merger {
+			runs[index], sessions[index] = matchMergerRun(records, site.issue, site.at)
+		} else {
+			runs[index] = matchRun(records, site.issue, site.id, site.at)
+		}
+		if runs[index] != nil {
 			matched = true
 		}
 	}
 	if !matched {
 		return
 	}
-	walk := &runWalk{routeIssue: routeIssue, apply: true, runs: runs}
+	walk := &runWalk{routeIssue: routeIssue, apply: true, runs: runs, sessions: sessions}
 	for _, answer := range answers {
 		if target := settable(answer); target.IsValid() {
 			walk.walk(target, "", nil)
@@ -717,10 +795,12 @@ func issuesOf(sites []actorSite) []string {
 // answer cannot say which run the actor's write was made in. A run the table of the route holds no
 // pointer for is not named (a route whose answer names none of them has no `run` member to
 // hold), which TestEveryRunOfAnAnswerAtACutIsNamed keeps from happening for a route of kind
-// answers.
+// answers. A bot's merge names no session at a cut, which reads no pull request.
 func leaveOutRuns(ctx context.Context, sites []actorSite) {
 	for _, site := range sites {
-		leaveOutHeld(ctx, site.path+"/run")
+		if !site.merger {
+			leaveOutHeld(ctx, site.path+"/run")
+		}
 	}
 }
 

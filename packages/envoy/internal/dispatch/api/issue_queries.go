@@ -1269,7 +1269,8 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
 // prepared statements. The other callbacks run against an issue with no row, answer empty lists,
 // and readIssue drops them with the rest of the read.
-// Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement).
+// Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement) and
+// every merged pull request of the issue (issueMergedPullRequestsStatement).
 // An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
 // pull request rather than returning it, for the reason above.
 //
@@ -1339,6 +1340,12 @@ type issueDetail struct {
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
 	// has it.
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
+	// MergedPullRequests is every merged pull request pull_request_heads attributes to the issue,
+	// the newest merge first (issueMergedPullRequestsStatement), each with its merge commit and its
+	// merger: an issue reopened after a merge names its open pull request above, and its earlier
+	// merge here. An issue with no merge leaves it out, and so does a read at a cut, since
+	// pull_request_heads keeps only each pull request's present state.
+	MergedPullRequests []issuePullRequest `json:"merged_pull_requests,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -1367,9 +1374,10 @@ type issueDetail struct {
 	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
-// issuePullRequest is the pull request an issue's read names (issueDetail.PullRequest): its
-// repository, under the name pull_request_heads keys its row by, its number, its state and its
-// address on GitHub.
+// issuePullRequest is the pull request an issue's read names (issueDetail.PullRequest, and each of
+// issueDetail.MergedPullRequests): its repository, under the name pull_request_heads keys its row
+// by, its number, its state and its address on GitHub, and, once merged, its merge commit and its
+// merger where the row holds them.
 type issuePullRequest struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
@@ -1377,6 +1385,29 @@ type issuePullRequest struct {
 	// URL is the address the row stores, the one GitHub's event or read named, else
 	// https://github.com/<repo>/pull/<number> where the row stores none (scanIssuePullRequest).
 	URL string `json:"url"`
+	// MergeCommit is the commit GitHub made when the pull request merged, for a merged row that
+	// holds one (pull_request_heads.merge_commit_sha).
+	MergeCommit string `json:"merge_commit,omitempty"`
+	// Merger is who merged it, for a merged row that names its merger (pull_request_heads.merged_by,
+	// from the `pull_request` event or the merger fill's read of GitHub). An unknown merger is no
+	// member.
+	Merger *issuePullRequestMerger `json:"merger,omitempty"`
+}
+
+// issuePullRequestMerger is the account that merged a pull request: its GitHub login, and whether
+// it is an App's account (bot: GitHub ends every App account's login with "[bot]"; a person's
+// login holds no brackets). A bot's merge names, as its session, the agent session of the one step
+// run of the pull request's own issue that has role merger, ended passed, names its session and
+// holds the merge's time, both bounds inclusive, with that run (the run binding, matchMergerRun);
+// any other merge names no session.
+type issuePullRequestMerger struct {
+	Login   string       `json:"login"`
+	Bot     bool         `json:"bot"`
+	Session *model.Actor `json:"session,omitempty"`
+	// issue and mergedAt are the issue the pull request is attributed to and the time it merged,
+	// which the run binding reads the merger run by.
+	issue    string
+	mergedAt *time.Time
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
@@ -1413,6 +1444,7 @@ type issueRead struct {
 	designGates       []issueDesignGate
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	merged            []issuePullRequest
 	// runs is the step runs of the issue and of each direct child, which issueRowStatement
 	// selects as one more column of its row (workflowstore.StepRunsJSON): the records the answer's
 	// actors bind their runs from (bindRunsFrom). nil at a cut, which keeps no step history.
@@ -1430,8 +1462,9 @@ type issueRead struct {
 // It does not read the pull request either, since pull_request_heads keeps only the present
 // state of each pull request.
 //
-// One statement of the first batch has no sequential loader beside it: the issue's pull request
-// (issuePullRequestStatement), which this read alone answers.
+// Two statements of the first batch have no sequential loader beside them: the issue's pull
+// request (issuePullRequestStatement) and its merged pull requests
+// (issueMergedPullRequestsStatement), which this read alone answers.
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
 	if err != nil {
@@ -1439,8 +1472,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ReferencedByCount: parts.referencedByCount,
+		MergedPullRequests: parts.merged, CommentCount: parts.commentCount, Children: parts.children,
+		DesignGates: parts.designGates, ReferencedByCount: parts.referencedByCount,
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
@@ -1529,6 +1562,20 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			}
 			read.pullRequest = pullRequest
 			return err
+		})
+		// Every merged pull request of the issue, beside the one pull_request selects, in the same
+		// batch and only where that statement is: the earlier merge of an issue reopened after it
+		// names its merger too.
+		first.Queue(issueMergedPullRequestsStatement, key).Query(func(rows pgx.Rows) error {
+			defer rows.Close()
+			for rows.Next() {
+				merged, err := scanIssuePullRequest(rows)
+				if err != nil {
+					return err
+				}
+				read.merged = append(read.merged, *merged)
+			}
+			return rows.Err()
 		})
 	}
 	if parts.designGates && !atCut {
@@ -1774,24 +1821,58 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 //
 // It answers no row for an issue none is attributed to. Its filter is the leading column of
 // pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of
-// pull requests. scanIssuePullRequest decodes it.
+// pull requests. scanIssuePullRequest decodes it, with the merge facts of a merged row
+// (issuePullRequestColumns).
 const issuePullRequestStatement = `
-		select repo, number, state, url from pull_request_heads
+		select ` + issuePullRequestColumns + ` from pull_request_heads
 		where issue_key = $1
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, merged_at desc nulls last, number desc
 		limit 1
 	`
 
-// scanIssuePullRequest decodes the row issuePullRequestStatement answers. Its address is the url
-// the row stores, else https://github.com/<repo>/pull/<number>, the one GitHub gives the pull
-// request, where the row stores none: an empty url, the column's default.
+// issueMergedPullRequestsStatement reads every merged pull request pull_request_heads attributes
+// to an issue, $1 its key, the newest merge first by merged_at, rows with no merged_at after every
+// row with one, the higher number first on a tie: the order issuePullRequestStatement takes among
+// merged rows. It answers no row for an issue with no merge. scanIssuePullRequest decodes each.
+const issueMergedPullRequestsStatement = `
+		select ` + issuePullRequestColumns + ` from pull_request_heads
+		where issue_key = $1 and state = 'merged'
+		order by merged_at desc nulls last, number desc
+	`
+
+// issuePullRequestColumns are the columns of a pull request an issue's read answers, in the order
+// scanIssuePullRequest scans them.
+const issuePullRequestColumns = `repo, number, state, url, merge_commit_sha, merged_at, merged_by, issue_key`
+
+// scanIssuePullRequest decodes one row of issuePullRequestColumns. Its address is the url the row
+// stores, else https://github.com/<repo>/pull/<number>, the one GitHub gives the pull request,
+// where the row stores none: an empty url, the column's default. A merged row names its merge
+// commit where it holds one, and its merger where it holds one, a login ending in "[bot]" an App's
+// account (issuePullRequestMerger), with the issue and the merge time the run binding reads its
+// merger run by. Only a merged row names either: an open row's stored commit is no merge.
 func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 	var pullRequest issuePullRequest
-	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
+	var mergeCommit string
+	var mergedAt *time.Time
+	var mergedBy, issue *string
+	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL,
+		&mergeCommit, &mergedAt, &mergedBy, &issue); err != nil {
 		return nil, err
 	}
 	if pullRequest.URL == "" {
 		pullRequest.URL = "https://github.com/" + pullRequest.Repo + "/pull/" + strconv.Itoa(pullRequest.Number)
+	}
+	if pullRequest.State != "merged" {
+		return &pullRequest, nil
+	}
+	pullRequest.MergeCommit = mergeCommit
+	if mergedBy != nil {
+		pullRequest.Merger = &issuePullRequestMerger{
+			Login: *mergedBy, Bot: strings.HasSuffix(*mergedBy, "[bot]"), mergedAt: mergedAt,
+		}
+		if issue != nil {
+			pullRequest.Merger.issue = *issue
+		}
 	}
 	return &pullRequest, nil
 }

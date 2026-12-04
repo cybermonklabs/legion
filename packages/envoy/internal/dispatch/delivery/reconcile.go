@@ -61,6 +61,9 @@ type Reconcile struct {
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
 	// goes through it, and nil records nothing.
 	gitHubReads githubreads.Recorder
+	// mergerFill is the merger fill's clock and waits (merger_fill.go), the real ones unless a
+	// test sets its own.
+	mergerFill mergerFillTiming
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
@@ -192,6 +195,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // population, the deploy repository, its workflow paths) or run against the deploy repository's
 // own grants.
 //
+// The merger fill (fillMergers, merger_fill.go) is the last step, on every way out of the pass,
+// whatever the settings say: it asks GitHub who merged each merged pull request whose row names
+// no merger, bounded each minute across every process, and ends before the next tick. Its
+// failures are logged and, like the runs backfills', fail nothing of the pass.
+//
 // The intake's NATS consumer follows the same split: it binds its durable and writes every
 // `pull_request` envelope's head row whatever the settings say, and hands its delivery-timeline
 // work to the settings (Intake.Run, route). Its first bind starts at the stream's next sequence,
@@ -213,6 +221,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	// The merger fill is the pass's last step on every way out of it, the delivery settings read
+	// or not: it reads GitHub for the merger of each merged pull request no event named one for,
+	// under this pass's lease, after every other step has run (fillMergers).
+	defer r.fillMergers(ctx)
 	now := time.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	var closeErr error

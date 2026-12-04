@@ -2,21 +2,29 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // seedHeadIssue records one issue the attribution can name, in the project that owns
@@ -2464,4 +2472,395 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	if got := len(branches.compares); got != 0 {
 		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
 	}
+}
+
+// capturedRepo is the repository the GitHub answers under testdata/github-pulls were read from
+// (its README.md says how each was captured).
+const capturedRepo = "cybermonklabs/legion"
+
+// capturedBytes is the captured GitHub answer name, as GitHub gave it.
+func capturedBytes(t testing.TB, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "github-pulls", name))
+	if err != nil {
+		t.Fatalf("read the captured %s: %v", name, err)
+	}
+	return raw
+}
+
+// capturedObject is the captured GitHub answer name decoded as a webhook body's objects are.
+func capturedObject(t testing.TB, name string) map[string]any {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(capturedBytes(t, name), &object); err != nil {
+		t.Fatalf("decode the captured %s: %v", name, err)
+	}
+	return object
+}
+
+// capturedPayload is the captured pull request name decoded as Dispatch's GitHub reads decode one.
+func capturedPayload(t testing.TB, name string) pullRequestPayload {
+	t.Helper()
+	var payload pullRequestPayload
+	if err := json.Unmarshal(capturedBytes(t, name), &payload); err != nil {
+		t.Fatalf("decode the captured %s as a pull request: %v", name, err)
+	}
+	return payload
+}
+
+// capturedPullRequestEnvelope is the payload of the `pull_request` envelope the listener's own
+// writer (contracts.GithubEnvelopes) makes of the webhook body GitHub sends for action on the
+// captured pull request name: its action, number, the captured pull request, the captured
+// repository and, as the sender, the pull request's merger, else its author. Every GitHub value in
+// it is a captured one.
+func capturedPullRequestEnvelope(t testing.TB, name, action string) string {
+	t.Helper()
+	pull := capturedObject(t, name)
+	sender := pull["merged_by"]
+	if sender == nil {
+		sender = pull["user"]
+	}
+	body := map[string]any{
+		"action": action, "number": pull["number"], "pull_request": pull,
+		"repository": capturedObject(t, "repository.json"), "sender": sender,
+	}
+	delivery := "captured-" + strings.TrimSuffix(name, ".json") + "-" + action
+	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "pull_request", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
+	}, "@legion") {
+		if err := item.Validate(); err != nil {
+			t.Fatalf("the envelope of %s %s: %v", action, name, err)
+		}
+		var fields struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &fields); err == nil && fields.Kind == "pr" {
+			return item.Payload
+		}
+	}
+	t.Fatalf("the listener's writer makes no pull request envelope of %s %s", action, name)
+	return ""
+}
+
+// headMerge is what a head row holds of its pull request's merge, beside the facts a late merge
+// event must keep.
+type headMerge struct {
+	state, mergeCommit, title, headSHA string
+	mergedBy                           *string
+	mergedAt, unreadableAt, triedAt    *time.Time
+	eventAt                            *time.Time
+}
+
+func readHeadMerge(t testing.TB, ctx context.Context, pool *store.Pool, repo string, number int) headMerge {
+	t.Helper()
+	var merge headMerge
+	if err := pool.QueryRow(ctx, `
+		select state, merge_commit_sha, title, head_sha, merged_by, merged_at, merged_by_unreadable_at,
+			merged_by_tried_at, event_at
+		from pull_request_heads where repo = $1 and number = $2
+	`, repo, number).Scan(&merge.state, &merge.mergeCommit, &merge.title, &merge.headSHA, &merge.mergedBy,
+		&merge.mergedAt, &merge.unreadableAt, &merge.triedAt, &merge.eventAt); err != nil {
+		t.Fatalf("read the merge of %s#%d: %v", repo, number, err)
+	}
+	return merge
+}
+
+// shownLogin is a stored login for a failure's message.
+func shownLogin(login *string) string {
+	if login == nil {
+		return "no merger"
+	}
+	return *login
+}
+
+// requestLog records every request a fake GitHub is sent, the App's installation lookups, grants
+// and token mints included, as "<METHOD> <path>".
+type requestLog struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (l *requestLog) record(r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.seen = append(l.seen, r.Method+" "+r.URL.Path)
+}
+
+func (l *requestLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.seen)
+}
+
+// countedClient is the App client of the fake, whose every request log records.
+func (f *fakeGitHub) countedClient(log *requestLog) *githubapp.Client {
+	f.t.Helper()
+	return newAppClient(f.t, githubtest.Spec{Record: log.record, Handle: f.mux.ServeHTTP})
+}
+
+// A read of GitHub that answers a merged pull request stores its merger, the account GitHub names
+// in merged_by: a person's login (6553, merged by sjawhar) and an App's (6944, merged by
+// legion-implementer[bot]), which carries GitHub's bot mark, the "[bot]" GitHub ends every App
+// account's login with, exactly where GitHub types the account Bot. An open pull request (the
+// open one captured) has no merger.
+func TestAGitHubReadOfAMergedPullRequestStoresItsMerger(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for _, row := range []struct {
+		file string
+		want string
+	}{
+		{"6553.json", "sjawhar"},
+		{"6944.json", "legion-implementer[bot]"},
+		{"open.json", ""},
+	} {
+		payload := capturedPayload(t, row.file)
+		head := headRow(capturedRepo, payload, headAttributionResult{source: string(sourceNone)}, nil)
+		if head.MergedBy != row.want {
+			t.Errorf("%s reads the merger %q, want %q", row.file, head.MergedBy, row.want)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store %s: %v", row.file, err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, payload.Number)
+		if got := shownLogin(stored.mergedBy); (row.want == "" && stored.mergedBy != nil) || (row.want != "" && got != row.want) {
+			t.Errorf("%s's row holds %s, want %q", row.file, got, row.want)
+		}
+		mergedBy, _ := capturedObject(t, row.file)["merged_by"].(map[string]any)
+		bot := mergedBy != nil && mergedBy["type"] == "Bot"
+		if strings.HasSuffix(row.want, "[bot]") != bot {
+			t.Errorf("%s's merger %q carries the bot mark %t, and GitHub types it a Bot: %t", row.file, row.want, !bot, bot)
+		}
+	}
+}
+
+// A `pull_request` envelope stores the merger it names: the captured merges of a person (6553) and
+// of an App (6944), each closed, and the captured open pull request, opened, which names none. Each
+// body is built from captured objects alone and goes through the listener's own writer and
+// Dispatch's envelope intake, which asks GitHub nothing for them: each body is longer than an
+// envelope carries, so its attribution reads nothing.
+func TestAPullRequestEventStoresItsMergedBy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	requests := &requestLog{}
+	intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).countedClient(requests), nil, nil, unrenamed())
+	for _, row := range []struct {
+		file, action, want string
+	}{
+		{"6553.json", "closed", "sjawhar"},
+		{"6944.json", "closed", "legion-implementer[bot]"},
+		{"open.json", "opened", ""},
+	} {
+		if _, err := intake.route(ctx, nil, capturedPullRequestEnvelope(t, row.file, row.action)); err != nil {
+			t.Fatalf("the intake of %s %s: %v", row.action, row.file, err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, capturedPayload(t, row.file).Number)
+		if (row.want == "") != (stored.mergedBy == nil) || row.want != "" && *stored.mergedBy != row.want {
+			t.Errorf("after %s %s the row holds %s, want %q", row.action, row.file, shownLogin(stored.mergedBy), row.want)
+		}
+	}
+	if seen := requests.all(); len(seen) != 0 {
+		t.Errorf("the intake asked GitHub %q, want nothing", seen)
+	}
+}
+
+// A merge event that reaches Dispatch after a newer observation of its pull request, which named
+// no merger, fills the merge's facts the row lacks and keeps every newer fact: the upsert's
+// event-time guard refuses the older event's write whole, and its merge facts are filled apart
+// (fillMergeFacts). A merge time and commit the row holds are kept, and so is a merger. A fill
+// that fails stores nothing of the head write: the row and the events stand as they were.
+func TestALateMergeEventFillsTheMergerAndKeepsNewerFacts(t *testing.T) {
+	captured := capturedPayload(t, "6553.json")
+	newer := time.Date(2026, time.December, 2, 9, 0, 0, 0, time.UTC)
+	if !captured.UpdatedAt.Before(newer) {
+		t.Fatalf("the captured event is of %s, want it older than the row's %s", captured.UpdatedAt, newer)
+	}
+	const newerSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const newerTitle = "A title edited after the merge"
+	held := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
+	const heldCommit = "cccccccccccccccccccccccccccccccccccccccc"
+	someone := "someone-else"
+
+	// seed writes the newer observation through upsertHeadRow, merged, with the merge facts given,
+	// and answers the intake the event goes through, whose fake GitHub must be sent nothing.
+	seed := func(t *testing.T, mergedAt *time.Time, mergeCommit, mergedBy string) (*Intake, *requestLog, *store.Pool, context.Context) {
+		t.Helper()
+		pool, ctx := deliveryTestPool(t)
+		if _, err := upsertHeadRow(ctx, pool, PullRequestHead{
+			Repo: capturedRepo, Number: captured.Number, HeadSHA: newerSHA, HeadRef: captured.Head.Ref,
+			BaseRef: captured.Base.Ref, State: "merged", AttributionSource: string(sourceNone), Title: newerTitle,
+			URL: captured.HTMLURL, EventAt: &newer, MergedAt: mergedAt, MergeCommitSHA: mergeCommit, MergedBy: mergedBy,
+		}); err != nil {
+			t.Fatalf("store the newer observation: %v", err)
+		}
+		requests := &requestLog{}
+		return newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).countedClient(requests), nil, nil, unrenamed()), requests, pool, ctx
+	}
+	event := capturedPullRequestEnvelope(t, "6553.json", "closed")
+	keepsNewer := func(t *testing.T, stored headMerge) {
+		t.Helper()
+		if stored.title != newerTitle || stored.headSHA != newerSHA || stored.eventAt == nil || !stored.eventAt.Equal(newer) {
+			t.Errorf("the row holds title %q, head %s, event_at %v; want the newer observation's %q, %s, %s",
+				stored.title, stored.headSHA, stored.eventAt, newerTitle, newerSHA, newer)
+		}
+	}
+	noRequest := func(t *testing.T, requests *requestLog) {
+		t.Helper()
+		if seen := requests.all(); len(seen) != 0 {
+			t.Errorf("the intake asked GitHub %q, want nothing", seen)
+		}
+	}
+
+	t.Run("a row that holds the merge time and commit keeps them and gains the merger", func(t *testing.T) {
+		intake, requests, pool, ctx := seed(t, &held, heldCommit, "")
+		if _, err := intake.route(ctx, nil, event); err != nil {
+			t.Fatalf("the intake of the merge: %v", err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number)
+		if shownLogin(stored.mergedBy) != "sjawhar" {
+			t.Errorf("the row holds %s, want the event's sjawhar", shownLogin(stored.mergedBy))
+		}
+		if stored.mergedAt == nil || !stored.mergedAt.Equal(held) || stored.mergeCommit != heldCommit {
+			t.Errorf("the row holds the merge %v at %s, want the %s at %s it held", stored.mergedAt, stored.mergeCommit, held, heldCommit)
+		}
+		keepsNewer(t, stored)
+		noRequest(t, requests)
+	})
+
+	t.Run("a row that holds no merge time and commit gains the event's", func(t *testing.T) {
+		intake, requests, pool, ctx := seed(t, nil, "", "")
+		if _, err := intake.route(ctx, nil, event); err != nil {
+			t.Fatalf("the intake of the merge: %v", err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number)
+		if shownLogin(stored.mergedBy) != "sjawhar" {
+			t.Errorf("the row holds %s, want the event's sjawhar", shownLogin(stored.mergedBy))
+		}
+		if stored.mergedAt == nil || !stored.mergedAt.Equal(*captured.MergedAt) || stored.mergeCommit != *captured.MergeCommitSHA {
+			t.Errorf("the row holds the merge %v at %s, want the event's %s at %s", stored.mergedAt, stored.mergeCommit,
+				*captured.MergedAt, *captured.MergeCommitSHA)
+		}
+		keepsNewer(t, stored)
+		noRequest(t, requests)
+	})
+
+	t.Run("a row that holds a merger keeps it", func(t *testing.T) {
+		intake, requests, pool, ctx := seed(t, &held, heldCommit, someone)
+		if _, err := intake.route(ctx, nil, event); err != nil {
+			t.Fatalf("the intake of the merge: %v", err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number)
+		if shownLogin(stored.mergedBy) != someone {
+			t.Errorf("the row holds %s, want the %s it held", shownLogin(stored.mergedBy), someone)
+		}
+		keepsNewer(t, stored)
+		noRequest(t, requests)
+	})
+
+	t.Run("a fill that fails stores nothing of the head write", func(t *testing.T) {
+		intake, requests, pool, ctx := seed(t, nil, "", "")
+		failed := errors.New("the fill of the merge facts failed")
+		previous := fillMergeFacts
+		fillMergeFacts = func(context.Context, Querier, string, int, string, *time.Time, string) error { return failed }
+		t.Cleanup(func() { fillMergeFacts = previous })
+		row := func() (string, int) {
+			var text string
+			var count int
+			if err := pool.QueryRow(ctx, `
+				select (select to_jsonb(h)::text from pull_request_heads h where repo = $1 and number = $2),
+					(select count(*) from events)
+			`, capturedRepo, captured.Number).Scan(&text, &count); err != nil {
+				t.Fatalf("read the row and the events: %v", err)
+			}
+			return text, count
+		}
+		beforeRow, beforeEvents := row()
+		_, err := intake.route(ctx, nil, event)
+		if !errors.Is(err, ErrHeadNotStored) || !errors.Is(err, failed) {
+			t.Fatalf("the intake of the merge answered %v, want ErrHeadNotStored over the failed fill", err)
+		}
+		afterRow, afterEvents := row()
+		if afterRow != beforeRow || afterEvents != beforeEvents {
+			t.Errorf("after the failed fill the row is\n%s\nwith %d events, want\n%s\nwith %d", afterRow, afterEvents, beforeRow, beforeEvents)
+		}
+		noRequest(t, requests)
+	})
+}
+
+// A commit's pull request list, which GitHub answers with merged_at and without merged or
+// merged_by, writes no merger: a row that holds one keeps it, and a row that holds none keeps none
+// and stays a row the merger fill reads, with no merged_by_unreadable_at and no
+// merged_by_tried_at, as its next pass shows.
+func TestACommitListReadKeepsAKnownMergerAndLeavesAnUnknownOneEligible(t *testing.T) {
+	t.Parallel()
+	captured := capturedPayload(t, "6944.json")
+	sha := *captured.MergeCommitSHA
+	listed := capturedBytes(t, "commit-pulls-6944.json")
+	var list []map[string]any
+	if err := json.Unmarshal(listed, &list); err != nil || len(list) != 1 {
+		t.Fatalf("the captured list holds %d pull requests (%v), want 6944 alone", len(list), err)
+	}
+	if _, named := list[0]["merged_by"]; named {
+		t.Fatal("the captured list names a merger; this test is of a list that names none")
+	}
+	github := func(t *testing.T) (*githubapp.Client, *requestLog) {
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/cybermonklabs/legion/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("sha") != sha {
+				t.Errorf("the list of %s was asked, want %s's", r.PathValue("sha"), sha)
+			}
+			_, _ = w.Write(listed)
+		})
+		fake.handle("GET /repos/cybermonklabs/legion/pulls/6944/commits", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`[]`))
+		})
+		fake.handle("GET /repos/cybermonklabs/legion/pulls/6944", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(capturedBytes(t, "6944.json"))
+		})
+		requests := &requestLog{}
+		return fake.countedClient(requests), requests
+	}
+
+	t.Run("a row that holds a merger keeps it", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		older := captured.CreatedAt
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: capturedRepo, Number: captured.Number, HeadSHA: captured.Head.SHA, HeadRef: captured.Head.Ref,
+			BaseRef: captured.Base.Ref, State: "merged", AttributionSource: string(sourceNone), Title: captured.Title,
+			EventAt: &older, MergedAt: captured.MergedAt, MergeCommitSHA: sha, MergedBy: "legion-implementer[bot]",
+		}); err != nil {
+			t.Fatalf("store the row with its merger: %v", err)
+		}
+		client, _ := github(t)
+		if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, capturedRepo, sha, time.Now()); err != nil {
+			t.Fatalf("read the commit's pull requests: %v", err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number)
+		if stored.state != "merged" || shownLogin(stored.mergedBy) != "legion-implementer[bot]" {
+			t.Errorf("after the list's write the row is %s with %s, want merged with the merger it held", stored.state, shownLogin(stored.mergedBy))
+		}
+	})
+
+	t.Run("a row that holds none keeps none and the fill reads it", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		client, requests := github(t)
+		if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, capturedRepo, sha, time.Now()); err != nil {
+			t.Fatalf("read the commit's pull requests: %v", err)
+		}
+		stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number)
+		if stored.state != "merged" || stored.mergedBy != nil || stored.unreadableAt != nil || stored.triedAt != nil {
+			t.Fatalf("after the list's write the row is %s with %s, unreadable at %v, tried at %v; want merged with no merger, never read by the fill",
+				stored.state, shownLogin(stored.mergedBy), stored.unreadableAt, stored.triedAt)
+		}
+		before := len(requests.all())
+		testFill(t, pool, client, unrenamed(), endTheMinute).fillMergers(ctx)
+		if reads := pullReads(requests.all()[before:]); !slices.Equal(reads, []string{"GET /repos/cybermonklabs/legion/pulls/6944"}) {
+			t.Errorf("the fill read %q, want 6944 once", reads)
+		}
+		if stored := readHeadMerge(t, ctx, pool, capturedRepo, captured.Number); shownLogin(stored.mergedBy) != "legion-implementer[bot]" {
+			t.Errorf("after the fill the row holds %s, want legion-implementer[bot]", shownLogin(stored.mergedBy))
+		}
+	})
 }

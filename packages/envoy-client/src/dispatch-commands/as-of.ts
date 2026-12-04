@@ -97,6 +97,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   takeable_at: "when another session may take the claim",
   design_gates: "the design gates",
   pull_request: "the pull request",
+  merged_pull_requests: "the merged pull requests",
   referenced_by_count: "how many nodes reference each item now",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
