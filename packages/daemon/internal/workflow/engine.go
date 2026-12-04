@@ -1203,9 +1203,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// Two claims of one issue can hold one role — the agent of a key on a step of another role,
-	// beside that role's own claim of an earlier version of the plan — and the role's row names the
-	// one that works its step (record.WorkerClaim). A completion from the other is no report of
+	// Two claims of one issue can hold one role (record.WorkerClaim), and the role's row names the
+	// one that works its step. A completion from the other is no report of
 	// the step: taken, it would move the issue and write its own claim on the row, and every later
 	// start and message of the step would reach it. It is refused before this transaction writes
 	// anything (intake.StepWorkerFence says what the route can have recorded by then), and left
@@ -1213,7 +1212,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// claim. A row that runs no step of the plan names no worker, and a completion that names no
 	// claim, from a route before the claim was carried, is judged by its role as before.
 	if row.StepTask != "" {
-		if refusal := intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, row.Claim); refusal != nil {
+		worker, err := rowWorker(*issue, fact.Role, row)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if refusal := intake.StepWorkerFence(issue.Key, fact.Role, fact.Claim, worker); refusal != nil {
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
@@ -2917,15 +2920,20 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	// A phase worker's move is its step's worker's decision: two claims of one issue can hold one
-	// role (record.WorkerClaim) — the agent of a key on a step of another role, beside that role's own claim of an
-	// earlier version of the plan — and the move names the claim that asked it (By). A claim the
+	// role (record.WorkerClaim), and the move names the claim that asked it (By). A claim the
 	// role's row does not name on its step works nothing the move would send back, so its move is
 	// refused, unspent. A row that runs no step of the plan names no worker, and a move that names
 	// no claim, from a route before the claim was carried, is judged by its role as before.
-	if fact.Requester != claim.RoleArchitect && fact.By != "" && row.StepTask != "" && row.Claim != "" && fact.By != row.Claim {
-		return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
-			"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
-			fact.By, fact.Requester, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
+	if fact.Requester != claim.RoleArchitect && fact.By != "" && row.StepTask != "" {
+		worker, err := rowWorker(*issue, fact.Requester, row)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if fact.By != worker {
+			return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
+				"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
+				fact.By, fact.Requester, issue.Key, worker)).Refusal, Unspent: true}, nil
+		}
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, fact.To, row, pr, fact.Reason)
 }
@@ -3825,8 +3833,8 @@ type claimTarget struct {
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can
-// hold one role (record.WorkerClaim) — the claim of an agent on a step of another role, beside that role's own claim —
-// so a list of roles names no claim the issue holds twice and none of them once. except is the
+// hold one role (record.WorkerClaim), so a list of roles names no claim the issue holds twice and
+// none of them once. except is the
 // claims left out, none for none: the
 // claims whose work goes on after a close, the claim of the worker on a merged child's checking
 // role's step (Engine.checkRole), whose claim the check's own close retires (closeCheck), and the
@@ -3937,14 +3945,27 @@ func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Ro
 
 // workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
 // phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
-// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
-// included. Where the role's row runs no step of the plan, it is the role's own token.
+// what the engine tells a role's worker reaches that agent, a numbered agent of the role included.
+// Where the role's row runs no step of the plan, it is the role's own token.
 func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
 	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
+}
+
+// rowWorker is the claim of the agent that works role's step, read from row, the role's row now, as
+// record.WorkerClaim reads it from the issue's rows: row.Claim where that row runs a step of the
+// plan and names a claim of issue's project, the role's own token otherwise. The step-worker fences
+// read the worker so, so a row that runs a step but names none reads as the role's own claim's step
+// rather than no worker's.
+func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{{Issue: issue.Key, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what

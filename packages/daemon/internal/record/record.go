@@ -987,13 +987,11 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 // RunningStep.Agent holds, under which the record of what that agent took of the design is kept
 // (DesignTold.Agent). It is the one rule of that name, and reads it from the one the claim a start
 // runs the place on is named by (PlanStep.RunsAsAgent, which StepToken reads too), so the claim and
-// the name never drift. Where a plan step works the place (planned) and it is not the key owner's,
-// it is the step's stored agent (PlanStep.AgentName) where that agent is of the step's own role — a
-// second agent of the role runs on its own numbered claim — else the step's role's own name, which
-// is where a keyed agent of another role runs its step until its re-role lands; "" for a planned
-// step of the key owner, so its record is the issue's own, which runs on the claim of the issue's
-// own architect (OwnerClaim). Every place no plan step works — the merge, a retro no step of the
-// type implementation runs, every place of a run with no plan rows — gives the role of at
+// the name never drift. For a planned step that is not the key owner's it is the name RunsAsAgent
+// gives the step; "" for a planned step of the key owner, so its record is the issue's own, which
+// runs on the claim of the issue's own architect (OwnerClaim). Every place no plan step works — the
+// merge, a retro no step of the type implementation runs, every place of a run with no plan rows —
+// gives the role of at
 // (phase.RoleFor), as the role's own claim token names it, the accepting place among them, where
 // that role is the architect (OwnerClaim).
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
@@ -4580,9 +4578,9 @@ func rowAbove(row, than *PhaseRow) bool {
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
 // the claim role's row now names (PhaseRowOf, PhaseRow.Claim) while that row runs a step of the
 // issue's plan (StepTask set), where that claim is a claim of project (claim.Token.Project). A
-// step's agent can be the agent of a key, whose claim is the one it started on an earlier step of
-// another role, so a role's own token does not name it: two claims of one issue can hold one role,
-// the keyed agent's and the role's own, the one statement of that rule every other doc points here
+// step's agent can be a numbered agent of the role (`<role>-<n>`), whose own claim runs its step,
+// so a role's own token does not name it: two claims of one issue can hold one role, a numbered
+// agent of it beside the role's own, the one statement of that rule every other doc points here
 // for. A row of another project's issue on a
 // shared database names that project's claim, which this daemon does not run, so taking it would
 // let a request of this daemon rewrite that claim. Every other row gives the role's own token,

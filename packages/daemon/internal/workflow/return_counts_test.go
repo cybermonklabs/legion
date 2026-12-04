@@ -17,9 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// countedClaim is the implementer's claim of the issue these tests count, on its phases row and
-// live in the state they project, so the state shows the implementer's view.
-const countedClaim = "implement-claim"
+// countedClaim is the implementer's own claim of the issue these tests count: the claim that works
+// its step, named on the row for an issue with no plan rows and read as the role's own token off
+// the "" enter writes for a step the role's own agent runs (record.WorkerClaim). It is seeded on
+// the phases row and live in the state they project, so the state shows the implementer's view.
+var countedClaim = func() claim.Token {
+	token, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		panic(err)
+	}
+	return token
+}()
 
 // countedReturns is what three reviews that requested changes and two failed tests count, at
 // review_round_cap 3 (stepEngine): five passes, three rounds, the cap told at 3, and each move

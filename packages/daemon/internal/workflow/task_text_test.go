@@ -42,7 +42,11 @@ func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) st
 // version n, through the completion route (intake.ApplyFact), which writes the role's phases row.
 func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, word string, n int) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim"),
+	token, err := claim.NewToken("legion", "LEGION-208", role)
+	if err != nil {
+		t.Fatalf("the %s token of LEGION-208: %v", role, err)
+	}
+	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: token,
 		Summary: "done", Commit: "head", HandoffRecord: word + "-" + string(rune('0'+n)), HandoffVersion: n}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"

@@ -2625,9 +2625,8 @@ type IssueClaim struct {
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
 // claims.project holds it, in any state, with its stored role and the agent of its session. Two
-// claims of one issue can hold one role (WorkerClaim) — the claim of an agent on a step of another
-// role, beside that role's own claim — so a walk over every claim of an issue reads them here
-// rather than one claim for each role.
+// claims of one issue can hold one role (WorkerClaim), so a walk over every claim of an issue reads
+// them here rather than one claim for each role.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
 	rows, err := tx.Query(ctx, `select token, role, session_agent from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {

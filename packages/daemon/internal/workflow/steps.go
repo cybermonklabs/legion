@@ -384,7 +384,7 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase) (claim.Token, time.Time, error) {
 	worker := issue.WorkerAt(at)
 	if worker == claim.RoleArchitect {
-		agent, err := e.startAgent(ctx, tx, issue, at)
+		agent, err := e.startAgent(ctx, tx, issue, w, at)
 		return agent, time.Time{}, err
 	}
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
@@ -400,13 +400,18 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return "", time.Time{}, nil
 		}
 	}
-	agent, err := stepClaim(issue, issue.Key, worker)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	agent, err := record.WorkerClaim(project, issue.Key, worker, rows)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
 // startAgent is the agent a start of the step issue stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody for a merge
-// GitHub has already made, where no merger starts, and the claim of the phase's worker otherwise.
+// GitHub has already made, where no merger starts, and the claim the phase's step on w runs as
+// otherwise (stepTokenOf for a planned non-owner step, the role's own token else).
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -415,7 +420,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 // architect above the child, which keeps sign_off and request_backward_move on the child in
 // accepting all the same. It is the one place both a start of accepting and the boot's open of a
 // run of accepting no start counted (upgradedStart) read.
-func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (claim.Token, error) {
+func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase) (claim.Token, error) {
 	switch at {
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
@@ -427,6 +432,11 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return "", err
 		}
 	}
+	if place, ok := w.PlaceOf(at); ok {
+		if step, planned := stepOf(w, place); planned && !step.PlanAgent().Owner() {
+			return stepTokenOf(issue, step)
+		}
+	}
 	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
 }
 
@@ -435,6 +445,34 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	step, planned := stepOf(w, place)
 	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
+}
+
+// entryClaim is the claim role's row names and the agent of the step role enters on w, the walk of
+// issue's run, for an issue that records steps: it reads the step at the place the issue stands in
+// once. token is the claim the step runs on — the step's own where PlanStep.RunsAsAgent gives it a
+// numbered or keyed name (stepTokenOf), the role's own token otherwise (stepClaim) — and agent the
+// name that works the place (record.PlaceAgent), which tells a planned step from the key owner's by
+// step.PlanAgent().Owner(). enter names token on the row (claimNamed yields "" for the role's own),
+// so a claim an earlier step or version left never stays on a row whose step the role's own claim
+// works.
+func entryClaim(issue record.Issue, w Walk, role claim.Role) (claim.Token, claim.Agent, error) {
+	token, err := stepClaim(issue, issue.Key, role)
+	if err != nil {
+		return "", "", err
+	}
+	agent := claim.Agent(role)
+	place, placed := w.PlaceOf(record.StandsAt(issue))
+	if !placed {
+		return token, agent, nil
+	}
+	step, planned := stepOf(w, place)
+	agent = record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
+	if planned && !step.PlanAgent().Owner() {
+		if token, err = stepTokenOf(issue, step); err != nil {
+			return "", "", err
+		}
+	}
+	return token, agent, nil
 }
 
 // stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
@@ -512,7 +550,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // worker's entry does (baselineTold): the architect's news of the issue is weighed on that record
 // and raises it alone.
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, step standing) error {
-	agent, err := e.startAgent(ctx, tx, issue, step.at)
+	agent, err := e.startAgent(ctx, tx, issue, w, step.at)
 	if err != nil {
 		return err
 	}
@@ -536,9 +574,9 @@ func stepClaim(issue record.Issue, key string, role claim.Role) (claim.Token, er
 
 // stepTokenOf is the claim token the start of step, a step of issue, runs that step on
 // (record.StepToken under issue's project token): the token of the step's agent's name, the issue's
-// own architect's for a step of the key owner. It is the one rule for the claim a numbered agent's
-// step runs on, the same rule a keyed agent of another role's step runs on, so a second agent of a
-// role runs on a claim and in a session of its own.
+// own architect's for a step of the key owner. The claim a step runs on is the one rule
+// PlanStep.RunsAsAgent states (record.StepToken reads it), so a second agent of a role runs on a
+// claim and in a session of its own.
 func stepTokenOf(issue record.Issue, step record.PlanStep) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
