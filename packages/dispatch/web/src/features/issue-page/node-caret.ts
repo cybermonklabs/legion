@@ -110,7 +110,8 @@ export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined):
 
 /** The keys `confineKey` leaves to a row's editor wherever its selection stands, and has it read
  *  no caret for: Escape, which ends the editing (`useNodeEditing.ts`), and the modifiers, held for
- *  the next key. None of them edits. Tab is no such key: the shared list handler can move an item. */
+ *  the next key. None of them edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`)
+ *  can move a list item on Tab or Shift+Tab. */
 const PASSING_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
@@ -194,15 +195,9 @@ export function confineKey(
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
     if (event.key === "Tab") {
-      // A Tab outside the node's block must move focus as usual. The shared list handler reads
-      // the page's selection and consumes the key when it produces a move. It leaves Shift+Tab
-      // on a top-level item to the browser. Stop the key here in the row's box (`useNodeEditing.ts`)
-      // so the shared handler cannot move another block before the hold is on or consume the key
-      // when the hold refuses the move. ProseMirror's listener on the editable never hears it. The
-      // listeners that hear a key before the box - the window's and the document's in the
-      // capture phase, and the box's own for Escape - hear it as before. The page's keymap
-      // listens on the window in the bubble phase, so it no longer hears this Tab, and it binds
-      // no Tab in an editable anyway (`shell/keymap.ts`'s `isEditableTarget`).
+      // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could edit another block
+      // before the hold is on or consume the key after the hold refuses the edit.
+      // Stop the key before the plugin without cancelling the browser's focus move.
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -214,9 +209,9 @@ export function confineKey(
     // The editor answers a key on its own selection, which it reads from the page only once the
     // browser reports a move of the caret, a task later: in a Job like CI's, Backspace right after
     // ArrowRight at a heading's start acted at the start, and the letter before the caret stayed
-    // (2 runs of 10). The shared list Tab handler reads the page before it acts. The row still
-    // reads the caret before a key reaches the editor when the page's selection differs from the
-    // editor's own (`holdsSelection`), except for `PASSING_KEYS`. The guard sends the document's
+    // (2 runs of 10). `listTabPlugin` reads the page before it acts. The row still reads the
+    // caret before a key reaches the editor when the page's selection differs from the editor's
+    // own (`holdsSelection`), except for `PASSING_KEYS`. The guard sends the document's
     // `selectionchange` event, which every listener on the page hears. The editor's action bar reads
     // each one on a touch selection as the reader's new selection, which it hides and shows again
     // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the

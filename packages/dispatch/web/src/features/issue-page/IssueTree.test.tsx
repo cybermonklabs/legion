@@ -4089,7 +4089,8 @@ function listItem(blockId: string, block: LiveBlock): LiveBlock {
 
 // Tab and Milkdown's Ctrl+] try to indent the item. Ctrl+[ tries to lift it out of the list.
 // The row's hold refuses each move because the node's paragraph is the only block being edited.
-// The shared list handler leaves Shift+Tab on a top-level item to the browser, ending the edit.
+// On a top-level item, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves
+// Shift+Tab to the row's focus handler, which ends the edit.
 test("Tab and Shift+Tab in a list item leave the node's block in its list item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4121,8 +4122,9 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
   }
 });
 
-// The shared list Tab handler reads the caret from the page before moving anything. A Tab right
-// after ArrowDown indents the item the caret moved to, even before the browser reports the move.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) reads the caret from the page before
+// moving anything. A Tab right after ArrowDown indents the item the caret moved to, even before
+// the browser reports the move.
 // The row also checks that the caret stays in the node's block (`confineKey`). Here that block
 // is the list itself. Indenting one of its items stays in that list, so the editor allows it
 // (`holdEditsToBlock`). The items and paragraphs have no ids, so their carets belong to the
@@ -4208,7 +4210,7 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-// On a plain paragraph the shared list handler moves nothing and leaves Tab to the browser.
+// On a plain paragraph, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves Tab unhandled.
 // The browser would stop at the next control the editor draws, even in another block, and
 // scroll the box away from the node's block. Tab from the row's editor goes past
 // every control the editor draws outside the node's block, to the first tab stop after its box,
@@ -4899,11 +4901,11 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
   }
 });
 
-// Until the editor's hold is on, no caret goes in, and a Tab from the row stops in the editable,
-// where the editor's own selection is wherever it was - here in the second item of a list above
-// the node's block. The shared list handler reads the page's caret. Tab could indent that item
-// before the hold can refuse the move. Shift+Tab on a top-level item already goes to the browser.
-// The row keeps both keys from the editor (`confineKey`), so the browser remains free to move focus.
+// Before the hold is on, Tab from the row can focus the editable without placing the caret in
+// the row's block. This case puts the caret in the second item of a sublist above that block.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could sink it under the preceding
+// item on Tab or lift it to the outer list on Shift+Tab. The row stops both keys before the
+// plugin (`confineKey`) and leaves the browser free to move focus.
 for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],
@@ -4919,8 +4921,21 @@ for (const [name, modifiers] of [
         {
           attrs: { blockId: "l" },
           content: [
-            listItem("i0", paragraph("q0", "The first item above the statement.")),
-            listItem("i1", paragraph("q1", "The second item above the statement.")),
+            {
+              attrs: { blockId: "owner" },
+              content: [
+                paragraph("q-parent", "The parent item above the statement."),
+                {
+                  attrs: { blockId: "sublist" },
+                  content: [
+                    listItem("i0", paragraph("q0", "The first item above the statement.")),
+                    listItem("i1", paragraph("q1", "The second item above the statement.")),
+                  ],
+                  type: "bullet_list",
+                },
+              ],
+              type: "list_item",
+            },
           ],
           type: "bullet_list",
         },
@@ -4937,12 +4952,12 @@ for (const [name, modifiers] of [
       await select(wordsOf(editable, "q1"), 3);
       expect(
         view.state.selection.$head.parent.textContent,
-        "the editor's own caret is not in the list's second item"
+        "the editor's own caret is not in the sublist's second item"
       ).toBe("The second item above the statement.");
       const before = blocksOf(view);
-      const left = pressIn(editable, "Tab", modifiers);
+      const leftToBrowser = pressIn(editable, "Tab", modifiers);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
-      expect(left, `${name} was refused, which holds the focus in the editor`).toBe(true);
+      expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
     } finally {
       load.mockRestore();
     }

@@ -652,10 +652,9 @@ export function useNodeEditing({
     // the editable before the block is drawn - no key that could edit reaches the editor at all,
     // and none does while the editor's hold is not on, where the row reads as one with no block.
     //
-    // The shared list handler consumes Tab and Shift+Tab only when it produces a list move. It
-    // leaves Shift+Tab on a top-level item to the browser. For keys left to the browser, focus
-    // used to move to whatever the whole editor draws next: in a preview, Tab from a statement's
-    // caret went to another block's Copy reference, and the box scrolled away from the statement.
+    // When `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) declines Tab or Shift+Tab,
+    // the browser's default can focus a control in another block of the document editor and
+    // scroll away from the row.
     // If the default still stands in the bubble phase, the row moves focus as the browser would,
     // past every control the editor draws outside the node's block (`tabStopsFrom`): to a control the
     // block draws itself, or the action bar's while it shows the selection's acts, or back to the
@@ -665,8 +664,7 @@ export function useNodeEditing({
     // Tab's as a Tab out of the outline does, which lets go of the row where the focus is out of
     // the tree (`IssueTree.tsx`'s `useReleaseFocus`); a Tab past the page's last tab stop leaves
     // the focus on the page itself, as a browser's leaves the page. The key's default goes, so
-    // the box scrolls to nothing on the way, and nothing of the document changes. While the caret
-    // is not in the block the key never gets here (`confineKey`), and goes on to the browser.
+    // the box scrolls to nothing on the way, and nothing of the document changes.
     const rowSelector = rowSelectorOf(editingRow);
     const listening = new AbortController();
     box.addEventListener(

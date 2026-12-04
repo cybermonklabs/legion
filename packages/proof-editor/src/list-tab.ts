@@ -22,7 +22,10 @@ function withoutShortcut(shortcuts: string | string[], key: string): string | st
   return shortcuts.filter((shortcut) => shortcut !== key);
 }
 
-/** Removes the preset's Tab bindings so Shift+Tab cannot lift a top-level item out of its list. */
+/**
+ * Removes the preset's Tab and Shift+Tab bindings. Otherwise the preset's sink and lift
+ * bindings could still move list items when `listTabPlugin` declines either key.
+ */
 export function configureListTab(ctx: Ctx): void {
   ctx.update(listItemKeymap.key, (prev) => ({
     ...prev,
@@ -135,41 +138,39 @@ function moveSelectedItems(
     });
   }
 
-  function visitList(list: Node, start: number, depth: number, nested: boolean): void {
+  function visitList(list: Node, start: number, depth: number): void {
     const left = Math.max(0, from - start);
     const right = Math.min(list.content.size, to - start);
     // Sinking adds a containing item and a sublist to this item's path.
     const indent = depth + 2;
     const moved: { first: number; end: number }[] = [];
-    if (!outdent || nested) {
-      let first = -1;
-      let last = -1;
-      let end = -1;
-      const movePendingRun = () => {
-        if (first !== -1 && moveRun(first, last)) moved.push({ first, end });
-        first = -1;
-      };
-      list.nodesBetween(
-        left,
-        right,
-        (item, pos, _parent, index) => {
-          if (
-            (outdent || index > 0) &&
-            touchesParagraph(item, pos, from, to) &&
-            (outdent || subtreeFits(item, indent))
-          ) {
-            if (first === -1) first = pos;
-            last = pos;
-            end = pos + item.nodeSize;
-          } else {
-            movePendingRun();
-          }
-          return false;
-        },
-        start
-      );
-      movePendingRun();
-    }
+    let first = -1;
+    let last = -1;
+    let end = -1;
+    const movePendingRun = () => {
+      if (first !== -1 && moveRun(first, last)) moved.push({ first, end });
+      first = -1;
+    };
+    list.nodesBetween(
+      left,
+      right,
+      (item, pos, _parent, index) => {
+        if (
+          (outdent || index > 0) &&
+          touchesParagraph(item, pos, from, to) &&
+          (outdent || subtreeFits(item, indent))
+        ) {
+          if (first === -1) first = pos;
+          last = pos;
+          end = pos + item.nodeSize;
+        } else {
+          movePendingRun();
+        }
+        return false;
+      },
+      start
+    );
+    movePendingRun();
     if (moved.length === 1 && moved[0].first <= from && to <= moved[0].end) return;
 
     // Revisit only original branches that did not move. A sink may have appended items to
@@ -195,7 +196,7 @@ function moveSelectedItems(
         // A decision's list contains options, not items the reader can indent.
         if (node.type.name === "ask") return false;
         if (isList(node)) {
-          visitList(node, pos + 1, depth + 1, container.type === itemType);
+          visitList(node, pos + 1, depth + 1);
         } else if (countsTowardNesting(node)) {
           visitBlocks(node, pos + 1, depth + 1);
         }
@@ -208,7 +209,6 @@ function moveSelectedItems(
   visitBlocks(state.doc, 0, 0);
   if (!tr.docChanged) return undefined;
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
-  if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
   // ProseMirror shows the selection just moved by the reader, not the page's saved location.
   return tr.scrollIntoView();
 }
