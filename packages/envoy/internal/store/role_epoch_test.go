@@ -642,7 +642,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		row := registeredRow(t, reg, holderA)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 		defer cancel()
-		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, nil)
+		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, nil, nil)
 		if err == nil {
 			t.Fatalf("adoption with clock stuck at E succeeded (%+v), want error when wait outlasts context", renewal)
 		}

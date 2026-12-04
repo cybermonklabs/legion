@@ -26,13 +26,19 @@ type RoleClaim struct {
 	HolderSessionID   string `json:"holder_session_id"`
 	ClaimedAt         int64  `json:"claimed_at"`
 	PreviousSessionID string `json:"previous_session_id"`
-	// GrantID names the grant that wrote this claim: an id each grant draws at random for the
-	// record it writes (SetRoleWithPrevious), which the holder's renewals, the adoption of a
-	// claim that names no process and the hand-back's mark carry over untouched. It is what
-	// tells a claim granted again from the claim a release read before its write lost - the
-	// delete that frees the claim and the hand-back's mark alike (RoleClaim.sameGrant,
-	// Registry.releaseReadRoleClaim, Registry.markRoleClaimHandedBack) - which ClaimedAt cannot:
-	// a grant stamped in the millisecond of the claim before it carries that claim's moment.
+	// GrantID names the grant that wrote this claim. A grant of this build writes it as
+	// `<epoch>-<random id>` (SetRoleWithPrevious, formatEpochGrantID): the claim's holder epoch
+	// (HolderEpoch), then an id the grant draws at random for the record it writes. Each part is
+	// kept by its own writers. The random part is kept by the holder's renewals, the adoption of
+	// a claim that names no process, the hand-back's mark and the raise after a restore
+	// (Registry.RaiseHolderEpochs). The epoch prefix is kept by the renewals and the mark alone:
+	// the adoption and the raise write a raised epoch into it (applyRaisedEpoch). A grant id the
+	// previous build drew carries no prefix, and every one of those writers keeps it whole, since
+	// a raise over it goes to BoundEpoch instead. The random part is what tells a claim granted
+	// again from the claim a release read before its write lost - the delete that frees the
+	// claim and the hand-back's mark alike (RoleClaim.sameGrant, Registry.releaseReadRoleClaim,
+	// Registry.markRoleClaimHandedBack) - which ClaimedAt cannot: a grant stamped in the
+	// millisecond of the claim before it carries that claim's moment.
 	// Empty on a claim an earlier build wrote: that build draws no grant id, and its renewal and
 	// its mark write back a claim decoded without the field, so a record it rewrites loses the
 	// id. Such a claim renews, is adopted, released and marked as it was.
@@ -944,7 +950,7 @@ func (r *Registry) roleViewEpoch() uint64 {
 // HolderEpochs is the holder epoch a holder's request states for each role it acts on, keyed by
 // the role's claim key (RoleClaimKeyOf): the epoch of the claim its holder was granted
 // (RoleClaim.HolderEpoch). POST /v1/interests/subscribe states it for the renewal
-// (RenewRoleClaimsStating) and POST /v1/interests/unsubscribe for the release and the hand-back
+// (RenewRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
 // (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
 // its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
 // role not named here gets the checks it got before the holder epoch. An epoch of 0 is none,

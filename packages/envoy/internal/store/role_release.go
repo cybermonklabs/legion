@@ -305,14 +305,14 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 // first heartbeat has adopted it since. Two writers leave it so: the holder's own renewal, which
 // moves RenewedAt (and, by a registration that states no process, notes that renewal,
 // RoleClaim.RenewedWithoutProcess) and nothing weighed here, and the adoption, which writes the
-// process in and carries the rest over (Registry.renewRoleClaim). The mark follows either, so a
+// process in, raises the holder epoch and carries the rest over (Registry.renewRoleClaim). The mark follows either, so a
 // hand-back whose write lost to one still has its effect. A claim that moved to another session,
 // or to a process other than the one read named, is another claim and is left alone, and so is
 // a claim granted again between this release's read and its write: a grant writes a fresh
 // record, which no hand-back has released, and marking it would take back a role the holder has
 // just been given, through a mark the holder's own registration can no longer clear. A grant is
-// told from a renewal and an adoption by the grant id it draws (RoleClaim.GrantID), which the
-// other two carry over untouched, and not by its ClaimedAt: a grant stamped in the millisecond
+// told from a renewal and an adoption by the random part of the grant id it draws
+// (RoleClaim.GrantID), which the other two carry over, and not by its ClaimedAt: a grant stamped in the millisecond
 // of the claim this hand-back read carries that claim's moment, its session and, where the claim
 // named none, any process at all. Only a record an earlier build wrote, which carries no grant
 // id, is told by ClaimedAt, as that build tells it. The release's delete tells a grant the same

@@ -4038,7 +4038,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		//
 		// A role the registration states a holder epoch for (holder_epochs) is renewed only over
 		// a claim read from the role bucket stream's leader whose epoch is not later than the
-		// stated one (store.Registry.RenewRoleClaimsStating); one whose claim carries a later epoch
+		// stated one (store.Registry.RenewRoleClaims); one whose claim carries a later epoch
 		// is renewed by nothing, which is no failure, and is answered in role_refusals as
 		// superseded. The status stays 200, and the registration's other effects go on.
 		//
@@ -4046,7 +4046,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
 		stated, statedNames := statedHolderEpochs(body.HolderEpochs)
-		renewal, err := d.registry.RenewRoleClaimsStating(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole, stated)
+		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole, stated)
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
 			slog.Any("roles", renewal.Set),

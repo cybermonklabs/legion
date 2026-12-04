@@ -224,8 +224,15 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			var raiseErr error
 			holderEpoch, nowTime, raiseErr = r.raiseHolderEpoch(tries, floorEpoch)
 			if raiseErr != nil {
+				aheadErr := fmt.Errorf("%w: role %s: %w", ErrRoleEpochAheadOfClock, req.Role, raiseErr)
+				r.logger().Warn("registry role claim gave up: the role's holder epoch stayed ahead of this listener's clock for the claim's whole budget",
+					slog.String("role", req.Role),
+					slog.String("session_id", req.SessionID),
+					slog.Uint64("floor_epoch", floorEpoch),
+					slog.Int64("clock_epoch", r.now().UnixMicro()),
+					slog.String("error", aheadErr.Error()))
 				r.rollBackClaimTopic(ctx, req, roleTopic)
-				return Interest{}, RoleClaim{}, fmt.Errorf("%w: role %s: %w", ErrRoleEpochAheadOfClock, req.Role, raiseErr)
+				return Interest{}, RoleClaim{}, aheadErr
 			}
 		}
 		if req.BeforeTry != nil {

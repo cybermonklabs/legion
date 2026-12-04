@@ -23,7 +23,9 @@ const (
 // ErrRoleEpochAheadOfClock reports a claim whose clock wait for an epoch above
 // the replaced record's epoch outlasted its context. It wraps
 // ErrRoleClaimContended so POST /v1/roles/set answers it as contention (503
-// with Retry-After: 1).
+// with Retry-After: 1). SetRoleWithPrevious logs it at WARN where the claim
+// gives up, with the floor epoch it waited to pass (floor_epoch) and the clock
+// reading it stopped at (clock_epoch); a renewal's is its caller's to log.
 var ErrRoleEpochAheadOfClock = fmt.Errorf("%w: the role's holder epoch is ahead of this listener's clock", ErrRoleClaimContended)
 
 // parseEpochGrantID splits grantID when it has the exact form

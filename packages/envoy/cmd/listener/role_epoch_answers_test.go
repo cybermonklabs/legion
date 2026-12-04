@@ -309,7 +309,7 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	if err != nil {
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
-	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, nil)
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, nil, nil)
 	if err != nil || !slices.Contains(renewal.Renewed, role) {
 		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
 	}
