@@ -1,7 +1,8 @@
+import type { IssueMapResponse } from "@legion/contracts";
 import { queryOptions } from "@tanstack/react-query";
 
-import { EVENT_FRESH, refetchFailedOnFocus } from "../features/refs/reference-target";
-import { api, isMapTooLarge } from "./client";
+import { EVENT_FRESH } from "../features/refs/reference-target";
+import { type ApiError, api, isMapTooLarge } from "./client";
 
 /**
  * The map of one issue tree (`GET /api/v1/issues/{key}/map`): the issue's children and
@@ -13,19 +14,24 @@ import { api, isMapTooLarge } from "./client";
  * again is an event of an issue of the tree, whose rule names this key (`issueMapTargets` in
  * `api/event-refresh.ts`).
  *
- * A walk refused at its bound (`isMapTooLarge`) costs the database the whole of that bound, and
- * the tree is as large on the next read, so that refusal is read once: the shared retry policy
- * does not retry it (`isRetryableQueryError`), the tab's focus does not read it again, though an
- * event-fresh read in error is read on focus (`refetchFailedOnFocus`), and neither does the
- * network's return. An event of the tree still reads it again, since a reparent can take the tree
- * under the bound.
+ * A walk refused at its bound costs the database the whole of that bound. Keep that refusal as
+ * an answer, rather than a failed query: another observer, window focus or reconnect must not
+ * repeat an unchanged walk. An event invalidates it just like a drawn map, since a reparent can
+ * take the tree under the bound. Retain visited maps for this query client's lifetime so time
+ * spent away cannot discard a refusal and cause another full walk without an event. Transient
+ * failures still throw and follow the usual retry and recovery policy.
  */
 export const issueMapQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-map", key],
-    queryFn: () => api.getIssueMap(key),
+    queryFn: async (): Promise<IssueMapResponse | { refusal: ApiError }> => {
+      try {
+        return await api.getIssueMap(key);
+      } catch (error) {
+        if (isMapTooLarge(error)) return { refusal: error };
+        throw error;
+      }
+    },
     ...EVENT_FRESH,
-    refetchOnReconnect: (query) => !isMapTooLarge(query.state.error),
-    refetchOnWindowFocus: (query) =>
-      isMapTooLarge(query.state.error) ? false : refetchFailedOnFocus(query),
+    gcTime: Number.POSITIVE_INFINITY,
   });

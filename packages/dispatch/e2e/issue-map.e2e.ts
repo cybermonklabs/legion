@@ -94,13 +94,45 @@ function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string
             !(Number.parseFloat(ink.opacity) > 0)
           )
             fail("no visible stroke");
-          const marker = /#([^)"']+)/.exec(ink.markerEnd)?.[1];
+          const markerId = /#([^)"']+)/.exec(ink.markerEnd)?.[1];
+          const marker = markerId && document.getElementById(decodeURIComponent(markerId));
+          if (!(marker instanceof SVGMarkerElement)) return fail("no resolving arrowhead");
+          if (!["auto", "auto-start-reverse"].includes(marker.getAttribute("orient") ?? ""))
+            fail("arrowhead does not orient automatically");
+          const head = marker.querySelector("path");
           if (
-            !marker ||
-            document.getElementById(decodeURIComponent(marker))?.localName !== "marker"
-          ) {
-            fail("no resolving arrowhead");
-          }
+            !(head instanceof SVGPathElement) ||
+            !head.getAttribute("d")?.trim() ||
+            !(marker.markerWidth.baseVal.value > 0) ||
+            !(marker.markerHeight.baseVal.value > 0)
+          )
+            return fail("no visible arrowhead geometry");
+          const headInk = getComputedStyle(head);
+          const headBox = head.getBBox();
+          const headLength = head.getTotalLength();
+          if (
+            !(headLength > 0 && headBox.width > 0 && headBox.height > 0) ||
+            ["none", "transparent", "rgba(0, 0, 0, 0)"].includes(headInk.fill) ||
+            !(Number.parseFloat(headInk.fillOpacity) > 0) ||
+            !(Number.parseFloat(headInk.opacity) > 0)
+          )
+            fail("no visible arrowhead geometry");
+          // In the marker's automatic orientation, +x follows the final segment. Its tip must
+          // narrow towards +x, not towards the tail. Include the head's transform in that check.
+          const headFrame = head.getCTM();
+          if (headFrame === null) return fail("no arrowhead coordinate frame");
+          const contour = Array.from({ length: 65 }, (_, index) =>
+            head.getPointAtLength((headLength * index) / 64).matrixTransform(headFrame)
+          );
+          const left = Math.min(...contour.map((point) => point.x));
+          const right = Math.max(...contour.map((point) => point.x));
+          const rear = contour.filter((point) => point.x < left + (right - left) / 5);
+          const front = contour.filter((point) => point.x > right - (right - left) / 5);
+          const rearSpan =
+            Math.max(...rear.map((point) => point.y)) - Math.min(...rear.map((point) => point.y));
+          const frontSpan =
+            Math.max(...front.map((point) => point.y)) - Math.min(...front.map((point) => point.y));
+          if (!(rearSpan > frontSpan && frontSpan >= 0)) fail("arrowhead points backwards");
           const map = path.closest('[data-testid="issue-map"]');
           const from = map?.querySelector(`[data-map-card="${path.getAttribute("data-from")}"]`);
           const to = map?.querySelector(`[data-map-card="${path.getAttribute("data-to")}"]`);
@@ -127,6 +159,11 @@ function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string
           ) {
             fail("end misses the to card's edge");
           }
+          const beforeEnd = path
+            .getPointAtLength(Math.max(0, path.getTotalLength() - 1))
+            .matrixTransform(matrix);
+          if ((end.x - beforeEnd.x) * (loop ? -1 : 1) <= 0 || Math.abs(end.y - beforeEnd.y) > 0.1)
+            fail("last segment points away from the to card");
           return name;
         })
         .sort()
@@ -292,6 +329,26 @@ test("R's Children tab draws the map of its tree above its list of children: the
   await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
   await expect(page.getByTestId("issue-map")).toHaveCount(0);
 });
+
+for (const fault of ["empty", "reversed"] as const) {
+  test(`the arrow check rejects the ${fault} arrowhead`, async ({ page }) => {
+    const { b1, b2, c1, r } = await seedMap();
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${r.key}/children`);
+    await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+    await issueMap(page)
+      .locator("marker")
+      .evaluateAll((markers, fault) => {
+        for (const marker of markers) {
+          if (fault === "empty") marker.replaceChildren();
+          else marker.querySelector("path")?.setAttribute("d", "M6,0 L0,3 L6,6 z");
+        }
+      }, fault);
+    await expect(drawnArrows(page)).rejects.toThrow(
+      fault === "empty" ? "no visible arrowhead geometry" : "arrowhead points backwards"
+    );
+  });
+}
 
 test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C1", async ({
   page,

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { IssueMapResponse } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
@@ -19,7 +20,11 @@ const ABOVE_CORE_4 = ["CORE-3", "CORE-2", "CORE-1"];
 function refreshedMaps(event: DispatchEvent): string[] {
   const queryClient = new QueryClient();
   for (const key of OPEN_MAPS) {
-    queryClient.setQueryData(issueMapQuery(key).queryKey, { arrows: [], lanes: [], outside: [] });
+    queryClient.setQueryData<IssueMapResponse>(issueMapQuery(key).queryKey, {
+      arrows: [],
+      lanes: [],
+      outside: [],
+    });
   }
   refreshQueries(queryClient, eventRefreshTargets(event));
   return OPEN_MAPS.filter(

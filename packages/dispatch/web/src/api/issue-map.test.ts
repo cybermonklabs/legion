@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueMapResponse } from "@legion/contracts";
 import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 
+import { onFakeClock, tick } from "../__tests__/fake-clock";
 import {
   ApiError,
   api,
@@ -152,6 +154,78 @@ test("a map refused at the bound is read once through a focus and a reconnect, w
     queryClient.unmount();
     queryClient.clear();
   }
+});
+
+test("a bounded refusal survives successive observers until invalidation, but a 503 retries on mount", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = { busy: 0, tooLarge: 0 };
+  const getIssueMap = spyOn(api, "getIssueMap").mockImplementation(async (key) => {
+    if (key === "CORE-1") {
+      reads.tooLarge += 1;
+      throw tooLarge();
+    }
+    reads.busy += 1;
+    throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
+  });
+  const open = () =>
+    ["CORE-1", "CORE-9"].map((key) =>
+      new QueryObserver(client, issueMapQuery(key)).subscribe(() => {})
+    );
+  let close = open();
+  try {
+    await settle();
+    expect(reads).toEqual({ busy: 1, tooLarge: 1 });
+    for (const unsubscribe of close) unsubscribe();
+    close = open();
+    await settle();
+    expect(reads).toEqual({ busy: 2, tooLarge: 1 });
+    for (const unsubscribe of close) unsubscribe();
+    close = open();
+    await settle();
+    expect(reads).toEqual({ busy: 3, tooLarge: 1 });
+
+    await client.invalidateQueries({ exact: true, queryKey: ["issue-map", "CORE-1"] });
+    await settle();
+    expect(reads.tooLarge).toBe(2);
+    for (const unsubscribe of close) unsubscribe();
+    close = open();
+    await settle();
+    expect(reads).toEqual({ busy: 4, tooLarge: 2 });
+    for (const unsubscribe of close) unsubscribe();
+    await client.invalidateQueries({ exact: true, queryKey: ["issue-map", "CORE-1"] });
+    close = open();
+    await settle();
+    expect(reads).toEqual({ busy: 5, tooLarge: 3 });
+
+    getIssueMap.mockResolvedValueOnce(EMPTY_MAP);
+    await client.invalidateQueries({ exact: true, queryKey: ["issue-map", "CORE-1"] });
+    expect(client.getQueryData<IssueMapResponse>(["issue-map", "CORE-1"])).toEqual(EMPTY_MAP);
+  } finally {
+    for (const unsubscribe of close) unsubscribe();
+    getIssueMap.mockRestore();
+    client.clear();
+  }
+});
+
+test("a bounded refusal remains cached while the map is hidden beyond normal query collection", async () => {
+  await onFakeClock(async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const getIssueMap = spyOn(api, "getIssueMap").mockRejectedValue(tooLarge());
+    let close = new QueryObserver(client, issueMapQuery("CORE-1")).subscribe(() => {});
+    try {
+      await settle();
+      expect(getIssueMap).toHaveBeenCalledTimes(1);
+      close();
+      await tick(6 * 60_000);
+      close = new QueryObserver(client, issueMapQuery("CORE-1")).subscribe(() => {});
+      await settle();
+      expect(getIssueMap).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+      getIssueMap.mockRestore();
+      client.clear();
+    }
+  });
 });
 
 test("the map is read under the issue's own key and kept fresh by events alone", () => {

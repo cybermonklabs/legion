@@ -549,6 +549,7 @@ test("a tree too large to walk says so, and is read once", async () => {
   );
 
   await screen.findByText("The tree holds more than 10000 issues: too many to read.");
+  expect(document.querySelector("[data-map-card]")).toBeNull();
   await waitFor(() => expect(getIssueMap).toHaveBeenCalledTimes(1));
 });
 
@@ -556,6 +557,7 @@ test.each([false, true])(
   "a failed map read keeps a cached answer or names the failure (cached=%s)",
   async (cached) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
     getIssueMap.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "unavailable" }));
     if (cached) getIssueMap.mockResolvedValueOnce(seed());
     try {
@@ -571,8 +573,27 @@ test.each([false, true])(
         await client.refetchQueries({ queryKey: ["issue-map", "R"] });
       });
       await waitFor(() => expect(client.getQueryState(["issue-map", "R"])?.status).toBe("error"));
-      if (cached) expect(cardOf("B2").textContent).toContain("The B2 issue");
-      else expect(screen.getByRole("alert").textContent).toContain("Could not load the map.");
+      const warning = await screen.findByRole("alert");
+      expect(warning.textContent).toContain(
+        cached
+          ? "Could not refresh the map. Showing the last loaded map."
+          : "Could not load the map."
+      );
+      if (cached) {
+        expect(cardOf("B2").textContent).toContain("The B2 issue");
+        within(cardOf("B2")).getByText("After B1");
+        expect(
+          warning.compareDocumentPosition(cardOf("B2")) & Node.DOCUMENT_POSITION_FOLLOWING
+        ).not.toBe(0);
+      }
+      const recovered = seed();
+      const updated = recovered.lanes?.[1]?.cards?.[1];
+      if (updated === undefined) throw new Error("the seed has no B2 card");
+      updated.title = "The refreshed B2 issue";
+      getIssueMap.mockResolvedValue(recovered);
+      await user.click(within(warning).getByRole("button", { name: "Retry" }));
+      await screen.findByText("The refreshed B2 issue");
+      expect(screen.queryByRole("alert")).toBeNull();
     } finally {
       cleanup();
       client.clear();
@@ -655,6 +676,9 @@ test.each(["arrows", "measurement"] as const)(
       await waitFor(() => expect(errors).toHaveBeenCalled());
       expect(document.querySelector("[data-map-arrow]")).toBeNull();
       expect(cardOf("A")).not.toBeNull();
+      expect(await screen.findAllByText("The map's arrows could not be drawn.")).toHaveLength(1);
+      within(cardOf("A")).getByText("Unblocks B");
+      within(cardOf("B")).getByText("After A");
       broken = false;
       if (repair === "arrows") {
         act(() =>
@@ -670,6 +694,7 @@ test.each(["arrows", "measurement"] as const)(
       await waitFor(() => expect(document.querySelectorAll("[data-map-arrow]").length).toBe(1), {
         timeout: 1_000,
       });
+      expect(screen.queryByText("The map's arrows could not be drawn.")).toBeNull();
     } finally {
       cleanup();
       client.clear();

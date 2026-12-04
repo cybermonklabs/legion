@@ -210,8 +210,8 @@ function useMeasuredCards(
 /**
  * Keeps a failure to route the arrows inside the arrow layer: `routeArrows` throws where it finds
  * no route, which is a defect of the layout rather than of the answer, and the cards and their
- * link words carry every link in words. So the failure is reported to the console and the layer
- * draws nothing, in place of taking the map down with it. Changed arrows or boxes reset it.
+ * link words carry every link in words. Report the incomplete layer on the map as well as to
+ * the console, without taking the cards down with it. Changed arrows or boxes reset it.
  */
 class ArrowBoundary extends Component<
   { children: ReactNode; arrows: readonly MapArrow[]; measured: Measured | undefined },
@@ -240,7 +240,13 @@ class ArrowBoundary extends Component<
   }
 
   render(): ReactNode {
-    return this.state.failed ? null : this.props.children;
+    return this.state.failed ? (
+      <p className={`px-4 pb-4 text-sm ${textSecondaryOnCanvas}`} role="alert">
+        The map's arrows could not be drawn.
+      </p>
+    ) : (
+      this.props.children
+    );
   }
 }
 
@@ -486,7 +492,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const marked = hovered ?? focused;
   const host = useRef<HTMLDivElement | null>(null);
-  const answer = map.data;
+  const answer = map.data === undefined || "refusal" in map.data ? undefined : map.data;
   const words = useMemo(() => issueMapWords(answer), [answer]);
   const keys = useMemo(() => drawnCards(answer).map((card) => card.key), [answer]);
   const arrows = useMemo((): readonly MapArrow[] => {
@@ -508,7 +514,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     [marked, words]
   );
 
-  const refusal = map.error;
+  const refusal = map.data !== undefined && "refusal" in map.data ? map.data.refusal : map.error;
   if (isMapTooLarge(refusal) && refusal.limit !== undefined) {
     return (
       <MapRegion>
@@ -543,6 +549,14 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <MapRegion>
+      {refusal === null ? null : (
+        <QueryError
+          error={refusal}
+          message="Could not refresh the map. Showing the last loaded map."
+          onRetry={() => void map.refetch()}
+          retrying={map.isFetching}
+        />
+      )}
       <div
         className={`overflow-x-auto rounded-xl border ${borderDefault}`}
         data-layout-scroll="map"
