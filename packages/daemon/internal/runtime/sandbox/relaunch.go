@@ -88,8 +88,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 //
 // A live pod a round covers (roundCovers) that has merely drifted from the configuration — a
 // container on another image, the kind's reservation, an operator volume or mount, the disk size,
-// the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment, the session
-// store, its leak check digest or the GitHub owners its gh volume projects a directory for
+// the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment,
+// its leak check digest or the GitHub owners its gh volume projects a directory for
 // (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
 // until a release of it where its drift only drains, and is replaced by an update round where the
 // drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
@@ -106,8 +106,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // (settingsOverlaysAnnotation; the configuration's, for a pod with no record), then its unit's
 // arms' files, each where the pod can be shown to hold it (keptOverlays, overlayHolding). A
 // launch that leaves any entry out says so in one line once its start is sent. A pod whose
-// template says nothing this daemon can read is replaced at the launch instead, as every drifted
-// pod was before the round.
+// template says nothing this daemon can read is replaced at launch, as every drifted pod was
+// before the round.
+//
+// A launch that would keep an issue pod with another session store waits for its update round.
+// It names the pod without starting a role there, so a resumed pause can allow a replacement
+// when only these launches still need the pod.
 //
 // A live pod built before this role, a role the deployment defined since, is kept too, and this
 // role is not started in it: the launch writes nothing and waits for that pod's update round or
@@ -452,6 +456,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace {
 		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
 			return runtime.Locator{}, err
+		}
+	}
+	if !replace && covered {
+		if _, moved := r.movedSessionStore(pod); moved {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s uses a different session store; its update round replaces it", pod.Name),
+			})
 		}
 	}
 	// Whether this launch keeps its pod is settled now, so under dispatch_token_broker so is its
