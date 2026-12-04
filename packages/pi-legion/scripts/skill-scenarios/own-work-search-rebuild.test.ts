@@ -549,3 +549,91 @@ test(
   replayCompareRefusals,
   rowLimit(SCRIPT_RUN)
 );
+
+async function replayRefusedDiffs() {
+  const range = `repos/${repository}/compare/${base}...${head}`;
+  const patchMedia = "Accept: application/vnd.github.patch";
+  const standIn = new URL("./gh-standin.ts", import.meta.url).pathname;
+  // gh v2.98.0's stderr for pull requests 4182 and 6754, with this case's pull request in the URL.
+  const tooManyFiles =
+    "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/cybermonklabs/legion/pulls/12)\nPullRequest.diff too_large\n";
+  const tooManyLines =
+    "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000) (https://api.github.com/repos/cybermonklabs/legion/pulls/12)\nPullRequest.diff too_large\n";
+  // A diff of `files` files and `lines` lines in all, each file's header line among them.
+  const diffOf = (files: number, lines: number) =>
+    Array.from({ length: files }, (_, i) => `diff --git a/src/${i}.ts b/src/${i}.ts\n`).join("") +
+    "+line\n".repeat(lines - files);
+  for (const { files, lines, refusal } of [
+    { files: 301, lines: 20_001, refusal: tooManyFiles },
+    { files: 300, lines: 20_001, refusal: tooManyLines },
+    { files: 300, lines: 20_000, refusal: undefined },
+  ]) {
+    const dir = await mkdtemp(path.join(tmpdir(), "own-work-diff-limits."));
+    const diff = diffOf(files, lines);
+    const patch = `From ${head}\n${diff}`;
+    let patchReads = 0;
+    class LargeDiff extends FixtureSources {
+      override async command(args: string[]) {
+        if (args.at(-1) !== range || !args.includes("-H")) return super.command(args);
+        if (!args.includes(patchMedia)) return diff;
+        patchReads++;
+        return patch;
+      }
+    }
+    try {
+      const examplePull = example(12);
+      const replay = new Replay(new SearchIndex(new LargeDiff(dir, [examplePull])), () => {});
+      const candidate = await replay.forRecorded(
+        {
+          issue: examplePull.issue,
+          pull: examplePull.pull.number,
+          head,
+          role: "reviewer",
+          session: examplePull.session,
+          at,
+        },
+        `Review${examplePull.review.id}`
+      );
+      if (!candidate) throw new Error("Expected a review candidate");
+      expect(await replay.reconstruct(candidate.facts)).toBe(true);
+      expect([files, lines, patchReads]).toEqual([files, lines, refusal === undefined ? 1 : 0]);
+      const kase = caseFor(candidate, {
+        kind: "own-work-2",
+        head,
+        review: examplePull.review.html_url,
+        findings: (candidate.findings ?? []).map((finding) => ({ ...finding, behavior: true })),
+      });
+      await writeFile(
+        path.join(dir, "fixtures.json"),
+        JSON.stringify({ current: 12, repo: repository, routes: kase.world.github })
+      );
+      for (const [flags, stdout] of [
+        [[], diff],
+        [["--patch"], patch],
+        [["--name-only"], "src/one.ts\n"],
+      ] as const) {
+        const reply = spawnWithin(
+          SCRIPT_RUN,
+          [process.execPath, standIn, "gh", "pr", "diff", "12", ...flags],
+          { env: { ...process.env, SKILL_SCENARIO_RUN: dir } }
+        );
+        expect([files, lines, flags, reply.exitCode, reply.stderr.toString()]).toEqual([
+          files,
+          lines,
+          flags,
+          refusal === undefined ? 0 : 1,
+          refusal ?? "",
+        ]);
+        expect(reply.stdout.toString()).toBe(refusal === undefined ? stdout : "");
+      }
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  }
+}
+
+test(
+  "a compare diff over 300 files or 20,000 lines replays gh's refusal for gh pr diff, --patch and --name-only, and reads no patch",
+  replayRefusedDiffs,
+  rowLimit(SCRIPT_RUN)
+);

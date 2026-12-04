@@ -48,6 +48,32 @@ function route<T>(match: string, answer: GitHubAnswer<T>): Route {
   return "value" in answer ? { match, stdout: answer.value } : { match, ...answer.failure };
 }
 
+// gh v2.98.0's stderr for `gh pr diff`, `gh pr diff --patch` and `gh pr diff --name-only` alike
+// (exit 1, nothing on stdout) where GitHub refuses the pull request's diff, read from
+// cybermonklabs/legion pull requests 4182 (910 files) and 6754 (179 files, 39,851 lines removed).
+const diffRefusals = {
+  files: (pull: number) =>
+    `could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/${repository}/pulls/${pull})\nPullRequest.diff too_large\n`,
+  lines: (pull: number) =>
+    `could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000) (https://api.github.com/repos/${repository}/pulls/${pull})\nPullRequest.diff too_large\n`,
+};
+
+/** gh's refusal where the compare diff has more than 300 files (`diff --git ` header lines), else
+ * more than 20,000 lines; undefined where GitHub serves the pull request's diff. */
+function diffRefusal(diff: string, pull: number): GitHubAnswer<string> | undefined {
+  let files = 0;
+  let count = 0;
+  for (let start = 0; start < diff.length; count++) {
+    if (diff.startsWith("diff --git ", start) && ++files > 300)
+      return { failure: { status: 406, stderr: diffRefusals.files(pull) } };
+    const end = diff.indexOf("\n", start);
+    start = end < 0 ? diff.length : end + 1;
+  }
+  return count > 20_000
+    ? { failure: { status: 406, stderr: diffRefusals.lines(pull) } }
+    : undefined;
+}
+
 const requiredRules = (names: string[]): Rule => ({
   type: "required_status_checks",
   parameters: { required_status_checks: names.map((context) => ({ context })) },
@@ -234,7 +260,8 @@ export async function githubReads(
   const branchPattern = `(?:${pathPattern})`;
   const cut = Date.parse(turn.at);
   const recorded = recordedPolicy(turn, base, pull.number);
-  const [rules, protection, checkRuns, commitStatuses, diff, patch] = await Promise.all([
+  const compare = `compare/${baseCommit}...${head}`;
+  const [rules, protection, checkRuns, commitStatuses, pullDiff] = await Promise.all([
     recorded.rules ??
       index.github<Rule[]>(`rules/branches/${encodedBase}?per_page=100`, "flattened"),
     recorded.protection ?? index.github<Protection>(`branches/${encodedBase}`, "object"),
@@ -243,8 +270,16 @@ export async function githubReads(
       "pages"
     ),
     index.github<Status[]>(`commits/${head}/statuses?per_page=100`, "cached-pages"),
-    index.github<string>(`compare/${baseCommit}...${head}`, "text", "application/vnd.github.diff"),
-    index.github<string>(`compare/${baseCommit}...${head}`, "text", "application/vnd.github.patch"),
+    index
+      .github<string>(compare, "text", "application/vnd.github.diff")
+      .then(async (diff): Promise<Record<"diff" | "patch" | "names", GitHubAnswer<string>>> => {
+        const refusal = "value" in diff ? diffRefusal(diff.value, pull.number) : undefined;
+        // gh reads the same diff for all three forms. A refused one never reads the patch, which
+        // can run to hundreds of megabytes.
+        if (refusal) return { diff: refusal, patch: refusal, names: refusal };
+        const patch = await index.github<string>(compare, "text", "application/vnd.github.patch");
+        return { diff, patch, names: { value: anchors.join("\n") } };
+      }),
   ]);
   const runs =
     "value" in checkRuns
@@ -326,9 +361,9 @@ export async function githubReads(
         restRead(`${commits}statuses`),
         "failure" in commitStatuses ? commitStatuses : { value: statuses }
       ),
-      { match: `^gh pr diff(?=.* --name-only(?: |$))${pr}`, stdout: anchors.join("\n") },
-      route(`^gh pr diff(?=.* --patch(?: |$))${pr}`, patch),
-      route(`^gh pr diff${pr}`, diff),
+      route(`^gh pr diff(?=.* --name-only(?: |$))${pr}`, pullDiff.names),
+      route(`^gh pr diff(?=.* --patch(?: |$))${pr}`, pullDiff.patch),
+      route(`^gh pr diff${pr}`, pullDiff.diff),
       ...checkRoutes,
     ],
     statusCheckRollup: [
