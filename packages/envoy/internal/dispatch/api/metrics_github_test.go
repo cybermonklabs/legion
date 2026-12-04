@@ -60,7 +60,9 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
+		if err := response.Body.Close(); err != nil {
+			t.Fatalf("%s %s: close the answer's body: %v", method, path, err)
+		}
 	}
 	api := githubrate.WithCaller(context.Background(), "api")
 	ciReconcile := githubrate.WithCaller(context.Background(), "ci_reconcile")
