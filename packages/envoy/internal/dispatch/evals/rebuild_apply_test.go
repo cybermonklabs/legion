@@ -349,9 +349,9 @@ func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
 // applyAllStaged applies every staged figure each mark of r names, as the passes after a flip's
 // first transaction apply them, and no other step of a pass: each marked cut's first paint
 // (FoldFirstPaint), then each cut's batches of three end days (refoldStaleBatch, folding one end
-// day where a batch falls back to the rows) until its mark is gone, calling after, where it is
-// set, once each batch has committed, with what names the batch. It answers how many batches it
-// ran, and how many of them fell back to a fold of the rows.
+// day where a batch falls back to the rows) until its mark is gone, each on the pool of r's
+// registry, calling after, where it is set, once each batch has committed, with what names the
+// batch. It answers how many batches it ran, and how many of them fell back to a fold of the rows.
 func (r *refresherRig) applyAllStaged(t *testing.T, after func(what string)) (int, int) {
 	t.Helper()
 	if after == nil {
@@ -360,7 +360,7 @@ func (r *refresherRig) applyAllStaged(t *testing.T, after func(what string)) (in
 	marked := markedEvals(r.staleMarks(t))
 	batches, fellBack := 0, 0
 	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
-		paint, err := FoldFirstPaint(t.Context(), r.database.Pool, r.build, cut.project, cut.repo)
+		paint, err := FoldFirstPaint(t.Context(), r.registry.database.Pool, r.build, cut.project, cut.repo)
 		if err != nil {
 			t.Fatalf("apply the first paint of %s's cut of %q: %v", cut.project, cut.repo, err)
 		}

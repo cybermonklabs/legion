@@ -1187,17 +1187,27 @@ func (r *refresherRig) readListState(t *testing.T, project string, repos []strin
 	return readListStateIn(t, r.database.Pool, project, repos, page.Items, ranges...)
 }
 
-// readListStateIn reads the inputs for the cuts and ranges from q, which can hold a snapshot.
+// readListStateIn reads the inputs for the cuts and ranges from q, which can hold a snapshot
+// (listStateOf), and fails the test on an error.
 func readListStateIn(t *testing.T, q delivery.Querier, project string, repos []string, entries []Entry, ranges ...Range) listState {
 	t.Helper()
-	ctx := t.Context()
+	state, err := listStateOf(t.Context(), q, project, repos, entries, ranges...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// listStateOf is readListStateIn's read, which answers its error rather than failing a test, so a
+// goroutine other than the test's can make it (readWhileHeld).
+func listStateOf(ctx context.Context, q delivery.Querier, project string, repos []string, entries []Entry, ranges ...Range) (listState, error) {
 	state := listState{q: q, project: project, repos: repos, entries: entries, rows: map[string][]WindowRow{}}
 	var err error
 	if state.deployRepo, err = DeployRepoIn(ctx, q); err != nil {
-		t.Fatal(err)
+		return listState{}, err
 	}
 	if state.firsts, err = FirstDaysIn(ctx, q, state.entries, state.deployRepo); err != nil {
-		t.Fatalf("read the first days of %s's evals: %v", project, err)
+		return listState{}, fmt.Errorf("read the first days of %s's evals: %w", project, err)
 	}
 	span := ranges[0]
 	for _, one := range ranges[1:] {
@@ -1210,12 +1220,12 @@ func readListStateIn(t *testing.T, q delivery.Querier, project string, repos []s
 	}
 	rows, err := DayWindowIn(ctx, q, []string{project}, state.entries, state.deployRepo, repos, span, nil)
 	if err != nil {
-		t.Fatalf("read %s's day rows of %v over %s: %v", project, repos, daysText(span), err)
+		return listState{}, fmt.Errorf("read %s's day rows of %v over %s: %w", project, repos, daysText(span), err)
 	}
 	for _, row := range rows {
 		state.rows[row.EvalID] = append(state.rows[row.EvalID], row)
 	}
-	return state
+	return state, nil
 }
 
 // values is listValues' answer to one read of s's cut over window and compare (nil for none), each
@@ -1227,18 +1237,28 @@ func readListStateIn(t *testing.T, q delivery.Querier, project string, repos []s
 // figures of the read (ReadStoredFiguresIn).
 func (s listState) values(t *testing.T, window Range, compare *Range) (stated, folded map[string]string, fromFigures map[string]bool) {
 	t.Helper()
+	stated, folded, fromFigures, err := s.valuesOf(t.Context(), window, compare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stated, folded, fromFigures
+}
+
+// valuesOf is values' answer, which answers its error rather than failing a test, so a goroutine
+// other than the test's can make it (readWhileHeld).
+func (s listState) valuesOf(ctx context.Context, window Range, compare *Range) (stated, folded map[string]string, fromFigures map[string]bool, err error) {
 	var stored StoredFigures
 	offered := FiguresOffered(s.repos, window, compare)
 	if offered {
-		var err error
-		if stored, err = ReadStoredFiguresIn(t.Context(), s.q, []string{s.project}, s.entries, s.deployRepo, s.repos, window, compare); err != nil {
-			t.Fatalf("read %s's stored figures: %v", s.project, err)
+		if stored, err = ReadStoredFiguresIn(ctx, s.q, []string{s.project}, s.entries, s.deployRepo, s.repos, window, compare); err != nil {
+			return nil, nil, nil, fmt.Errorf("read %s's stored figures: %w", s.project, err)
 		}
 	}
+	var encodeErr error
 	encode := func(values []SeriesValues) string {
 		encoded, err := json.Marshal(values)
-		if err != nil {
-			t.Fatalf("encode the values of %s's evals: %v", s.project, err)
+		if err != nil && encodeErr == nil {
+			encodeErr = fmt.Errorf("encode the values of %s's evals: %w", s.project, err)
 		}
 		return string(encoded)
 	}
@@ -1266,7 +1286,7 @@ func (s listState) values(t *testing.T, window Range, compare *Range) (stated, f
 			fromFigures[id] = true
 		}
 	}
-	return stated, folded, fromFigures
+	return stated, folded, fromFigures, encodeErr
 }
 
 // dayIn reports whether of holds day, a UTC midnight, as DayWindowIn's statement selects a range's
