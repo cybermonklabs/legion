@@ -99,8 +99,9 @@ dump_out=${LISTS_CORPUS_DUMP_OUT:-}
 [[ -z $dump_out || $dump_out == 1 ]] || fail "LISTS_CORPUS_DUMP_OUT='$dump_out' is neither empty nor 1"
 [[ -z $dump_in || -z $dump_out ]] || fail "LISTS_CORPUS_DUMP_IN restores a corpus and LISTS_CORPUS_DUMP_OUT keeps a new one; set one"
 boot_seconds=${LISTS_CORPUS_BOOT_SECONDS:-10800}
-[[ $boot_seconds =~ ^[1-9][0-9]{0,4}$ ]] && ((boot_seconds <= 86400)) ||
+if ! [[ $boot_seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((boot_seconds > 86400)); then
   fail "LISTS_CORPUS_BOOT_SECONDS='$boot_seconds' is not a whole number of seconds from 1 to 86400"
+fi
 export LOADTEST_CORPUS_BOOT_SECONDS=$boot_seconds
 repo=${LISTS_REPO:-https://github.com/cybermonklabs/legion.git}
 work=${LISTS_WORK:-/scratch}

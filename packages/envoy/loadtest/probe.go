@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
@@ -194,15 +196,17 @@ func runProbe(args []string) error {
 }
 
 // report runs the probe and prints its verdict to out: PASS, or each failure and an error that
-// counts them.
+// counts them, joined with the write's own error where out refused the lines.
 func (p probeStep) report(ctx context.Context, nonce int64, out io.Writer) error {
 	failed := p.run(ctx, nonce)
 	if len(failed) == 0 {
-		fmt.Fprintf(out, "probe: PASS: each write of the mix %s committed with its marker, and each identity read 2xx\n", p.mix.Name)
-		return nil
+		_, err := fmt.Fprintf(out, "probe: PASS: each write of the mix %s committed with its marker, and each identity read 2xx\n", p.mix.Name)
+		return err
 	}
+	var b strings.Builder
 	for _, line := range failed {
-		fmt.Fprintf(out, "probe: FAIL: %s\n", line)
+		fmt.Fprintf(&b, "probe: FAIL: %s\n", line)
 	}
-	return fmt.Errorf("%d probe failure(s): the step cannot drive and time its workload", len(failed))
+	_, err := io.WriteString(out, b.String())
+	return errors.Join(fmt.Errorf("%d probe failure(s): the step cannot drive and time its workload", len(failed)), err)
 }

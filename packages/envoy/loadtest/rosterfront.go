@@ -150,7 +150,7 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "roster-front: the listener did not answer: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		http.Error(w, "roster-front: read the listener's answer: "+err.Error(), http.StatusBadGateway)
