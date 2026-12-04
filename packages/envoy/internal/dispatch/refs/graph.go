@@ -1178,21 +1178,20 @@ func loadCommentNodes(read nodeRead, kind string, _ bool, ids []string, nodes ma
 // QueueCommentNode resolves one comment as Node does, beside the other reads of its item blocks.
 func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.GraphNode) {
 	const kind = "comment"
-	nodes := make(map[[2]string]resolvedNode, 1)
-	read := nodeRead{batch: b, credential: VisibilityArg(who)}
-	_ = loadCommentNodes(read, kind, false, []string{id}, nodes)
-	queued := b.QueuedQueries[b.Len()-1]
-	load := queued.Fn
-	queued.Fn = func(results pgx.BatchResults) error {
-		if err := load(results); err != nil {
-			return err
-		}
-		resolved, found := nodes[[2]string{kind, id}]
-		if !found {
-			return pgx.ErrNoRows
-		}
-		*node = resolved.GraphNode
-		return nil
+	b.Queue(commentNodesStatement(), []string{id}, VisibilityArg(who)).Fn = func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		return scanNodeRows(kind, rows, err, func(rows pgx.Rows) error {
+			nodes := make(map[[2]string]resolvedNode, 1)
+			if err := scanCommentNodes(rows, kind, nodes); err != nil {
+				return err
+			}
+			resolved, found := nodes[[2]string{kind, id}]
+			if !found {
+				return pgx.ErrNoRows
+			}
+			*node = resolved.GraphNode
+			return nil
+		})
 	}
 }
 

@@ -619,7 +619,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[artifactAsksV2Query](r)
 	var b pgx.Batch
-	queueDocumentAskOwner(&b, r, id, nil)
+	queueDocumentAskOwner(&b, r, id)
 	// Validate the document owner before checking for the person a mark requires.
 	if slices.Contains(query.Include, "mark") {
 		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
