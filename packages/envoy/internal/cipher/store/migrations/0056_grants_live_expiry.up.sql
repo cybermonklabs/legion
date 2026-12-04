@@ -23,4 +23,16 @@
 -- builds: the runner applies every migration in one transaction, where CONCURRENTLY is refused
 -- (0008_lookup_indexes.up.sql and 0027_session_carry.up.sql take the same approach for the same
 -- reason). No other index changes.
+--
+-- grants_enrollment_live stays beside this index, though it has the same leading column and the
+-- same predicate. Its one key column lets the B-tree deduplicate an enrollment's entries into a
+-- posting list, and this index's expiry key does not. Every other read or update of an
+-- enrollment's unrevoked grants (requests.Machine.LiveGrants and ProxyGrantsOfEnrollment, withhold,
+-- enroll's held-for-its-session probe, an end's lock and revoke) does not test the coalesce
+-- expression, so it reads the enrollment's unrevoked entries, expired ones included (the probe up
+-- to its first live one), and reads more of this index than of grants_enrollment_live. Measured on
+-- a test copy with 412,003 grants, for an enrollment holding 7,999 expired grants and 3 live ones:
+-- 9 pages of grants_enrollment_live against 42 of this index, so the generic plan of each of those
+-- statements read 33 more buffers a call with grants_enrollment_live dropped
+-- (dispatch://INFRA-7767, check cb-drop).
 create index grants_enrollment_live_expiry on grants (enrollment_id, coalesce(expires_at, 'infinity'::timestamptz)) where revoked_at is null;
