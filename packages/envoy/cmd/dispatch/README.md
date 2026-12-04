@@ -2984,6 +2984,10 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   An issue write that changes the issue's links owes the read of a pull request whose head row the viewer cannot see as of one that has no head row, so the repository arm commits it as it commits a link to a pull request Dispatch has not seen.
   A results read's head write owes the read of a head row the viewer passes, which the pull request's arm passes by the same rule.
 
+- `20261203222800_row_security_document_matches_own_list` replaces `dispatch_document_matches` so that it admits a document of a project in the viewer's own list before it calls `dispatch_artifact_row_visible`, the form `dispatch_issue_matches` takes; `create or replace function` writes the catalog alone.
+  An issue's document holds its issue's project, and no artifact's project changes, so the arm admits only documents the rule admits; an agent's file, which has no project, and a public project that an open viewer's list does not name still reach the rule.
+  While a project is private, the near-copy gate's scoring then reads in that function the buffers it reads with every project public, and `TestTheNearCopyGatesDocumentMatchesStayNearTheFastPathWhileAProjectIsPrivate` holds it to four times those at 100 and at 400 identical specs.
+
 - `20261203222853_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
