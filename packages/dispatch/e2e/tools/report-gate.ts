@@ -111,6 +111,7 @@ interface Resolution {
   resolved: ResolvedRow[];
   missing: UnresolvedRow[];
   files: number;
+  listings: ReadonlyMap<JobTag, ListingPair>;
 }
 
 export interface GateResult {
@@ -318,6 +319,11 @@ const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
 
 type JobListing = Map<string, Map<string, ListedTest>>;
 
+interface ListingPair {
+  first: PromiseSettledResult<JobListing>;
+  probe: PromiseSettledResult<JobListing>;
+}
+
 /** Wait for every listing, then throw the first failure in the original listing order. */
 async function listingsInOrder<T>(pending: Promise<T>[]): Promise<T[]> {
   return (await Promise.allSettled(pending)).map((result) => {
@@ -348,8 +354,14 @@ async function listSource(
   const reports = await listingsInOrder(
     jobEnvironments[tag].map(async (env) => {
       const { HOME, PATH, TMPDIR } = process.env;
-      const environment = { HOME, PATH, TMPDIR, ...env };
-      return (await listing(import.meta.url, config, environment, extra, [], cwd)) as Report;
+      // Playwright clears old transforms by source path, so siblings can delete a live source map.
+      const cache = mkdtempSync(join(tmpdir(), "report-gate-listing-"));
+      try {
+        const environment = { HOME, PATH, TMPDIR, PWTEST_CACHE_DIR: cache, ...env };
+        return (await listing(import.meta.url, config, environment, extra, [], cwd)) as Report;
+      } finally {
+        rmSync(cache, { recursive: true, force: true });
+      }
     })
   );
   const listed: JobListing = new Map();
@@ -402,7 +414,7 @@ async function resolveRows(
   source = resolve(source);
   const filesByTag = new Map<JobTag, Set<string>>();
   for (const [key, row] of rows) {
-    let path: string | undefined;
+    const path = join(source, (JSON.parse(key) as string[])[0]);
     for (const observation of row.observations) {
       const tag = listingTag(observation.tag);
       let paths = filesByTag.get(tag);
@@ -410,24 +422,27 @@ async function resolveRows(
         paths = new Set();
         filesByTag.set(tag, paths);
       }
-      if (tag !== "no tag") {
-        path ??= join(source, (JSON.parse(key) as string[])[0]);
-        paths.add(path);
-      }
+      paths.add(path);
     }
   }
-  const pending = [...filesByTag].map(([tag, paths]) =>
-    listSource(source, tag, tag === "no tag" ? undefined : paths)
+  const listings = new Map(
+    await Promise.all(
+      [...filesByTag].map(async ([tag, paths]) => {
+        const [first, probe] = await Promise.allSettled([
+          listSource(source, tag, tag === "no tag" ? undefined : paths),
+          listSource(source, tag, paths, true),
+        ]);
+        return [tag, { first, probe }] as const;
+      })
+    )
   );
-  const settled = await Promise.allSettled(pending);
-  const listings = new Map([...filesByTag.keys()].map((tag, index) => [tag, settled[index]]));
   const files = new Map<string, ts.SourceFile>();
   const resolved: ResolvedRow[] = [];
   const missing: UnresolvedRow[] = [];
   for (const [key, row] of rows) {
     for (const observation of row.observations) {
       // Surface a listing failure when its tag is first needed, just as with the source reads.
-      const listing = listings.get(listingTag(observation.tag));
+      const listing = listings.get(listingTag(observation.tag))?.first;
       if (listing?.status === "rejected") throw listing.reason;
       const candidates = listing?.value.get(key);
       // A renamed project does not rename the source row. Prefer the matching project's metadata.
@@ -458,7 +473,7 @@ async function resolveRows(
         });
     }
   }
-  return { resolved, missing, files: files.size };
+  return { resolved, missing, files: files.size, listings };
 }
 
 function groupByKey<Row extends Observation>(rows: readonly Row[]): Map<string, Row[]> {
@@ -1202,10 +1217,11 @@ async function timeoutViolations(
   record: Record<string, number>,
   allow: Set<string>,
   ownTree: boolean,
-  source: string
+  source: string,
+  listings: Resolution["listings"]
 ): Promise<Violation[]> {
   source = resolve(source);
-  const probeFiles = new Map<JobTag, Set<string>>();
+  const probes = new Map<JobTag, JobListing>();
   const sourceFiles = new Set<string>();
   for (const [key, observations] of byKey) {
     if (allow.has(key)) continue;
@@ -1214,22 +1230,14 @@ async function timeoutViolations(
       if (reportSetsTimeout(row, reportTimeout)) continue;
       sourceFiles.add(row.listed.path);
       if (staticSetsTimeout(row)) continue;
+      // Report only needed probe failures, in the order the resolved rows need them.
       const tag = listingTag(row.tag);
-      let group = probeFiles.get(tag);
-      if (!group) {
-        group = new Set();
-        probeFiles.set(tag, group);
-      }
-      group.add(row.listed.path);
+      if (probes.has(tag)) continue;
+      const probe = listings.get(tag)?.probe;
+      if (probe?.status === "rejected") throw probe.reason;
+      if (probe) probes.set(tag, probe.value);
     }
   }
-  const probes = new Map(
-    await listingsInOrder(
-      [...probeFiles].map(
-        async ([tag, paths]) => [tag, await listSource(source, tag, paths, true)] as const
-      )
-    )
-  );
   let runtime: TimeoutSource | undefined;
   const effectsByCall = new Map<ts.CallExpression, TimeoutEffect[]>();
   const violations: Violation[] = [];
@@ -1391,7 +1399,7 @@ export async function judgeReport(path: string, options: GateOptions): Promise<G
     const violations: Violation[] = [];
     const { slow, timeouts } = readLists(options, lines, violations, rows);
     const record = directory ? {} : readSlowest(options.record);
-    const { resolved, missing, files } = await resolveRows(rows, options.source);
+    const { resolved, missing, files, listings } = await resolveRows(rows, options.source);
     result.resolved = resolved;
     if (!ownTree) result.passedOver = missing;
     const byKey = groupByKey(resolved);
@@ -1440,7 +1448,7 @@ export async function judgeReport(path: string, options: GateOptions): Promise<G
       });
     }
     violations.push(
-      ...(await timeoutViolations(byKey, rows, record, timeouts, ownTree, options.source))
+      ...(await timeoutViolations(byKey, rows, record, timeouts, ownTree, options.source, listings))
     );
     lines.push(...violations.map(errorLine));
     result.code = violations.length > 0 ? 1 : 0;

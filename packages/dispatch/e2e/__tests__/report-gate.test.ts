@@ -186,7 +186,7 @@ beforeAll(
     expect(expected.length).toBeGreaterThan(0);
     inventoryVerdict = await judgeReport(inventoryReport, inventoryOptions);
   },
-  rowLimit("short", "short", "listing", "listing")
+  rowLimit("short", "short", "listing")
 );
 
 test("the resolver accounts for every passing row of the report", () => {
@@ -294,25 +294,30 @@ test("no report, and a report of no row, print UNKNOWN and fail", async () => {
   }
 });
 
-test(
-  "one report, a directory holding one, and a directory of two or more choose the mode",
-  async () => {
-    const { root, options } = sample();
-    const report = result(only);
-    const file = save(root, "run", report);
-    const downloads = directory(root, report, report);
-    for (const [path, mode] of [
-      [file, "this tree's report"],
-      [join(root, "run"), "this tree's report"],
-      [downloads, "directory of reports"],
-    ]) {
+for (const [input, mode] of [
+  ["one report", "this tree's report"],
+  ["a directory holding one", "this tree's report"],
+  ["a directory of two or more", "directory of reports"],
+] as const) {
+  test(
+    `${input} chooses ${mode}`,
+    async () => {
+      const { root, options } = sample();
+      const report = result(only);
+      const file = save(root, "run", report);
+      const path =
+        input === "one report"
+          ? file
+          : input === "a directory holding one"
+            ? join(root, "run")
+            : directory(root, report, report);
       const verdict = await judgeReport(path, options);
       succeeds(verdict);
       expect(text(verdict)).toContain(mode);
-    }
-  },
-  rowLimit("listing", "listing", "listing")
-);
+    },
+    rowLimit("listing")
+  );
+}
 
 test(
   "the rows read are counted per job tag, including both sign-in rows and a tag across files",
@@ -345,7 +350,7 @@ test(
     );
     expect(verdict.passedOver).toEqual([]);
   },
-  rowLimit("listing", "listing", "listing", "listing")
+  rowLimit("listing")
 );
 
 test(
@@ -387,80 +392,86 @@ test("rows whose titles one call builds from a table each resolve to that call b
   expect(rows[0].call.getText(rows[0].file)).toStartWith("test(row.title,");
 });
 
-test(
-  "one title of four that one call builds renamed at the head fails this tree and is passed over in earlier reads",
-  async () => {
-    const root = makeScratch();
-    const options = stage(root, files);
-    const file = join(options.source, titlesFile);
-    const oldKey = key(titlesFile, "fourth");
-    writeFileSync(file, readFileSync(file, "utf8").replace('"fourth"', '"renamed"'));
-    refuses(await judgeReport(inventoryReport, options), "unresolved source", oldKey);
-    const report = await readReport(inventoryReport);
-    for (const [path, earlierTree] of [
-      [inventoryReport, true],
-      [directory(root, report, report), false],
-    ] as const) {
-      const verdict = await judgeReport(path, { ...options, earlierTree });
-      succeeds(verdict);
-      expect([...new Set(verdict.passedOver.map((row) => row.key))]).toEqual([oldKey]);
-    }
-  },
-  rowLimit("listing", "listing", "listing")
-);
+for (const mode of ["this tree", "earlier tree", "directory"] as const) {
+  test(
+    `one title of four that one call builds renamed at the head: its old key ${
+      mode === "this tree" ? "fails the gate" : "is passed over"
+    } (${mode})`,
+    async () => {
+      const root = makeScratch();
+      const options = stage(root, files);
+      const file = join(options.source, titlesFile);
+      const oldKey = key(titlesFile, "fourth");
+      writeFileSync(file, readFileSync(file, "utf8").replace('"fourth"', '"renamed"'));
+      let path = inventoryReport;
+      if (mode === "directory") {
+        const report = await readReport(inventoryReport);
+        path = directory(root, report, report);
+      }
+      const verdict = await judgeReport(path, { ...options, earlierTree: mode === "earlier tree" });
+      if (mode === "this tree") refuses(verdict, "unresolved source", oldKey);
+      else {
+        succeeds(verdict);
+        expect([...new Set(verdict.passedOver.map((row) => row.key))]).toEqual([oldKey]);
+      }
+    },
+    rowLimit("listing")
+  );
+}
 
-test(
-  "a planted test.setTimeout(300_000) in a row titled by an identifier fails both modes",
-  async () => {
-    const { root, options } = sample(
-      'const title = "the row";\n// SLOW(>=2s): The timeout plant represents a slow passing row.\ntest(title, () => { test.setTimeout(300_000); });'
-    );
-    const report = result(only, 61_000);
-    for (const [path, earlierTree] of [
-      [save(root, "run", report), true],
-      [directory(root, report, report), false],
-    ] as const) {
+for (const earlierTree of [true, false]) {
+  test(
+    `a planted test.setTimeout(300_000) in a row titled by an identifier fails the gate (${
+      earlierTree ? "earlier tree" : "directory"
+    })`,
+    async () => {
+      const { root, options } = sample(
+        'const title = "the row";\n// SLOW(>=2s): The timeout plant represents a slow passing row.\ntest(title, () => { test.setTimeout(300_000); });'
+      );
+      const report = result(only, 61_000);
+      const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
       refuses(await judgeReport(path, { ...options, earlierTree }), "timeout", only);
-    }
-  },
-  rowLimit("listing", "listing", "listing", "listing")
-);
+    },
+    rowLimit("listing")
+  );
+}
 
-test(
-  "this tree's report refuses an unresolved passing row with gitCommit metadata and without it",
-  async () => {
-    const { root, options } = sample();
-    const missing = key(casesFile, "gone");
-    const report = reports(result(only), result(missing));
-    for (const metadata of [{ gitCommit: { hash: "different" } }, {}]) {
+for (const hasCommit of [true, false]) {
+  test(
+    `this tree's report refuses an unresolved passing row ${hasCommit ? "with" : "without"} gitCommit metadata`,
+    async () => {
+      const { root, options } = sample();
+      const missing = key(casesFile, "gone");
+      const report = reports(result(only), result(missing));
+      const metadata = hasCommit ? { gitCommit: { hash: "different" } } : {};
       const path = save(root, "run", { ...report, config: { metadata } });
       const verdict = await judgeReport(path, options);
       refuses(verdict, "unresolved source", missing);
       expect(verdict.passedOver).toEqual([]);
-    }
-  },
-  rowLimit("listing", "listing")
-);
+    },
+    rowLimit("listing")
+  );
+}
 
-test(
-  "earlier-tree and directory reads count and list rows passed over without failure",
-  async () => {
-    const { root, options } = sample();
-    const missing = key(casesFile, "gone");
-    const report = reports(result(only), result(missing, 100_000));
-    for (const [path, earlierTree] of [
-      [save(root, "run", report), true],
-      [directory(root, report, report), false],
-    ] as const) {
+for (const earlierTree of [true, false]) {
+  test(
+    `rows passed over are counted and listed without failure (${
+      earlierTree ? "earlier tree" : "directory"
+    })`,
+    async () => {
+      const { root, options } = sample();
+      const missing = key(casesFile, "gone");
+      const report = reports(result(only), result(missing, 100_000));
+      const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
       const verdict = await judgeReport(path, { ...options, earlierTree });
       succeeds(verdict);
       expect(text(verdict)).toContain("Passed over: 1");
       expect(text(verdict)).toContain(missing);
       expect(verdict.passedOver.map((row) => row.key)).toEqual([missing]);
-    }
-  },
-  rowLimit("listing", "listing")
-);
+    },
+    rowLimit("listing")
+  );
+}
 
 test(
   "a directory holding report.json and report-html/ is one report (single mode)",
@@ -971,8 +982,8 @@ let timeoutReadings: Result[];
 
 function judgeTimeoutModes(root: string, options: GateOptions, report: Report) {
   return [
-    () => judgeReport(save(root, "earlier", report), { ...options, earlierTree: true }),
-    () => judgeReport(directory(root, report, report), options),
+    judgeReport(save(root, "earlier", report), { ...options, earlierTree: true }),
+    judgeReport(directory(root, report, report), options),
   ] as const;
 }
 
@@ -1048,19 +1059,17 @@ beforeAll(
     writeJSON(options.record, {
       rows: Object.fromEntries(recorded.map(([key, row]) => [key, row[4]])),
     });
-    timeoutReadings = [];
-    for (const read of judgeTimeoutModes(root, options, report)) {
-      const verdict = await read();
+    timeoutReadings = await Promise.all(judgeTimeoutModes(root, options, report));
+    for (const verdict of timeoutReadings) {
       // The fixture excluded by the probe would turn this verdict into an unscoped refusal.
       expect(
         verdict.lines.filter(
           (line) => line.startsWith("::error::") && !line.startsWith("::error::timeout:")
         )
       ).toEqual([]);
-      timeoutReadings.push(verdict);
     }
   },
-  rowLimit("short", "listing", "listing", "listing", "listing")
+  rowLimit("short", { atOnce: ["listing", "listing"] })
 );
 
 for (const [index, form] of timeoutForms.entries()) {
@@ -1108,7 +1117,17 @@ test(
     expect(serialResults).toEqual(["passed", "passed"]);
     const rows = Object.fromEntries([...observed.keys()].map((key) => [key, defaultDuration]));
     writeJSON(options.record, { rows });
-    const own = await judgeReport(save(root, "own", report), options);
+    // Keep the real durations for this tree's read; the earlier reads use the adjusted report.
+    const ownPath = save(root, "own", report);
+    for (const attempt of observed.values()) {
+      for (const result of attempt.results) {
+        if (result.status === "passed") result.duration = defaultDuration;
+      }
+    }
+    const [own, ...otherReads] = await Promise.all([
+      judgeReport(ownPath, options),
+      ...judgeTimeoutModes(root, options, report),
+    ]);
     const cases = [
       ["flag false", 120_000, false],
       ["flag true", 300_000, true],
@@ -1123,18 +1142,12 @@ test(
       expect(observed.get(rowKey)?.timeout).toBe(timeout);
       expectTimeout(own, rowKey, fails ? timeout : undefined);
     }
-    for (const attempt of observed.values()) {
-      for (const result of attempt.results) {
-        if (result.status === "passed") result.duration = defaultDuration;
-      }
-    }
-    for (const read of judgeTimeoutModes(root, options, report)) {
-      const other = await read();
+    for (const other of otherReads) {
       expectTimeout(other, serial, disagree);
       expectTimeout(other, timeoutKey(file, "computed short"), unread);
     }
   },
-  rowLimit("short", "listing", "listing", "listing", "listing", "listing", "listing")
+  rowLimit("short", { atOnce: ["listing", "listing", "listing"] })
 );
 
 test(
@@ -1158,28 +1171,23 @@ test(
       }
     }
     const path = save(root, "own", report);
-    const withOverride = await judgeReport(path, options);
+    const otherRoot = makeScratch();
+    const withoutOverride = timeoutFixture(otherRoot);
+    writeTimeoutFixture(withoutOverride, file, code(""));
+    const [withOverride, inThisTree, ...earlierReads] = await Promise.all([
+      judgeReport(path, options),
+      judgeReport(path, withoutOverride),
+      ...judgeTimeoutModes(otherRoot, withoutOverride, report),
+    ]);
     expectTimeout(withOverride, removed, 120_000);
     expectTimeout(withOverride, lastFailed);
-    writeTimeoutFixture(options, file, code(""));
-    expectTimeout(await judgeReport(path, options), removed, 120_000);
-    for (const read of judgeTimeoutModes(root, options, report)) {
-      const verdict = await read();
+    expectTimeout(inThisTree, removed, 120_000);
+    for (const verdict of earlierReads) {
       succeeds(verdict);
       expectTimeout(verdict, removed);
     }
   },
-  rowLimit(
-    "short",
-    "listing",
-    "listing",
-    "listing",
-    "listing",
-    "listing",
-    "listing",
-    "listing",
-    "listing"
-  )
+  rowLimit("short", { atOnce: ["listing", "listing", "listing", "listing"] })
 );
 
 async function baseTree(root: string, options: GateOptions, files: Record<string, string>) {
