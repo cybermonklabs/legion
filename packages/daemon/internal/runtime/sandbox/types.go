@@ -202,6 +202,11 @@ type Store interface {
 	// ReadClaim is token's stored claim, and whether the store holds one: the one claim a request
 	// its shim answers goes over (runningRoleConn), read alone rather than with every other.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
+	// in), with the role of its first step: every step of the issue's generation but the owner's,
+	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
+	// project's record, have none.
+	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.

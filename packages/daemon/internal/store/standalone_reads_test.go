@@ -96,7 +96,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			return err
 		}},
 		{name: "OpenPausePodHolds", run: func(ctx context.Context, s *Store) error {
-			_, err := s.OpenPausePodHolds(ctx, "legion")
+			_, err := s.OpenPausePodHolds(ctx, "LEGION")
 			return err
 		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
