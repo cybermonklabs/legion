@@ -282,11 +282,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	// The delivery targets the new body names, read with the shared reader by the rules every
-	// body's parties are read by (readBodyParties). The edit refuses nothing for them: it stores
-	// whatever text it was given, as it always has, and a party reference whose route
-	// model.ParseRoute cannot read is stored as text and is no delivery target, the way an
-	// answer reads one (answerPartiesOf). Only a target below that the comment holds no mention
-	// row for is added, with its attempt and its intent (dispatch://INFRA-7343, R1).
+	// body's parties are read by (readBodyParties), in the body's order. The edit refuses nothing
+	// for them: it stores whatever text it was given, as it always has, and a party reference whose
+	// route model.ParseRoute cannot read is stored as text and is no delivery target, the way an
+	// answer reads one (answerPartiesOf). A target below that the comment holds no mention row for
+	// is added, with its attempt and its intent (dispatch://INFRA-7343, R1), while the comment holds
+	// fewer than maxCommentMentions mentions, the create's bound; a target past it stays text in the
+	// stored body, as every target of an edit was before INFRA-7343.
 	var parties commentParties
 	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	var carried *refs.CarriedEdit
@@ -336,14 +338,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var addedMentions []model.Mention
 	for _, target := range parties.targets {
+		if len(existingMentions)+len(addedMentions) >= maxCommentMentions {
+			break
+		}
 		if _, had := existingTargets[target]; had {
 			continue
 		}
 		addedMentions = append(addedMentions, mentionForTarget(target, "steer"))
-	}
-	if len(existingMentions)+len(addedMentions) > maxCommentMentions {
-		writeError(w, r, apicode.MentionInput, tooManyMentions)
-		return
 	}
 	allMentions := append(slices.Clone(existingMentions), addedMentions...)
 	slices.SortFunc(allMentions, func(a, b model.Mention) int {
