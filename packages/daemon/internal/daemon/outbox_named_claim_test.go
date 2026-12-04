@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -85,5 +86,66 @@ func TestAnIssueCloseRetiresTheNamedTesterAndKeepsTheProductionChecker(t *testin
 	}
 	if got := checking.Claim().State; got != supervise.StateIdle {
 		t.Errorf("spared tester state = %s, want idle", got)
+	}
+}
+
+func TestAnIssueStopActsOnTheNamedAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		op     record.SuperviseOp
+		status string
+		want   supervise.ClaimState
+	}{
+		{"suspend", "backlog", supervise.StateSuspended},
+		{"issue_close", record.DoneStatus, supervise.StateRetired},
+	} {
+		t.Run(string(tc.op), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			const key = "LEGION-208"
+			issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "Close or suspend a named agent",
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing,
+				Status: "in_progress", DispatchStatus: "in_progress", Generation: 1}
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool)
+			openIssue(t, st, "legion", key, treelifecycle.AuthorityWorkflow)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup.deps.Store = st
+			second := agentClaimToken(t, key, "implementer-2")
+			machine := launchedClaimAs(t, sup, key, key, claim.RoleImplementer, "ses-implementer-2", second)
+			runner := &outbox{log: quietLogger(), project: "legion", dispatchProject: "LEGION", pool: pool,
+				records: records, supervisor: sup, trees: st, now: time.Now}
+
+			issue.Status, issue.DispatchStatus = tc.status, tc.status
+			if tc.op == "issue_close" {
+				issue.Phase = phase.Done
+			}
+			putOutboxIssue(t, pool, records, issue)
+			row := mustOutboxRow(t, key, record.SuperviseRequest{
+				Op: tc.op, Tree: key, Role: claim.RoleImplementer, Claim: second, Generation: issue.Generation,
+			}, time.Now())
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if got := machine.Claim().State; got != tc.want {
+				t.Fatalf("%s after %s = %s, want %s", second, tc.op, got, tc.want)
+			}
+			if tc.op == "issue_close" {
+				row := mustOutboxRow(t, key, record.IssueSuspend{
+					Tree: key, Generation: issue.Generation, TreeGeneration: issue.Generation,
+				}, time.Now())
+				if err := runner.execute(ctx, row); err != nil {
+					t.Fatalf("clean up the closed issue: %v", err)
+				}
+				if calls := rt.CallsOf("CleanupIssue"); len(calls) != 1 || calls[0].Issue != key {
+					t.Fatalf("CleanupIssue calls = %+v, want one for %s", calls, key)
+				}
+				if next, err := st.OpenIssueLifecycle(ctx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil || next.Epoch != 2 {
+					t.Fatalf("issue lifecycle after its cleanup = %+v, %v; want epoch 2", next, err)
+				}
+			}
+		})
 	}
 }

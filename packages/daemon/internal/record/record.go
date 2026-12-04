@@ -4168,9 +4168,10 @@ type Store interface {
 	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
-	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
-	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
-	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	// StartsWaitingForPodSince is those waiting starts of each issue of project, by role and
+	// claim in row order, each with when its wait began (WaitingStart): the oldest
+	// awaits_pod_since of its start rows that wait, the moment by the daemon's clock that the
+	// first try of the wait ended (RetryOutbox).
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
@@ -4335,21 +4336,32 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a start whose issue's pod lacks its slot, and when that wait began
-// (Store.StartsWaitingForPodSince).
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role and slot (Store.StartsWaitingForPodSince). Role is the role of
+// the step; Slot is the slot of the claim the row names (claim.Token.Slot), a name no role need
+// have (`implementer-2`), and the role's own where the row names no claim, so a reader asks the pod
+// for the slot the launch would run in.
 type WaitingStart struct {
 	Role  claim.Role
+	Slot  claim.Agent
 	Since time.Time
-	// Slot is set when the start names a claim in a slot other than its role's.
-	Slot claim.Agent
 }
 
-// PodSlot gives the launcher name to check for this start.
-func (s WaitingStart) PodSlot() claim.Role {
-	if s.Slot != "" {
-		return claim.Role(s.Slot)
+// StartSlot is the slot a start acts on, the one rule the record resolves it by: the slot of the
+// claim its row names (claim.Token.Slot) where it names one, else the role's own (claim.Agent of
+// role) where it names none. A named claim that names no slot is malformed and is an error, which
+// the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's claim always
+// resolves; a reader never takes a malformed claim as none.
+func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
+	if named == "" {
+		return claim.Agent(role), nil
 	}
-	return s.Role
+	slot, ok := named.Slot()
+	if !ok {
+		return "", fmt.Errorf("the claim %q a start names has no slot", named)
+	}
+	return slot, nil
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

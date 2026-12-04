@@ -370,11 +370,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	//
-	// A live pod without the launching claim's slot has no launcher, Secret or volume for it.
-	// Do not replace that pod outside its update round: replacement would take unpushed work.
-	slot := launcherOf(l.slot())
-	lacksSlot := !replace && len(lackedRoles(builtRoles(pod.Spec), []claim.Role{slot})) > 0
-	if !replace && !lacksSlot {
+	// A pod this launch would keep that was built without the slot the launching claim runs in
+	// (claim.Token.Slot, its agent's name, a role's own or a plan agent's such as `implementer-2`)
+	// or the role of its step (lacks, runtime.PodLacks over builtRoles of the pod's own spec: a pod
+	// this launch would keep is live) has no launcher, Secret or volume of that slot, or none of
+	// that role's own resources, so its bindings are not read for a replacement: replacing it would
+	// end every role in it and delete the issue's disk with whatever they did not push. An update
+	// round that is over still replaces it below, and otherwise the launch waits for the pod's round
+	// or its release (runtime.AwaitsPodUpdate).
+	slot := l.slot()
+	var lacks runtime.PodLack
+	if !replace {
+		lacks = podLack(pod, slot, spec.Role)
+	}
+	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
@@ -415,11 +424,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
-		// The supervisor keeps the pod on this claim without charging a try. The update round
-		// reads the pod's drift through the claim's slot.
-		if lacksSlot {
+		// A pod it would keep that lacks the slot this claim runs in or the role of its step (lacks,
+		// above) is not replaced, so the launch writes nothing and waits for the pod's update round
+		// or its release (PodLacks, rolesDrift, slotsDrift). The refusal names the pod as
+		// dispatchCredential's does, by the locator this launch's process in it would have had
+		// (runtime.AwaitsPodUpdate, an AwaitingPodRound too), and what the pod was built without: the
+		// supervisor charges nothing and keeps that pod on the claim, and the daemon's update round
+		// reads the pod's drift through it and opens over it. A launch whose slot and role the pod was
+		// built with goes on as before.
+		if lacks.Any() {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
-				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, slot))
+				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
 		}
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
@@ -687,7 +702,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 // livePod is whether pod is the live pod of the Sandbox read as s, by the one reading a launch
 // keeps a pod by (podLiveness): live, and not stuck past its start bound. A launch keeps no other
 // pod, and replaces only a live one by ending the roles in it (suspendOver, displacing).
-// PodLacksRole answers only for a live pod.
+// PodLacks and PodSlotsDrift answer only for a live pod (livePodOf).
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
 	l := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	return l.live && !l.stuck
