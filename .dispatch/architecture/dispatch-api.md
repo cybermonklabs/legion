@@ -218,7 +218,7 @@ The `/api/v2` issue list, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/i
 Each request resolves its reader once (`access.Resolve`, encoded by `access.VisibilityArgument`), and every statement text the builder writes (`buildV2IssueListTexts`: one text for each set of filters, pinned or not, paged or the keys-and-routes read of a `route_status`) holds `access.ProjectClause` over the issue's project, so an issue of a project the reader may not see is neither listed nor counted in `total`.
 `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may not see, as for one that does not exist.
 `TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead` names every text the builder writes (`V2IssueListTexts`) and reads each under every credential kind.
-Each item is an `issueListItemV2`: the `model.IssueSummary` the list answered before, beside `last_event_id`, the id of the issue's newest event (`issues.last_event_id`, `dispatch-store`), null where the issue has none.
+Each item is an `issueListItemV2`: the `model.IssueSummary` the list answered before, beside `last_event_id`, the id of the issue's newest event, which each statement reads from `issue_last_event` (`dispatch-store`), by the issue's key (`issueLastEventIDColumn`) or, in a `changed_after=` walk, from the entry it walked, null where the issue has none.
 The `/api/v1` listing's items do not change.
 The page is an `issueListPageV2`, whose `total` can be null.
 
@@ -231,8 +231,9 @@ A leaf, or a key that no issue has, answers an empty page.
 More than 250 occurrences of it (`contracts.MaxIssuePageLimit`), counted before duplicates are dropped, is `400 INVALID_QUERY`; a key that names no readable issue adds no item; and beside `ref=`, the issue list keeps the issues both name.
 `changed_after=<event id>`, an integer of 0 or more, keeps the issues whose `last_event_id` is above it and at or below the commit-safe horizon, which the read awaits first (`sinceHorizon`, through the server's `events.Horizon`, `dispatch-events`), in the order of `last_event_id`, then `key`, in place of the lifecycle order.
 One read examines at most 1,000 issues in that order (`changedAfterExamined`), whatever filters it combines.
-With neither `ancestor=` nor `key=`, it walks the index `issues_last_event_id`, or `issues_project_last_event_id` for one project, one entry a step (`issueChangedCandidatesTerm`: each step reads the next entry with `order by … limit 1`, a plan the planner always serves from the index in its order), and stops at the horizon, after 1,000 steps, or once its page could fill.
-With either, it keeps the changes of the set that filter starts from.
+With neither `ancestor=` nor `key=`, it walks `issue_last_event` through its index `issue_last_event_last_event_id`, or `issue_last_event_project_last_event_id` for one project, one entry a step (`issueChangedCandidatesTerm`: each step reads the next entry with `order by … limit 1`, a plan the planner always serves from the index in its order), and stops at the horizon, after 1,000 steps, or once its page could fill.
+The steps of the page statement and of the routes read join each entry's issue by key, so they read the rows of `issues` of the examined issues alone, and the count of the examined issues reads the entries alone.
+With either, it keeps the changes of the set that filter starts from, whose rows read their `last_event_id` by key (`issueFilteredStartTerms`).
 The page statement, and, where the page did not fill, the count of the issues the read examined (`issueChangedAfterExaminedV2Query`), run in one `repeatable read, read only` transaction, so both read one snapshot.
 The page answers `changed_through`, the caller's next cursor: the last item's `last_event_id` where the page filled, else the largest `last_event_id` the read examined, or the horizon where it examined every issue up to the horizon (`changedAfterCursor`).
 It answers `changed_complete` too, `true` where the read examined every issue up to the horizon, and a cursor at or above the horizon answers no item, `changed_through` the horizon and `changed_complete` `true`.

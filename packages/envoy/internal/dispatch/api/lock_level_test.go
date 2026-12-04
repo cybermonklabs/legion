@@ -59,9 +59,10 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // and read `done`, and a create whose share lock ran first makes the close's update wait, and the
 // close's second read then sees the new child. It takes no lock in the read phase and replaces no
 // advisory lock. Every other declaration and function of ownerlock.go is under the rule.
-// The boot fill (store's fillIssueLastEventIDsBatch) takes its batch's rows `for no key update
-// skip locked`, so it never waits on a row a writer holds, holds the lock only for its short
-// batch transaction, takes no other lock after it, and runs before the process serves.
+// The boot fill (store's fillIssueLastEventIDsBatch) takes its batch's issue rows `for no key
+// update skip locked` before it writes each one's row of issue_last_event, so it never waits on a
+// row a writer holds, holds the lock only for its short batch transaction, takes no other owner
+// row's lock after it, and runs before the process serves.
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go":            {"createIssueFrom"},
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},

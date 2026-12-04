@@ -16,33 +16,48 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueScanPart is which part of R1's read bound a scan node of `issues` belongs to.
+// The two tables whose scans the measurement reads: issues, whose rows R1's bound counts, and
+// issue_last_event, each issue's newest event id, which a changed_after read walks in its order or
+// reads for its starting set by key, and a page reads by key for each item's last_event_id.
+const (
+	issuesTable    = "issues"
+	lastEventTable = "issue_last_event"
+)
+
+// issueScanPart is which part of R1's read bound a scan node of `issues` or `issue_last_event`
+// belongs to.
 type issueScanPart string
 
 const (
 	// issueScanStart is the starting set of a filter: `ancestor`'s recursive walk down
 	// issues_parent_key, `key`'s primary-key probes from unnest, `ref`'s single-key lookup, or
-	// `changed_after`'s bounded scan of issues_last_event_id / issues_project_last_event_id.
+	// `changed_after`'s bounded walk of issue_last_event_last_event_id /
+	// issue_last_event_project_last_event_id with the examined issues' rows by issues_pkey, and,
+	// under ancestor= or key=, the starting set's rows of issue_last_event by issue_last_event_pkey.
 	issueScanStart issueScanPart = "start"
 	// issueScanChain is a parent-chain climb through issues_pkey (the anchor's own chain or the
 	// examined/page items' chains).
 	issueScanChain issueScanPart = "chain"
 	// issueScanPageItem is a read keyed by a page item itself: fetching the page's own issue rows
-	// by primary key, or counting each page item's direct children through issues_parent_key for
-	// `progress`.
+	// by primary key, counting each page item's direct children through issues_parent_key for
+	// `progress`, or reading its last_event_id from issue_last_event by issue_last_event_pkey.
 	issueScanPageItem issueScanPart = "page_item"
-	// issueScanUnclassified is a scan of `issues` that fits none of the three parts (a sequential
-	// scan, an unkeyed index scan, a project-wide priority_candidates or advances_spread scan, or a
-	// scan filtering `issues` outside the starting set). Any unclassified scan fails the check.
+	// issueScanUnclassified is a scan of `issues` or `issue_last_event` that fits none of the three
+	// parts (a sequential scan, an unkeyed index scan, a project-wide priority_candidates or
+	// advances_spread scan, or a scan filtering either table outside the starting set). Any
+	// unclassified scan fails the check.
 	issueScanUnclassified issueScanPart = "unclassified"
 )
 
-// issueScanRecord is one scan node of `issues` in an analyzed plan, with its classification and
-// the rows Postgres read for it: actual rows times loops, plus rows removed by filter and index
-// recheck, plus heap fetches on an index-only scan.
+// issueScanRecord is one scan node of `issues` or `issue_last_event` (Relation) in an analyzed
+// plan, with its classification and the rows Postgres read for it: actual rows times loops, plus
+// rows removed by filter and index recheck, plus, for issues, heap fetches on an index-only scan.
+// A heap fetch of issue_last_event's index-only walk visits the row of an entry the count already
+// holds, so the walk's count is its index entries.
 type issueScanRecord struct {
 	PlanKind  string // "custom" or "generic"
 	Statement int
+	Relation  string
 	Part      issueScanPart
 	CTE       string
 	Node      explaintest.Node
@@ -50,15 +65,15 @@ type issueScanRecord struct {
 }
 
 func (r issueScanRecord) String() string {
-	return fmt.Sprintf("[%s stmt#%d part=%s cte=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
-		r.PlanKind, r.Statement, r.Part, r.CTE, r.Node.Alias, r.Node.String(),
+	return fmt.Sprintf("[%s stmt#%d %s part=%s cte=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
+		r.PlanKind, r.Statement, r.Relation, r.Part, r.CTE, r.Node.Alias, r.Node.String(),
 		r.Node.IndexCond, r.Node.Filter, r.Node.Loops, r.Node.Rows,
 		r.Node.RowsRemovedByFilter, r.Node.RowsRemovedByIndexRecheck, r.Node.HeapFetches, r.RowsRead)
 }
 
-// issueScanReport holds every scan of `issues` across every statement a request sent, under both
-// the custom plan and the generic plan, and, for each plan of a changed_after statement, how many
-// issues its changed_candidates term examined (Examined).
+// issueScanReport holds every scan of `issues` and `issue_last_event` across every statement a
+// request sent, under both the custom plan and the generic plan, and, for each plan of a
+// changed_after statement, how many issues its changed_candidates term examined (Examined).
 type issueScanReport struct {
 	Statements []speedStatement
 	Custom     []issueScanRecord
@@ -75,27 +90,33 @@ type examinedRecord struct {
 	Rows      float64
 }
 
-// statementRows sums RowsRead of planKind's scans of part in the one statement numbered statement.
-func (rep issueScanReport) statementRows(planKind string, statement int, part issueScanPart) float64 {
+// statementRows sums RowsRead of planKind's scans of relation's part in the one statement numbered
+// statement.
+func (rep issueScanReport) statementRows(planKind string, statement int, relation string, part issueScanPart) float64 {
 	scans := rep.Custom
 	if planKind == "generic" {
 		scans = rep.Generic
 	}
 	total := 0.0
 	for _, s := range scans {
-		if s.Statement == statement && s.Part == part {
+		if s.Statement == statement && s.Relation == relation && s.Part == part {
 			total += s.RowsRead
 		}
 	}
 	return total
 }
 
-// maxStatementRows is the most RowsRead of part that any one statement of the request read under
-// planKind: a bound each statement holds on its own.
+// maxStatementRows is the most rows of issues of part that any one statement of the request read
+// under planKind: a bound each statement holds on its own.
 func (rep issueScanReport) maxStatementRows(planKind string, part issueScanPart) float64 {
+	return rep.maxStatementRowsOf(planKind, issuesTable, part)
+}
+
+// maxStatementRowsOf is maxStatementRows over relation's scans.
+func (rep issueScanReport) maxStatementRowsOf(planKind, relation string, part issueScanPart) float64 {
 	most := 0.0
 	for statement := range rep.Statements {
-		most = max(most, rep.statementRows(planKind, statement+1, part))
+		most = max(most, rep.statementRows(planKind, statement+1, relation, part))
 	}
 	return most
 }
@@ -110,15 +131,23 @@ func (rep issueScanReport) maxExamined() (float64, bool) {
 	return most, len(rep.Examined) > 0
 }
 
-// rowsByPart sums RowsRead across scans for planKind ("custom" or "generic") grouped by part.
+// rowsByPart sums RowsRead across the scans of issues for planKind ("custom" or "generic")
+// grouped by part.
 func (rep issueScanReport) rowsByPart(planKind string) map[issueScanPart]float64 {
+	return rep.rowsByPartOf(planKind, issuesTable)
+}
+
+// rowsByPartOf is rowsByPart over relation's scans.
+func (rep issueScanReport) rowsByPartOf(planKind, relation string) map[issueScanPart]float64 {
 	scans := rep.Custom
 	if planKind == "generic" {
 		scans = rep.Generic
 	}
 	totals := map[issueScanPart]float64{}
 	for _, s := range scans {
-		totals[s.Part] += s.RowsRead
+		if s.Relation == relation {
+			totals[s.Part] += s.RowsRead
+		}
 	}
 	return totals
 }
@@ -187,9 +216,11 @@ func newV2IssueScanRig(t *testing.T, database *store.Store, extra testServerOpti
 
 // measureRequest sends req through the rig's handler (requiring 200 OK), verifies every wire
 // statement recorded by SentStatements matches the traced statements, and replays each query that
-// names `issues` under custom and generic EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). A statement that
-// names no `issues` scans none: the event horizon's observation, which a changed_after read runs on
-// the request's own context (sinceHorizon), is traced and left unmeasured.
+// names `issues` or `issue_last_event` under custom and generic EXPLAIN (ANALYZE, BUFFERS, FORMAT
+// JSON). A changed_after read's examined count with neither ancestor= nor key= names
+// issue_last_event alone. A statement that names neither scans neither: the event horizon's
+// observation, which a changed_after read runs on the request's own context (sinceHorizon), is
+// traced and left unmeasured.
 func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
 	t.Helper()
 	rig.trace.take()
@@ -208,8 +239,8 @@ func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*htt
 	traced, _ := rig.trace.take()
 
 	// Pair wire statements (excluding pool pings, tx-control, and background housekeeping queries
-	// that do not touch issues, such as the server's event-horizon poller) with traced statements
-	// so no statement reading `issues` can escape EXPLAIN measurement.
+	// that touch neither table, such as the server's event-horizon poller) with traced statements
+	// so no statement reading `issues` or `issue_last_event` can escape EXPLAIN measurement.
 	var measured []speedStatement
 	tracedIdx := 0
 	for _, ws := range wireStmts {
@@ -220,7 +251,8 @@ func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*htt
 		if trimmed == "" || trimmed == storetest.PoolPing || isTxControlSQL(trimmed) {
 			continue
 		}
-		namesIssues := strings.Contains(strings.ToLower(trimmed), "issues")
+		lower := strings.ToLower(trimmed)
+		namesIssues := strings.Contains(lower, issuesTable) || strings.Contains(lower, lastEventTable)
 		matched := false
 		for j := tracedIdx; j < len(traced); j++ {
 			if strings.TrimSpace(traced[j].sql) == trimmed {
@@ -233,7 +265,7 @@ func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*htt
 			}
 		}
 		if !matched && namesIssues {
-			t.Fatalf("untraced wire statement touched issues: %q (traced had %d entries)", trimmed, len(traced))
+			t.Fatalf("untraced wire statement touched issues or issue_last_event: %q (traced had %d entries)", trimmed, len(traced))
 		}
 	}
 	if len(measured) == 0 {
@@ -254,7 +286,7 @@ func isTxControlSQL(trimmed string) bool {
 
 // analyzeStatementsIssuesScans replays each statement in stmts on a fresh connection of database
 // under both custom and generic plans (with ANALYZE, BUFFERS, FORMAT JSON) and classifies every
-// scan of the `issues` table.
+// scan of the `issues` and `issue_last_event` tables.
 func analyzeStatementsIssuesScans(t *testing.T, database *store.Store, stmts []speedStatement, disableSeqScan bool) issueScanReport {
 	t.Helper()
 	ctx := t.Context()
@@ -305,8 +337,10 @@ func collectExamined(t *testing.T, planKind string, stmtNum int, planJSON json.R
 	return records
 }
 
-// collectIssueScans walks planJSON, extracts every node scanning `issues`, computes its rowsRead,
-// and assigns it to one of R1's parts.
+// collectIssueScans walks planJSON, extracts every node scanning `issues` or `issue_last_event`,
+// computes its rowsRead, and assigns it to one of R1's parts. A scan of issue_last_event counts its
+// rows returned and removed, its index entries, and leaves out the heap fetches of an index-only
+// scan, each a visit of the row of an entry it already counts.
 func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText string, planJSON json.RawMessage) []issueScanRecord {
 	t.Helper()
 	nodes := explaintest.Nodes(t, planJSON)
@@ -325,15 +359,19 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 
 	var scans []issueScanRecord
 	for idx, node := range nodes {
-		if node.Relation != "issues" {
+		if node.Relation != issuesTable && node.Relation != lastEventTable {
 			continue
 		}
-		rowsRead := math.Round(node.Loops*(node.Rows+node.RowsRemovedByFilter+node.RowsRemovedByIndexRecheck)) + node.HeapFetches
+		rowsRead := math.Round(node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck))
+		if node.Relation == issuesTable {
+			rowsRead += node.HeapFetches
+		}
 		cte := cteOf(idx)
 		part := classifyIssueScan(sqlText, cte, node, nodes, idx)
 		scans = append(scans, issueScanRecord{
 			PlanKind:  planKind,
 			Statement: stmtNum,
+			Relation:  node.Relation,
 			Part:      part,
 			CTE:       cte,
 			Node:      node,
@@ -343,8 +381,9 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 	return scans
 }
 
-// classifyIssueScan assigns a scan node of `issues` to one of R1's allowed parts or
-// issueScanUnclassified. Any sequential scan or unkeyed index scan is always unclassified.
+// classifyIssueScan assigns a scan node of `issues` or `issue_last_event` to one of R1's allowed
+// parts or issueScanUnclassified. Any sequential scan or unkeyed index scan is always
+// unclassified.
 func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []explaintest.Node, idx int) issueScanPart {
 	// A Bitmap Heap Scan gets its index condition from its child Bitmap Index Scan(s); check the
 	// bitmap's index name and condition if needed.
@@ -373,6 +412,10 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		return issueScanUnclassified
 	}
 
+	if node.Relation == lastEventTable {
+		return classifyLastEventScan(cte, node, indexName)
+	}
+
 	// Single-key lookup used by issueRefKeys (`select key from issues where key = $1`).
 	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
 		return issueScanStart
@@ -385,7 +428,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		}
 		return issueScanUnclassified
 	case "candidates", "matched", "changed_candidates":
-		if indexName == "issues_pkey" || indexName == "issues_last_event_id" || indexName == "issues_project_last_event_id" {
+		if indexName == "issues_pkey" {
 			return issueScanStart
 		}
 		return issueScanUnclassified
@@ -412,6 +455,30 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		}
 	}
 
+	return issueScanUnclassified
+}
+
+// classifyLastEventScan assigns a keyed scan node of `issue_last_event` to one of R1's parts, as
+// classifyIssueScan does a scan of issues: in changed_candidates, the changed_after walk of either
+// index that holds its order is the starting set; in candidates, the starting set's own rows read
+// by key (issue_last_event_pkey) are; outside every term, a page item's own row read by key for its
+// last_event_id (`from issue_last_event l where l.key = i.key`) is that item's. Any other is
+// unclassified.
+func classifyLastEventScan(cte string, node explaintest.Node, indexName string) issueScanPart {
+	switch cte {
+	case "changed_candidates":
+		if indexName == "issue_last_event_last_event_id" || indexName == "issue_last_event_project_last_event_id" {
+			return issueScanStart
+		}
+	case "candidates":
+		if indexName == "issue_last_event_pkey" {
+			return issueScanStart
+		}
+	case "":
+		if (node.Alias == "l" || strings.HasPrefix(node.Alias, "l_")) && indexName == "issue_last_event_pkey" {
+			return issueScanPageItem
+		}
+	}
 	return issueScanUnclassified
 }
 

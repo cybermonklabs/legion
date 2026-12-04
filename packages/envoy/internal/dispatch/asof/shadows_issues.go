@@ -137,9 +137,6 @@ func issueActivityAt(aggregate, cut string) string {
 //     reads the issue's newest event at the cut. The row's present pair names the issue's newest
 //     event now, which can be later than the cut, and the pair at the cut is that same probe; so
 //     the shadow reads neither, and a statement pays nothing for the two columns.
-//
-//   - last_event_id: SQL null, as last_event_at is. The column holds the present only, and the
-//     /api/v2 issue list serves no read at a cut.
 func issuesShadow(cut string) string {
 	title := `coalesce(s.payload->>'title', '')`
 	return `select i.key as key,
@@ -175,8 +172,7 @@ func issuesShadow(cut string) string {
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
 		null::bigint as last_event_at_seq,
-		(s.payload->>'due_date')::date as due_date,
-		null::bigint as last_event_id
+		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

@@ -103,6 +103,14 @@
 # count when the list is set (common.sh gomaxprocs); meta.json records the GOMAXPROCS the running
 # Dispatch was started with, read back from its environment, and a step where it is not the list's
 # count is refused before its window opens (loadgen run), which this script says first.
+#
+# LOADTEST_STATS_SNAPSHOT=1 snapshots the dispatch database's write counters around the load. It
+# is for dispatch://INFRA-7548's check c-heap-only, and job/issue-list-run.sh's heap-only mode sets
+# it (README.md, "The issue list's checks in a Job"); no other caller does. After the reset and the
+# probe, the step runs `vacuum (analyze)` on the database and writes stats-before.json; after
+# `loadgen run`, once Dispatch has stopped, so that every backend has reported its counters, it
+# writes stats-after.json; both in the step directory (stats_snapshot, below). Unset or any other
+# value, the step takes neither.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -347,6 +355,45 @@ else
 fi
 read -r commit dirty <<<"$BUILD"
 
+# stats_psql ARG...: psql on the stack's dispatch database as postgres, with the client of the
+# Postgres that setup recorded (stack.json pg_bindir), unaligned and quiet, stopping at the first
+# error.
+stats_psql() {
+  local bindir port
+  bindir=$(jq -er .pg_bindir "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no pg_bindir, whose psql takes the stats snapshots"
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no Postgres port"
+  "$bindir/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
+}
+
+# stats_snapshot FILE: with LOADTEST_STATS_SNAPSHOT=1 (the header), one JSON object of the dispatch
+# database into FILE: at, the time; wal_lsn, pg_current_wal_lsn(); wal, pg_stat_wal; issues, the
+# table's pg_stat_user_tables counters with the pg_relation_size of its heap (heap_bytes) and its
+# pg_indexes_size (indexes_bytes); indexes, each index of issues with its pg_relation_size (bytes)
+# and idx_scan; and issue_last_event and issue_last_event_indexes, the same of that table. A build
+# without that table, as the base is, gets null for both: to_regclass names no relation, which is
+# no error. Without the variable it does nothing.
+stats_snapshot() {
+  [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ] || return 0
+  local table indexes
+  table="(select row_to_json(s) from (
+      select n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_newpage_upd, n_tup_del, n_live_tup, n_dead_tup,
+        last_vacuum, last_autovacuum, vacuum_count, autovacuum_count,
+        pg_relation_size(relid) as heap_bytes, pg_indexes_size(relid) as indexes_bytes
+      from pg_stat_user_tables where relid = to_regclass('public.%s')) s)"
+  indexes="(select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan)
+      order by indexrelname) from pg_stat_user_indexes where relid = to_regclass('public.%s'))"
+  # shellcheck disable=SC2059 # the formats are the two subqueries above, each filled with a table's name
+  stats_psql -c "select json_build_object(
+      'at', clock_timestamp(),
+      'wal_lsn', pg_current_wal_lsn()::text,
+      'wal', (select row_to_json(w) from pg_stat_wal w),
+      'issues', $(printf "$table" issues),
+      'indexes', $(printf "$indexes" issues),
+      'issue_last_event', $(printf "$table" issue_last_event),
+      'issue_last_event_indexes', $(printf "$indexes" issue_last_event))" >"$1" ||
+    die "step $name: the stats snapshot to $1 failed"
+}
+
 # The quiet-box gate (common.sh wait_for_quiet_box), after the lock and the stack and while Dispatch
 # is stopped: a box above LOADTEST_MAX_BUSY_BEFORE is waited for until the pauses add up to
 # LOADTEST_QUIET_WAIT (each reading takes 5 s besides), and
@@ -377,10 +424,18 @@ else
       die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
   fi
 fi
+# With LOADTEST_STATS_SNAPSHOT=1 (the header), the first snapshot, after the reset, the probe and a
+# vacuum (analyze), so that the base's load and the head's start from a vacuumed, analyzed database.
+if [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ]; then
+  stats_psql -c 'vacuum (analyze)' || die "step $name: the vacuum (analyze) before the first stats snapshot failed"
+  stats_snapshot "$out/stats-before.json"
+fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
+# The second, once Dispatch has stopped, so that every backend it ran has reported its counters.
+stats_snapshot "$out/stats-after.json"
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"

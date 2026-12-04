@@ -265,8 +265,8 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 	case !f.hasFilter():
 		with = issueContinuedPlainTerms(terms) + issueContinuedFiltered("issues i", pinnedJoin, columns, issueContinuedPlainFilters(terms))
 	case terms.Priority || terms.Advances:
-		startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam, true)
-		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainSource, true, columns, "", terms.Priority, terms.Advances)
+		startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, true)
+		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, true, columns, "", terms.Priority, terms.Advances)
 	default:
 		startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, false)
 		with = startTerms + `, ` + issueContinuedFiltered("candidates i", pinnedJoin, columns,

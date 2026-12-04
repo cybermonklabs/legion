@@ -340,6 +340,83 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	})
 }
 
+// TestTheAccessLogJudgeFailsASizeClassOverItsLimit holds each size class of GET /api/v1/issues to
+// the read limits as its route is held: a run of 1,000 lines of the route in production's shares
+// of the classes, whose 19 answers of 5 MB or more are streams that write their first issue at
+// 400 ms, fails that class on its p95 and names it in the class's row, while the route's line, 98%
+// small answers, is within the limits; its control, the same run with those first bytes at 250 ms,
+// passes, though each of those streams took 5 s to its last byte, since a class of streamed
+// answers is judged to its first byte. The run measures every other row of the report: the lines
+// below 2 KB name one priority (advances_form=one), and a line of each /api/v2 route carries every
+// filter.
+func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
+	production := fixtureText(t, "issue-list-production.txt")
+	shapes := fixtureText(t, "issue-list-new-shapes.txt")
+	onePriority := fixtureText(t, "issue-list-advances-forms.txt")[0]
+	quick := map[string]string{"elapsed_ms": "40"}
+	// run is the run's log, the streams of 5 MB or more writing their first issue firstByte ms
+	// after their start.
+	run := func(firstByte string) []accessLine {
+		byClass := []string{
+			withFields(onePriority, quick),
+			withFields(production[1], quick),
+			withFields(production[2], quick),
+			withFields(production[3], quick),
+			withFields(shapes[0], map[string]string{"bytes": "6729489", "elapsed_ms": "5000", "stream_fetches": "16", "first_byte_ms": firstByte}),
+		}
+		var text []string
+		for k, n := range []int{296, 451, 222, 12, 19} {
+			text = append(text, slices.Repeat([]string{byClass[k]}, n)...)
+		}
+		v2 := shapes[5]
+		text = append(text, v2, withFields(v2, map[string]string{"route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}))
+		return linesOf(t, text...)
+	}
+	for _, c := range []struct {
+		name, firstByte, fail string
+	}{
+		{"a class over its p95", "400", "p95 400 ms is over 300 ms"},
+		{"the same class within the limits", "250", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rep := reportOf(t, run(c.firstByte), nil, nil)
+			var out strings.Builder
+			err := issueListVerdict(&out, &rep, true, true, false)
+			text := out.String()
+			if route := rowNamed(t, rep.Routes, issueListV1Route); len(route.Failures) != 0 || route.P95Ms != 40 {
+				t.Fatalf("GET /api/v1/issues judged p95 %d ms and %q, want 40 ms and a pass", route.P95Ms, route.Failures)
+			}
+			for _, class := range rep.Classes {
+				want := ""
+				if class.Route == "5 MB or more" {
+					want = c.fail
+					if class.FirstByteMs.N != 19 || class.ElapsedMs.P95 != 5000 {
+						t.Fatalf("the class of 5 MB or more read %d lines to their first byte and elapsed_ms p95 %d, want 19 and 5000", class.FirstByteMs.N, class.ElapsedMs.P95)
+					}
+				}
+				if failures := strings.Join(class.Failures, "; "); failures != want {
+					t.Fatalf("the class %s judged %q, want %q", class.Route, failures, want)
+				}
+			}
+			if c.fail == "" {
+				if err != nil || !strings.Contains(text, "\nPASS: every one of 12 rows of the issue list meets the read limits") {
+					t.Fatalf("a run whose every class is within the limits judged %v:\n%s", err, text)
+				}
+				return
+			}
+			if err == nil || err.Error() != "1 of 12 rows of the issue list fail the read limits" {
+				t.Fatalf("a run whose class of 5 MB or more is over its p95 judged %v, want 1 of 12 rows failed", err)
+			}
+			row := slices.IndexFunc(strings.Split(text, "\n"), func(line string) bool {
+				return strings.HasPrefix(line, "| `5 MB or more` |") && strings.HasSuffix(line, "| FAIL: "+c.fail+" |")
+			})
+			if row < 0 {
+				t.Fatalf("the report names no failure of the class of 5 MB or more:\n%s", text)
+			}
+		})
+	}
+}
+
 // TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault holds a line with aborted=true, which every
 // early end of a stream writes whatever status it had sent (stream_end of each cause, the
 // new-shapes fixture's lines), to one 5xx, so two in 1,000 fail the route and one passes; a

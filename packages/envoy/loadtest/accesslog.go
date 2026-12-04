@@ -409,23 +409,24 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 // writeAccessReport prints the rows as a Markdown table, with each row's verdict when judged, and
 // answers the error of the write to w.
 func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
-	head := "| route | offered | completed | p50 ms | p95 ms | p99 ms | ≥ 1 s | 5xx | 4xx | 499 |"
-	rule := "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+	head := []string{"route", "offered", "completed", "p50 ms", "p95 ms", "p99 ms", "≥ 1 s", "5xx", "4xx", "499"}
+	rule := []string{"---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"}
 	if judged {
-		head, rule = head+" verdict |", rule+" --- |"
+		head, rule = append(head, "verdict"), append(rule, "---")
 	}
-	var b strings.Builder
-	fmt.Fprintln(&b, head)
-	fmt.Fprintln(&b, rule)
+	var md markdown
+	md.row(head...)
+	md.row(rule...)
 	for _, r := range rows {
-		fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d |", r.Route, r.offeredCell(), r.Completed,
-			r.P50Ms, r.P95Ms, r.P99Ms, r.Slow, r.Faults, r.Refused, r.Left)
+		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed),
+			strconv.FormatInt(r.P50Ms, 10), strconv.FormatInt(r.P95Ms, 10), strconv.FormatInt(r.P99Ms, 10),
+			strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
 		if judged {
-			fmt.Fprintf(&b, " %s |", r.verdict())
+			cells = append(cells, r.verdict())
 		}
-		fmt.Fprintln(&b)
+		md.row(cells...)
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(w, md.String())
 	return err
 }
 

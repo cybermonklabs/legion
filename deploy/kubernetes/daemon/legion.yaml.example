@@ -501,20 +501,28 @@ runtime:
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
-    #     act_percent: 85              # ends with SIGKILL the process that grew the most over its last few reads,
+    #     act_percent: 75              # ends with SIGKILL the process that grew the most over its last few reads,
     #     floor_percent: 10            # else the largest one it has read at most once in its last two readings
     #     wait_seconds: 5              # near the limit, else the one that grew the most since the guard's first
     #     interval_milliseconds: 100   # kill while the reading stays near the limit, else the largest, a fork that
     #   controller_pod:                # still runs its parent's program counted by what it holds over its parent,
     #     enabled: true                # and tells the role whose process it was; from halfway between act_percent
-    #     act_percent: 85              # and the limit (92.5% at 85) it ends at one reading every process that grew
-    #     floor_percent: 10            # and, where one it may end is not new near the limit, every one new there
-    #     wait_seconds: 1              # that holds memory of its own. Legion's own processes and each role's agent
-    #     interval_milliseconds: 100   # are never ended. After a kill it waits for the processes it killed to
-    #                                  # exit, at most wait_seconds (1 to 60), and it reads every
-    #                                  # interval_milliseconds (50 to 5000). controller_pod is the same guard in
-    #                                  # the controller's pod (controller: daemon), which waits at most 1 second
-    #                                  # after a kill.
+    #     act_percent: 85              # and the limit (87.5% at 75, 92.5% at 85) it ends at one reading every
+    #     floor_percent: 10            # process that grew and, where one it may end is not new near the limit,
+    #     wait_seconds: 1              # every one new there that holds memory of its own. Legion's own processes
+    #     interval_milliseconds: 100   # are never ended, and in an issue pod a role's agent only where the guard
+    #                                  # would otherwise give a rise up and that agent grew by floor_percent or
+    #                                  # more. After a kill it waits for the processes it killed to exit, at most
+    #                                  # wait_seconds (1 to 60), and it reads every interval_milliseconds (50 to
+    #                                  # 5000). controller_pod is the same guard in the controller's pod
+    #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
+    #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
+    #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with
+    #                                  # larger pods can set its own. Where the file sets no issue_pods
+    #                                  # act_percent, an issue pod launcher whose hello does not say that its
+    #                                  # guard acts again after a give-up, one of an earlier image, is sent 85;
+    #                                  # an act_percent the file sets, this block's 75 included, is sent to
+    #                                  # every issue pod launcher.
     #                                  # These are the defaults, for each kind. enabled: false sends that kind's
     #                                  # launchers no settings, so each of their guards, which runs at these
     #                                  # defaults from the launcher's start, turns off at its first acknowledgement

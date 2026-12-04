@@ -368,6 +368,36 @@ func IssueChainTerm(chain, from string) string {
 // listings under ancestor= climb over the rows their subtree's walk already read (ancestor_nodes),
 // so their chains read no row of issues.
 func IssueChainTermOver(chain, from, source string) string {
+	return issueChainTermStepping(chain, from, `join `+source+` p on p.key = c.parent_key`)
+}
+
+// IssueChainTermByKey is IssueChainTerm whose walk reads each parent from issues by its key alone:
+// the step reads a row's parent through a lateral subquery of issues with `limit 1`, which Postgres
+// never pulls up into the join, so it plans the subquery for each row of the step, one probe of
+// issues_pkey (`key = c.parent_key`), and cannot join the step to the whole table. api's filtered
+// /api/v2 listings climb so from a small seed, a page's subjects or the rows their filter chain
+// tests (issueFilteredStartTerms). Over IssueChainTerm's join, the custom plan of the `key=` listing
+// over a fixture of a few hundred issues, whose heap stays compact since issue_last_event keeps
+// each issue's newest event off its row, joined the recursive term to issues by a merge join over
+// a full scan of issues_pkey with no index condition, once for each step of the recursion (6 loops
+// reading 3669 rows), where the generic plan of the same text probed the key (296 loops, 246
+// rows): on a table that small the planner priced the whole table below the probes, a plan that
+// reads every issue to climb a page's parents. A key names at most one issue, so the limit drops
+// no parent the join keeps, and the walk yields IssueChainTerm's rows with its columns and flags.
+func IssueChainTermByKey(chain, from string) string {
+	return issueChainTermStepping(chain, from, `cross join lateral (
+			select p.key, p.parent_key, p.project_key, p.priority, p.repo
+			from issues p
+			where p.key = c.parent_key
+			limit 1
+		) p`)
+}
+
+// issueChainTermStepping is the text of IssueChainTermOver and IssueChainTermByKey: the walk of
+// IssueChainTerm whose recursive term reads each row's parent as p through parent, a FROM item
+// beside the chain's row c that names the parent with c.parent_key, so the two differ only in how
+// the step reaches the parent and splice one copy of the columns and the flags.
+func issueChainTermStepping(chain, from, parent string) string {
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
 		       true as in_project, true as repo_open, true as priority_open, 0 as depth
@@ -378,7 +408,7 @@ func IssueChainTermOver(chain, from, source string) string {
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
 		       c.depth + 1
-		from ` + chain + ` c join ` + source + ` p on p.key = c.parent_key
+		from ` + chain + ` c ` + parent + `
 		where c.depth < ` + issueDepthCapSQL + `
 	)`
 }

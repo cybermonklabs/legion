@@ -17,16 +17,16 @@ import (
 // baseBrokerAppendSQL is the append statement of main at 20f7ea15e309
 // (internal/dispatch/events/broker.go, QueueAppendWithLogins), frozen as a pod of the older build
 // sends it during a roll: it advances issues.last_seq, last_event_at, last_event_at_seq and
-// updated_at, and writes nothing to issues.last_event_id.
+// updated_at, and writes nothing to issue_last_event.
 //
 //go:embed testdata/broker-append-main-20f7ea15.sql
 var baseBrokerAppendSQL string
 
-// TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter holds issues.last_event_id to its contract
-// after every writer of events: for every issue, last_event_id equals max(id) of its events, or
-// is null when the issue has no event.
+// TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter holds issue_last_event to its contract
+// after every writer of events: for every issue, its row's last_event_id equals max(id) of its
+// events and its row's project_key is the issue's, or the issue has no row when it has no event.
 //
-// Base verdict: fails at the base commit (issues.last_event_id does not exist).
+// Base verdict: fails at the base commit (issue_last_event does not exist).
 func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -78,11 +78,18 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 		return appended
 	}
 
+	// readLastEventIDs answers each issue's last_event_id, null where it has no row of
+	// issue_last_event.
 	readLastEventIDs := func(t *testing.T) map[string]*int64 {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, `select key, last_event_id from issues order by key`)
+		rows, err := database.Pool.Query(ctx, `
+			select i.key, l.last_event_id
+			from issues i
+			left join issue_last_event l on l.key = i.key
+			order by i.key
+		`)
 		if err != nil {
-			t.Fatalf("read issues.last_event_id: %v", err)
+			t.Fatalf("read issue_last_event: %v", err)
 		}
 		defer rows.Close()
 		got := map[string]*int64{}
@@ -90,12 +97,12 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 			var key string
 			var id *int64
 			if err := rows.Scan(&key, &id); err != nil {
-				t.Fatalf("scan issues.last_event_id: %v", err)
+				t.Fatalf("scan issue_last_event: %v", err)
 			}
 			got[key] = id
 		}
 		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate issues.last_event_id: %v", err)
+			t.Fatalf("iterate issue_last_event: %v", err)
 		}
 		return got
 	}
@@ -103,25 +110,31 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	assertAllIssuesMatchEvents := func(t *testing.T) {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
-			select i.key, i.last_event_id,
-			       (select max(e.id) from events e where e.issue_key = i.key) as want_id
+			select i.key, l.last_event_id,
+			       (select max(e.id) from events e where e.issue_key = i.key) as want_id,
+			       l.key is null or l.project_key = i.project_key as project_holds
 			from issues i
+			left join issue_last_event l on l.key = i.key
 			order by i.key
 		`)
 		if err != nil {
-			t.Fatalf("compare issues.last_event_id with events: %v", err)
+			t.Fatalf("compare issue_last_event with events: %v", err)
 		}
 		defer rows.Close()
 		var checked int
 		for rows.Next() {
 			var key string
 			var got, want *int64
-			if err := rows.Scan(&key, &got, &want); err != nil {
+			var projectHolds bool
+			if err := rows.Scan(&key, &got, &want, &projectHolds); err != nil {
 				t.Fatalf("scan comparison row: %v", err)
 			}
 			checked++
 			if (got == nil) != (want == nil) || (got != nil && *got != *want) {
 				t.Fatalf("issue %s: last_event_id = %s, want %s", key, formatNullableInt64(got), formatNullableInt64(want))
+			}
+			if !projectHolds {
+				t.Fatalf("issue %s: its row of issue_last_event names another project than the issue's", key)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -553,7 +566,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					t.Fatalf("after deleting newest event of %s, last_event_id = %s, want %d", issueA.Key, formatNullableInt64(gotA), priorID)
 				}
 
-				// Deleting an issue's only event sets its last_event_id to null.
+				// Deleting an issue's only event deletes its row, so its last_event_id reads null.
 				if _, err := database.Pool.Exec(ctx, `
 					delete from events where issue_key = $1
 				`, onlyOneEvent.Key); err != nil {

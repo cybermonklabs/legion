@@ -514,16 +514,18 @@ func (rep *issueListReport) sharesOutside() []string {
 }
 
 // judgeRows sets each row's failures and answers how many rows failed. A route, the list of one
-// priority and a filter are judged on the read limits (routeReport.judge); a size class and a
-// form are reported and fail only when unmeasured; at the head, a form whose answers streamed
-// fails on a 499, since no client of the run closes a request. A row with no line is unmeasured.
+// priority, a filter and a size class are judged on the read limits (routeReport.judge), each line
+// to its first_byte_ms where it carries one, so a class of streamed answers is judged to its first
+// byte as its route is: the route's line is mostly small answers, so only a class's own line shows
+// that the large answers, the streamed unpaged listing among them, meet the limits. A form is
+// reported and fails only when unmeasured; at the head, a form whose answers streamed fails on a
+// 499, since no client of the run closes a request. A row with no line is unmeasured.
 func (rep *issueListReport) judgeRows(head bool) int {
 	failed := 0
-	for i := range rep.Routes {
-		rep.Routes[i].judge()
-	}
-	for i := range rep.Classes {
-		rep.Classes[i].Failures = nil
+	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes} {
+		for i := range rows {
+			rows[i].judge()
+		}
 	}
 	for i := range rep.Forms {
 		r := &rep.Forms[i]
@@ -629,9 +631,9 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		failed = rep.judgeRows(head)
 	}
 	writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, judge)
-	writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, judge)
+	writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, judge)
 	if len(rep.Forms) > 0 {
-		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike.", rep.Forms, judge)
+		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, judge)
 	}
 	rep.writeStreams(&md)
 	if judge {
@@ -641,7 +643,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		if failed > 0 {
 			verdict = fmt.Errorf("%d of %d rows of the issue list fail the read limits", failed, rep.rows())
 		} else {
-			md.line("\nPASS: every one of %d rows of the issue list meets the read limits, and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
+			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
 		}
 	}
 	_, err := io.WriteString(w, md.String())

@@ -681,17 +681,18 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
-	// issues.last_event_id (migration 20261203094524) holds each issue's largest events.id,
-	// 20261203094525's triggers keep it in step for every writer, events.Broker writes it in the
-	// same update that advances last_seq, and this fills the issues whose events were stored
-	// before the triggers went live, in committed batches before the server listens. A failed fill
-	// exits this pod, stops the rollout and leaves the old pods serving: with the column unfilled,
-	// /api/v2/issues?changed_after= would miss earlier issues whose rows stay null.
+	// issue_last_event (migration 20261203094524) holds each issue's largest events.id, one row
+	// for each issue with an event, 20261203094525's triggers keep it in step for every writer,
+	// events.Broker writes it in the statement that appends an event, and this writes the row of
+	// each issue whose events were stored before the triggers went live, in committed batches
+	// before the server listens. A failed fill exits this pod, stops the rollout and leaves the old
+	// pods serving: with the table unfilled, /api/v2/issues?changed_after= would miss earlier
+	// issues that have no row.
 	if filled, err := database.FillIssueLastEventIDs(ctx); err != nil {
-		slog.Error("dispatch: fill issues.last_event_id for the events stored before this release", "error", err)
+		slog.Error("dispatch: fill issue_last_event for the events stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {
-		slog.Info("dispatch: filled issues.last_event_id for the events stored before this release", "rows", filled)
+		slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
 	}
 
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
