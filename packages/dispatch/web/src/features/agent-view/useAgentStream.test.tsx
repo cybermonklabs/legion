@@ -349,6 +349,43 @@ test("an expired history cursor falls back to the newer replay on the next press
   }
 });
 
+// While the page is away, the session can write more than one replay holds, so the replay of the
+// reconnect starts after the newest turn the view kept. The turns between are still on the host:
+// the view keeps its turns and must still reach those, not draw the two runs as one conversation.
+test("a replay that starts after every turn the view kept leaves the turns between reachable", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1)],
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  } satisfies AgentStreamHistoryPage);
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: [turn("t1", 1, 2)] });
+    expect(result.current.history.control).toBeUndefined();
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    replay(second, PLANNER, { earlier: "before t4", frames: [turn("t4", 4, 5)] });
+    expect(result.current.conversation.messages.map((message) => message.id)).toEqual(["t1", "t4"]);
+    expect(result.current.history.control).toMatchObject({ kind: "page" });
+
+    await act(() => pressEarlier(result.current));
+    expect(read).toHaveBeenCalledWith(PLANNER, "before t4", expect.any(AbortSignal));
+    expect(result.current.conversation.messages.map((message) => message.id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+    ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("a history reply in flight is discarded when the view changes session", async () => {
   const page = {
     frames: [turn("planner history", 1, 1)],
