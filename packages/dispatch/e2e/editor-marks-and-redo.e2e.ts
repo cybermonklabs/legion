@@ -7,15 +7,22 @@
  *    settled version and an upload of the same text hold. y-prosemirror 1.3.7 writes only a
  *    node's attributes for an inline node that is not text, so at main the mark on the reference
  *    stayed in the person's editor and never reached the room.
- *  - The redo key redoes the last undo, whichever undo history took it (`src/redo-key.ts`). The
- *    live editor keeps two: prosemirror-history's, and y-prosemirror's undo manager's, which takes
- *    Mod-z once prosemirror-history has nothing left to undo. At main Mod-Shift-z went to
- *    prosemirror-history's empty redo first and never reached the undo manager's.
+ *  - The redo key redoes the last undo, whichever undo history took it, and with nothing left to
+ *    redo it changes nothing (`src/redo-key.ts`). The live editor keeps two undo histories:
+ *    prosemirror-history's, and y-prosemirror's undo manager's, which takes Mod-z once
+ *    prosemirror-history has nothing left to undo. At main Mod-Shift-z went to
+ *    prosemirror-history's empty redo first and never reached the undo manager's; and a second
+ *    Mod-Shift-z after a redo took the word that redo gave back out again, since with both
+ *    redos declining the key, prosemirror-keymap looked it up again without its Shift, as Mod-z.
  *
  *  The headless rows of the same keys are packages/proof-editor/tests/editor-marks-and-redo.test.ts.
  *  Each row reads its settled version as INFRA-4848's plan reads one for a row in a browser
  *  (section 5, item 6: `e2e/settled-version.ts`) and ends with the stored-order judge over its
  *  database (`e2e/stored-order.ts`). */
+import { MessageType } from "@hocuspocus/provider";
+import { createDecoder, readVarUint } from "lib0/decoding";
+import { messageYjsUpdate } from "y-protocols/sync";
+import { readField } from "../web/src/features/doc/sync-frame";
 import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { goReadBack } from "./read-back";
@@ -81,8 +88,33 @@ const markedWords: DrawnInline[] = [
   { kind: "text", marks: ["em", "strong"], text: " here" },
 ];
 
+/** The Yjs updates `page` has sent on its document sockets since the call: each frame that
+ *  carries y-protocols' `messageYjsUpdate` in a Hocuspocus sync message, the frame a page sends a
+ *  change of its editor to the room in, on `/ws/doc/`. A frame that does not parse counts as an
+ *  update, since the count cannot say it is none. Call it before the page opens the document:
+ *  Playwright reports only the sockets a page opens after the listener is in place. */
+function sentYjsUpdates(page: Page): () => number {
+  let count = 0;
+  page.on("websocket", (socket) => {
+    if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload === "string") return;
+      try {
+        const decoder = createDecoder(payload);
+        readField(decoder); // the document name
+        if (readVarUint(decoder) !== MessageType.Sync) return;
+        if (readVarUint(decoder) === messageYjsUpdate) count += 1;
+      } catch {
+        count += 1;
+      }
+    });
+  });
+  return () => count;
+}
+
 /** The document both rows open, as alice in one browser and as bob in a second, each page on
- *  its spec once its editor shows the paragraph. */
+ *  its spec once its editor shows the paragraph, with the count of the Yjs updates each page
+ *  sends (`sentYjsUpdates`). */
 async function openInTwoBrowsers(browser: Browser, title: string) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -94,9 +126,10 @@ async function openInTwoBrowsers(browser: Browser, title: string) {
   const bob = await asUser(browser, "bob");
   const person = await alice.newPage();
   const second = await bob.newPage();
+  const updatesSent = { person: sentYjsUpdates(person), second: sentYjsUpdates(second) };
   await openSpec(person, issue.key, "see the note");
   await openSpec(second, issue.key, "see the note");
-  return { alice, bob, issue, person, second };
+  return { alice, bob, issue, person, second, updatesSent };
 }
 
 // SLOW(>=2s): two browsers on one live document, two mark keys, the settlement, an upload of the
@@ -163,11 +196,15 @@ function drawnParagraphTexts(page: Page): Promise<string[]> {
 }
 
 // SLOW(>=2s): two browsers on one live document, a typed word, undos a person's gap apart, a
-// redo, the settlement, and the stored-order check.
-test("Mod-Shift-z redoes the last undo, whichever undo history took it, in both browsers and in the settled version", async ({
+// redo and two more presses of the redo key a person's gap apart, the settlement, and the
+// stored-order check.
+test("Mod-Shift-z redoes the last undo, whichever undo history took it, in both browsers and in the settled version, and with nothing left to redo changes nothing", async ({
   browser,
 }) => {
-  const { alice, bob, issue, person, second } = await openInTwoBrowsers(browser, "A redone word");
+  const { alice, bob, issue, person, second, updatesSent } = await openInTwoBrowsers(
+    browser,
+    "A redone word"
+  );
   const artifactId = issue.primary_artifact_id;
   try {
     const started = await startingBlocks(artifactId);
@@ -194,9 +231,44 @@ test("Mod-Shift-z redoes the last undo, whichever undo history took it, in both 
     await lacks(person, "the word after the person's undos");
     await lacks(second, "the undone word in the second browser");
 
+    // In Chromium prosemirror-history takes that undo, and the redo redoes it there. The other
+    // path, where y-prosemirror's undo manager took the last undo once prosemirror-history had
+    // nothing left to undo, is the headless row of
+    // packages/proof-editor/tests/editor-marks-and-redo.test.ts that undoes a typed word through
+    // both histories and presses Mod-Shift-z once.
+    const sentBeforeRedo = updatesSent.person();
     await person.keyboard.press("ControlOrMeta+Shift+z");
     await holds(person, "the redo in the person's editor");
     await holds(second, "the redo in the second browser");
+    // The redo's update, which shows that the count sees what the person's page sends.
+    await expect
+      .poll(updatesSent.person, { message: "the Yjs update the redo sent from the person's page" })
+      .toBeGreaterThan(sentBeforeRedo);
+
+    // Two more presses with nothing left to redo, a person's gap apart: each leaves the word in
+    // both browsers and the room's Yjs document unchanged, which holds while neither page sends
+    // a Yjs update (y-protocols' `messageYjsUpdate` on its `/ws/doc/` socket) from the redo on.
+    await person.waitForTimeout(personsGapMs);
+    const sentAfterRedo = { person: updatesSent.person(), second: updatesSent.second() };
+    for (const nth of ["second", "third"]) {
+      await person.keyboard.press("ControlOrMeta+Shift+z");
+      // The pause is part of the gesture, and the time an update the key made would take to be
+      // sent and to reach the second browser.
+      await person.waitForTimeout(personsGapMs);
+      expect(
+        await drawnParagraphTexts(person),
+        `the word after the ${nth} Mod-Shift-z, in the person's editor`
+      ).toContain(word);
+      expect(
+        await drawnParagraphTexts(second),
+        `the word after the ${nth} Mod-Shift-z, in the second browser`
+      ).toContain(word);
+      expect(
+        { person: updatesSent.person(), second: updatesSent.second() },
+        `the Yjs updates each page sent from the redo to the ${nth} Mod-Shift-z`
+      ).toEqual(sentAfterRedo);
+    }
+
     await expectSettledReadsBack(
       await settledVersion(artifactId, `${paragraph}\n\n${word}\n\n${definition}\n`),
       started

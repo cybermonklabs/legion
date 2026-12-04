@@ -12,7 +12,7 @@
  *   (`src/dispatch-action-bar.ts`'s `act`).
  * - Mod-Shift-z redoes the last undo, whichever undo history took it: prosemirror-history's, or
  *   y-prosemirror's undo manager's, which takes Mod-z once prosemirror-history has nothing left to
- *   undo (`src/redo-key.ts`).
+ *   undo; and with nothing left to redo, the redo key changes nothing (`src/redo-key.ts`).
  */
 
 import { expect, test } from "bun:test";
@@ -20,6 +20,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as Y from "yjs";
 import type { CreateProofEditorOptions, MarkAction } from "../src/lib";
 import { RECORD_MARK_TYPES } from "../src/record-mark-retype";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
@@ -201,8 +202,9 @@ test("Mod-Shift-z redoes the last undo, whichever undo history took it: a typed 
   // word, and once it has nothing left to undo, the undo manager's undo takes the room's last
   // change (that undo) and then the word. A person's keys come further apart than the undo
   // manager's capture timeout (500 ms), so each key's change is an item of its own
-  // (`stopCapturing`). Mod-y, Milkdown's other redo key, redoes as Mod-Shift-z does.
-  for (const redoKey of ["Mod-Shift-z", "Mod-y"] as const) {
+  // (`stopCapturing`). Mod-y, Milkdown's other redo key, redoes as Mod-Shift-z does, and so does
+  // Mod-Shift-z as key z, the keydown Playwright's ControlOrMeta+Shift+z makes in Chromium.
+  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
     await inEditor("Write to:", async ({ depths, press, view, ydoc }) => {
       const undoManager = yUndoPluginKey.getState(view.state)?.undoManager;
       if (undoManager === undefined) throw new Error("the editor holds no undo manager");
@@ -230,6 +232,38 @@ test("Mod-Shift-z redoes the last undo, whichever undo history took it: a typed 
         view.state.schema
       );
       expect(texts(room), `the room after ${redoKey}`).toEqual(["Write to: word"]);
+    });
+  }
+});
+
+test("The redo key with nothing left to redo changes nothing: after the redo of a typed word's undo, a second and a third press leave the editor and the room as they were", async () => {
+  // Mod-Shift-z as key z is the keydown Playwright's ControlOrMeta+Shift+z makes in Chromium:
+  // where every command bound under Mod-Shift-z declines it, prosemirror-keymap looks the key up
+  // again without its Shift, as Mod-z, whose undo would take the word back out.
+  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
+    await inEditor("Write to:", async ({ press, redoDepths, view, ydoc }) => {
+      placeCaret(view, view.state.doc.child(0).nodeSize - 1);
+      typeText(view, " word");
+      press("Mod-z");
+      expect(texts(view.state.doc), "prosemirror-history's undo").toEqual(["Write to:"]);
+      press(redoKey);
+      expect(texts(view.state.doc), `the first ${redoKey}, the redo of that undo`).toEqual([
+        "Write to: word",
+      ]);
+      expect(redoDepths(), `nothing left to redo after the first ${redoKey}`).toEqual({
+        history: 0,
+        yjs: 0,
+      });
+      await microtasks();
+      const room = Y.encodeStateAsUpdate(ydoc);
+      for (const nth of ["second", "third"]) {
+        press(redoKey);
+        expect(texts(view.state.doc), `the editor after the ${nth} ${redoKey}`).toEqual([
+          "Write to: word",
+        ]);
+        await microtasks();
+        expect(Y.encodeStateAsUpdate(ydoc), `the room after the ${nth} ${redoKey}`).toEqual(room);
+      }
     });
   }
 });

@@ -734,7 +734,8 @@ async function theConstruction(
     .use(blockIdPlugins)
     .use(history)
     // The redo key redoes the last undo, whichever of the two undo histories took it: the undo
-    // manager's redo while it took the last undo, ahead of prosemirror-history's (./redo-key.ts).
+    // manager's redo while it took the last undo, ahead of prosemirror-history's. With nothing
+    // left to redo, a press of the key changes nothing (./redo-key.ts).
     .use(redoKey)
     .use(listener)
     .use(collab)

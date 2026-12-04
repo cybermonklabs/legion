@@ -20,6 +20,11 @@ import { withDomWindow } from "./dom-window";
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  // Chromium reports Playwright's ControlOrMeta+Shift+z as key "z" with Shift held: Playwright's
+  // key name "z" is the unshifted key, whichever modifiers are down (playwright-core's
+  // `buildLayoutClosure`). prosemirror-keymap finds "Mod-Shift-z" by that key itself, and where
+  // every command bound there declines, it looks the key up again without its Shift, as "Mod-z".
+  "Mod-Shift-z as key z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: true },
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   "Mod-a": { key: "a", keyCode: 65, ctrlKey: true, shiftKey: false },
   "Mod-b": { key: "b", keyCode: 66, ctrlKey: true, shiftKey: false },

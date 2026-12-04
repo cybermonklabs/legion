@@ -63,6 +63,7 @@ test("an email address written into a spec is a mailto link in the editor and in
   );
   await expect.poll(() => newestVersion(issue.primary_artifact_id)).toBeGreaterThan(1);
   const written = await newestVersion(issue.primary_artifact_id);
+  if (written === undefined) throw new Error("expected a version after the agent edit");
 
   const stored = (await getIssueArtifactText(issue.key, "spec")).markdown;
   expect(stored).toContain("[first@b.test](mailto:first@b.test)");

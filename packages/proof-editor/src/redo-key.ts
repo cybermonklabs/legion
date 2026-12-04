@@ -1,5 +1,6 @@
 /**
- * A person's redo key redoes the last undo, whichever undo history took it (INFRA-4848, R4).
+ * A person's redo key redoes the last undo, whichever undo history took it, and with nothing left
+ * to redo it changes nothing (INFRA-4848, R4).
  *
  * The live editor keeps two undo histories. prosemirror-history's (Milkdown's `history`) takes
  * Mod-z, Mod-y and Shift-Mod-z first; y-prosemirror's undo manager takes them from the collab
@@ -15,8 +16,17 @@
  * prosemirror-history undo or redo among them, empties it (yjs 13.6.32, `UndoManager`'s
  * `afterTransactionHandler`). So while it holds one, the last undo was the undo manager's, and the
  * redo key redoes it there, ahead of prosemirror-history's redo; while it holds none, the key goes
- * on to prosemirror-history's redo, as before. Both of Milkdown's redo keys take this, so Mod-y
- * redoes as Mod-Shift-z does.
+ * on to prosemirror-history's redo, as before.
+ *
+ * With nothing left to redo in either history, both redos decline the key, and prosemirror-keymap
+ * (1.2.3, `keydownHandler`) then looks a letter key held with Shift up again without its Shift.
+ * Chromium reports Playwright's ControlOrMeta+Shift+z as key "z" with Shift held, so that second
+ * lookup found Mod-z, and prosemirror-history's undo took back what the last redo gave. So under
+ * the history keymap's redo, the key ends in `nothingLeftToRedo`, which takes it and changes
+ * nothing. The collab keymap's redo, which the key no longer reaches, is the undo manager's, which
+ * has nothing to redo there either: the first command of the key ran it whenever its redo stack
+ * held an item. Both of Milkdown's redo keys take the same three commands, so Mod-y redoes, and
+ * changes nothing with nothing left to redo, as Mod-Shift-z does.
  */
 
 import type { Command } from "@milkdown/kit/prose/state";
@@ -31,13 +41,33 @@ const redoTheUndoManagersUndo: Command = (state, dispatch) => {
   return dispatch === undefined || undoManager.redo() !== null;
 };
 
-/** Above the history keymap's priority (Milkdown's default, 50), under the key names that keymap
- *  binds, so that each key runs this before prosemirror-history's redo: Milkdown chains the
- *  commands bound under one key name, and prosemirror-keymap keeps only one of two spellings of
- *  the same key. */
-const PRIORITY = 100;
+/** Takes the redo key and changes nothing: it runs once both histories' redos declined it, with
+ *  nothing left to redo, so that prosemirror-keymap never looks the key up again as Mod-z. */
+const nothingLeftToRedo: Command = () => true;
+
+/** Above and below the history keymap's priority (Milkdown's default, 50), under the key names
+ *  that keymap binds, so that each key runs `redoTheUndoManagersUndo` before prosemirror-history's
+ *  redo and `nothingLeftToRedo` after it: Milkdown chains the commands bound under one key name,
+ *  highest priority first, and prosemirror-keymap keeps only one of two spellings of the same
+ *  key. */
+const ABOVE_HISTORY = 100;
+const BELOW_HISTORY = 0;
 
 export const redoKey = $shortcut(() => ({
-  "Shift-Mod-z": { key: "Shift-Mod-z", onRun: () => redoTheUndoManagersUndo, priority: PRIORITY },
-  "Mod-y": { key: "Mod-y", onRun: () => redoTheUndoManagersUndo, priority: PRIORITY },
+  "Shift-Mod-z": {
+    key: "Shift-Mod-z",
+    onRun: () => redoTheUndoManagersUndo,
+    priority: ABOVE_HISTORY,
+  },
+  "Shift-Mod-z with nothing left to redo": {
+    key: "Shift-Mod-z",
+    onRun: () => nothingLeftToRedo,
+    priority: BELOW_HISTORY,
+  },
+  "Mod-y": { key: "Mod-y", onRun: () => redoTheUndoManagersUndo, priority: ABOVE_HISTORY },
+  "Mod-y with nothing left to redo": {
+    key: "Mod-y",
+    onRun: () => nothingLeftToRedo,
+    priority: BELOW_HISTORY,
+  },
 }));
