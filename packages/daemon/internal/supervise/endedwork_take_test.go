@@ -138,15 +138,6 @@ func TestStreamingReconnectAfterAFalseCompactionDeathCutsTheTakesTurn(t *testing
 	wantTakeAfterDeath(h, sent, true)
 }
 
-func TestTurnEndAfterAFalseCompactionDeathLetsTheTakesLaterTurnBeCut(t *testing.T) {
-	h, sent := takeAfterFalseCompactionDeath(t)
-	// The end of a turn of the agent's own, whose start frame was lost, idles the claim.
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-	h.must(StreamTurnStart{Claim: h.token})
-	wantTakeAfterDeath(h, sent, true)
-}
-
 func TestStreamingSweepAfterAFalseCompactionDeathCutsTheTurnOfATakeWorkerWithAPushRow(t *testing.T) {
 	h, finish := compactOverARestoredPushRow(t)
 	dropCompactionAtFalseDeath(h, errUnanswered)
@@ -408,9 +399,7 @@ func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	if c := h.claim(); c.ProcessGone || c.Locator == nil || *c.Locator != locator {
 		t.Fatalf("running verdict left process gone=%t, locator=%+v; want the original process running", c.ProcessGone, c.Locator)
 	}
-	if h.state() == StateWorking {
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	wantSays(t, h.mustTake(), sentAgainTask)
 
 	return h, sent
@@ -635,6 +624,26 @@ func TestALetGoDuringACompactionAfterATakesTurnEndedFinishesItsTask(t *testing.T
 	}
 }
 
+func TestDeathWhileATakesReportFinishIsOwedRecordsNoTaskTurn(t *testing.T) {
+	h := boundsHarness(t)
+	number := h.takeOf("implement the plan")
+	h.must(StreamTurnStart{Claim: h.token})
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.reportTurn(number, nil); !errors.Is(err, errBoom) {
+		t.Fatalf("report answered %v, want the refused retirement", err)
+	}
+	h.wantState(StateWorking)
+	h.store.fail("RetireDelivery", nil)
+
+	h.observe(runtime.Gone)
+
+	h.wantState(StateLaunching)
+	if e := h.store.load(h.token).EndedWork; !e.Turn || e.TaskTurn {
+		t.Errorf("stored end = %+v; want Turn=true and TaskTurn=false", e)
+	}
+	h.wantFinishedTask(number)
+}
+
 func TestAFalseDeathOfATakeRestoresTheEarlierEndAndTaskMarks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -825,13 +834,37 @@ func TestDeathTakeBackHoldsWhenItsChargeWriteIsRefused(t *testing.T) {
 		t.Fatalf("stored charge=%t, end=%+v; want only the take-back written", c.DeathCharged, c.EndedWork)
 	}
 	h.wantDeathTakeBack(id, false, false)
-	h.advance(testProbe)
-	h.wantRefused(HoldProcessGone)
 	h.restart()
 	h.helloOf(true, false)
 	h.answerAsk(false)
 	h.wantRefused(HoldProcessGone)
 	h.observe(runtime.Alive)
+	h.wantDeathRetake(id, false, false)
+}
+
+func TestTypedGoneAfterRefusedDeathChargeKeepsTakeBackForRunningVerdict(t *testing.T) {
+	h := boundsHarness(t)
+	h.takeOf("implement the plan")
+	h.wantState(StateReady)
+	id := h.pending().ID
+	h.refuseDeathCharge(goneForTake(h))
+	if c := h.store.load(h.token); c.DeathCharged || c.EndedWork.Cause != "" {
+		t.Fatalf("stored charge=%t, end=%+v; want only the take-back written", c.DeathCharged, c.EndedWork)
+	}
+	h.wantDeathTakeBack(id, false, false)
+	h.restart()
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	h.wantRefused(HoldProcessGone)
+
+	gone := goneForTake(h)
+	gone.Observation.Cause.Kind = runtime.DeathMemoryLimit
+	h.refuseDeathRelaunch(gone)
+	if e := h.store.load(h.token).EndedWork; !e.Died || e.Death != runtime.DeathMemoryLimit {
+		t.Fatalf("second gone report stored %+v; want the typed death", e)
+	}
+	h.observe(runtime.Alive)
+
 	h.wantDeathRetake(id, false, false)
 }
 

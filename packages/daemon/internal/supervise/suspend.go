@@ -723,8 +723,7 @@ const (
 // this launch's record standing and records no suspension in its place. So the task is sent again
 // saying the process died, which is what the sentence in front of it reads from that record
 // (interruptedTask, relaunchSentence), rather than saying a suspension ended it. Where died judged
-// the death, its record stands. If the death kept a take, letGo returns it and records any cut
-// in the suspension write instead. A take-back that fails records and changes nothing.
+// the death, its record stands. A take-back that fails records and changes nothing.
 //
 // Nothing is charged, as endHeld charges nothing. Where died judged the death it was charged
 // there, or found to have nothing to charge (Claim.DeathCharged). Where the read is the first to

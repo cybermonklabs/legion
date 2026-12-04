@@ -60,8 +60,9 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		{473, []takeWalkEvent{walkTakeTask, walkTurnStart, walkTurnEnd, walkHeldDeadline}},
 		// Replacing the pod after a late start keeps the death's take-back uncut.
 		{617, []takeWalkEvent{walkTakeTask, walkRefuseDeath, walkTurnStart, walkDisplacePod}},
-		// A refused charge write holds the returned take across restart until a running verdict.
-		{618, []takeWalkEvent{walkTakeTask, walkRefuseCharge}},
+		// A refused charge write holds the returned take across restart and continues past the running verdict.
+		{618, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRepeatTypedGone,
+			walkRepeatUntypedGone, walkRunningVerdict, walkRealDeath}},
 		// Model rule: a report finishes its task even when the compaction still has to end.
 		{665, []takeWalkEvent{walkReplace, walkTakeTask, walkCompactStart, walkStreaming, walkTurnEnd, walkReport}},
 		// A replacement after restart keeps the typed death's uncut record.
@@ -72,8 +73,11 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		// Boot replay preserves an untyped out-of-memory cut and its cause.
 		{839, []takeWalkEvent{walkCompactStart, walkReplace, walkCompactEnd, walkTakeTask,
 			walkRefuseOOMDeath, walkRestart, walkTurnStart, walkReplayDeath}},
+		// A typed repeat gone report after a refused charge write keeps TookBack for the running verdict's retake.
+		{999, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRepeatTypedGone,
+			walkRepeatUntypedGone, walkRunningVerdict, walkTakeTask}},
 		// Boot replay does not turn a late start into a cut of the returned task.
-		{999, []takeWalkEvent{walkTakeTask, walkRefuseDeath, walkRestart, walkTurnStart, walkReplayDeath}},
+		{8713, []takeWalkEvent{walkTakeTask, walkRefuseDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 	} {
 		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
 			history := walkTake(t, tc.seed)
@@ -104,6 +108,9 @@ const (
 	walkRefuseDeath       takeWalkEvent = "refuse relaunch after death"
 	walkRefuseOOMDeath    takeWalkEvent = "refuse relaunch after an out-of-memory death"
 	walkRefuseCharge      takeWalkEvent = "refuse the death charge write after a successful take-back"
+	walkRepeatTypedGone   takeWalkEvent = "repeat the gone report with a typed cause"
+	walkRepeatUntypedGone takeWalkEvent = "repeat the gone report without a typed cause"
+	walkRunningVerdict    takeWalkEvent = "running verdict after the refused death charge"
 	walkRetryDeath        takeWalkEvent = "retry the charged death after another gone report"
 	walkReplayDeath       takeWalkEvent = "replay the charged death at boot"
 	walkDisplacePod       takeWalkEvent = "replace the pod"
@@ -162,6 +169,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 	}
 
 	var continuation []takeWalkEvent
+	var chargeAftermath []takeWalkEvent
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("seed %d, pushed restore %t, retired before hello %t, events: %v", seed, restoredPush, retiredBeforeHello, history)
@@ -241,8 +249,40 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		taskRan = taskRan || accepted
 	}
 	check("")
-	for step := 0; step < takeWalkSteps || waitingDeath != nil; step++ {
-		value, offered := h.taskValues().value(h.token)
+	for step := 0; step < takeWalkSteps || waitingDeath != nil || len(chargeAftermath) != 0; step++ {
+		if len(chargeAftermath) != 0 {
+			i := deathAftermath.IntN(len(chargeAftermath))
+			e := chargeAftermath[i]
+			chargeAftermath = slices.Delete(chargeAftermath, i, i+1)
+			history = append(history, e)
+			h.advance(time.Nanosecond)
+			switch e {
+			case walkRestart:
+				h.restart()
+				h.helloOf(true, false)
+				h.answerAsk(false)
+				h.wantRefused(HoldProcessGone)
+				chargeAftermath = []takeWalkEvent{walkRepeatTypedGone, walkRepeatUntypedGone, walkRunningVerdict}
+			case walkRepeatTypedGone, walkRepeatUntypedGone:
+				report := death()
+				if e == walkRepeatUntypedGone {
+					report.Observation.Cause.Kind = ""
+				}
+				refused.failing = true
+				if err := h.handle(report); err == nil || !h.store.load(h.token).DeathCharged {
+					t.Fatalf("repeated gone report returned %v; want a charged death whose relaunch was refused", err)
+				}
+				h.wantRefused(HoldProcessGone)
+			case walkRunningVerdict:
+				refused.failing = false
+				h.observe(runtime.Alive)
+				// The returned task must carry the note at its next accepted take,
+				// even if the worker does other work first.
+				sentAgain = true
+				chargeAftermath = nil
+			}
+			continue
+		}
 		if waitingDeath != nil {
 			events := []takeWalkEvent{walkDisplacePod}
 			if restartedAfterDeath {
@@ -288,6 +328,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			checkDeath(*waitingDeath, deathCut, false)
 			continue
 		}
+		value, offered := h.taskValues().value(h.token)
 		var events []takeWalkEvent
 		if pushed {
 			events = append(events, walkReplace)
@@ -347,10 +388,13 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		}
 		if e == walkCloseAfterDeath && deathAftermath.IntN(2) == 0 {
 			e = walkRefuseDeath
-			if deathAftermath.IntN(2) == 0 {
+			switch deathAftermath.IntN(4) {
+			case 0, 2:
 				e = walkRefuseOOMDeath
-			} else if seed%16 == 10 && h.state() == StateReady {
-				e = walkRefuseCharge
+			case 1:
+				if h.state() == StateReady {
+					e = walkRefuseCharge
+				}
 			}
 		} else if e == walkRealDeath && finish == nil && deathAftermath.IntN(4) == 0 {
 			e = walkDisplacePod
@@ -510,16 +554,11 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			report := death()
 			report.Observation.Cause.Kind = ""
 			h.refuseDeathCharge(report)
+			h.deps.Store, h.m.deps.Store = refused, refused
 			checkDeath(report.Observation, false, false)
-			h.advance(testProbe)
-			h.wantRefused(HoldProcessGone)
-			h.restart()
-			h.helloOf(true, false)
-			h.answerAsk(false)
-			h.wantRefused(HoldProcessGone)
-			h.observe(runtime.Alive)
-			h.wantDeathRetake(h.pending().ID, false, false)
-			return
+			// A restart clears the write cooldown so the walk can judge another report.
+			accepted = false
+			chargeAftermath = []takeWalkEvent{walkRestart}
 		case walkRefuseDeath, walkRefuseOOMDeath:
 			report := death()
 			report.Observation.Detail = "the worker stopped responding"

@@ -5383,12 +5383,13 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // with the deaths it charged in the same statement: a claim restored from the store is charged
 // exactly what the daemon before it charged (Claim.DeathCharged).
 //
-// What the death ended is recorded first (recordGoneEnd, recordEnd). A confirmed push task or
-// a cut take is taken back before the relaunch, including one whose turn ended with its result
-// still to come. An uncut take stays with the process while a relaunch waits, so a running
-// verdict can leave it in place. A first death under a held suspension writes the take-back
-// before stopping the process, so a refused write leaves the suspension held. If a charged
-// death already kept the take, letGo gives it back and records any cut with the stop or launch.
+// What the death ended is recorded first (recordGoneEnd, recordEnd). A confirmed push task
+// goes back before relaunch, including one whose turn ended with its result still to come.
+// A numbered take with no finish owed goes back in the death's own write, cut if a turn
+// ran or may have run unseen.
+// A running verdict undoes that take-back's marks (EndedWork.TookBack) and marks the task to
+// be taken again with a note. A first death under a held suspension writes the take-back
+// before stopping the process, so a refused write leaves the suspension held.
 // The record identifies a death judged here (EndedWork.Died), so a later report read as from outside
 // the pod, which can come before the decision where the take-back's write is owed, comes back
 // here (judge, judgedDeath; a refused one loses the record, as judgedDeath says). A record of
@@ -6130,8 +6131,6 @@ const (
 // take-back is memory's until the caller's claim write, which carries the delivery with the claim
 // in one transaction (carriesPending): written apart, a stop between the two writes would restore
 // a stopped claim whose unsent task reads as served.
-//
-// A numbered take kept at a gone verdict goes back here, in that same transaction.
 //
 // What it ends outside the machine it does not do itself: it answers it, as the afterRecord its
 // caller acts on. That is the revocation at the broker of the enrollment it takes off the claim,

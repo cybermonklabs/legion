@@ -176,22 +176,17 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 		return false, false
 	}
 	claimMoved = m.giveBackTake(&m.claim, p)
-	cut = m.dropTake(p, false, ordinaryEnd)
+	cut = m.dropTake(p, m.turnMayHaveRunUnseen(), ordinaryEnd)
 	m.log.Info(takenBackLine, "task", p.Number, "cause", cause)
 	return claimMoved, cut
 }
 
 // dropTake drops the accepted take from d — the pending task's delivery, or the copy of it a
-// take-back writes before it becomes the claim's — and answers whether the take goes back as a cut
-// turn: the one rule of both take-backs of an accepted take, interrupted's and clearTake's. The
-// take goes (ConfirmedAt, TakenText, TurnStarted, TakeTold), and its copy of the news of the
-// approved design with it (Delivery.Carried, credit). It goes back as a turn cut off
-// (Delivery.Interrupted, and outOfMemory as Delivery.OutOfMemory), so its next accepted take
-// carries the sentence of its interruption (Delivery.message). cutTurn means the take-back
-// cuts a running turn (cutsTurn) or the take's own turn already ran (takesTurnRan).
-// An awaiting take also goes back interrupted if its turn may have run without a frame
-// reaching the machine (turnMayHaveRunUnseen). That check reads the pending take, so d
-// is that take or a copy of it no step has cleared yet.
+// take-back writes before it becomes the claim's. The take goes (ConfirmedAt, TakenText,
+// TurnStarted, TakeTold), and its copy of the news of the approved design with it
+// (Delivery.Carried, credit). The caller decides whether the turn was cut; dropTake records that
+// cut (Delivery.Interrupted, and outOfMemory as Delivery.OutOfMemory) so the next accepted take
+// carries the interruption's sentence (Delivery.message). It returns the caller's cut decision.
 //
 // A take that goes back as a cut turn before the let-go of the claim's process records anything
 // is marked for that record (Machine.cutTurnOf), by the caller, where its take-back lands in
@@ -201,8 +196,7 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // (Delivery.message). takeBackUnstarted marks nothing: the let-go it follows recorded first,
 // reading the take's own mark (recordEnd, Machine.turnUnseen), and letGo cleared cutTurnOf, so a
 // mark set there would stand into the let-go of the next process.
-func (m *Machine) dropTake(d *Delivery, cutTurn, outOfMemory bool) (cut bool) {
-	cut = cutTurn || m.turnMayHaveRunUnseen()
+func (m *Machine) dropTake(d *Delivery, cut, outOfMemory bool) bool {
 	d.clearTake()
 	if cut {
 		d.Interrupted, d.OutOfMemory = true, outOfMemory
@@ -231,11 +225,12 @@ func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory, 
 	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "task", p.Number, "delivery", p.ID)
 	next, stored := *p, m.stored()
 	claimMoved := m.takeAwaitsTurn() && m.giveBackTake(&stored, &next)
-	cut := m.dropTake(&next, m.cutsTurn() || m.takesTurnRan(), outOfMemory)
+	cut := m.dropTake(&next, m.takeCutOnEnd(), outOfMemory)
 	if cut && p.startRecorded() && stored.EndedWork.SentAgain == p.ID {
 		stored.EndedWork.SentAgain, claimMoved = "", true
 	}
-	if died && m.rememberFalseDeathTakeBack(&stored.EndedWork, p) {
+	if died {
+		m.rememberFalseDeathTakeBack(&stored.EndedWork, p)
 		claimMoved = true
 	}
 	method := "PutDelivery"
