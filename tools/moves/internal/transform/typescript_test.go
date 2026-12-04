@@ -892,6 +892,30 @@ func tsHazards() []tsRow {
 		moved("jsx_after_keyword_keys", ".tsx", tsLines(
 			`const o = { class: a < b, c: <p>x's</p> }; import("../shell/roving");`,
 			`const p = { function<T>() { return <p>it's</p> }, b: import("../shell/roving") };`)),
+		// A function or class after the ":" of an object literal's key or the "=" of a class
+		// field is a value, also after async and on the next line: its "}" ends an expression, so
+		// the "/" after it divides and the import between the two divisions is read.
+		moved("division_after_async_function_value", ".ts", tsLines(
+			`const o = { run: async function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
+			`};`)),
+		moved("division_after_async_function_field", ".ts", tsLines(
+			`class C { f = async function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
+			`}`)),
+		moved("division_after_field_line_break", ".ts", tsLines(
+			`class C { static f =`,
+			`  function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
+			`}`,
+			`class D { static g =`,
+			`  class K { } / 2 + import("../shell/roving") / 3 // "`,
+			`}`)),
+		// So is one after a ternary's "?" or ":" at the end of a class field's line.
+		moved("division_after_ternary_line_break", ".ts", tsLines(
+			`class E { h = c ?`,
+			`  function () { return 1 } / 2 + import("../shell/roving") / 3 // "`,
+			`  : 0`,
+			`  i = c ? 0 :`,
+			`  class K { } / 2 + import("../shell/roving") / 3 // "`,
+			`}`)),
 		// U+200B and U+0085 are white space, as in TypeScript, not part of a name.
 		moved("unicode_space_after_keyword", ".ts",
 			"import\u200b(\"../shell/roving\");\nconst r = require\u0085(\"../shell/roving\");\n"),

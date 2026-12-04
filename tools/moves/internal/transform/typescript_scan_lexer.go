@@ -498,7 +498,7 @@ func (s *tsScanner) scanPunct(newline bool) tsToken {
 		switch {
 		case s.pos < n && src[s.pos] == '=':
 			s.pos++
-		case s.pos < n && src[s.pos] == '<' && !s.inType && s.typeAngleDepth == 0 &&
+		case s.pos < n && src[s.pos] == '<' && !s.inAnyType() &&
 			(s.regexAllowed || s.js || !s.looksLikeGenericCallTypeArgs(s.pos)):
 			s.pos++
 			if s.pos < n && src[s.pos] == '=' {
@@ -508,7 +508,7 @@ func (s *tsScanner) scanPunct(newline bool) tsToken {
 			kind = tokLT
 		}
 	case '>':
-		if s.inType || s.typeAngleDepth > 0 {
+		if s.inAnyType() {
 			kind = tokGT
 		} else if s.pos < n && src[s.pos] == '=' {
 			s.pos++

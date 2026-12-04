@@ -116,6 +116,7 @@ type tsState struct {
 	decorExpr      bool // those decorators were read where an operand goes
 	operandAngle   int  // 1 + the bracket depth of a "<" read where an operand goes, or 0
 	memberStar     int  // end of the * that starts a generator member, or 0
+	memberWord     int  // end of the name or modifier that starts a member, or of the ? after the name, or 0
 	fnHead         bool // a function's head is read, up to its parameters' "("
 	fnExpr         bool // that function is an expression
 	fnBody         bool // a function expression's parameters are read, and its body's "{" is not
@@ -266,7 +267,7 @@ func (s *tsScanner) scanCode(stopOnJSXClose bool) error {
 		}
 
 		// Try JSX on '<' in JSX-capable files where an expression can start, which no type is.
-		if tok.kind == tokLT && s.jsx && s.regexAllowed && !s.inType && s.typeAngleDepth == 0 {
+		if tok.kind == tokLT && s.jsx && s.regexAllowed && !s.inAnyType() {
 			if !s.isTSXGenericArrow(tok.end) {
 				if s.tryScanJSX(tok.start) {
 					s.prevPrev = s.prev

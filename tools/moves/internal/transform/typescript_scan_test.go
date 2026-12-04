@@ -109,15 +109,7 @@ func TestScanSpecifiersImportTypeInTypeLists(t *testing.T) {
 		{"js_generator_method_type_parameters", "src/a.js", `class C { *m<T extends import("./real").T>() {} }` + "\n"},
 	}
 	for _, tc := range rows {
-		t.Run(tc.name, func(t *testing.T) {
-			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
-			if err != nil {
-				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
-			}
-			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != transform.FormImportType {
-				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-type\"}", specs)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, tc.path, tc.src, transform.FormImportType) })
 	}
 }
 
@@ -153,8 +145,12 @@ func TestScanSpecifiersSourceOrder(t *testing.T) {
 	}
 }
 
-// TestScanSpecifiersKeywordNames reads class and function as an object literal's keys and a
-// class field's name, before which no head starts, so a "<" after them compares.
+// TestScanSpecifiersKeywordNames reads keywords that name a member, in a TypeScript file and a
+// JavaScript file: class, yield and function as an object literal's keys; class and function as
+// a class field's name and as an object literal's method; and function as an async method of an
+// object literal and of a class, and as a class method on the line after a field with no
+// initializer. No head starts at the name, so the "<" of a < b after it compares, and the import
+// after the member is a call.
 func TestScanSpecifiersKeywordNames(t *testing.T) {
 	rows := []struct {
 		name string
@@ -165,16 +161,60 @@ func TestScanSpecifiersKeywordNames(t *testing.T) {
 		{"object_keys_js", "src/a.js", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
 		{"object_method", "src/a.ts", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
 		{"class_field", "src/a.ts", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
+		{"object_method_js", "src/a.js", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
+		{"class_field_js", "src/a.js", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
+		{"function_object_key_ts", "src/a.ts", `const o = { function: a < b, b: () => import("./real") };` + "\n"},
+		{"function_object_key_js", "src/a.js", `const o = { function: a < b, b: () => import("./real") };` + "\n"},
+		{"function_object_method_ts", "src/a.ts", `const o = { function() { return a < b }, b: import("./real") };` + "\n"},
+		{"function_object_method_js", "src/a.js", `const o = { function() { return a < b }, b: import("./real") };` + "\n"},
+		{"function_class_field_ts", "src/a.ts", `class C { function = a < b; m() { return import("./real") } }` + "\n"},
+		{"function_class_field_js", "src/a.js", `class C { function = a < b; m() { return import("./real") } }` + "\n"},
+		{"async_function_object_method_ts", "src/a.ts", `const o = { async function() { return a < b }, b: import("./real") };` + "\n"},
+		{"async_function_object_method_js", "src/a.js", `const o = { async function() { return a < b }, b: import("./real") };` + "\n"},
+		{"async_function_class_method_ts", "src/a.ts", `class C { async function() { return a < b } m() { return import("./real") } }` + "\n"},
+		{"async_function_class_method_js", "src/a.js", `class C { async function() { return a < b } m() { return import("./real") } }` + "\n"},
+		{"function_method_after_field_ts", "src/a.ts", "class C { x\n  function() { return a < b } m() { return import(\"./real\") } }\n"},
+		{"function_method_after_field_js", "src/a.js", "class C { x\n  function() { return a < b } m() { return import(\"./real\") } }\n"},
 	}
 	for _, tc := range rows {
-		t.Run(tc.name, func(t *testing.T) {
-			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
-			if err != nil {
-				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
-			}
-			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != transform.FormImportCall {
-				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-call\"}", specs)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, tc.path, tc.src, transform.FormImportCall) })
+	}
+}
+
+// TestScanSpecifiersFunctionValues reads a function, an async function and a class where an
+// operand goes in an object literal and a class body, in a JavaScript and a TSX file: after a
+// key's ":", after a field's "=", on the line after a field's "=", and on the line after a
+// ternary's "?" or ":" in a field. Each is an expression, whose "}" ends it, so the "/" after it
+// divides and the import between the two divisions is a call.
+func TestScanSpecifiersFunctionValues(t *testing.T) {
+	const tail = ` / 2 + import("./real") / 3 // "` + "\n"
+	rows := []struct {
+		name string
+		src  string
+	}{
+		{"async_function_after_key", `const o = { run: async function () { return 1 }` + tail + "};\n"},
+		{"async_function_after_field", `class C { f = async function () { return 1 }` + tail + "}\n"},
+		{"function_after_field_line_break", "class C { static f =\n  function () { return 1 }" + tail + "}\n"},
+		{"class_after_field_line_break", "class C { static f =\n  class K { }" + tail + "}\n"},
+		{"function_after_ternary_question", "class C { f = c ?\n  function () { return 1 }" + tail + "  : 0\n}\n"},
+		{"class_after_ternary_colon", "class C { f = c ? 0 :\n  class K { }" + tail + "}\n"},
+	}
+	for _, tc := range rows {
+		for _, path := range []string{"src/a.js", "src/a.tsx"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) { requireOneSpecifier(t, path, tc.src, transform.FormImportCall) })
+		}
+	}
+}
+
+// requireOneSpecifier scans src as the file path and requires one specifier in it: ./real, of
+// the form form.
+func requireOneSpecifier(t *testing.T, path, src string, form transform.SpecifierForm) {
+	t.Helper()
+	specs, err := transform.ScanSpecifiers(path, []byte(src))
+	if err != nil {
+		t.Fatalf("ScanSpecifiers(%s) error: %v", path, err)
+	}
+	if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != form {
+		t.Fatalf("got %+v, want one {Value:\"./real\" Form:%q}", specs, form)
 	}
 }

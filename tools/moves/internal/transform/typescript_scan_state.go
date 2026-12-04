@@ -33,7 +33,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.regexAllowed = false
 		s.stmtStart = false
 	case tokQuestion:
-		s.question(tok)
+		s.question(tok, prev)
 	case tokColon:
 		s.colon(prev)
 	case tokArrow:
@@ -41,7 +41,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	case tokEq:
 		s.equals()
 	case tokLT:
-		s.lessThan(tok, prev, prevPrev)
+		s.lessThan(tok, prev)
 	case tokGT:
 		s.greaterThan()
 	case tokSemi:
@@ -82,10 +82,10 @@ func (s *tsScanner) continueHeads(tok tsToken) {
 		s.nsHead = false
 	}
 	// Decorators, each an @ before a name, a member access or a call, come before a class or a
-	// member at their bracket's depth.
+	// member, a generator's * included, at their bracket's depth.
 	if s.decorDepth > 0 {
 		depth := len(s.stack) + 1
-		if depth < s.decorDepth || (depth == s.decorDepth && tok.kind != tokIdent && tok.kind != tokDot && tok.kind != tokLParen && !isDecoratorAt(s.src, tok)) {
+		if depth < s.decorDepth || (depth == s.decorDepth && tok.kind != tokIdent && tok.kind != tokDot && tok.kind != tokLParen && tok.kind != tokStar && !isDecoratorAt(s.src, tok)) {
 			s.decorDepth = 0
 		}
 	}
@@ -239,12 +239,16 @@ func (s *tsScanner) openSubstitution() {
 	s.stmtStart = false
 }
 
-func (s *tsScanner) question(tok tsToken) {
+func (s *tsScanner) question(tok, prev tsToken) {
 	switch {
 	case s.atTypeLevel() && s.condPending > 0:
 		// The ? of a conditional type.
 		s.condPending--
 		s.condOpen++
+	case prev.end == s.memberWord:
+		// The ? after a member's name marks the member optional; a line break after it ends
+		// the member.
+		s.memberWord = tok.end
 	case s.inType && !s.atTypeLevel(), s.isOptionalMarker(tok.end):
 	default:
 		// A ternary's ?, which ends a type before it.
@@ -298,17 +302,17 @@ func (s *tsScanner) equals() {
 	s.stmtStart = false
 }
 
-func (s *tsScanner) lessThan(tok, prev, prevPrev tsToken) {
+func (s *tsScanner) lessThan(tok, prev tsToken) {
 	// Where an operand goes, a "<" opens a type assertion's type or a generic arrow's type
 	// parameters: always in a TypeScript file, and where TypeScript's TSX lookahead says so
 	// in a JSX-capable one (a "<" that opens JSX is read before this).
-	operand := s.regexAllowed && !s.inType && s.typeAngleDepth == 0 && (!s.jsx || s.isTSXGenericArrow(tok.end))
+	operand := s.regexAllowed && !s.inAnyType() && (!s.jsx || s.isTSXGenericArrow(tok.end))
 	// TypeScript reads type parameters in every dialect: after a function's or a method's
 	// name, and after the async of an arrow that its TSX lookahead takes in a JSX-capable
 	// file. It reads type arguments in an expression only in a TypeScript file.
-	params := s.fnHead || s.isMemberName(prev, prevPrev) ||
+	params := s.fnHead || s.isMemberName(prev) ||
 		(s.jsx && prev.isWord(s.src, "async") && !tok.newLine && s.isTSXGenericArrow(tok.end))
-	if s.inType || s.typeHead || s.classHead || s.typeAngleDepth > 0 || operand || params ||
+	if s.inAnyType() || s.typeHead || s.classHead || operand || params ||
 		(!s.regexAllowed && s.looksLikeGenericCallTypeArgs(tok.end)) {
 		if operand {
 			s.operandAngle = len(s.stack) + 1
@@ -354,13 +358,17 @@ func (s *tsScanner) star(tok, prev tsToken) {
 	s.stmtStart = false
 }
 
-// word moves the state past a name: a keyword starts a head or a type, or decides what may
-// follow it.
+// word moves the state past a name: a name or a modifier that starts a member is recorded, and a
+// keyword starts a head or a type, or decides what may follow it.
 func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 	if tok.propName {
 		s.regexAllowed = false
 		s.stmtStart = false
 		return
+	}
+	member := s.startsMember(prev, tok)
+	if member {
+		s.memberWord = tok.end
 	}
 	word := string(s.src[tok.start:tok.end])
 	regexAllowed := isExpressionKeyword(word)
@@ -372,7 +380,10 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 			regexAllowed, stmtStart = s.regexAllowed, s.stmtStart
 		}
 	case "function", "class":
-		s.startFunctionOrClass(word, tok, prev, prevPrev)
+		// As a member's name ({ class: a < b }, { async function() {} }) the word starts no head.
+		if !member {
+			s.startFunctionOrClass(word, tok, prev, prevPrev)
+		}
 	case "namespace", "module":
 		// A declaration, where a name or a string follows on its line.
 		s.nsHead = s.isModuleName(tok.end)
@@ -419,10 +430,10 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 
 // startFunctionOrClass starts the head of the function or class that word, at tok, begins. Read
 // where an operand goes, it is an expression, whose "}" ends an expression; after export default
-// it is a declaration. A decorated class is read where its first decorator is. In a type, as a
-// member's name ({ class: a < b }), and before a token no head begins with, the word is a name.
+// it is a declaration. A decorated class is read where its first decorator is. In a type, and
+// before a token no head begins with, the word is a name.
 func (s *tsScanner) startFunctionOrClass(word string, tok, prev, prevPrev tsToken) {
-	if s.inAnyType() || s.startsMember(prev, tok) || !s.beginsHead(word, tok.end) {
+	if s.inAnyType() || !s.beginsHead(word, tok.end) {
 		return
 	}
 	exportDefault := prev.isWord(s.src, "default") || (prev.isWord(s.src, "async") && prevPrev.isWord(s.src, "default"))
@@ -545,15 +556,15 @@ func (s *tsScanner) looksLikeTypeAlias(afterType int) bool {
 
 // isMemberName reports whether prev, the token before a "<", is the name of a class member or
 // an object literal's method, whose "<" opens type parameters.
-func (s *tsScanner) isMemberName(prev, prevPrev tsToken) bool {
-	if prev.kind != tokIdent || prev.propName {
-		return false
-	}
-	return s.startsMember(prevPrev, prev) || (prevPrev.kind == tokStar && prevPrev.end == s.memberStar)
+func (s *tsScanner) isMemberName(prev tsToken) bool {
+	return prev.kind == tokIdent && prev.end == s.memberWord
 }
 
-// startsMember reports whether tok, after before, starts a class member or an object literal's
-// member: after the bracket or the member before it, or after a modifier.
+// startsMember reports whether tok, a name or a "*" read after before, starts a class member or
+// an object literal's member, as TypeScript 5.9.3 reads one: after the bracket or the member
+// before it, after a modifier or a generator's * that starts the member, after a class member's
+// decorators, and in a class body on a line after a member the line break ends. Elsewhere, as
+// after an async that is an operand ({ run: async function () {} }), tok is an expression's.
 func (s *tsScanner) startsMember(before, tok tsToken) bool {
 	if len(s.stack) == 0 {
 		return false
@@ -570,13 +581,47 @@ func (s *tsScanner) startsMember(before, tok tsToken) bool {
 		return !classBody
 	case tokSemi, tokRBrace:
 		return classBody
+	case tokStar:
+		if before.end == s.memberStar {
+			return true
+		}
 	case tokIdent:
-		switch string(s.src[before.start:before.end]) {
-		case "static", "async", "public", "private", "protected", "readonly", "override", "abstract", "declare", "accessor":
-			return !before.propName
+		if before.end == s.memberWord && isModifier(string(s.src[before.start:before.end])) {
+			return true
 		}
 	}
-	return classBody && tok.newLine
+	if classBody && s.decorDepth == len(s.stack)+1 && !s.decorExpr && !isDecoratorAt(s.src, before) {
+		// After the decorators of a member, a name starts the member; the name after an @ is the
+		// decorator's own.
+		return true
+	}
+	return classBody && tok.newLine && s.lineBreakEndsMember(before, tok)
+}
+
+// isModifier reports whether word, before a class member's or an object literal member's name,
+// can be its modifier or the get or set of an accessor.
+func isModifier(word string) bool {
+	switch word {
+	case "static", "async", "public", "private", "protected", "readonly", "override", "abstract", "declare", "accessor", "get", "set":
+		return true
+	}
+	return false
+}
+
+// lineBreakEndsMember reports whether the line break before tok ends the class member that
+// before is part of, where TypeScript inserts a semicolon: after the member's name, its modifier
+// or the ? that marks it optional, with no type or initializer after it, after a type, which the
+// line break ends, and after an operand that tok cannot go on with, as a name cannot and a "*"
+// can. After "=", a ternary's "?", ":", "=>", an operator or a keyword that takes an operand,
+// the operand is on the next line.
+func (s *tsScanner) lineBreakEndsMember(before, tok tsToken) bool {
+	switch {
+	case before.end == s.memberWord, s.stmtStart:
+		return true
+	case s.regexAllowed:
+		return false
+	}
+	return tok.kind != tokStar
 }
 
 // isAsyncFunction reports whether the async that ends at afterAsync is the modifier of a function,
