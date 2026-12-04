@@ -137,6 +137,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
+	heldForPullRequests := observedIssue("LEGION-198", "LEGION-198", "", "needs_review", phase.Held)
+	heldForPullRequests.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldForPullRequests}
 	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
 	// shows at todo under it, is open: it stands in awaiting_children with the held start the
 	// phase requires (issues_children_wait_shape), holding no slot.
@@ -170,6 +172,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		heldParent,
 		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
 		stoppedTask,
+		heldForPullRequests,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
@@ -246,7 +249,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-198", "LEGION-300"} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -254,7 +257,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-198"), openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
@@ -281,12 +284,16 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				State: record.PullRequestMerged, Failing: []string{}},
 			{Issue: "LEGION-175", Repo: "acme/widgets", Number: 175, Branch: "legion/LEGION-175", HeadSHA: "head-175", HeadUpdatedAt: opened,
 				State: record.PullRequestOpen, Failing: []string{"lint"}},
+			{Issue: "LEGION-198", Repo: "acme/widgets", Number: 198, Branch: "legion/LEGION-198", HeadSHA: "head-198", HeadUpdatedAt: opened,
+				State: record.PullRequestMerged, Failing: []string{}},
+			{Issue: "LEGION-198", Repo: "acme/gadgets", Number: 7, Branch: "fix-gadgets", HeadSHA: "head-7", HeadUpdatedAt: opened,
+				State: record.PullRequestOpen, Failing: []string{}},
 		} {
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
 		}
-		return nil
+		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-198", []record.PullRequestLink{{Repo: "acme/gadgets", Number: 7}})
 	})
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
@@ -433,8 +440,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 4 || withGates != 9 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 4 and 9", withRows, withPullRequests, withGates)
 		}
 	})
 }

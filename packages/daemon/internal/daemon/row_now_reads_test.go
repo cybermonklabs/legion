@@ -38,7 +38,7 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3, Entry: 3, HandoffCommit: "step-3-head"},
 			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 2, Entry: 2, HandoffCommit: "step-2-head"},
 		}}}
-	w.tellMissing(context.Background(), record.Issue{Key: "CAPTURE-1", Project: "CAPTURE", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1}, nil)
+	w.tellMissing(context.Background(), record.Issue{Key: "CAPTURE-1", Project: "CAPTURE", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1}, claim.IssueBranch("CAPTURE-1"), nil)
 	if len(collector.facts) != 1 {
 		t.Fatalf("the read applied %d facts, want one: %+v", len(collector.facts), collector.facts)
 	}

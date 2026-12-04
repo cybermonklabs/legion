@@ -162,7 +162,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 			told := r.awaitHeard(claim.RoleArchitect, 1, testwait.Remaining(t))
 			var settlement string
 			for _, message := range told {
-				if strings.Contains(message.Message, fmt.Sprintf("Pull request #%d:", r.number)) && strings.Contains(message.Message, afterMergeHead) {
+				if strings.Contains(message.Message, fmt.Sprintf("Pull request %s#%d:", liveRepo, r.number)) && strings.Contains(message.Message, afterMergeHead) {
 					settlement = message.Message
 				}
 			}

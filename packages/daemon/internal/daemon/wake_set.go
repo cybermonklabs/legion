@@ -18,15 +18,21 @@ import (
 // Three readers have one each: the architects whose waiting notices are released
 // (workflowRuntime.readied), the issues whose pull request is read after a handoff (handedOff),
 // and the issues GitHub's merge state is read for (mergeStates).
-type wakeSet[K cmp.Ordered] struct {
-	mu   sync.Mutex
-	keys map[K]bool
-	wake chan struct{}
+type wakeSet[K comparable] struct {
+	mu      sync.Mutex
+	keys    map[K]bool
+	compare func(a, b K) int
+	wake    chan struct{}
 }
 
-// newWakeSet is an empty set with nothing recorded and no wake pending.
+// newWakeSet is an empty set with nothing recorded and no wake pending, ordered by cmp.Compare.
 func newWakeSet[K cmp.Ordered]() *wakeSet[K] {
-	return &wakeSet[K]{keys: map[K]bool{}, wake: make(chan struct{}, 1)}
+	return newWakeSetBy(cmp.Compare[K])
+}
+
+// newWakeSetBy is an empty set with nothing recorded and no wake pending, ordered by compare.
+func newWakeSetBy[K comparable](compare func(a, b K) int) *wakeSet[K] {
+	return &wakeSet[K]{keys: map[K]bool{}, compare: compare, wake: make(chan struct{}, 1)}
 }
 
 // add records key and wakes the taker, without blocking: the wake channel holds one wake, and a
@@ -57,7 +63,7 @@ func (s *wakeSet[K]) take(ctx context.Context) ([]K, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	keys := slices.Sorted(maps.Keys(s.keys))
+	keys := slices.SortedFunc(maps.Keys(s.keys), s.compare)
 	clear(s.keys)
 	return keys, true
 }

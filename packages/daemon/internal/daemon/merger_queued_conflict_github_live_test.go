@@ -929,8 +929,8 @@ func (g *queuedGitHub) settle() (message string, ok bool) {
 		g.approvedAt[head] = g.reads
 	}
 	g.passGate(head)
-	return fmt.Sprintf("Pull request #%d: CI settled at %s: %q success, %q success. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.",
-		g.f.number, head, queuedMainGate, queuedWorkflowSize), true
+	return fmt.Sprintf("Pull request %s#%d: CI settled at %s: %q success, %q success. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.",
+		liveRepo, g.f.number, head, queuedMainGate, queuedWorkflowSize), true
 }
 
 // mutations is every write the session asked of GitHub, in order.

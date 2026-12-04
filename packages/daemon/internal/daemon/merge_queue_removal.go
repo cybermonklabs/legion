@@ -105,8 +105,8 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 			append(attributes, "attempts", mergeStateLadderReads, "error", failed)...)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-read:%s:%d", row.Issue, row.ID),
-		intake.MergeQueueReadDone{Issue: row.Issue, Number: payload.Number, Head: payload.Head, Unread: failed != nil}, r.handlers...); err != nil {
-		return fmt.Errorf("apply the merge-queue read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
+		intake.MergeQueueReadDone{Issue: row.Issue, Repo: pr.Repo, Number: payload.Number, Head: payload.Head, Unread: failed != nil}, r.handlers...); err != nil {
+		return fmt.Errorf("apply the merge-queue read of %s's pull request %s#%d: %w", row.Issue, pr.Repo, payload.Number, err)
 	}
 	return nil
 }
@@ -376,10 +376,13 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 
 // mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
 // the issue, the pull request the record holds for it, and why the workflow no longer works the
-// issue's merging phase at head of pull request number, "" while it does (workflow.MergingAt).
-// The read row and the delivery row read it at every attempt, as every fence of a row is read just
-// before the row acts, and through the read the fact between them judges the issue by (workflow's
-// mergeQueueReadDone), so none of the three tells a merger of an issue another of them found gone
+// issue's merging phase at head of pull request number of the repository repoOf names, "" while it
+// does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
+// MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release
+// before, which names none. The read row and the delivery row read it at every attempt, as every
+// fence of a row is read just before the row acts, and through the read the fact between them
+// judges the issue by (workflow's mergeQueueReadDone), so none of the three tells a merger of an
+// issue another of them found gone
 // from merging. An issue the record does not hold has left merging too.
 func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
 	var issue *record.Issue
