@@ -275,7 +275,7 @@ Files under -out:
   In the step directory, run this to see bytes allocated by function during
   the replay window. Check the binary's SHA-256 in meta.json's dispatch_build.
   Save the binary before the next stack.sh setup rebuilds it.
-    go tool pprof -sample_index=alloc_space -diff_base=heap-start.pprof -top "$LOADTEST_ROOT/bin/envoy-dispatch" heap-end.pprof
+    go tool pprof -sample_index=alloc_space -diff_base=heap-start.pprof -top "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/bin/envoy-dispatch" heap-end.pprof
   Run loadgen tables for TABLES.md and pprof tops.
 
 Target guard:
