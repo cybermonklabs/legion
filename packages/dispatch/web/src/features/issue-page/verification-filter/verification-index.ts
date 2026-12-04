@@ -17,10 +17,6 @@ import {
  * the state its row draws. Pure: the slot draws it, and the unit rows read it.
  */
 
-/** The group id of the checks that serve no statement (design part 5.3): their index line's,
- *  their heading line's and, once the view draws its groups, their group's. */
-export const NO_STATEMENT_GROUP = "no-statement";
-
 /** One line of the Checks index. */
 export interface VerificationIndexLine {
   /** How many checks the group holds. */

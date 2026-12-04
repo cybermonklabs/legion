@@ -55,6 +55,7 @@ import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
 import { useOfferedFilter } from "../view-row-tools";
+import { NO_STATEMENT_GROUP } from "./no-statement-group";
 import {
   type FailedRead,
   queryTyped,
@@ -73,7 +74,6 @@ import {
   statementNode,
   verificationView,
 } from "./verification-fixtures";
-import { NO_STATEMENT_GROUP } from "./verification-index";
 
 /**
  * What the Verification filter's body draws, read as a reader reads it, against the approved

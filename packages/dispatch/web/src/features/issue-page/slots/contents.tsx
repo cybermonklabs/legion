@@ -59,13 +59,10 @@ import { MARK_TONES, markToken, markWord, SPEC_STATES } from "../spec-filter/spe
 import { specSummary } from "../spec-summary";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { pathTo } from "../tree-fold";
+import { NO_STATEMENT_GROUP } from "../verification-filter/no-statement-group";
 import { verificationReading } from "../verification-filter/statement-state";
 import { queryTyped } from "../verification-filter/VerificationFilterBody";
-import {
-  childChecks,
-  NO_STATEMENT_GROUP,
-  verificationIndex,
-} from "../verification-filter/verification-index";
+import { childChecks, verificationIndex } from "../verification-filter/verification-index";
 import { drawnReading, VERIFICATION_STATES } from "../verification-filter/verification-states";
 import { stateIn, useStateOn } from "../view-row-tools";
 import type { ReaderRow } from "./body";

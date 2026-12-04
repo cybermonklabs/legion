@@ -1,6 +1,6 @@
 import type { TreeNode } from "../issue-tree";
+import { NO_STATEMENT_GROUP } from "./no-statement-group";
 import type { CheckReading, StatementReading } from "./statement-state";
-import { NO_STATEMENT_GROUP } from "./verification-index";
 
 /**
  * The Verification view's groups as the page draws them (design part 5.3): one for each

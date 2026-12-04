@@ -11,7 +11,7 @@ import { DECISIONS_PART_ORDER } from "./decisions-filter/decisions-part-order";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
 import { blockNodeId } from "./statement-rules";
-import { NO_STATEMENT_GROUP } from "./verification-filter/verification-index";
+import { NO_STATEMENT_GROUP } from "./verification-filter/no-statement-group";
 
 /**
  * What one address of the issue page says.

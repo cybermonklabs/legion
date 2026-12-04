@@ -18,7 +18,7 @@ import type { TreeNode } from "./issue-tree";
 import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";
 import { drawStage, stubReads } from "./slots/stage-fixtures";
 import { CHORDS } from "./useIssueKeymap";
-import { NO_STATEMENT_GROUP } from "./verification-filter/verification-index";
+import { NO_STATEMENT_GROUP } from "./verification-filter/no-statement-group";
 
 /** A message of the issue, which the rows below give an author and an id. */
 const messageFixture: Message = {

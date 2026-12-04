@@ -95,6 +95,7 @@ import {
   useStateOn,
   type ViewFilter,
 } from "../view-row-tools";
+import { NO_STATEMENT_GROUP } from "./no-statement-group";
 import {
   type CheckReading,
   type StatementReading,
@@ -102,12 +103,7 @@ import {
   verificationReading,
 } from "./statement-state";
 import { type DrawnGroup, drawnGroups, GROUP_PAGE } from "./verification-groups";
-import {
-  childChecks,
-  NO_STATEMENT_GROUP,
-  type VerificationIndexLine,
-  verificationIndex,
-} from "./verification-index";
+import { childChecks, type VerificationIndexLine, verificationIndex } from "./verification-index";
 import {
   checkTone,
   type DrawnStatement,

@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 
 import type { CheckBlock } from "../../../api/types";
 import type { TreeNode } from "../issue-tree";
+import { NO_STATEMENT_GROUP } from "./no-statement-group";
 import { type StatementReading, verificationReading } from "./statement-state";
 import { check, checkNode, result, statementNode, verificationView } from "./verification-fixtures";
 import { type DrawnGroup, drawnGroups, GROUP_PAGE } from "./verification-groups";
-import { NO_STATEMENT_GROUP } from "./verification-index";
 import { narrowedStatements } from "./verification-states";
 
 /**
