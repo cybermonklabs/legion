@@ -4677,6 +4677,7 @@ Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
 It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+The runner creates its synthetic skill in a private copy of the Claude Code fixture plugin for that run.
 It checks the queued turn's `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
 The compaction row takes its ID from `compact_boundary` and its body from the linked `isCompactSummary` record.
 The only seeded journal is an invented Oh My Pi version-2 session with a `hookMessage` entry.

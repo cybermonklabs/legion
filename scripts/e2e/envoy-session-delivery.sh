@@ -616,6 +616,23 @@ if [[ -n "$serve" ]]; then
   [ -r "$web_dist/index.html" ] || fail "$web_dist holds no index.html"
   note "Dispatch's web app at $web_dist"
 fi
+claude_fixture_plugin="$work/live-conversation-claude"
+if [[ -n "$conversation_fixtures" ]]; then
+  cp -RT -- "$repo_root/scripts/e2e/lib/live-conversation-claude" "$claude_fixture_plugin" ||
+    fail "Cannot copy the Claude Code fixture plugin to $claude_fixture_plugin."
+  claude_fixture_skill="$claude_fixture_plugin/skills/fixture-steps"
+  mkdir -p "$claude_fixture_skill" || fail "Cannot create $claude_fixture_skill."
+  cat >"$claude_fixture_skill/SKILL.md" <<'CLAUDE_FIXTURE_SKILL' || fail "Cannot write $claude_fixture_skill/SKILL.md."
+---
+name: fixture-steps
+description: Provides one model input for the local conversation check.
+---
+
+Reply with `CONVERSATION-CLAUDE-SKILL-ACK` and do not call another tool.
+
+Do not repeat this fixture data: `CONVERSATION-CLAUDE-SKILL-PRIVATE`.
+CLAUDE_FIXTURE_SKILL
+fi
 # use_plugins PI_JS CLAUDE_DIR: what the next start_pi and start_cc load. The Claude Code plugin
 # directories and the MCP config name the directory, so both follow it.
 use_plugins() {
@@ -623,7 +640,7 @@ use_plugins() {
   claude_plugin=$2
   plugin_dirs=(--plugin-dir "$claude_plugin")
   [ -d "$claude_plugin/legion" ] && plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
-  [[ -z "$conversation_fixtures" ]] || plugin_dirs+=(--plugin-dir "$repo_root/scripts/e2e/lib/live-conversation-claude")
+  [[ -z "$conversation_fixtures" ]] || plugin_dirs+=(--plugin-dir "$claude_fixture_plugin")
   return 0
 }
 # --resume-plugins-from: the sessions start on <rev>'s plugins and are resumed on this run's, so
