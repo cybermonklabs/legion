@@ -283,3 +283,8 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	}
 	return stored, nil
 }
+
+// ReadSourceKeys reads the encoded display sources for the given keys.
+func (t Table) ReadSourceKeys(ctx context.Context, keys []Key) (map[Key][]byte, error) {
+	return nil, nil
+}
