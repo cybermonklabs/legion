@@ -57,15 +57,18 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		// neither waits on another issue (record.KeepsSlot); the other three members hold none.
 		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}},
+		// LEGION-10 and LEGION-40 hold slots, so the other three wait for one, LEGION-20 first.
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{
 				{Band: "P0", Starting: []string{"LEGION-20"}},
 				{Band: "none", Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"}, Starting: []string{"LEGION-11"}},
 			},
+			First: "LEGION-20", Waiting: []string{"LEGION-11", "LEGION-12", "LEGION-20"},
+			Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"},
 			Holders: []record.RankHolder{
-				{Issue: "LEGION-10", Above: []string{"LEGION-20", "LEGION-40"}},
-				{Issue: "LEGION-40", Above: []string{"LEGION-20"}},
+				{Issue: "LEGION-10", BelowFirst: true},
+				{Issue: "LEGION-40", BelowFirst: true},
 			},
 		}},
 	}
@@ -130,6 +133,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		Band: "all", Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"},
 		Starting: []string{"LEGION-11", "LEGION-20"},
 	}}
+	store.rank.Decision.First = "LEGION-12"
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project with board rank alone: %v", err)

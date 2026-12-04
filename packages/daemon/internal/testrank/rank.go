@@ -42,9 +42,12 @@ func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.Rank
 }
 
 // Decision orders the exact request by the fixture's setting. It keeps the order of returns
-// within each band and sorts starts by board rank, then by key.
+// within each band and sorts starts by board rank, then by key. First is the first of the ask's
+// waiting keys in that line, and the decision keeps the ask's waiting and returned keys as the
+// daemon stores them.
 func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
 	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
+		Waiting: slices.Clone(ask.Waiting), Returned: slices.Clone(ask.Returned),
 		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1}}}
 	d.Holders = make([]record.RankHolder, 0, len(ask.Holding))
 	byKey := make(map[string]Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
@@ -98,19 +101,16 @@ func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, 
 			d.Bands = append(d.Bands, band)
 		}
 	}
-	for _, key := range ask.Holding {
-		i := input(key)
-		holder := record.RankHolder{Issue: key, Above: []string{}}
-		for _, band := range d.Bands {
-			for _, part := range [][]string{band.Returned, band.Starting} {
-				for _, key := range part {
-					if fixtureRanksAbove(input(key), i, setting) {
-						holder.Above = append(holder.Above, key)
-					}
-				}
+	for _, band := range d.Bands {
+		for _, key := range slices.Concat(band.Returned, band.Starting) {
+			if d.First == "" && slices.Contains(ask.Waiting, key) {
+				d.First = key
 			}
 		}
-		d.Holders = append(d.Holders, holder)
+	}
+	for _, key := range ask.Holding {
+		below := d.First != "" && fixtureRanksAbove(input(d.First), input(key), setting)
+		d.Holders = append(d.Holders, record.RankHolder{Issue: key, BelowFirst: below})
 	}
 	return d
 }

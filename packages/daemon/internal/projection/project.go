@@ -550,12 +550,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// readings of started work that waits without a slot, and the holders that rank below the
 	// first issue that waits for one, with the sentence `legion state` prints for them. It is read
 	// by the one assembly the admission pass's tick reads it by (blockers.SlotsReading), over the
-	// judgement, the line and the block's `blocked` and `held`, so the body, its line and the tick
-	// notice give one reading of one project. Each holder's `slot` carries the state it was counted
-	// under and when it entered it.
+	// judgement, the line and the block's `blocked`, so the body, its line and the tick notice give
+	// one reading of one project. Each holder's `slot` carries the state it was counted under and
+	// when it entered it.
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Held: projected.Admission.Held, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {

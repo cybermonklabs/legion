@@ -343,6 +343,7 @@ func (p *deliveryRankProof) refusal() {
 	}) {
 		p.t.Fatal("the proxy did not answer a rank read with HTTP 503")
 	}
+	p.checkUncountedSlots(a)
 	a.free(other, "backlog")
 	b.free(bh, "backlog")
 	b.newWinner(m)

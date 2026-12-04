@@ -990,7 +990,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	}
 	reading, err := a.slotsReading(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
 		Slots: judged.slots, Rows: judged.rows, Facts: judged.judgedFacts,
-		Line: judged.line, Blocked: block.Blocked, Held: block.Held})
+		Line: judged.line, Blocked: block.Blocked})
 	if err != nil {
 		if ended := savepoint.Rollback(ctx); ended != nil {
 			return tickReading{}, errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
@@ -2868,7 +2868,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	read.slots = slots
-	a.judged(read, rows, facts, line, dropped)
+	judgement := a.judged(read, rows, facts, line, dropped)
 	// The issues this judgement finds waiting give their rows back before the line is promoted,
 	// so this pass's own line and its own slots (record.OwnSlots) read the state after the
 	// release: an issue that waits holds none of the cap's slots, and the slot it gives back is
@@ -2892,7 +2892,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		a.judged(read, rows, facts, line, dropped)
+		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	// A re-admitted tree that runs before its root's promotion from the waiting line — its architect
 	// registered a design a person had already approved, so the gate opened and the root stopped
@@ -2912,7 +2912,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		a.judged(read, rows, facts, line, dropped)
+		judgement = a.judged(read, rows, facts, line, dropped)
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -2947,7 +2947,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, facts, line, record.OwnSlots(issues, slots)); err != nil {
+		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
 		}
 		line = nil
@@ -3285,9 +3285,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return admitted, released, err
 		}
-		a.judged(read, rows, facts, line, dropped)
+		judgement = a.judged(read, rows, facts, line, dropped)
 		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, facts, line, record.OwnSlots(issues, slots)); err != nil {
+			if err := a.needRank(ctx, tx, judgement); err != nil {
 				return admitted, released, err
 			}
 			break

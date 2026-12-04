@@ -7,12 +7,12 @@ This component is the issue-cap admission line, durable Dispatch and GitHub even
 `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 
-The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues and slot holders.
+The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues, slot holders and issues that wait for a slot.
 An admission pass grants no slot or start from the line without a current decision.
 It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
 If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
 The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
-Under the fact lock, admission checks the answer against the current line and slot holders and every rank input it saw during the read.
+Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
 The holders and the inputs of their effective ranks are also rank inputs.
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
 Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
@@ -39,7 +39,7 @@ Each reader inside the admission pass, the engine and the projection takes the r
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
-It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It also counts the started work that waits without a slot, and the holders that Dispatch's current decision puts below the first issue that waits for a slot.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
 The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.

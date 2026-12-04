@@ -437,10 +437,11 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // candidate it left behind for a placed one). The pass builds a row at each of its fourteen
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
-// tellStalledTrees), which takes the words of this judgement rather than walking the project's
 // issues again. The caller's clock decides whether a root still lingers and whether a decision
 // with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
-// Waiting's order and records why in the facts.
+// Waiting's order and records why in the facts. A decision orders it only while it was read for
+// the line's keys in their parts, the returned keys in the line's own order, its holders and the
+// issues that wait for a slot now (SlotWaiters).
 //
 // It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
 // projected state and the controller tick's read of what the project waits on all come through
@@ -468,6 +469,10 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
+	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
 	facts.RankState, err = store.RankState(ctx, tx, project)
 	if err != nil {
 		return rows, facts, nil, nil, err
@@ -485,15 +490,16 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		facts.RankReason = record.RankReasonExpired
 	case !decision.CoversHolders(slots):
 		facts.RankReason = record.RankReasonHoldersChanged
+	case !decision.CoversWaiting(SlotWaiters(rows, line, Blocked(rows, issues, line, facts), record.HeldList(issues, slots, line, held, facts))):
+		facts.RankReason = record.RankReasonWaitingChanged
 	default:
-		if ordered, ok := record.OrderLine(line, *decision); ok {
+		if ordered, ok := record.OrderLine(line, *decision); ok && decision.CoversReturned(line) {
 			line, facts.RankCurrent = ordered, true
 		} else {
 			facts.RankReason = record.RankReasonLineChanged
 		}
 	}
-	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
-	return rows, facts, line, held, err
+	return rows, facts, line, held, nil
 }
 
 // loadMissing adds to rows the mirror rows of the keys among keys whose row it does not already

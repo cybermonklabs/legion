@@ -27,12 +27,14 @@ type ForeignIssue struct {
 
 func (ForeignIssue) namedIssue() (string, bool) { return "", false }
 
-// RankAsk is the exact line and holders sent to Dispatch. ID correlates a reply with its ask.
+// RankAsk is the exact line, holders and issues that wait for a slot sent to Dispatch. ID
+// correlates a reply with its ask.
 type RankAsk struct {
 	ID                 uint64
 	Project            string
 	Returned, Starting []string
 	Holding            []string // Sorted keys of the project's slot holders.
+	Waiting            []string // Sorted keys of Returned and Starting that wait for a slot alone.
 }
 
 // RankDecisionRead reports one completed read attempt of the line. ApplyFact needs an event ID

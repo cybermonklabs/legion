@@ -7,33 +7,30 @@ import (
 )
 
 func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *testing.T) {
-	line := []SlotsLineMember{
-		{Entry: LineEntry{Issue: Issue{Key: "ACME-1"}}, Blocked: true},
-		{Entry: LineEntry{Issue: Issue{Key: "ACME-2"}}},
-		{Entry: LineEntry{Issue: Issue{Key: "ACME-3"}}},
-	}
 	holders := []SlotHolder{
-		{Issue: Issue{Key: "ACME-4", Rank: "a", Priority: P0}, State: HolderWorking},
-		{Issue: Issue{Key: "ACME-5", Rank: "z"}, State: HolderWorking},
-		{Issue: Issue{Key: "ACME-6", Rank: "y"}, State: HolderWorking},
+		{Issue: Issue{Key: "ACME-4"}, State: HolderWorking},
+		{Issue: Issue{Key: "ACME-5"}, State: HolderWorking},
+		{Issue: Issue{Key: "ACME-6"}, State: HolderWorking},
 	}
-	decision := &RankDecision{Holders: []RankHolder{
-		{Issue: "ACME-4", Above: []string{"ACME-2"}},
-		{Issue: "ACME-5", Above: []string{"ACME-1", "ACME-3"}},
-		{Issue: "ACME-7", Above: []string{"ACME-2"}}, // No longer holds a slot.
-	}}
+	below := []RankHolder{
+		{Issue: "ACME-4", BelowFirst: true},
+		{Issue: "ACME-5"},
+		{Issue: "ACME-7", BelowFirst: true}, // No longer holds a slot.
+	}
 	for _, tc := range []struct {
 		name string
 		d    *RankDecision
 		want BelowFirstWaiting
 		said string
 	}{
-		{"stored decision", decision, BelowFirstWaiting{Count: 1, First: "ACME-2"}, "1 holder ranks below ACME-2, which waits for a slot."},
+		{"stored decision", &RankDecision{First: "ACME-2", Holders: below}, BelowFirstWaiting{Count: 1, First: "ACME-2"},
+			"1 holder ranks below ACME-2, which waits for a slot."},
+		{"a decision with no first", &RankDecision{Holders: below}, BelowFirstWaiting{}, "No issue waits for a slot."},
 		{"no current decision", nil, BelowFirstWaiting{},
 			"The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reading := SlotsReadingOf(4, holders, line, nil, tc.d)
+			reading := SlotsReadingOf(4, holders, nil, nil, tc.d)
 			if reading.BelowFirstWaiting != tc.want {
 				t.Errorf("belowFirstWaiting = %+v, want %+v", reading.BelowFirstWaiting, tc.want)
 			}

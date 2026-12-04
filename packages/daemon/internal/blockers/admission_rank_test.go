@@ -23,8 +23,9 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 		{Key: first, Tree: first, Project: testProject, Status: "todo", Phase: phase.Admitted, HandedOver: true},
 		{Key: second, Tree: second, Project: testProject, Status: "todo", Phase: phase.Admitted, HandedOver: true},
 	}
+	// Both roots wait for a slot alone: nothing holds them back.
 	decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone, ReadAt: now.Add(-time.Minute),
-		Bands:   []record.RankBand{{Band: "all", Starting: []string{second, first}}},
+		Bands: []record.RankBand{{Band: "all", Starting: []string{second, first}}}, First: second, Waiting: []string{first, second},
 		ReadSet: record.RankReadSet{Issues: map[string]int64{first: 17, second: 2}, Projects: map[string]int64{testProject: 1}}}
 	unread := record.RankUnread{Reason: "Dispatch refused the rank read.", Since: now.Add(-time.Hour)}
 	expired := decision
@@ -36,7 +37,9 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 	foreign := decision
 	foreign.Project = "OTHER"
 	extraHolder := decision
-	extraHolder.Holders = []record.RankHolder{{Issue: "LEGION-3", Above: []string{second}}}
+	extraHolder.Holders = []record.RankHolder{{Issue: "LEGION-3", BelowFirst: true}}
+	otherWaiting := decision
+	otherWaiting.Waiting = []string{first}
 	// since is the start of the wait a judgement reports where no unread state is stored: taken
 	// from the stored decision (its deadline once expired, else its read), and zero with none.
 	for _, tc := range []struct {
@@ -51,6 +54,7 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 		{"changed part", record.RankState{Decision: &changed}, "line changed", changed.ReadAt},
 		{"different project", record.RankState{Decision: &foreign}, "line changed", foreign.ReadAt},
 		{"extra holder", record.RankState{Decision: &extraHolder}, record.RankReasonHoldersChanged, extraHolder.ReadAt},
+		{"other issues waiting for a slot", record.RankState{Decision: &otherWaiting}, record.RankReasonWaitingChanged, otherWaiting.ReadAt},
 		// A decision is expired at its deadline, the judgement's own moment here.
 		{"at expiry", record.RankState{Decision: &atExpiry}, "hidden inputs", now},
 		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs", now.Add(-time.Second)},

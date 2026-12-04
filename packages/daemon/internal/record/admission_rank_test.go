@@ -7,6 +7,32 @@ import (
 	"time"
 )
 
+func TestCoversReturnedReadsTheReturnedKeysInTheLinesOwnOrder(t *testing.T) {
+	line := []LineEntry{
+		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
+		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
+		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
+	}
+	for _, tc := range []struct {
+		name     string
+		returned []string
+		want     bool
+	}{
+		{"the line's own order", []string{"A-3", "A-1"}, true},
+		{"the two swapped", []string{"A-1", "A-3"}, false},
+		{"one missing", []string{"A-3"}, false},
+		{"one more", []string{"A-3", "A-1", "A-2"}, false},
+		{"none", nil, false},
+	} {
+		if got := (RankDecision{Returned: tc.returned}).CoversReturned(line); got != tc.want {
+			t.Errorf("%s: CoversReturned(%v) = %t, want %t", tc.name, tc.returned, got, tc.want)
+		}
+	}
+	if !(RankDecision{}).CoversReturned(line[1:2]) {
+		t.Error("a decision with no returned keys does not cover a line with none")
+	}
+}
+
 func TestOrderLineKeepsReturnedAgeOrder(t *testing.T) {
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},

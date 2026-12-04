@@ -110,8 +110,8 @@ func (p *deliveryRankProof) holderDuringRead() {
 	// Trigger a read without changing who waits or the order by board rank.
 	a.patch(n1.Key, asPerson, map[string]any{"priority": 1})
 	stale := p.rankDecision(p.snapshot(held, n1.Key))
-	if got := holdersBelow(stale, n1.Key); !slices.Equal(got, []string{g.Key}) {
-		p.t.Fatalf("held answer lists %s above %v, want only %s", n1.Key, got, g.Key)
+	if stale.First != n1.Key || !belowFirst(stale, g.Key) {
+		p.t.Fatalf("held answer names first %q and holders %+v, want %s first and %s below it", stale.First, stale.Holders, n1.Key, g.Key)
 	}
 	moved := a.before(g.Key, n1.Key)
 	a.waitIssueApplied(moved)

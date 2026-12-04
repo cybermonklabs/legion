@@ -26,24 +26,25 @@ const dispatchToken = "dispatch-test-token"
 
 func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 	for _, tc := range []struct {
-		name                        string
-		returned, starting, holding []string
-		body, reply                 string
-		want                        DeliveryRankAnswer
+		name                                 string
+		returned, starting, holding, waiting []string
+		body, reply                          string
+		want                                 DeliveryRankAnswer
 	}{
 		{
 			name:     "decision",
 			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
-			holding: []string{"LEGION-4"},
-			body:    `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"]}`,
-			reply:   `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"holders":[{"issue":"LEGION-4","above":["LEGION-3","LEGION-9"]}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
+			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
+			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
 			want: DeliveryRankAnswer{Decision: &RankDecision{
 				Project: "LEGION", Setting: "priority_first",
 				Bands: []RankBand{
 					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
 					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
 				},
-				Holders: []RankHolder{{Issue: "LEGION-4", Above: []string{"LEGION-3", "LEGION-9"}}},
+				First:   "LEGION-3",
+				Holders: []RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
 				ReadSet: RankReadSet{
 					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
 					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
@@ -52,8 +53,21 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			}},
 		},
 		{
+			name:     "decision with no first",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "board_rank_alone",
+				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
+				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
+			}},
+		},
+		{
 			name:  "unread",
-			body:  `{"returned":[],"starting":[],"holding":[]}`,
+			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
 			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
 			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
 		},
@@ -72,7 +86,7 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding)
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
 			}
@@ -93,7 +107,7 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
 			}))
 			defer server.Close()
-			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil)
+			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
 			var refusal *Error
 			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
 				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {

@@ -9,7 +9,7 @@ The row and read shapes the API and the document service share (`model`, a searc
 `deliveryrank` compares issue ranks under each source project's setting.
 `Load` reads the exact line and slot holders, their resolved priorities and their unfinished reverse dependencies in one snapshot.
 A private input outside the caller's scope still affects rank but does not enter the read set.
-`BuildAnswer` keeps the caller's returned order within each band, orders the starting keys in that band and lists the line keys strictly above each holder.
+`BuildAnswer` keeps the caller's returned order within each band, orders the starting keys in that band, names the first waiting key of that line as `First`, and says for each holder whether `First` ranks above it.
 
 `model` carries the related-item check's result (`Suggestions`: its outcome, how it searched, the search words, the related items with each ask's answer state as `SearchAsk`, the near copies a `--force` create went past, and the likely duplicate an unforced one is told) and the records route's report (`RelatedChecksReport`). `Suggestions` also carries `OtherProjects`, which rides beside `Related`: for a write that asks a person a question, the answered questions of other projects that stand nearest to it in meaning. Each such item names its project in `Owner.Project`, which the one-project items fill for a document owner alone. `Suggestions` has no `Decision` field, and `WriteSuggestion` no `AnsweredBy` and no `AnsweredAt`. `RelatedChecksReport` carries `OtherProjectOffers`, the writes of the window that offered such a question, which the records route reads from `write_suggestions` and not from `related_checks`.
 

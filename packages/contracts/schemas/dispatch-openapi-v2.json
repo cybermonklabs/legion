@@ -20018,7 +20018,7 @@
     },
     "/api/v2/projects/{key}/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding defaults to an empty array. A key must be valid and may appear only once in the line and once in holding. Within a band, returned keys keep their request order and precede starting keys. For each holder, the decision lists the line keys that rank above it in line order. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
         "operationId": "postApiV2ProjectsByKeyDeliveryRank",
         "parameters": [
           {
@@ -31090,6 +31090,12 @@
             },
             "type": "array"
           },
+          "first": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "hidden_inputs": {
             "type": "boolean"
           },
@@ -31121,6 +31127,7 @@
           "project",
           "rank_order",
           "bands",
+          "first",
           "holders",
           "read_set",
           "hidden_inputs",
@@ -31143,6 +31150,12 @@
             "type": "array"
           },
           "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
             "items": {
               "type": "string"
             },
@@ -33534,11 +33547,8 @@
       "Holder": {
         "additionalProperties": false,
         "properties": {
-          "above": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
+          "below_first": {
+            "type": "boolean"
           },
           "issue": {
             "type": "string"
@@ -33546,7 +33556,7 @@
         },
         "required": [
           "issue",
-          "above"
+          "below_first"
         ],
         "type": "object"
       },

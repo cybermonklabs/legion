@@ -245,16 +245,18 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
 	})
 	seed("Dispatch's decision", func(tx pgx.Tx) error {
+		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
+			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"}, Returned: []string{"ACME-7", "ACME-6"},
 			Holders: []record.RankHolder{
-				{Issue: "ACME-1", Above: []string{}},
-				{Issue: "ACME-2", Above: []string{"ACME-6"}},
-				{Issue: "ACME-3", Above: []string{"ACME-6"}},
-				{Issue: "ACME-4", Above: []string{"ACME-6"}},
-				{Issue: "ACME-8", Above: []string{}},
-				{Issue: "ACME-9", Above: []string{}},
+				{Issue: "ACME-1"},
+				{Issue: "ACME-2", BelowFirst: true},
+				{Issue: "ACME-3", BelowFirst: true},
+				{Issue: "ACME-4", BelowFirst: true},
+				{Issue: "ACME-8"},
+				{Issue: "ACME-9"},
 			},
 		}
 		return records.PutRankState(ctx, tx, slotsProject, record.RankState{Decision: d})

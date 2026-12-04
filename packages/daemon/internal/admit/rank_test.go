@@ -68,16 +68,99 @@ func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
 		t.Fatal("the boot opened a tree before the read")
 	}
 	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Starting, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 {
-		t.Fatalf("boot ask = %+v", ask)
+	if !slices.Equal(ask.Starting, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 || !slices.Equal(ask.Waiting, ask.Starting) {
+		t.Fatalf("boot ask = %+v, want both starting and waiting for a slot", ask)
 	}
 	old.Bands[0].Starting = []string{rankSecond, rankFirst}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &old})
 	assertSlots(t, pool, []record.Slot{{Issue: rankSecond, Index: 0, AdmittedAt: fixedNow}})
 	rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
-	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankFirst}) || !slices.Equal(got.Holding, []string{rankSecond}) {
-		t.Fatalf("ask after grant = %+v, want %s starting and %s holding", got, rankFirst, rankSecond)
+	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankFirst}) || !slices.Equal(got.Holding, []string{rankSecond}) || !slices.Equal(got.Waiting, []string{rankFirst}) {
+		t.Fatalf("ask after grant = %+v, want %s starting and waiting and %s holding", got, rankFirst, rankSecond)
 	}
+}
+
+// An answer read while a link held the line's one issue back, applied after the link's blocker
+// finished, was read for other issues waiting for a slot than wait now: it is discarded and read
+// again, though the line, its holders and every journaled input are unchanged.
+func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
+	const blocker = "LEGION-77"
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedMirror(t, pool, rankFirst, "todo", blocker)
+	seedMirror(t, pool, blocker, "in_progress")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Waiting) != 0 {
+		t.Fatalf("ask = %+v, want %s starting and nothing waiting for a slot alone", ask, rankFirst)
+	}
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	inTx(t, pool, func(tx pgx.Tx) {
+		done := record.DispatchReading{Key: blocker, Project: testProject, Seq: 2,
+			Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}
+		if err := record.NewStore().PutDispatchIssue(t.Context(), tx, done); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonWaitingChanged {
+		t.Fatalf("rank state = %+v, unread %+v; want %q", got, got.Unread, record.RankReasonWaitingChanged)
+	}
+	if holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s got a slot from the discarded answer", rankFirst)
+	}
+	retry := rankAsk(t, a)
+	if !slices.Equal(retry.Waiting, []string{rankFirst}) {
+		t.Fatalf("retry = %+v, want %s waiting for a slot", retry, rankFirst)
+	}
+	fresh := buildTestRank(t, pool, a, retry, record.PriorityFirst)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
+	if !holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s did not take the free slot on the answer read for it", rankFirst)
+	}
+}
+
+// An answer read while two returned issues stood in one order, applied after they swapped with
+// no key joining or leaving the line, was read for another line: Dispatch kept the order sent in
+// each band, which its first depends on. It is discarded and read again for the new order.
+func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T) {
+	const older, newer = "LEGION-31", "LEGION-32"
+	pool, a := migratedPool(t), quiet(t, 1)
+	returnedAt := func(key string, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
+			key, at, string(record.OutboxKindSupervise)); err != nil {
+			t.Fatalf("date the owed start of %s: %v", key, err)
+		}
+	}
+	for _, key := range []string{older, newer} {
+		putIssue(t, pool, quietRootRecord(key, "A", phase.Implementing))
+		seedLifecycle(t, pool, key)
+		oweStart(t, pool, key, key, phase.Implementing)
+	}
+	returnedAt(older, fixedNow.Add(-2*time.Hour))
+	returnedAt(newer, fixedNow.Add(-time.Hour))
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Returned, []string{older, newer}) {
+		t.Fatalf("ask = %+v, want %s then %s returned", ask, older, newer)
+	}
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	returnedAt(older, fixedNow.Add(-30*time.Minute))
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || !strings.Contains(got.Unread.Reason, "current line") {
+		t.Fatalf("rank state = %+v, unread %+v; want the line mismatch", got, got.Unread)
+	}
+	if len(slots(t, pool)) != 0 {
+		t.Fatalf("the discarded answer gave a slot: %v", slots(t, pool))
+	}
+	retry := rankAsk(t, a)
+	if !slices.Equal(retry.Returned, []string{newer, older}) {
+		t.Fatalf("retry = %+v, want %s then %s returned", retry, newer, older)
+	}
+	fresh := buildTestRank(t, pool, a, retry, record.PriorityFirst)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
+	assertSlots(t, pool, []record.Slot{{Issue: newer, Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {

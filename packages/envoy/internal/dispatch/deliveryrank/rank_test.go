@@ -1,8 +1,11 @@
 package deliveryrank
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -152,7 +155,37 @@ func TestStartOrderKeyTieBreak(t *testing.T) {
 	})
 }
 
+// buildTestLoaded gives each base an effective rank of its own alone.
+func buildTestLoaded(setting Setting, bases ...Base) Loaded {
+	data := Loaded{Setting: setting, candidates: map[string]Candidate{}, readSet: ReadSet{
+		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
+	}, hiddenInputs: true}
+	for _, base := range bases {
+		data.candidates[base.Issue] = Candidate{base, Effective{base}}
+	}
+	return data
+}
+
+func coreBases(setting Setting) []Base {
+	return []Base{
+		{"CORE-1", "CORE", setting, new(1), "a"},
+		{"CORE-2", "CORE", setting, new(1), "e"},
+		{"CORE-3", "CORE", setting, new(1), "b"},
+		{"CORE-4", "CORE", setting, new(0), "c"},
+		{"CORE-5", "CORE", setting, new(1), "d"},
+		{"CORE-6", "CORE", setting, new(3), "f"},
+		{"CORE-7", "CORE", setting, nil, "g"},
+	}
+}
+
+var (
+	coreReturned = []string{"CORE-3", "CORE-6", "CORE-1"}
+	coreStarting = []string{"CORE-2", "CORE-7", "CORE-5", "CORE-4"}
+)
+
 func TestBuildAnswer(t *testing.T) {
+	// CORE-6 and CORE-4 hold slots, so every other line key waits for one.
+	waiting := []string{"CORE-1", "CORE-2", "CORE-3", "CORE-5", "CORE-7"}
 	for _, tc := range []struct {
 		setting Setting
 		want    []BandEntries
@@ -163,43 +196,151 @@ func TestBuildAnswer(t *testing.T) {
 			{P1, []string{"CORE-3", "CORE-1"}, []string{"CORE-5", "CORE-2"}},
 			{P3, []string{"CORE-6"}, []string{}},
 			{Unprioritized, []string{}, []string{"CORE-7"}},
-		}, []Holder{
-			{Issue: "CORE-6", Above: []string{"CORE-4", "CORE-3", "CORE-1", "CORE-5", "CORE-2"}},
-			{Issue: "CORE-4", Above: []string{}},
-		}},
+		}, []Holder{{Issue: "CORE-6", BelowFirst: true}, {Issue: "CORE-4", BelowFirst: false}}},
 		{BoardRankAlone, []BandEntries{
 			{All, []string{"CORE-3", "CORE-6", "CORE-1"}, []string{"CORE-4", "CORE-5", "CORE-2", "CORE-7"}},
-		}, []Holder{
-			{Issue: "CORE-6", Above: []string{"CORE-3", "CORE-1", "CORE-4", "CORE-5", "CORE-2"}},
-			{Issue: "CORE-4", Above: []string{"CORE-3", "CORE-1"}},
-		}},
+		}, []Holder{{Issue: "CORE-6", BelowFirst: true}, {Issue: "CORE-4", BelowFirst: true}}},
 	} {
 		t.Run(string(tc.setting), func(t *testing.T) {
-			data := Loaded{Setting: tc.setting, candidates: map[string]Candidate{}, readSet: ReadSet{
-				Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
-			}, hiddenInputs: true}
-			for _, base := range []Base{
-				{"CORE-1", "CORE", tc.setting, new(1), "a"},
-				{"CORE-2", "CORE", tc.setting, new(1), "e"},
-				{"CORE-3", "CORE", tc.setting, new(1), "b"},
-				{"CORE-4", "CORE", tc.setting, new(0), "c"},
-				{"CORE-5", "CORE", tc.setting, new(1), "d"},
-				{"CORE-6", "CORE", tc.setting, new(3), "f"},
-				{"CORE-7", "CORE", tc.setting, nil, "g"},
-			} {
-				data.candidates[base.Issue] = Candidate{base, Effective{base}}
-			}
-			got := BuildAnswer("CORE", []string{"CORE-3", "CORE-6", "CORE-1"},
-				[]string{"CORE-2", "CORE-7", "CORE-5", "CORE-4"}, []string{"CORE-6", "CORE-4"}, data)
-			want := Answer{Project: "CORE", Setting: tc.setting, Bands: tc.want, Holders: tc.holders, ReadSet: data.readSet, HiddenInputs: true}
+			data := buildTestLoaded(tc.setting, coreBases(tc.setting)...)
+			got := BuildAnswer("CORE", coreReturned, coreStarting, []string{"CORE-6", "CORE-4"}, waiting, data)
+			want := Answer{Project: "CORE", Setting: tc.setting, Bands: tc.want, First: "CORE-3", Holders: tc.holders, ReadSet: data.readSet, HiddenInputs: true}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("BuildAnswer = %+v, want %+v", got, want)
 			}
 		})
 	}
 	t.Run("empty input has no bands or holders", func(t *testing.T) {
-		if got := BuildAnswer("CORE", nil, nil, nil, Loaded{Setting: BoardRankAlone}); got.Bands == nil || len(got.Bands) != 0 || got.Holders == nil || len(got.Holders) != 0 {
-			t.Fatalf("BuildAnswer = %+v, want empty slices of bands and holders", got)
+		if got := BuildAnswer("CORE", nil, nil, nil, nil, Loaded{Setting: BoardRankAlone}); got.Bands == nil || len(got.Bands) != 0 || got.Holders == nil || len(got.Holders) != 0 || got.First != "" {
+			t.Fatalf("BuildAnswer = %+v, want empty slices of bands and holders and no first", got)
 		}
 	})
+}
+
+// TestBuildAnswerFirst reads first band by band: a band's returned keys in the order sent, then
+// its starting keys in the decision's order.
+func TestBuildAnswerFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setting Setting
+		waiting []string
+		want    string
+	}{
+		{"returned keep the order sent", PriorityFirst, []string{"CORE-1", "CORE-3"}, "CORE-3"},
+		{"returned keep the order sent in one band", BoardRankAlone, []string{"CORE-1", "CORE-3"}, "CORE-3"},
+		{"returned before a higher starting key", BoardRankAlone, []string{"CORE-4", "CORE-6"}, "CORE-6"},
+		{"an earlier band before a returned key", PriorityFirst, []string{"CORE-4", "CORE-6"}, "CORE-4"},
+		{"starting keys in the decision's order", PriorityFirst, []string{"CORE-2", "CORE-5"}, "CORE-5"},
+		{"starting keys in the decision's order in one band", BoardRankAlone, []string{"CORE-7", "CORE-2"}, "CORE-2"},
+		{"a waiting key in a later band", PriorityFirst, []string{"CORE-7"}, "CORE-7"},
+		{"no waiting key", PriorityFirst, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			holding := []string{"CORE-6", "CORE-4"}
+			got := BuildAnswer("CORE", coreReturned, coreStarting, holding, tc.waiting, buildTestLoaded(tc.setting, coreBases(tc.setting)...))
+			if got.First != tc.want {
+				t.Fatalf("first = %q, want %q", got.First, tc.want)
+			}
+			if tc.want == "" && !reflect.DeepEqual(got.Holders, []Holder{{Issue: "CORE-6"}, {Issue: "CORE-4"}}) {
+				t.Fatalf("holders = %+v, want none below a first that does not exist", got.Holders)
+			}
+		})
+	}
+}
+
+// TestBuildAnswerBelowFirst compares first with each holder's effective rank. H is a start
+// prerequisite of the P0 issue Z, which ranks above W at board place 30, so W is not above H,
+// though H's own rank is P2 at place 60. G has no link. X inherits a rank that has no order
+// against W.
+func TestBuildAnswerBelowFirst(t *testing.T) {
+	for _, setting := range []Setting{PriorityFirst, BoardRankAlone} {
+		t.Run(string(setting), func(t *testing.T) {
+			z := Base{"CORE-1", "CORE", setting, new(0), "30"}
+			w := Base{"CORE-2", "CORE", setting, new(1), "50"}
+			h := Base{"CORE-3", "CORE", setting, new(2), "60"}
+			g := Base{"CORE-4", "CORE", setting, new(2), "90"}
+			x := Base{"CORE-5", "CORE", setting, new(3), "99"}
+			data := buildTestLoaded(setting, z, w, g)
+			data.candidates[h.Issue] = Candidate{h, Normalize([]Base{h, z})}
+			data.candidates[x.Issue] = Candidate{x, Normalize([]Base{x, {"OTHER-1", "OTHER", BoardRankAlone, nil, "a"}})}
+			starting, holding := []string{z.Issue, w.Issue}, []string{h.Issue, g.Issue, x.Issue}
+
+			got := BuildAnswer("CORE", nil, starting, holding, []string{w.Issue}, data)
+			want := []Holder{{Issue: h.Issue}, {Issue: g.Issue, BelowFirst: true}, {Issue: x.Issue}}
+			if got.First != w.Issue || !reflect.DeepEqual(got.Holders, want) {
+				t.Fatalf("first %q, holders %+v; want first %s and only G below it: %+v", got.First, got.Holders, w.Issue, want)
+			}
+			got = BuildAnswer("CORE", nil, starting, holding, nil, data)
+			want = []Holder{{Issue: h.Issue}, {Issue: g.Issue}, {Issue: x.Issue}}
+			if got.First != "" || !reflect.DeepEqual(got.Holders, want) {
+				t.Fatalf("with no waiting key: first %q, holders %+v; want no first and no holder below it", got.First, got.Holders)
+			}
+		})
+	}
+}
+
+// TestAnswerHolders proves that the holders' part grows with the holders alone: each entry is
+// its key and below_first, never a list of line keys, so more line keys leave it as it was.
+func TestAnswerHolders(t *testing.T) {
+	data := buildTestLoaded(BoardRankAlone)
+	add := func(key, board string) {
+		base := Base{key, "CORE", BoardRankAlone, nil, board}
+		data.candidates[key] = Candidate{base, Effective{base}}
+	}
+	holding := []string{"CORE-901", "CORE-902", "CORE-903"}
+	add(holding[0], "a000")
+	add(holding[1], "y1")
+	add(holding[2], "y2")
+	var returned, starting, waiting []string
+	line := func(from, to int) {
+		for n := from; n <= to; n++ {
+			key := fmt.Sprintf("CORE-%d", n)
+			add(key, fmt.Sprintf("a%03d", n))
+			if n <= 10 {
+				returned = append(returned, key)
+			} else {
+				starting = append(starting, key)
+			}
+		}
+	}
+	line(1, 50)
+	for n := 31; n <= 50; n++ {
+		waiting = append(waiting, fmt.Sprintf("CORE-%d", n))
+	}
+	want := []Holder{{Issue: holding[0]}, {Issue: holding[1], BelowFirst: true}, {Issue: holding[2], BelowFirst: true}}
+	answer := BuildAnswer("CORE", returned, starting, holding, waiting, data)
+	if answer.First != "CORE-31" || !reflect.DeepEqual(answer.Holders, want) {
+		t.Fatalf("first %q, holders %+v; want first CORE-31 and holders %+v", answer.First, answer.Holders, want)
+	}
+	part, err := json.Marshal(answer.Holders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(part, &entries); err != nil {
+		t.Fatal(err)
+	}
+	for i, entry := range entries {
+		_, named := entry["issue"].(string)
+		_, below := entry["below_first"].(bool)
+		if len(entry) != 2 || !named || !below {
+			t.Fatalf("holder entry %d = %v, want exactly its issue and below_first", i, entry)
+		}
+	}
+	for _, key := range slices.Concat(returned, starting) {
+		if strings.Contains(string(part), `"`+key+`"`) {
+			t.Fatalf("the holders' part names line key %s: %s", key, part)
+		}
+	}
+
+	line(51, 100)
+	more := BuildAnswer("CORE", returned, starting, holding, waiting, data)
+	again, err := json.Marshal(more.Holders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more.First != answer.First || !reflect.DeepEqual(more.Holders, answer.Holders) || len(again) != len(part) {
+		t.Fatalf("with 50 more line keys: first %q, holders %s (%d bytes); want %q, %s (%d bytes)",
+			more.First, again, len(again), answer.First, part, len(part))
+	}
 }

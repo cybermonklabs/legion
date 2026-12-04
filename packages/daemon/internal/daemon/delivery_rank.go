@@ -144,7 +144,7 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 // bounds the call.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
 	requestedAt := time.Now()
-	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding)
+	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
 	fact := intake.RankDecisionRead{Ask: ask}
 	switch {
 	case errors.Is(err, dispatch.ErrNoDeliveryRankRoute):
@@ -181,7 +181,7 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 		}
 	}
 	return &record.RankDecision{
-		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, Holders: holders,
+		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: d.First, Holders: holders,
 		ReadSet:      record.RankReadSet(d.ReadSet),
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
 		RequestedAt: requestedAt,

@@ -74,15 +74,20 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if row := foreignMirrored(t, pool)[foreignOther]; row.Status != "todo" || row.Seq != 3 {
 			t.Fatalf("the row of %s stands at %q seq %d, want the other project's own (todo, 3) untouched", foreignOther, row.Status, row.Seq)
 		}
-		// Read rank while the blocker is still open, so the closing tick can promote in its own pass.
+		// Read rank while the blocker is still open, so the closing tick's judgement holds a decision.
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
-		// else, and the issue that waited takes a slot in that same pass.
+		// else: that pass sees the issue start to wait for a slot, which the decision read while
+		// it waited on the blocker does not cover, and the issue takes a slot on the read after it.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
+		if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
+			t.Fatalf("the closing turn's rank state is unread %q, want %q: it saw the foreign blocker done", unread, record.RankReasonWaitingChanged)
+		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)
 		}
@@ -122,6 +127,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)

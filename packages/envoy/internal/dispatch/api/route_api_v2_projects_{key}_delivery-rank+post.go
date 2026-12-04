@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding defaults to an empty array. A key must be valid and may appear only once in the line and once in holding. Within a band, returned keys keep their request order and precede starting keys. For each holder, the decision lists the line keys that rank above it in line order. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
@@ -36,12 +36,14 @@ type deliveryRankRequest struct {
 	Returned []string `json:"returned" required:"true" nullable:"false"`
 	Starting []string `json:"starting" required:"true" nullable:"false"`
 	Holding  []string `json:"holding,omitempty" nullable:"false"`
+	Waiting  []string `json:"waiting,omitempty" nullable:"false"`
 }
 
 type deliveryRankDecision struct {
 	Project      string                     `json:"project"`
 	Setting      deliveryrank.Setting       `json:"rank_order" enum:"priority_first,board_rank_alone"`
 	Bands        []deliveryrank.BandEntries `json:"bands" nullable:"false"`
+	First        *string                    `json:"first"`
 	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
 	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
 	HiddenInputs bool                       `json:"hidden_inputs"`
@@ -66,15 +68,21 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[deliveryRankRequest](r)
-	if request.Holding == nil {
+	for _, optional := range []struct {
+		name string
+		list *[]string
+	}{{"holding", &request.Holding}, {"waiting", &request.Waiting}} {
+		if *optional.list != nil {
+			continue
+		}
 		decoded, _ := decodedV2(r)
 		for name := range decoded.members {
-			if strings.EqualFold(name, "holding") {
-				s.writeHandlerError(w, r, errorf(apicode.InvalidBody, "holding must be an array when present"))
+			if strings.EqualFold(name, optional.name) {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidBody, "%s must be an array when present", optional.name))
 				return
 			}
 		}
-		request.Holding = []string{}
+		*optional.list = []string{}
 	}
 	if err := request.validate(); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -113,39 +121,58 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, loaded)
+	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, request.Waiting, loaded)
 	if answer.Unread != nil {
 		WriteJSON(w, http.StatusOK, deliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryRankDecision{
+	decision := deliveryRankDecision{
 		Project: answer.Project, Setting: answer.Setting, Bands: answer.Bands, Holders: answer.Holders,
 		ReadSet: answer.ReadSet, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
-	})
+	}
+	if answer.First != "" {
+		decision.First = &answer.First
+	}
+	WriteJSON(w, http.StatusOK, decision)
 }
 
 func (request deliveryRankRequest) validate() error {
 	if request.Returned == nil || request.Starting == nil {
 		return errorf(apicode.InvalidBody, "returned and starting must both be arrays")
 	}
+	// waiting is no part of the bound: it names only keys of returned and starting, each once.
 	count := len(request.Returned) + len(request.Starting) + len(request.Holding)
 	if count > deliveryrank.MaxCandidates {
 		return countExceededError(apicode.CapExceeded, "returned, starting and holding combined", count, deliveryrank.MaxCandidates)
 	}
-	seen := make(map[string]bool, count)
+	// A key can appear both in the line and in holding. line maps each key of the line to whether
+	// waiting has not named it yet.
+	line := make(map[string]bool, len(request.Returned)+len(request.Starting))
+	held := make(map[string]bool, len(request.Holding))
 	for i, part := range [][]string{request.Returned, request.Starting, request.Holding} {
+		seen := line
 		if i == 2 {
-			clear(seen) // A key can appear both in the line and in holding.
+			seen = held
 		}
 		for _, key := range part {
 			if !issueKeyPattern.MatchString(key) {
 				return errorf(apicode.InvalidBody, "%q is not an issue key", key)
 			}
-			if seen[key] {
+			if _, twice := seen[key]; twice {
 				return errorf(apicode.InvalidBody, "an issue key occurs more than once in the line or in holding")
 			}
 			seen[key] = true
 		}
+	}
+	for _, key := range request.Waiting {
+		unnamed, inLine := line[key]
+		if !inLine {
+			return errorf(apicode.InvalidBody, "a waiting key must be a key of returned or starting")
+		}
+		if !unnamed {
+			return errorf(apicode.InvalidBody, "an issue key occurs more than once in waiting")
+		}
+		line[key] = false
 	}
 	return nil
 }

@@ -2,7 +2,6 @@ package record
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -17,11 +16,10 @@ type StateCount struct {
 }
 
 // BelowFirstWaiting is how many slot holders rank below the first issue that waits for a slot,
-// and which issue that is. An issue that waits for a slot is a member of the waiting line that
-// holds no slot, that no wait holds back (blockers.LineWaitsOn gives it nothing), and that stands
-// in neither admission.blocked nor admission.held. The first is selected in waiting line order.
-// A holder counts only when Dispatch's decision lists the first waiter above it. With no current
-// decision the reading names no first issue and counts no holder (SlotsReading.Unranked).
+// and which issue that is (blockers.SlotWaiters says which issues wait for a slot). Both come from
+// the current delivery rank decision: First is the decision's First, and a holder counts where the
+// decision says it is below First (RankHolder.BelowFirst). With no current decision the reading
+// names no first issue and counts no holder (SlotsReading.Unranked).
 type BelowFirstWaiting struct {
 	Count int `json:"count"`
 	// First is the key of the first issue that waits for a slot, "" where none waits or no
@@ -68,12 +66,10 @@ type SlotsReading struct {
 	Line string `json:"line"`
 }
 
-// SlotsLineMember is a waiting line entry and the holds that prevent it from waiting only for a slot.
+// SlotsLineMember is a waiting line entry and whether it stands in `admission.blocked`.
 type SlotsLineMember struct {
-	Entry    LineEntry
-	HeldBack bool
-	Blocked  bool
-	Held     bool
+	Entry   LineEntry
+	Blocked bool
 }
 
 // SlotHolder is an issue holding a slot, with its state and the time it entered it.
@@ -90,7 +86,8 @@ type SlotHolder struct {
 // it here, the state projection and the admission pass's tick alike, so the text, the JSON and the
 // tick notice give the same numbers. Every holder counts in InUse and in one of the five states,
 // and P0 counts the holders that start outside the cap by the one rule that counts
-// `admission.p0Holders` (SlotHolders.Add).
+// `admission.p0Holders` (SlotHolders.Add). The first issue that waits for a slot and the holders
+// below it are the decision's (BelowFirstWaiting).
 //
 // Each count's oldest time is the oldest of its members' known times: a holder's is the time it
 // entered its state (SlotHolder.Since), a member of the line's is the moment its work came back
@@ -114,20 +111,14 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		}
 	}
 	reading.P0 = held.P0
-	var first *SlotsLineMember
-	for i, member := range line {
-		if member.Entry.Holds {
+	for _, member := range line {
+		if member.Entry.Holds || member.Entry.Part != PartReturned {
 			continue
 		}
-		if member.Entry.Part == PartReturned {
-			since := KnownTime(member.Entry.Since)
-			reading.StartedWithoutSlot.add(since)
-			if !member.Blocked {
-				reading.WaitOnlyForSlot.add(since)
-			}
-		}
-		if first == nil && !member.HeldBack && !member.Blocked && !member.Held {
-			first = &line[i]
+		since := KnownTime(member.Entry.Since)
+		reading.StartedWithoutSlot.add(since)
+		if !member.Blocked {
+			reading.WaitOnlyForSlot.add(since)
 		}
 	}
 	for _, parent := range waitingParents {
@@ -138,17 +129,14 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		reading.StartedWithoutSlot.add(since)
 	}
 	reading.Unranked = decision == nil
-	if first != nil && decision != nil {
-		firstKey := first.Entry.Issue.Key
-		reading.BelowFirstWaiting.First = firstKey
-		above := make(map[string]bool)
+	if decision != nil && decision.First != "" {
+		reading.BelowFirstWaiting.First = decision.First
+		below := make(map[string]bool, len(decision.Holders))
 		for _, holder := range decision.Holders {
-			if slices.Contains(holder.Above, firstKey) {
-				above[holder.Issue] = true
-			}
+			below[holder.Issue] = holder.BelowFirst
 		}
 		for _, holder := range holders {
-			if above[holder.Issue.Key] {
+			if below[holder.Issue.Key] {
 				reading.BelowFirstWaiting.Count++
 			}
 		}

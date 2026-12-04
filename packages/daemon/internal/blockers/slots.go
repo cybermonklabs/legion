@@ -58,10 +58,8 @@ type SlotsInputs struct {
 	Rows  map[string]Row
 	Facts record.LineFacts
 	Line  []record.LineEntry
-	// Blocked and Held are the state's `admission.blocked` and `admission.held` over that same
-	// judgement (Blocked, record.HeldList).
+	// Blocked is the state's `admission.blocked` over that same judgement (Blocked).
 	Blocked []record.BlockedIssue
-	Held    []record.HeldIssue
 	// Claims are the roles of the moment as a holder's state reads them (record.HolderClaim),
 	// each with what of it is on its way, and Stranded the claims among them nothing will wake
 	// (workflow.Stranded).
@@ -73,10 +71,10 @@ type SlotsInputs struct {
 // each holder by its key, with the state it is in and the time it entered it: the reading the
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
 // each holder's `slot` carries. Each holder is read by slotHolderState, so the two callers read
-// one holder alike. The first slot-only waiter comes from the line's order, and Dispatch's
-// decision says which holders rank below it, only where the decision is current
-// (record.LineFacts.RankCurrent). A started parent awaiting its children without a slot
-// counts as started work without a slot, not as waiting only for a slot.
+// one holder alike. The first issue that waits for a slot and the holders below it are the
+// decision's, only where the decision is current (record.LineFacts.RankCurrent), which JudgeLine
+// judges over the issues that wait for a slot now (SlotWaiters). A started parent awaiting its
+// children without a slot counts as started work without a slot, not as waiting only for a slot.
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
@@ -110,16 +108,9 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	for _, row := range in.Blocked {
 		blocked[row.Issue] = true
 	}
-	held := make(map[string]bool, len(in.Held))
-	for _, row := range in.Held {
-		held[row.Issue] = true
-	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		members[i] = record.SlotsLineMember{
-			Entry: entry, HeldBack: len(LineWaitsOn(in.Rows, entry)) > 0,
-			Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key],
-		}
+		members[i] = record.SlotsLineMember{Entry: entry, Blocked: blocked[entry.Issue.Key]}
 	}
 	var waitingParents []record.Issue
 	for _, issue := range in.Issues {
@@ -132,6 +123,34 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		decision = in.Facts.RankState.Decision
 	}
 	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
+}
+
+// SlotWaiters is the keys of the members of line that wait for a slot alone, in key order: a
+// member that holds no slot, that no wait holds back (LineWaitsOn gives it nothing), and that
+// stands in neither blocked (`admission.blocked`, Blocked) nor held (`admission.held`,
+// record.HeldList), all read over one judgement of the line (JudgeLine). It is the one statement
+// of that rule: the delivery rank ask sends these keys as `waiting` (admit's rankAskOf), and a
+// decision is current only while they are the keys it was read for
+// (record.RankDecision.CoversWaiting), where its answer is applied (admit's applyRankRead) and
+// where the line is judged (JudgeLine). Dispatch names the first of them in the decision's line,
+// which the slots reading counts the holders below (record.BelowFirstWaiting).
+func SlotWaiters(rows map[string]Row, line []record.LineEntry, blocked []record.BlockedIssue, held []record.HeldIssue) []string {
+	stands := make(map[string]struct{}, len(blocked)+len(held))
+	for _, row := range blocked {
+		stands[row.Issue] = struct{}{}
+	}
+	for _, row := range held {
+		stands[row.Issue] = struct{}{}
+	}
+	var waiting []string
+	for _, entry := range line {
+		if _, named := stands[entry.Issue.Key]; named || entry.Holds || len(LineWaitsOn(rows, entry)) > 0 {
+			continue
+		}
+		waiting = append(waiting, entry.Issue.Key)
+	}
+	slices.Sort(waiting)
+	return waiting
 }
 
 // slotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,

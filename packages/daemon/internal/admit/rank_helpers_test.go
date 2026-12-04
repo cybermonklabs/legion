@@ -77,7 +77,7 @@ func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 		if err != nil {
 			return err
 		}
-		ask = rankAskOf(a.project, judged.line, record.OwnSlots(judged.issues, judged.slots))
+		ask = rankAskOf(a.project, judged)
 		return nil
 	}); err != nil {
 		t.Fatal(err)

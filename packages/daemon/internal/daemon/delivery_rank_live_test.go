@@ -83,7 +83,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
 		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
 		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},
-		{"c-unread-refusal", false, false, (*deliveryRankProof).refusal},
+		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
 		{"c-unread-link", false, true, (*deliveryRankProof).linkDuringRead},
@@ -465,21 +465,17 @@ func (p *deliveryRankProof) orderHolders(setting string) {
 		p.t.Fatalf("board order is not Z < W < H < G: %q, %q, %q, %q", zRank, wRank, hRank, gRank)
 	}
 	decision := p.rankAt(proxy, *cli.Admission.Rank.ReadAt)
-	if got := holdersBelow(decision, w.Key); !slices.Equal(got, []string{g.Key}) {
-		p.t.Fatalf("Dispatch lists W (%s) above %v, want only G (%s), not H (%s)", w.Key, got, g.Key, h.Key)
+	if decision.First != w.Key || !belowFirst(decision, g.Key) || belowFirst(decision, h.Key) {
+		p.t.Fatalf("Dispatch answers first %q and holders %+v, want first W (%s), G (%s) below it and H (%s) not",
+			decision.First, decision.Holders, w.Key, g.Key, h.Key)
 	}
-	p.note("Dispatch's answer at %s lists %s above %s, not %s", decision.ReadAt, w.Key, g.Key, h.Key)
+	p.note("Dispatch's answer at %s names %s first, %s below it, and %s not below it", decision.ReadAt, w.Key, g.Key, h.Key)
 }
 
-// holdersBelow lists the holders whose Dispatch comparison names first above them.
-func holdersBelow(decision record.RankDecision, first string) []string {
-	var below []string
-	for _, holder := range decision.Holders {
-		if slices.Contains(holder.Above, first) {
-			below = append(below, holder.Issue)
-		}
-	}
-	return below
+// belowFirst says whether Dispatch's decision puts holder below its first waiting key.
+func belowFirst(decision record.RankDecision, holder string) bool {
+	i := slices.IndexFunc(decision.Holders, func(h record.RankHolder) bool { return h.Issue == holder })
+	return i >= 0 && decision.Holders[i].BelowFirst
 }
 
 // checkHolderSlots checks the CLI's summary and the individual slots it reports in JSON.
@@ -526,6 +522,35 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	}
 	p.t.Fatalf("legion state did not print the JSON slots line with prefix %q and reason %q:\n%s", prefix, reason, text)
 	return api.State{}
+}
+
+// checkUncountedSlots checks that with no current decision the slots line of `legion state` gives
+// no count of holders below a first waiter and says that the count waits for Dispatch's decision,
+// and that `legion state --json` names no first waiter.
+func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
+	p.t.Helper()
+	url := "LEGION_DAEMON_URL=" + r.d.base
+	var state api.State
+	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")), &state); err != nil {
+		p.t.Fatalf("legion state --json: %v", err)
+	}
+	slots := state.Admission.Slots
+	if slots == nil || slots.BelowFirstWaiting != (record.BelowFirstWaiting{}) {
+		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
+	}
+	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
+			continue
+		}
+		if line != slots.Line || !strings.HasSuffix(line, ". "+waits) || strings.Contains(line, "which waits for a slot") {
+			p.t.Fatalf("legion state slots line = %q, want the JSON line %q, with no count and ending %q", line, slots.Line, waits)
+		}
+		p.note("legion state: %s", line)
+		return
+	}
+	p.t.Fatalf("legion state printed no slots line:\n%s", text)
 }
 
 func (p *deliveryRankProof) ownPlace(setting string) {

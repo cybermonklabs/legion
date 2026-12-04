@@ -73,13 +73,15 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	lingerUntil := projectedAt.Add(time.Hour)
 	parked.LingerUntil = &lingerUntil
 	store := projectionStore{
+		// LEGION-201 waits on a link, so LEGION-200 alone waits for a slot.
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
+			First: "LEGION-200", Waiting: []string{"LEGION-200"},
 			Holders: []record.RankHolder{
-				{Issue: "LEGION-100", Above: []string{}},
-				{Issue: "LEGION-500", Above: []string{}},
-				{Issue: "LEGION-501", Above: []string{}},
+				{Issue: "LEGION-100"},
+				{Issue: "LEGION-500"},
+				{Issue: "LEGION-501"},
 			},
 		}},
 		issues: []record.Issue{

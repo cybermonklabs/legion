@@ -46,7 +46,7 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 				{Band: "P1", Returned: []string{}, Starting: []string{p1}},
 				{Band: "P3", Returned: []string{newer, older}, Starting: []string{p3}},
 			})
-			if !reflect.DeepEqual(answer.ReadSet, before) || answer.HiddenInputs {
+			if !reflect.DeepEqual(answer.ReadSet, before) || answer.HiddenInputs || answer.First != nil {
 				t.Fatalf("rank inputs = %+v, hidden = %v, want %+v and no hidden inputs", answer.ReadSet, answer.HiddenInputs, before)
 			}
 		})
@@ -71,6 +71,46 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 		[]deliveryrank.BandEntries{{Band: "all", Returned: request.Returned, Starting: order}})
 }
 
+// TestDeliveryRankRouteNamesTheFirstWaitingKey reads first band by band in both settings: a
+// band's returned keys in the order sent, then its starting keys in the decision's order.
+func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	key := brokerTestProject
+	p1 := rig.issue(t, key, "P1 start", map[string]any{"priority": 1})
+	p3 := rig.issue(t, key, "P3 start", map[string]any{"priority": 3})
+	older := rig.issue(t, key, "Older return", map[string]any{"priority": 3})
+	newer := rig.issue(t, key, "Newer return", map[string]any{"priority": 3})
+	var boardOrder []string // Dispatch assigns the rank strings.
+	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, []string{p1, p3}).Scan(&boardOrder); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		setting  deliveryrank.Setting
+		waiting  []string
+		want     string
+		standing string
+	}{
+		{deliveryrank.PriorityFirst, []string{p3, older, newer}, newer, "the returned keys in the order sent, before starting"},
+		{deliveryrank.PriorityFirst, []string{p3}, p3, "a starting key of a later band"},
+		{deliveryrank.PriorityFirst, []string{newer, p1}, p1, "the earlier band"},
+		{deliveryrank.BoardRankAlone, []string{p3, older, newer}, newer, "the returned keys in the order sent, before starting"},
+		{deliveryrank.BoardRankAlone, []string{newer, p1}, newer, "returned before starting in the one band"},
+		{deliveryrank.BoardRankAlone, []string{p3, p1}, boardOrder[0], "the starting keys in the decision's order"},
+	} {
+		seedExec(t, rig.database, "rank order", `update projects set rank_order = $2 where key = $1`, key, string(tc.setting))
+		response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank",
+			deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}, Waiting: tc.waiting})
+		if response.Code != http.StatusOK {
+			t.Fatalf("rank decision: %d %s", response.Code, response.Body.String())
+		}
+		answer := decodeStrict[deliveryRankDecision](t, response)
+		if answer.Setting != tc.setting || answer.First == nil || *answer.First != tc.want {
+			t.Errorf("%s, waiting %v: %s; want first %s, %s", tc.setting, tc.waiting, response.Body.String(), tc.want, tc.standing)
+		}
+	}
+}
+
 func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -85,16 +125,17 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
 	// The lower issue is both returned and holding; it must not be above itself.
 	request := deliveryRankRequest{
-		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low},
+		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low}, Waiting: []string{waiter},
 	}
 	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank", request)
 	got := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, []deliveryrank.BandEntries{
 		{Band: "P1", Returned: []string{}, Starting: []string{waiter}},
 		{Band: "P3", Returned: []string{low}, Starting: []string{}},
 	})
-	want := []deliveryrank.Holder{{Issue: borrower, Above: []string{}}, {Issue: low, Above: []string{waiter}}}
-	if !reflect.DeepEqual(got.Holders, want) {
-		t.Errorf("holders = %+v, want %+v", got.Holders, want)
+	// The borrower inherits the hidden lender's P0, so the P1 waiter is not above it.
+	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: false}, {Issue: low, BelowFirst: true}}
+	if got.First == nil || *got.First != waiter || !reflect.DeepEqual(got.Holders, want) {
+		t.Errorf("first %v, holders = %+v, want first %s and holders %+v", got.First, got.Holders, waiter, want)
 	}
 	if !got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
 		got.ReadSet.Issues[borrower] != int64(issueLastSeq(t, rig.database, borrower)) {
@@ -126,8 +167,8 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank", request)
 	answer := requireDeliveryRank(t, response, project, deliveryrank.PriorityFirst,
 		[]deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}})
-	if !reflect.DeepEqual(answer.Holders, []deliveryrank.Holder{}) {
-		t.Errorf("omitting holding must return an empty holders array, got %#v", answer.Holders)
+	if !reflect.DeepEqual(answer.Holders, []deliveryrank.Holder{}) || answer.First != nil || !strings.Contains(response.Body.String(), `"first":null`) {
+		t.Errorf("omitting holding and waiting must return an empty holders array and a null first, got %s", response.Body.String())
 	}
 	if len(answer.ReadSet.Issues) != 34 || answer.ReadSet.Issues[previous] == 0 {
 		t.Fatalf("read set = %+v, want all 34 issues including the last dependent", answer.ReadSet)
@@ -195,6 +236,11 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY"},
 			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY"},
 			{"duplicate holding", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q,%q]}`, issue, issue), "INVALID_BODY"},
+			{"null waiting", `{"returned":[],"starting":[],"waiting":null}`, "INVALID_BODY"},
+			{"null uppercase waiting", `{"returned":[],"starting":[],"WAITING":null}`, "INVALID_BODY"},
+			{"waiting outside the line", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q],"waiting":[%q]}`, issue, issue), "INVALID_BODY"},
+			{"waiting key with no part", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":["no key"]}`, issue), "INVALID_BODY"},
+			{"duplicate waiting", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":[%q,%q]}`, issue, issue, issue), "INVALID_BODY"},
 		} {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))

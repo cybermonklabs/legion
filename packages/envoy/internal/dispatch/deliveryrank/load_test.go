@@ -66,7 +66,7 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
 			if answer.Setting != PriorityFirst || len(answer.Bands) != 1 || answer.Bands[0].Band != tc.band {
 				t.Fatalf("got setting %q and bands %v, want priority_first and %q", answer.Setting, answer.Bands, tc.band)
 			}
@@ -81,7 +81,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer := BuildAnswer("CORE", returned, starting, nil, loaded)
+		answer := BuildAnswer("CORE", returned, starting, nil, nil, loaded)
 		assertUnread(t, answer, RankInputMissing)
 		if want := "one or more requested issues were not found in the requested project"; answer.Unread.Reason != want {
 			t.Fatalf("unread reason = %q, want %q", answer.Unread.Reason, want)
@@ -99,11 +99,11 @@ func TestLoad(t *testing.T) {
 		if Above(waiter, holder) || Above(holder, waiter) {
 			t.Fatalf("the waiter and holder must be incomparable: waiter %+v, holder %+v", waiter, holder)
 		}
-		answer := BuildAnswer("CORE", nil, starting, holding, loaded)
-		if len(answer.Holders) != 1 || answer.Holders[0].Above == nil || len(answer.Holders[0].Above) != 0 ||
+		answer := BuildAnswer("CORE", nil, starting, holding, starting, loaded)
+		if answer.First != "CORE-3" || len(answer.Holders) != 1 || answer.Holders[0].Issue != "CORE-7" || answer.Holders[0].BelowFirst ||
 			!answer.HiddenInputs || !maps.Equal(answer.ReadSet.Issues, map[string]int64{"CORE-3": 13, "CORE-7": 17}) ||
 			!maps.Equal(answer.ReadSet.Projects, map[string]int64{"CORE": 50}) {
-			t.Fatalf("want one incomparable holder, with its private lender hidden: %+v", answer)
+			t.Fatalf("want the waiter first and one incomparable holder not below it, with its private lender hidden: %+v", answer)
 		}
 	})
 	t.Run("closure counts unique issues and refuses above limit", func(t *testing.T) {
@@ -118,7 +118,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertUnread(t, BuildAnswer("CORE", nil, nil, holding, pastLimit), RankBound)
+		assertUnread(t, BuildAnswer("CORE", nil, nil, holding, nil, pastLimit), RankBound)
 	})
 	t.Run("setting comes from the snapshot", func(t *testing.T) {
 		tx := snapshot(t, db)
@@ -129,7 +129,7 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
 			if loaded.Setting != setting || len(answer.Bands) != 1 || answer.Bands[0].Band != band {
 				t.Fatalf("got setting %q and bands %v, want %q and %q", loaded.Setting, answer.Bands, setting, band)
 			}
@@ -175,7 +175,7 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
 			if tc.issues == 0 {
 				assertUnread(t, answer, RankBound)
 				if strings.Contains(answer.Unread.Reason, "CORE-") {
@@ -207,7 +207,7 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := BuildAnswer("CORE", nil, starting, nil, loaded)
+	answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
 	assertUnread(t, answer, RankBound)
 	if got := answer.Unread.Reason; got != "the dependency closure exceeds the delivery rank issue limit" {
 		t.Fatalf("closure refusal reason = %q, want the issue limit reason", got)
@@ -226,7 +226,7 @@ func TestLoadCandidateLimit(t *testing.T) {
 func assertUnread(t *testing.T, answer Answer, code string) {
 	t.Helper()
 	if answer.Unread == nil || answer.Unread.Code != code || answer.Unread.Reason == "" ||
-		answer.Setting != "" || answer.Bands != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
+		answer.Setting != "" || answer.Bands != nil || answer.First != "" || answer.Holders != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
 		t.Fatalf("answer = %+v, unread = %+v, want only unread %q", answer, answer.Unread, code)
 	}
 }

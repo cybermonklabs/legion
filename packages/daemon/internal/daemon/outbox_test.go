@@ -231,8 +231,8 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // approval embeds it.
 type noArtifacts struct{}
 
-func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, nil)}, nil
+func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {

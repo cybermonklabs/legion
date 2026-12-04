@@ -45,11 +45,12 @@ Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`):
 
 Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own.
 `record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order.
-`internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line and the project's current slot holders once the fact commits.
+`internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line, the project's current slot holders and the issues of the line that wait for a slot alone (`blockers.SlotWaiters`) once the fact commits.
 The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
-Under the fact lock, the pass takes the answer only when it covers the current line and holders and no rank input it saw while the read was out moved.
+Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
+The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
 Without a current decision it starts nothing from the line.
-The slots reading in `legion state` and the tick notice count a holder below the first slot waiter only when the stored decision lists that waiter above the holder.
+The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
 `legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon.
 `scripts/e2e/delivery-rank.sh` is the live proof.

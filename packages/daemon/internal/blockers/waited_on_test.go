@@ -39,7 +39,8 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 			t.Fatalf("put the slot of %s: %v", other, err)
 		}
 		decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone, ReadAt: now.Add(-time.Minute),
-			Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{second, first}}}, Holders: []record.RankHolder{}}
+			Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{second, first}}}, Holders: []record.RankHolder{},
+			First: second, Waiting: []string{first, second}}
 		if err := records.PutRankState(ctx, tx, testProject, record.RankState{Decision: &decision}); err != nil {
 			t.Fatalf("put the rank state: %v", err)
 		}

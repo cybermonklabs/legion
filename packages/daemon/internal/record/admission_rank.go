@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,16 +19,25 @@ const (
 	BoardRankAlone RankSetting = "board_rank_alone"
 )
 
-// RankDecision is Dispatch's ordering of the exact line and its comparison with the holders.
+// RankDecision is Dispatch's ordering of the exact line and its comparison of the line's first
+// issue that waits for a slot with each holder.
 type RankDecision struct {
-	Project      string       `json:"project"`
-	Setting      RankSetting  `json:"rank_order"`
-	Bands        []RankBand   `json:"bands"`
+	Project string      `json:"project"`
+	Setting RankSetting `json:"rank_order"`
+	Bands   []RankBand  `json:"bands"`
+	// First is the first key of Waiting in the decision's line, "" where Waiting is empty.
+	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
 	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.
+	// Waiting is the keys the request named as waiting for a slot alone, sorted
+	// (blockers.SlotWaiters), and Returned the line's returned keys in the order the request sent
+	// them, the line's own order, which Dispatch keeps in each band and First depends on. Dispatch's
+	// answer repeats neither, so the daemon keeps them.
+	Waiting  []string `json:"waiting"`
+	Returned []string `json:"returned"`
 }
 
 // CoversHolders reports whether the decision lists each of the project's current holders once.
@@ -46,6 +56,28 @@ func (d RankDecision) CoversHolders(slots []Slot) bool {
 		delete(remaining, holder.Issue)
 	}
 	return true
+}
+
+// CoversWaiting reports whether the decision was read for exactly waiting, the sorted keys of the
+// line that wait for a slot alone now.
+func (d RankDecision) CoversWaiting(waiting []string) bool {
+	return slices.Equal(d.Waiting, waiting)
+}
+
+// CoversReturned reports whether the decision was read for line's returned keys in line's own
+// order. line is the line before OrderLine places it (Waiting's order).
+func (d RankDecision) CoversReturned(line []LineEntry) bool {
+	next := 0
+	for _, entry := range line {
+		if entry.Part != PartReturned {
+			continue
+		}
+		if next == len(d.Returned) || d.Returned[next] != entry.Issue.Key {
+			return false
+		}
+		next++
+	}
+	return next == len(d.Returned)
 }
 
 // Deadline returns the request start time plus HiddenRankTTL for a decision
@@ -76,10 +108,10 @@ type RankBand struct {
 	Starting []string `json:"starting"`
 }
 
-// RankHolder lists the line keys that rank strictly above a holder.
+// RankHolder says whether the decision's First ranks above a holder.
 type RankHolder struct {
-	Issue string   `json:"issue"`
-	Above []string `json:"above"`
+	Issue      string `json:"issue"`
+	BelowFirst bool   `json:"below_first"`
 }
 
 // RankReadSet gives the last sequence Dispatch read for each visible input.
@@ -114,6 +146,8 @@ const (
 	RankReasonLineChanged = "The line changed since Dispatch read its delivery rank decision."
 	// RankReasonHoldersChanged is a decision that does not cover the current slot holders.
 	RankReasonHoldersChanged = "Dispatch's delivery rank decision does not match the current slot holders."
+	// RankReasonWaitingChanged is a decision read for other issues waiting for a slot than wait now.
+	RankReasonWaitingChanged = "The issues that wait for a slot changed since Dispatch read its delivery rank decision."
 	// RankReasonNoDecision is a line judged with neither a decision nor an unread state stored.
 	RankReasonNoDecision = "No delivery rank decision has been read since the daemon started."
 )

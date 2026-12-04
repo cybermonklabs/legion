@@ -28,10 +28,10 @@ func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 	const project, key = "RANK", "RANK-1"
 	first, second, release := make(chan time.Time, 1), make(chan time.Time, 1), make(chan struct{})
 	calls := 0
-	client := rankReaderDispatch{read: func(ctx context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	client := rankReaderDispatch{read: func(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 		calls++
-		if calls <= 2 && (len(returned) != 0 || !slices.Equal(starting, []string{key})) {
-			t.Errorf("call %d asks for returned %v and starting %v, want only %s starting", calls, returned, starting, key)
+		if calls <= 2 && (len(returned) != 0 || !slices.Equal(starting, []string{key}) || !slices.Equal(waiting, []string{key})) {
+			t.Errorf("call %d asks for returned %v, starting %v and waiting %v, want only %s starting and waiting", calls, returned, starting, waiting, key)
 		}
 		switch calls {
 		case 1:
@@ -45,7 +45,7 @@ func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 				return dispatch.DeliveryRankAnswer{}, ctx.Err()
 			}
 		}
-		return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, nil)}, nil
+		return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 	}}
 	w.dispatch = client
 	startFixtureRankReader(t, w)
@@ -91,10 +91,10 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 				}
 				return nil
 			}
-			w.dispatch = rankReaderDispatch{read: func(ctx context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+			w.dispatch = rankReaderDispatch{read: func(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 				calls = append(calls, "fetch")
 				reads++
-				decision := fixtureRank(project, returned, starting, holding, nil)
+				decision := fixtureRank(project, returned, starting, holding, waiting, nil)
 				decision.ReadSet.Projects[q] = 1
 				decision.ReadAt = firstAt
 				if reads <= 2 && (project != w.dispatchProject || len(returned) != 0 || !slices.Equal(starting, []string{key})) {
@@ -153,17 +153,17 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 
 func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	t.Parallel()
-	ask := intake.RankAsk{Project: "RANK", Holding: []string{"RANK-2"}}
+	ask := intake.RankAsk{Project: "RANK", Starting: []string{"RANK-1"}, Holding: []string{"RANK-2"}, Waiting: []string{"RANK-1"}}
 	dispatchRead := time.Now().Add(-time.Hour)
 	var inRequest time.Time
-	w := &workflowRuntime{dispatch: rankReaderDispatch{read: func(_ context.Context, _ string, _, _, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	w := &workflowRuntime{dispatch: rankReaderDispatch{read: func(_ context.Context, _ string, _, _, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 		inRequest = time.Now()
-		if !slices.Equal(holding, ask.Holding) {
-			t.Errorf("holding = %v, want %v", holding, ask.Holding)
+		if !slices.Equal(holding, ask.Holding) || !slices.Equal(waiting, ask.Waiting) {
+			t.Errorf("holding = %v and waiting = %v, want %v and %v", holding, waiting, ask.Holding, ask.Waiting)
 		}
 		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
-			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead,
-			Holders: []dispatch.RankHolder{{Issue: "RANK-2", Above: []string{"RANK-1"}}},
+			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: "RANK-1",
+			Holders: []dispatch.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
 		}}, nil
 	}}}
 	before := time.Now()
@@ -172,8 +172,8 @@ func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	if d == nil {
 		t.Fatalf("rank read = %+v, want a decision", got)
 	}
-	if len(d.Holders) != 1 || d.Holders[0].Issue != "RANK-2" || !slices.Equal(d.Holders[0].Above, []string{"RANK-1"}) {
-		t.Errorf("stored holders = %+v, want RANK-1 above RANK-2", d.Holders)
+	if d.First != "RANK-1" || !slices.Equal(d.Holders, []record.RankHolder{{Issue: "RANK-2", BelowFirst: true}}) {
+		t.Errorf("first %q, stored holders = %+v, want RANK-2 below RANK-1", d.First, d.Holders)
 	}
 	if d.RequestedAt.Before(before) || d.RequestedAt.After(inRequest) {
 		t.Fatalf("request stamp = %s, want a time between %s and %s", d.RequestedAt, before, inRequest)
@@ -206,9 +206,9 @@ func rankReaderAtBoot(t *testing.T) *workflowRuntime {
 
 type rankReaderDispatch struct {
 	dispatch.Client
-	read func(context.Context, string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error)
+	read func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error)
 }
 
-func (d rankReaderDispatch) DeliveryRank(ctx context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
-	return d.read(ctx, project, returned, starting, holding)
+func (d rankReaderDispatch) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return d.read(ctx, project, returned, starting, holding, waiting)
 }

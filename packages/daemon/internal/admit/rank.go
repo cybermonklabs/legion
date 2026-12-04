@@ -40,7 +40,7 @@ func (a *Admission) TakeRankAsk() (intake.RankAsk, bool) {
 	r.outstanding, r.pending = r.pending, intake.RankAsk{}
 	ask := r.outstanding
 	ask.Returned, ask.Starting = slices.Clone(ask.Returned), slices.Clone(ask.Starting)
-	ask.Holding = slices.Clone(ask.Holding)
+	ask.Holding, ask.Waiting = slices.Clone(ask.Holding), slices.Clone(ask.Waiting)
 	return ask, true
 }
 
@@ -81,9 +81,8 @@ func (r *rankReads) serial() uint64 {
 	return r.next
 }
 
-func (a *Admission) askRank(ctx context.Context, line []record.LineEntry, slots []record.Slot) {
+func (a *Admission) askRank(ctx context.Context, ask intake.RankAsk) {
 	r := &a.rank
-	ask := rankAskOf(a.project, line, slots)
 	ask.ID = r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()
@@ -99,11 +98,11 @@ func (a *Admission) askRank(ctx context.Context, line []record.LineEntry, slots 
 	})
 }
 
-// rankAskOf lists the waiting line by part and the project's slot holders by key.
-// It carries no ID.
-func rankAskOf(project string, line []record.LineEntry, slots []record.Slot) intake.RankAsk {
-	ask := intake.RankAsk{Project: project, Holding: holderKeys(slots)}
-	for _, entry := range line {
+// rankAskOf lists j's line by part, the project's slot holders by key, and the issues of the line
+// that wait for a slot alone by key (passJudgement.slotWaiters). It carries no ID.
+func rankAskOf(project string, j *passJudgement) intake.RankAsk {
+	ask := intake.RankAsk{Project: project, Holding: holderKeys(record.OwnSlots(j.issues, j.slots)), Waiting: j.slotWaiters()}
+	for _, entry := range j.line {
 		if entry.Part == record.PartReturned {
 			ask.Returned = append(ask.Returned, entry.Issue.Key)
 		} else {
@@ -157,11 +156,13 @@ func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 	return nil
 }
 
-func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, facts record.LineFacts, line []record.LineEntry, slots []record.Slot) error {
-	if err := a.putRankUnread(ctx, tx, facts.RankState, facts.RankReason); err != nil {
+// needRank marks the line of j unread and asks for a read of it. j is the judgement the caller
+// holds, which the unread write may no longer keep as the pass's last (putRankState).
+func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
+	if err := a.putRankUnread(ctx, tx, j.judgedFacts.RankState, j.judgedFacts.RankReason); err != nil {
 		return err
 	}
-	a.askRank(ctx, line, slots)
+	a.askRank(ctx, rankAskOf(a.project, j))
 	return nil
 }
 
@@ -297,6 +298,8 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			reason = "Dispatch's delivery rank decision does not match the current line and its bands."
 		} else if !answer.CoversHolders(slots) || !slices.Equal(ask.Holding, holderKeys(slots)) {
 			reason = record.RankReasonHoldersChanged
+		} else if !slices.Equal(ask.Waiting, judged.slotWaiters()) {
+			reason = record.RankReasonWaitingChanged
 		} else {
 			for _, input := range journal {
 				if reason = input.change(answer.ReadSet); reason != "" {
@@ -310,8 +313,14 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			return false, err
 		}
 		answer = nil
-	} else if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
-		return false, err
+	} else {
+		// The decision keeps the issues it was read for, which a later judgement holds it to.
+		decision := *answer
+		decision.Waiting, decision.Returned = ask.Waiting, ask.Returned
+		answer = &decision
+		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
+			return false, err
+		}
 	}
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
 	// generates for a changed line has a higher serial and survives this hook.
@@ -337,23 +346,27 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	return true, nil
 }
 
+// askedForLine reports whether ask named line's keys in their parts, the returned keys in line's
+// own order, which Dispatch keeps in each band.
 func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
 	if len(ask.Returned)+len(ask.Starting) != len(line) {
 		return false
 	}
-	parts := make(map[string]record.LinePart, len(line))
-	for _, entry := range line {
-		parts[entry.Issue.Key] = entry.Part
-	}
-	for _, key := range ask.Returned {
-		if parts[key] != record.PartReturned {
-			return false
-		}
-	}
+	starting := make(map[string]struct{}, len(ask.Starting))
 	for _, key := range ask.Starting {
-		if parts[key] != record.PartStarting {
+		starting[key] = struct{}{}
+	}
+	returned := 0
+	for _, entry := range line {
+		if entry.Part != record.PartReturned {
+			if _, asked := starting[entry.Issue.Key]; !asked {
+				return false
+			}
+		} else if returned == len(ask.Returned) || ask.Returned[returned] != entry.Issue.Key {
 			return false
+		} else {
+			returned++
 		}
 	}
-	return true
+	return returned == len(ask.Returned)
 }
