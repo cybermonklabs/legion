@@ -704,7 +704,7 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 				s.writeHandlerError(w, r, txErr)
 				return referenceQuestions{}, nil, false
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if mapMeta, err = s.readQuestionMapIn(ctx, tx, who, document); err != nil {
 				s.writeHandlerError(w, r, err)
 				return referenceQuestions{}, nil, false
@@ -730,7 +730,7 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 			s.writeHandlerError(w, r, txErr)
 			return referenceQuestions{}, nil, false
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		var err error
 		scopeMeta, err = refs.ScopeOfWithMeta(ctx, tx, who, kind, id)
 		if err != nil {

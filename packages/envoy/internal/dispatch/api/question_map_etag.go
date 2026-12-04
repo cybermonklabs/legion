@@ -95,7 +95,7 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 	}
 	encoded, ok := strings.CutPrefix(opaque, questionMapETagPrefix)
 	if !ok {
-		return questionMapTagState{}, errors.New("question-map ETag does not carry prefix " + questionMapETagPrefix)
+		return questionMapTagState{}, fmt.Errorf("question-map ETag does not carry prefix %q", questionMapETagPrefix)
 	}
 	ciphertext, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {

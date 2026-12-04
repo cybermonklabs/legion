@@ -546,7 +546,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	lg, err := readLatencyLog(f, from, to)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", *logPath, err)

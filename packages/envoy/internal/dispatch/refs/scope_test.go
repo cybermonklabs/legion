@@ -636,7 +636,7 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Drop the reply_to FK inside this rolled-back transaction before inserting comments so the
 	// missing-parent shape below can point at a nonexistent comment without pending trigger events.

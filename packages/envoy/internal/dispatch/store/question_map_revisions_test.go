@@ -679,7 +679,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin swap: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				execSQL(t, ctx, tx, "unmark primary", `update artifacts set is_primary = false where id in ($1::uuid, $2::uuid)`, spec3, spec4)
 				execSQL(t, ctx, tx, "move spec3 to ACME-4", `update artifacts set issue_key = 'ACME-4', slug = 'spec-swapped-4', is_primary = true where id = $1::uuid`, spec3)
 				execSQL(t, ctx, tx, "move spec4 to ACME-3", `update artifacts set issue_key = 'ACME-3', slug = 'spec-swapped-3', is_primary = true where id = $1::uuid`, spec4)
@@ -725,7 +725,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin removal: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				execSQL(t, ctx, tx, "delete versions", `delete from artifact_versions where artifact_id = $1::uuid`, untouched)
 				execSQL(t, ctx, tx, "delete artifact", `delete from artifacts where id = $1::uuid`, untouched)
 				if err := tx.Commit(ctx); err != nil {
@@ -794,7 +794,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin version swap: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				execSQL(t, ctx, tx, "1->100", `update artifact_versions set number = 100 where artifact_id = $1::uuid and number = 1`, vDocA)
 				execSQL(t, ctx, tx, "2->1", `update artifact_versions set number = 1 where artifact_id = $1::uuid and number = 2`, vDocA)
 				execSQL(t, ctx, tx, "100->2", `update artifact_versions set number = 2 where artifact_id = $1::uuid and number = 100`, vDocA)
@@ -1139,7 +1139,7 @@ func TestARolledBackWriteMovesNoRevision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin savepoint tx: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		t.Fatalf("savepoint: %v", err)
@@ -1179,12 +1179,12 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin tx1: %v", err)
 	}
-	defer tx1.Rollback(ctx)
+	defer func() { _ = tx1.Rollback(ctx) }()
 	tx2, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin tx2: %v", err)
 	}
-	defer tx2.Rollback(ctx)
+	defer func() { _ = tx2.Rollback(ctx) }()
 
 	execSQL(t, ctx, tx1, "tx1 lock_timeout", `set local lock_timeout = '5s'`)
 	execSQL(t, ctx, tx2, "tx2 lock_timeout", `set local lock_timeout = '5s'`)
@@ -1594,7 +1594,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the lock holder: %v", err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if locked := lockRowsOfAKey(t, ctx, holder, key, "o.position % 2 = 1"); locked != 10 {
 		t.Fatalf("locked %d rows, want 10", locked)
 	}
@@ -1602,7 +1602,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the bump: %v", err)
 	}
-	defer bumper.Rollback(ctx)
+	defer func() { _ = bumper.Rollback(ctx) }()
 	execSQL(t, ctx, bumper, "bound the wait", `set local lock_timeout = '5s'`)
 	applyBumpSettings(t, ctx, bumper, "question_document_bump")
 	firstProbe := explainBump(t, ctx, bumper, probeSQL, key)
@@ -1659,7 +1659,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the measure: %v", err)
 		}
-		defer measuring.Rollback(ctx)
+		defer func() { _ = measuring.Rollback(ctx) }()
 		applyBumpSettings(t, ctx, measuring, "question_document_bump")
 		probe := explainBump(t, ctx, measuring, probeSQL, key)
 		return probe, explainBump(t, ctx, measuring, foldSQL, key)
@@ -1686,7 +1686,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the holder of the first sixteen: %v", err)
 	}
-	defer firstSixteen.Rollback(ctx)
+	defer func() { _ = firstSixteen.Rollback(ctx) }()
 	if locked := lockRowsOfAKey(t, ctx, firstSixteen, second, "o.position <= 16"); locked != 16 {
 		t.Fatalf("locked %d rows, want the first 16", locked)
 	}
@@ -1694,7 +1694,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the bump: %v", err)
 	}
-	defer bumping.Rollback(ctx)
+	defer func() { _ = bumping.Rollback(ctx) }()
 	execSQL(t, ctx, bumping, "bound the wait", `set local lock_timeout = '5s'`)
 	applyBumpSettings(t, ctx, bumping, "question_document_bump")
 	probe := explainBump(t, ctx, bumping, probeSQL, second)
@@ -1769,7 +1769,7 @@ func TestAManyRowWriteBumpsItsDocumentOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// A block index pass: five hundred block rows of one document, each holding a stored address
 	// and so the node it names (document_blocks_node), in one transaction.
 	execSQL(t, ctx, tx, "write 500 block nodes", `

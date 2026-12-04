@@ -310,7 +310,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin older snapshot: %v", err)
 	}
-	defer txOld.Rollback(ctx)
+	defer func() { _ = txOld.Rollback(ctx) }()
 	// Pin txOld's snapshot before updating v3.
 	var snapCheck int
 	if err := txOld.QueryRow(ctx, `select 1`).Scan(&snapCheck); err != nil {

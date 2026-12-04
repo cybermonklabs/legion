@@ -1206,7 +1206,7 @@ func TestAnArrivalTheCapDropsStaysInItsRoutesSchedule(t *testing.T) {
 		var srvHits atomic.Int64
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			srvHits.Add(1)
-			fmt.Fprint(w, `{}`)
+			_, _ = fmt.Fprint(w, `{}`)
 		}))
 		defer srv.Close()
 

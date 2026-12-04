@@ -777,6 +777,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		delMarkComment := uuid.NewString()
 		seedExec(t, db, "insert comment for delete mark", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'hello')`, delMarkComment, issueStayA.Key)
 		seedExec(t, db, "mark comment deleted", `update comments set body = '', deleted_at = now() where id = $1::uuid`, delMarkComment)
+		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "document name write and delete mark on comment")
 		specARef := qmArtifactRefKey(t, db, issueStayA.PrimaryArtifactID)
 		qmSetNodeVisibility(t, db, graphstore.KindArtifact, specARef, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "before made_by on project-visible node")
@@ -784,7 +785,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			update graph_nodes set made_by = '{"kind":"user","id":"bob"}'::jsonb
 			where kind = 'artifact' and id = $1
 		`, specARef)
-		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "non-WHEN writes, delete mark, made_by on non-author node")
+		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "made_by on non-author node")
 	})
 
 	// 4. No-tag rows.
@@ -1369,10 +1370,14 @@ func runTwoConnsInBothOrders(
 				releaseA()
 				releaseB()
 				if !aWaited {
-					<-doneA
+					if err := <-doneA; err != nil {
+						t.Errorf("tx A after the test stopped: %v", err)
+					}
 				}
 				if !bWaited {
-					<-doneB
+					if err := <-doneB; err != nil {
+						t.Errorf("tx B after the test stopped: %v", err)
+					}
 				}
 			}()
 
