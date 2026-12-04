@@ -7,7 +7,7 @@
  * things this exercises, and the real one is driven over a socket by `./mod-link.test.ts`.
  */
 import { expect, test } from "bun:test"
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_PROBE,
@@ -780,15 +780,86 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
 
     await restarted.control(SESSION, historyRequest(oldCursor), "_INBOX.old-process")
     await restarted.control(SESSION, historyRequest(`${replay.earlier}x`), "_INBOX.corrupt")
+    await restarted.control(SESSION, historyRequest(replay.earlier), "_INBOX.after-invalid")
+    await waitFor(
+      async () => restarted.answered("_INBOX.after-invalid") !== undefined,
+      "the valid page after the old and corrupt cursor requests",
+    )
     expect(restarted.answered("_INBOX.old-process")).toBeUndefined()
     expect(restarted.answered("_INBOX.corrupt")).toBeUndefined()
-    restarted.mod.moveSession(CLEARED)
+    restarted.runner.sessionAdopted(SESSION, CLEARED)
     await restarted.control(CLEARED, watchRequest)
     await restarted.control(CLEARED, historyRequest(replay.earlier), "_INBOX.old-session")
+    await restarted.control(CLEARED, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.new-probe")
+    await waitFor(
+      async () => restarted.answered("_INBOX.new-probe") !== undefined,
+      "the new session's probe after the old cursor request",
+    )
     expect(restarted.answered("_INBOX.old-session")).toBeUndefined()
   } finally {
     restarted.runner.stop()
     restarted.mod.close()
+  }
+})
+
+test("an attached viewer retries a failed native restore without reconnecting", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const project = join(projects, "-workspace")
+  // ENOTDIR is a failed read, not the ENOENT of a fresh session.
+  await writeFile(projects, "")
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  const live = running(undefined, SESSION, {
+    now: () => at + 1_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.failed-restore")
+    await waitFor(
+      async () => live.warnings.some((warning) => warning.includes("session's transcript")),
+      "the failed native transcript read",
+    )
+    await live.control(SESSION, historyRequest(AGENT_STREAM_HISTORY_PROBE), "_INBOX.working")
+    await waitFor(
+      async () => live.answered("_INBOX.working") !== undefined,
+      "the probe behind the failed replay",
+    )
+    expect(live.answered("_INBOX.failed-restore")).toBeUndefined()
+
+    live.mod.push(prompt("current", "a prompt during the outage"))
+    await waitFor(
+      async () =>
+        conversationFrames(live.frames(SESSION)).some(({ message }) => message.id === "u:current"),
+      "the live prompt while the transcript cannot be read",
+    )
+
+    await rename(projects, join(configDir, "blocked-projects"))
+    await mkdir(project, { recursive: true })
+    const row = {
+      message: { content: [{ text: "a prompt before this process", type: "text" }], role: "user" },
+      parentUuid: null,
+      sessionId: SESSION,
+      timestamp: new Date(at).toISOString(),
+      type: "user",
+      uuid: "prior",
+    }
+    await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(row)}\n`)
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.recovered")
+    await waitFor(
+      async () => live.answered("_INBOX.recovered") !== undefined,
+      "the replay after the transcript can be read",
+    )
+    expect(
+      conversationFrames(live.answered("_INBOX.recovered")?.frames ?? []).map(
+        ({ message }) => message.id,
+      ),
+    ).toEqual(["u:prior", "u:current"])
+    expect(live.answered("_INBOX.failed-restore")).toBeUndefined()
+  } finally {
+    live.runner.stop()
+    live.mod.close()
   }
 })
 

@@ -133,10 +133,16 @@ export interface AgentStreamPublisherDeps {
   readonly now: () => number;
 }
 
+type MaterializeHistoryMessage = (message: unknown) => Promise<unknown>;
+
 export interface AgentStreamHistoryRead {
-  /** Messages in the same host shape as `restore`, with no turns outside the active history. */
+  /** Host messages from the active history. With a body reader these hold only key/order metadata. */
   readonly messages: Iterable<unknown>;
   readonly dispatchMessageIdOf?: (message: unknown) => string | undefined;
+  /** Opens a body reader for one bounded selection, and returns undefined if it becomes stale. */
+  readonly withMessageBodies?: <T>(
+    use: (materialize: MaterializeHistoryMessage) => Promise<T>
+  ) => Promise<T | undefined>;
 }
 
 export interface AgentStreamHistorySource {
@@ -175,6 +181,20 @@ function compareHistory(
   const leftTie = historyTie(left);
   const rightTie = "key" in right ? historyTie(right) : right.tie;
   return leftTie < rightTie ? -1 : leftTie === rightTie ? 0 : 1;
+}
+
+function selectRestoreTail(messages: Iterable<unknown>, priorTo = Number.POSITIVE_INFINITY) {
+  const latest: (OrderedHistoryEntry & { readonly raw: unknown })[] = [];
+  let evicted = false;
+  for (const raw of messages) {
+    const message = readMessage(raw);
+    if (message === null || message.timestamp >= priorTo) continue;
+    const key = keyFor(message);
+    if (key !== null && keepNewestHistoryEntry(latest, { at: message.timestamp, key, raw })) {
+      evicted = true;
+    }
+  }
+  return { evicted, latest: latest.reverse() };
 }
 
 /** Insert into the bounded newest-first selection. Return true if a distinct key did not fit. */
@@ -940,31 +960,60 @@ export class AgentStreamPublisher {
     dispatchMessageIdOf: (message: unknown) => string | undefined = () => undefined
   ): void {
     const slots = new Map<string, unknown>();
-    const latest: (OrderedHistoryEntry & { readonly raw: unknown })[] = [];
-    for (const raw of messages) {
-      const message = readMessage(raw);
-      const key = message === null ? null : keyFor(message);
-      if (message === null || key === null) continue;
-      if (this.#historySource !== undefined) {
-        if (keepNewestHistoryEntry(latest, { at: message.timestamp, key, raw })) {
-          this.#historyEvicted = true;
-        }
-        continue;
+    if (this.#historySource !== undefined) {
+      const { evicted, latest } = selectRestoreTail(messages);
+      for (const { key, raw } of latest) slots.set(key, raw);
+      this.#historyEvicted ||= evicted;
+    } else {
+      for (const raw of messages) {
+        const message = readMessage(raw);
+        const key = message === null ? null : keyFor(message);
+        if (key === null) continue;
+        slots.set(key, raw);
+        if (slots.size <= AGENT_STREAM_LIMITS.historyMessages) continue;
+        const oldest = slots.keys().next();
+        if (oldest.done !== true) slots.delete(oldest.value);
+        this.#historyEvicted = true;
       }
-      slots.set(key, raw);
-      if (slots.size <= AGENT_STREAM_LIMITS.historyMessages) continue;
-      const oldest = slots.keys().next();
-      if (oldest.done !== true) slots.delete(oldest.value);
-      this.#historyEvicted = true;
     }
+    this.#restoreSlots(slots, dispatchMessageIdOf);
+  }
+
+  /** Restore an indexed native tail without reading message bodies outside the retained slots. */
+  async restoreHistory(
+    transcript: AgentStreamHistoryRead,
+    priorTo: number,
+    isCurrent: () => boolean
+  ): Promise<boolean> {
+    const history = this.#historySource;
+    if (history === undefined || !isCurrent()) return false;
+    const { evicted, latest } = selectRestoreTail(transcript.messages, priorTo);
+    const slots = new Map<string, unknown>();
+    const collect = async (materialize?: MaterializeHistoryMessage): Promise<boolean> => {
+      for (const { key, raw } of latest) {
+        if (!isCurrent() || this.#historySource !== history) return false;
+        slots.set(key, materialize === undefined ? raw : await materialize(raw));
+      }
+      return true;
+    };
+    const collected = await (transcript.withMessageBodies === undefined
+      ? collect()
+      : transcript.withMessageBodies(collect));
+    if (collected !== true || !isCurrent() || this.#historySource !== history) return false;
+    this.#historyEvicted ||= evicted;
+    this.#restoreSlots(slots, transcript.dispatchMessageIdOf ?? (() => undefined));
+    return true;
+  }
+
+  #restoreSlots(
+    slots: ReadonlyMap<string, unknown>,
+    dispatchMessageIdOf: (message: unknown) => string | undefined
+  ): void {
     const held = new Map(this.#history);
     this.#history.clear();
-    const restoreSlot = (key: string, raw: unknown): void => {
-      if (held.has(key)) return;
-      this.#keep(detached(raw), false, dispatchMessageIdOf(raw));
-    };
-    for (const [key, raw] of slots) restoreSlot(key, raw);
-    for (const { key, raw } of latest.reverse()) restoreSlot(key, raw);
+    for (const [key, raw] of slots) {
+      if (!held.has(key)) this.#keep(detached(raw), false, dispatchMessageIdOf(raw));
+    }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
   }
@@ -1098,10 +1147,11 @@ export class AgentStreamPublisher {
 
     // Select by identity and order before reading bodies. The ring wins even when the source
     // contains a pruned copy of the same entry. Keep only as many candidates as a page can use.
-    const candidates: RingEntry[] = [];
+    type Candidate = RingEntry & { readonly fromTranscript?: true };
+    const candidates: Candidate[] = [];
     let more = false;
     let found = boundary === "tail";
-    const consider = (entry: RingEntry): void => {
+    const consider = (entry: Candidate): void => {
       if (boundary !== "tail") {
         const order = compareHistory(entry, boundary);
         if (order === 0) found = true;
@@ -1119,6 +1169,7 @@ export class AgentStreamPublisher {
         consider({
           at: message.timestamp,
           dispatchMessageId: undefined,
+          fromTranscript: true,
           key,
           message,
           // A transcript copy must not replace a live or replayed version in a viewer.
@@ -1129,34 +1180,50 @@ export class AgentStreamPublisher {
     }
     if (!found) return undefined;
 
-    const frames: AgentStreamFrame[] = [];
-    let used = REPLAY_ARRAY_BYTES;
-    let first: RingEntry | undefined;
-    for (const entry of candidates) {
-      const dispatchMessageId = this.#history.has(entry.key)
-        ? entry.dispatchMessageId
-        : transcript?.dispatchMessageIdOf?.(entry.message.host);
-      const { frame, bytes } = fitHistoryFrame(
-        frameFor(dispatchMessageId === undefined ? entry : { ...entry, dispatchMessageId })
-      );
-      // An unrepresentable identity cannot be shortened without changing the frame's key.
-      if (bytes + REPLAY_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes) {
+    const build = async (
+      materialize?: MaterializeHistoryMessage
+    ): Promise<AgentStreamHistoryPage | undefined> => {
+      const frames: AgentStreamFrame[] = [];
+      let used = REPLAY_ARRAY_BYTES;
+      let first: RingEntry | undefined;
+      for (const entry of candidates) {
+        let body = entry;
+        if (entry.fromTranscript) {
+          const message =
+            materialize === undefined
+              ? entry.message
+              : readMessage(await materialize(entry.message.host));
+          if (message === null || this.#historySource !== history || !this.watched)
+            return undefined;
+          body = {
+            ...entry,
+            dispatchMessageId: transcript?.dispatchMessageIdOf?.(message.host),
+            message,
+          };
+        }
+        const { frame, bytes } = fitHistoryFrame(frameFor(body));
+        // An unrepresentable identity cannot be shortened without changing the frame's key.
+        if (bytes + REPLAY_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes) {
+          first = entry;
+          continue;
+        }
+        const cost = bytes + (frames.length === 0 ? 0 : 1);
+        if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
+          more = true;
+          break;
+        }
+        used += cost;
+        frames.push(frame);
         first = entry;
-        continue;
       }
-      const cost = bytes + (frames.length === 0 ? 0 : 1);
-      if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
-        more = true;
-        break;
-      }
-      used += cost;
-      frames.push(frame);
-      first = entry;
-    }
-    return {
-      ...envelope,
-      frames: frames.reverse(),
-      ...(more && { earlier: historyCursor(history.secret, first) }),
+      return {
+        ...envelope,
+        frames: frames.reverse(),
+        ...(more && { earlier: historyCursor(history.secret, first) }),
+      };
     };
+    if (transcript?.withMessageBodies === undefined) return build();
+    const page = await transcript.withMessageBodies(build);
+    return this.#historySource === history && this.watched ? page : undefined;
   }
 }

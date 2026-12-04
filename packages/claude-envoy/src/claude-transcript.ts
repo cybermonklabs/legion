@@ -1,17 +1,20 @@
-import { createReadStream } from "node:fs"
-import { appendFile, mkdir } from "node:fs/promises"
+import { createHash, type Hash } from "node:crypto"
+import { constants, type Stats } from "node:fs"
+import { appendFile, type FileHandle, mkdir, open, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { messageFor } from "@legion/envoy-client/errors"
 import type {
   AgentStreamHistoryRead,
   AgentStreamHistorySource,
 } from "@legion/pi-shared/agent-stream"
-import type { ModAppendDoor, ModContentBlock } from "../hooks/mod-protocol"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
   type ClaudeRowIdentity,
   type ClaudeStreamMessage,
+  partOf,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage, isCommandBookkeeping } from "./claude-rows"
 import { findClaudeTranscript } from "./claude-session"
@@ -20,11 +23,12 @@ interface TranscriptOptions {
   readonly configDir: string
   readonly sessionId: string
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
+  readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
   readonly warn: (text: string) => void
 }
 
-type TranscriptRead = AgentStreamHistoryRead & { readonly messages: Iterable<ClaudeStreamMessage> }
+type TranscriptRead = AgentStreamHistoryRead & { readonly messages: Iterable<NativeMessage> }
 
 export interface ClaudeTranscript extends AgentStreamHistorySource {
   read(): Promise<TranscriptRead | undefined>
@@ -46,98 +50,483 @@ function contentOf(value: unknown): ModContentBlock[] {
   return Array.isArray(value) ? value.filter(isBlock) : []
 }
 
-async function* jsonLines(path: string): AsyncGenerator<JsonObject> {
-  let rest = ""
-  for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
-    const text = rest + chunk
-    let start = 0
-    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
-      const line = text.slice(start, end)
-      start = end + 1
-      try {
-        const row: unknown = JSON.parse(line)
-        if (isObject(row)) yield row
-      } catch {
-        // A malformed line cannot identify a turn. Also leave any incomplete tail to the next read.
+interface RowRange {
+  readonly start: number
+  readonly bytes: number
+}
+
+interface FileVersion {
+  readonly stamp: Stats
+  readonly signature: string
+}
+
+interface JsonlIndex<Row> extends FileVersion {
+  readonly complete: number
+  readonly rows: Map<string, Row>
+  readonly leaf: string | undefined
+}
+
+async function bytesAt(file: FileHandle, { start, bytes }: RowRange): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(bytes)
+  let used = 0
+  while (used < bytes) {
+    const { bytesRead } = await file.read(buffer, used, bytes - used, start + used)
+    if (bytesRead === 0) throw new Error("the transcript ended during a read")
+    used += bytesRead
+  }
+  return buffer
+}
+
+/** Keep offsets across an append only if all the bytes they index are unchanged. */
+async function hashPrefix(file: FileHandle, size: number): Promise<Hash> {
+  const hash = createHash("sha256")
+  const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size))
+  for (let offset = 0; offset < size; ) {
+    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
+    if (bytesRead === 0) throw new Error("the transcript ended during a read")
+    hash.update(buffer.subarray(0, bytesRead))
+    offset += bytesRead
+  }
+  return hash
+}
+
+function sameFile(left: Stats, right: Stats): boolean {
+  return left.dev === right.dev && left.ino === right.ino
+}
+
+function sameSizeAndTimes(left: Stats, right: Stats): boolean {
+  return (
+    left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs
+  )
+}
+
+/** A snapshot stays readable during an append, but not after replacement or truncation. */
+async function stillCurrent(
+  file: FileHandle,
+  path: string,
+  version: FileVersion,
+): Promise<boolean> {
+  const { stamp, signature } = version
+  const current = await stat(path)
+  if (!sameFile(current, stamp)) return false
+  if (sameSizeAndTimes(current, stamp)) return true
+  if (current.size <= stamp.size) return false
+  const hash = await hashPrefix(file, stamp.size)
+  const after = await stat(path)
+  return (
+    sameFile(after, current) &&
+    sameSizeAndTimes(after, current) &&
+    hash.digest("base64") === signature
+  )
+}
+
+function parseRow(line: string): JsonObject | undefined {
+  try {
+    const row: unknown = JSON.parse(line)
+    if (isObject(row)) return row
+  } catch {
+    // A malformed complete line cannot identify a turn.
+  }
+  return undefined
+}
+
+async function refreshIndex<Row>(
+  path: string,
+  cached: JsonlIndex<Row> | undefined,
+  describe: (data: JsonObject, range: RowRange) => readonly [string, Row] | undefined,
+): Promise<JsonlIndex<Row>> {
+  // The mod writes regular files. Do not wait for a writer if a path now names a pipe.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const stamp = await file.stat()
+    if (!stamp.isFile()) throw new Error("the transcript is not a regular file")
+    let previous: JsonlIndex<Row> | undefined
+    let hash = createHash("sha256")
+    if (cached !== undefined && sameFile(stamp, cached.stamp)) {
+      if (sameSizeAndTimes(stamp, cached.stamp)) return cached
+      if (stamp.size > cached.stamp.size) {
+        const prefix = await hashPrefix(file, cached.stamp.size)
+        if (prefix.copy().digest("base64") === cached.signature) {
+          previous = cached
+          hash = prefix
+        }
       }
     }
-    rest = text.slice(start)
+    const updates = new Map<string, Row>()
+    let leaf = previous?.leaf
+    let complete = previous?.complete ?? 0
+    let offset = previous?.stamp.size ?? 0
+    if (offset < stamp.size) {
+      const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, stamp.size - offset))
+      while (offset < stamp.size) {
+        const { bytesRead } = await file.read(
+          buffer,
+          0,
+          Math.min(buffer.length, stamp.size - offset),
+          offset,
+        )
+        if (bytesRead === 0) break
+        const chunk = buffer.subarray(0, bytesRead)
+        hash.update(chunk)
+        let from = 0
+        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
+          const range = { bytes: offset + end - complete, start: complete }
+          complete = offset + end + 1
+          // A split line is fetched once when its newline arrives. No raw tail is retained or
+          // scanned again as another chunk (or a later append) extends it.
+          const line =
+            range.start < offset
+              ? (await bytesAt(file, range)).toString("utf8")
+              : buffer.toString("utf8", from, end)
+          from = end + 1
+          const data = parseRow(line)
+          if (data === undefined) continue
+          const row = describe(data, range)
+          if (row === undefined) continue
+          updates.set(row[0], row[1])
+          leaf = row[0]
+        }
+        offset += bytesRead
+      }
+    }
+    const signature = hash.digest("base64")
+    if (offset !== stamp.size || !(await stillCurrent(file, path, { stamp, signature }))) {
+      throw new Error("the transcript changed during indexing")
+    }
+    // Readers take their own message metadata before an await; no reader keeps this map.
+    const rows = previous?.rows
+    if (rows === undefined) return { complete, leaf, rows: updates, signature, stamp }
+    for (const [uuid, row] of updates) rows.set(uuid, row)
+    return { complete, leaf, rows, signature, stamp }
+  } finally {
+    await file.close()
   }
 }
 
-interface NativeRow {
+type AppendEvent = Extract<ModEvent, { kind: "append" }>
+type AppendType = "user" | "attachment" | "system"
+
+interface IndexedAssistant {
+  readonly id: string
+  readonly model: string | undefined
+  readonly index: number | undefined
+  readonly summarized: boolean
+  readonly shows: boolean
+  readonly calls?: readonly (readonly [id: string, name: string])[]
+}
+
+interface IndexedAppend {
+  readonly type: AppendType
+  readonly door: AppendEvent["door"]
+  readonly isMeta: boolean
+  readonly requiresVisibility: boolean
+  readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
+}
+
+interface NativeRow extends RowRange {
   readonly uuid: string
   readonly at: number
-  readonly type: "assistant" | "user" | "attachment" | "system"
   readonly parent: string | undefined
-  readonly logicalParent: string | undefined
-  readonly data: JsonObject
-}
-
-async function activeChain(path: string, sessionId: string): Promise<NativeRow[]> {
-  const rows = new Map<string, NativeRow>()
-  let leaf: string | undefined
-  for await (const data of jsonLines(path)) {
-    const { isSidechain, parentUuid, logicalParentUuid, timestamp, type, uuid } = data
-    if (data["sessionId"] !== sessionId || isSidechain === true || data["agentId"] !== undefined) {
-      continue
-    }
-    if (type !== "assistant" && type !== "user" && type !== "attachment" && type !== "system") {
-      continue
-    }
-    if (typeof uuid !== "string" || typeof timestamp !== "string") continue
-    if (
-      parentUuid !== null &&
-      typeof parentUuid !== "string" &&
-      typeof logicalParentUuid !== "string"
-    ) {
-      continue
-    }
-    const at = Date.parse(timestamp)
-    if (!Number.isFinite(at)) continue
-    rows.set(uuid, {
-      at,
-      data,
-      logicalParent: typeof logicalParentUuid === "string" ? logicalParentUuid : undefined,
-      parent: typeof parentUuid === "string" ? parentUuid : undefined,
-      type,
-      uuid,
-    })
-    leaf = uuid
-  }
-  const chain: NativeRow[] = []
-  while (leaf !== undefined) {
-    const row = rows.get(leaf)
-    if (row === undefined) break
-    rows.delete(leaf)
-    chain.push(row)
-    // A compaction boundary starts a new physical chain but still links to its older conversation.
-    leaf = row.parent ?? row.logicalParent
-  }
-  return chain.reverse()
+  readonly assistant?: IndexedAssistant
+  readonly append?: IndexedAppend
 }
 
 interface ResponseGroup {
   readonly id: string
   readonly model: string | undefined
-  readonly blocks: {
-    readonly index: number
-    readonly content: ModContentBlock[]
-    readonly summarized: boolean
-  }[]
+  readonly rows: { readonly row: NativeRow; readonly index: number; readonly summarized: boolean }[]
+  shows: boolean
   identity?: ClaudeRowIdentity
 }
 
-/** Group the API response, not the JSONL rows. A response row usually holds just one block. */
-function assistantParts(group: ResponseGroup): ClaudeStreamMessage["content"] {
+type NativeMessage = { readonly timestamp: number } & (
+  | { readonly role: "assistant"; readonly streamId: string; readonly group: ResponseGroup }
+  | {
+      readonly role: "user"
+      readonly streamId: string
+      readonly tag: string
+      readonly row: NativeRow
+    }
+  | {
+      readonly role: "toolResult"
+      readonly row: NativeRow
+      readonly toolCallId: string
+      readonly toolName: string | undefined
+      readonly index: number
+    }
+)
+
+function nativeAppend(
+  data: JsonObject,
+  type: AppendType,
+  uuid: string,
+): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
+  if (data["isCompactSummary"] === true) return undefined
+  const isMeta = data["isMeta"] === true
+  let content: ModContentBlock[]
+  let door: AppendEvent["door"]
+  let requiresVisibility = false
+  if (type === "user") {
+    const message = data["message"]
+    if (!isObject(message) || message["role"] !== "user") return undefined
+    content = contentOf(message["content"])
+    const results = content.filter((block) => block.type === "tool_result")
+    if (results.length > 0) {
+      content = results
+      door = "tool-result"
+    } else {
+      const command = claudeEchoedCommandLine(content)
+      if (command === undefined && isCommandBookkeeping(content)) return undefined
+      const standaloneText = content.length === 1 ? content[0]?.["text"] : undefined
+      const source = data["promptSource"]
+      requiresVisibility =
+        source === "plugin" ||
+        (source === undefined &&
+          typeof standaloneText === "string" &&
+          standaloneText.trimStart().startsWith("<system-reminder>") &&
+          claudeMidTurnMessage(standaloneText) === undefined)
+      door = command === undefined ? "prompt" : "command"
+    }
+  } else if (type === "system" && data["subtype"] === "local_command") {
+    content = contentOf(data["content"])
+    if (claudeEchoedCommandLine(content) === undefined) return undefined
+    door = "command"
+  } else if (type === "attachment") {
+    const attachment = data["attachment"]
+    if (!isObject(attachment) || attachment["type"] !== "queued_command") return undefined
+    // The native rendered entry wraps a queued user message in Claude Code's reminder.
+    const rendered = data["rendered"]
+    const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
+    content = isObject(first) ? contentOf(first["content"]) : []
+    const text = content[0]?.["text"]
+    if (typeof text !== "string" || claudeMidTurnMessage(text) === undefined) return undefined
+    door = "delivery"
+  } else {
+    return undefined
+  }
+  return {
+    event: {
+      door,
+      kind: "append",
+      message: { ...(isMeta && { isMeta }), content, role: "user", type },
+      origin: { kind: "unclassified" },
+      uuid,
+    },
+    requiresVisibility,
+  }
+}
+
+function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
+  if (data["isMeta"] === true) return undefined
+  const message = data["message"]
+  if (!isObject(message) || message["role"] !== "assistant") return undefined
+  const { id, model } = message
+  if (typeof id !== "string" || id === "" || model === "<synthetic>") return undefined
+  let shows = false
+  let calls: [string, string][] | undefined
+  for (const block of contentOf(message["content"])) {
+    if (block.type === "tool_use" && typeof block["id"] === "string") {
+      shows = true
+      if (typeof block["name"] === "string") {
+        calls ??= []
+        calls.push([block["id"], block["name"]])
+      }
+    } else if (
+      block.type === "thinking" ||
+      block.type === "redacted_thinking" ||
+      (block.type === "text" && typeof block["text"] === "string" && block["text"] !== "")
+    ) {
+      shows = true
+    }
+  }
+  return {
+    ...(calls === undefined ? {} : { calls }),
+    id,
+    index: typeof data["apiBlockIndex"] === "number" ? data["apiBlockIndex"] : undefined,
+    model: typeof model === "string" ? model : undefined,
+    shows,
+    summarized: data["thinkingDisplay"] === "summarized",
+  }
+}
+
+function describeNativeRow(
+  data: JsonObject,
+  range: RowRange,
+  options: TranscriptOptions,
+): readonly [string, NativeRow] | undefined {
+  const { isSidechain, parentUuid, logicalParentUuid, timestamp, type, uuid } = data
+  if (
+    data["sessionId"] !== options.sessionId ||
+    isSidechain === true ||
+    data["agentId"] !== undefined
+  ) {
+    return undefined
+  }
+  if (type !== "assistant" && type !== "user" && type !== "attachment" && type !== "system") {
+    return undefined
+  }
+  if (typeof uuid !== "string" || typeof timestamp !== "string") return undefined
+  if (
+    parentUuid !== null &&
+    typeof parentUuid !== "string" &&
+    typeof logicalParentUuid !== "string"
+  ) {
+    return undefined
+  }
+  const at = Date.parse(timestamp)
+  if (!Number.isFinite(at)) return undefined
+  // A compaction starts a new physical chain but still links to its older conversation.
+  const parent =
+    typeof parentUuid === "string"
+      ? parentUuid
+      : typeof logicalParentUuid === "string"
+        ? logicalParentUuid
+        : undefined
+  const row = { ...range, at, parent, uuid }
+  if (type === "assistant") {
+    const assistant = describeAssistant(data)
+    return [uuid, assistant === undefined ? row : { ...row, assistant }]
+  }
+  const input = nativeAppend(data, type, uuid)
+  if (input === undefined) return [uuid, row]
+  const { event, requiresVisibility } = input
+  const append: IndexedAppend = {
+    door: event.door,
+    isMeta: event.message.isMeta === true,
+    requiresVisibility,
+    type,
+  }
+  if (event.door !== "tool-result") {
+    for (const message of options.appendMessages(event, at, "metadata")) {
+      if (message.role === "user") return [uuid, { ...row, append }]
+    }
+    return [uuid, row]
+  }
+  const results = event.message.content.flatMap((block, index) => {
+    for (const message of options.appendMessages(
+      { ...event, message: { ...event.message, content: [block] } },
+      at,
+      "metadata",
+    )) {
+      if (message.toolCallId !== undefined) return [{ index, toolCallId: message.toolCallId }]
+    }
+    return []
+  })
+  return [uuid, results.length === 0 ? row : { ...row, append: { ...append, results } }]
+}
+
+function transcriptMessages(
+  native: JsonlIndex<NativeRow>,
+  identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+  options: TranscriptOptions,
+): NativeMessage[] {
+  const chain: NativeRow[] = []
+  const visited = new Set<string>()
+  let leaf = native.leaf
+  while (leaf !== undefined && !visited.has(leaf)) {
+    const row = native.rows.get(leaf)
+    if (row === undefined) break
+    visited.add(leaf)
+    chain.push(row)
+    leaf = row.parent
+  }
+  chain.reverse()
+  const groups = new Map<string, ResponseGroup>()
+  const responses = new Map<string, ResponseGroup>()
+  const tools = new Map<string, string>()
+  for (const row of chain) {
+    const assistant = row.assistant
+    if (assistant === undefined) continue
+    const { calls, id, index, model, shows, summarized } = assistant
+    let group = groups.get(id)
+    if (group === undefined) {
+      group = { id, model, rows: [], shows }
+      groups.set(id, group)
+      responses.set(row.uuid, group)
+    }
+    group.shows ||= shows
+    const identity = identityOf(row.uuid)
+    if (group.identity === undefined && identity?.stepId !== undefined) group.identity = identity
+    for (const [call, name] of calls ?? []) tools.set(call, name)
+    group.rows.push({ index: index ?? group.rows.length, row, summarized })
+  }
+
+  const messages: NativeMessage[] = []
+  const usedSteps = new Set<string>()
+  let lastAt = 0
+  for (const row of chain) {
+    const group = responses.get(row.uuid)
+    const append = row.append
+    if (group === undefined && append === undefined) continue
+    const stepId = group?.identity?.stepId
+    const kept = stepId !== undefined && !usedSteps.has(stepId) ? group?.identity : undefined
+    const identity = group === undefined ? identityOf(row.uuid) : kept
+    // Keep native append order for records stamped in the same millisecond.
+    const timestamp = identity?.at ?? Math.max(row.at, lastAt + 0.001)
+    if (group !== undefined) {
+      if (!group.shows) continue
+      if (kept?.stepId !== undefined) usedSteps.add(kept.stepId)
+      messages.push({
+        group,
+        role: "assistant",
+        streamId: kept?.stepId ?? `native:${group.id}`,
+        timestamp,
+      })
+    } else if (append !== undefined) {
+      const visible =
+        identity?.visible ?? (options.tagFor?.(row.uuid) === undefined ? undefined : true)
+      if (
+        (append.requiresVisibility && visible !== true) ||
+        !options.canShowNativeAppend(row.uuid, append.door, append.isMeta, visible)
+      ) {
+        continue
+      }
+      if (append.results === undefined) {
+        messages.push({ role: "user", row, streamId: row.uuid, tag: row.uuid, timestamp })
+      } else {
+        for (const { index, toolCallId } of append.results) {
+          messages.push({
+            index,
+            role: "toolResult",
+            row,
+            timestamp,
+            toolCallId,
+            toolName: tools.get(toolCallId),
+          })
+        }
+      }
+    }
+    lastAt = Math.max(lastAt, timestamp)
+  }
+  return messages
+}
+
+async function readRow(file: FileHandle, range: RowRange): Promise<JsonObject> {
+  const data = parseRow((await bytesAt(file, range)).toString("utf8"))
+  if (data === undefined) throw new Error("an indexed row could not be read")
+  return data
+}
+
+/** The API response, not a JSONL row, is the assistant's message. */
+async function assistantParts(
+  file: FileHandle,
+  group: ResponseGroup,
+): Promise<ClaudeStreamMessage["content"]> {
   const content: Exclude<ClaudeStreamMessage["content"], string>[number][] = []
   let hiddenThinkingShown = false
-  for (const row of group.blocks.sort((left, right) => left.index - right.index)) {
-    for (const block of row.content) {
+  for (const { row, summarized } of group.rows.toSorted(
+    (left, right) => left.index - right.index,
+  )) {
+    const data = await readRow(file, row)
+    const message = data["message"]
+    if (!isObject(message) || data["uuid"] !== row.uuid || message["id"] !== group.id) {
+      throw new Error("an indexed response could not be read")
+    }
+    for (const block of contentOf(message["content"])) {
       if (block.type === "text" && typeof block["text"] === "string") {
         if (block["text"] !== "") content.push({ text: block["text"], type: "text" })
       } else if (block.type === "thinking" || block.type === "redacted_thinking") {
-        const thinking = row.summarized && block["thinking"]
+        const thinking = summarized && block["thinking"]
         if (typeof thinking === "string" && thinking !== "") {
           content.push({ thinking, type: "thinking" })
         } else if (!hiddenThinkingShown) {
@@ -145,175 +534,73 @@ function assistantParts(group: ResponseGroup): ClaudeStreamMessage["content"] {
           content.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
         }
       } else if (block.type === "tool_use" && typeof block["id"] === "string") {
-        content.push({
-          arguments: block["input"],
-          id: block["id"],
-          name: typeof block["name"] === "string" ? block["name"] : "tool",
-          type: "toolCall",
-        })
+        content.push(partOf(block))
       }
     }
   }
   return content
 }
 
-function* transcriptMessages(
-  chain: NativeRow[],
-  identities: ReadonlyMap<string, ClaudeRowIdentity>,
-  options: TranscriptOptions,
-): Generator<ClaudeStreamMessage> {
-  const groups = new Map<string, ResponseGroup>()
-  const responses = new Map<string, ResponseGroup>()
-  const tools = new Map<string, string>()
-  for (const row of chain) {
-    if (row.type !== "assistant" || row.data["isMeta"] === true) continue
-    const message = row.data["message"]
-    if (!isObject(message) || message["role"] !== "assistant") continue
-    const { id, model } = message
-    if (typeof id !== "string" || id === "" || model === "<synthetic>") continue
-    let group = groups.get(id)
-    if (group === undefined) {
-      group = { blocks: [], id, model: typeof model === "string" ? model : undefined }
-      groups.set(id, group)
-      responses.set(row.uuid, group)
-    }
-    const identity = identities.get(row.uuid)
-    if (group.identity === undefined && identity?.stepId !== undefined) group.identity = identity
-    const content = contentOf(message["content"])
-    for (const block of content) {
-      if (
-        block.type === "tool_use" &&
-        typeof block["id"] === "string" &&
-        typeof block["name"] === "string"
-      ) {
-        tools.set(block["id"], block["name"])
-      }
-    }
-    const index = row.data["apiBlockIndex"]
-    group.blocks.push({
-      content,
-      index: typeof index === "number" ? index : group.blocks.length,
-      summarized: row.data["thinkingDisplay"] === "summarized",
-    })
-  }
-
-  const usedSteps = new Set<string>()
-  let lastAt = 0
-  for (const row of chain) {
-    const group = responses.get(row.uuid)
-    const stepId = group?.identity?.stepId
-    const kept = stepId !== undefined && !usedSteps.has(stepId) ? group?.identity : undefined
-    const identity = row.type === "assistant" ? kept : identities.get(row.uuid)
-    // Keep native append order for records stamped in the same millisecond.
-    const at = identity?.at ?? Math.max(row.at, lastAt + 0.001)
-    if (row.type === "assistant") {
-      if (group === undefined) continue
-      const content = assistantParts(group)
-      if (content.length === 0) continue
-      if (kept?.stepId !== undefined) usedSteps.add(kept.stepId)
-      lastAt = Math.max(lastAt, at)
-      yield {
-        content,
+/** Materialize only the selected records. A row with several tool results is read just once. */
+function indexedBodies(file: FileHandle, options: TranscriptOptions) {
+  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  return async (raw: unknown): Promise<ClaudeStreamMessage> => {
+    // The publisher passes back a selected entry from this reader's metadata.
+    const message = raw as NativeMessage
+    if (message.role === "assistant") {
+      const { group, role, streamId, timestamp } = message
+      return {
+        content: await assistantParts(file, group),
         ...(group.model === undefined ? {} : { model: group.model }),
         provider: CLAUDE_PROVIDER,
-        role: "assistant",
-        streamId: kept?.stepId ?? `native:${group.id}`,
-        timestamp: at,
+        role,
+        streamId,
+        timestamp,
       }
-      continue
     }
-    if (identity?.visible === false || row.data["isCompactSummary"] === true) continue
-    const visible =
-      identity?.visible ?? (options.tagFor?.(row.uuid) === undefined ? undefined : true)
-    const isMeta = row.data["isMeta"] === true
-    const append = { kind: "append", uuid: row.uuid } as const
-    const user = { ...(isMeta && { isMeta }), role: "user", type: row.type } as const
-    let content: ModContentBlock[]
-    let door: ModAppendDoor
-    if (row.type === "user") {
-      const message = row.data["message"]
-      if (!isObject(message) || message["role"] !== "user") continue
-      content = contentOf(message["content"])
-      const results = content.filter((block) => block.type === "tool_result")
-      if (results.length > 0) {
-        for (const block of results) {
-          const callId = block["tool_use_id"]
-          const tool = typeof callId === "string" ? tools.get(callId) : undefined
-          for (const result of options.appendMessages(
-            {
-              ...append,
-              door: "tool-result",
-              message: { ...user, content: [block] },
-              origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
-            },
-            at,
-            visible,
-          )) {
-            lastAt = Math.max(lastAt, at)
-            yield result
-          }
-        }
-        continue
+    const { row, timestamp } = message
+    const { append } = row
+    if (append === undefined) throw new Error("an indexed append has no body")
+    if (lastAppend?.row !== row) {
+      const data = await readRow(file, row)
+      const input = nativeAppend(data, append.type, row.uuid)
+      if (data["uuid"] !== row.uuid || input === undefined) {
+        throw new Error("an indexed append could not be read")
       }
-      const command = claudeEchoedCommandLine(content)
-      if (command === undefined && isCommandBookkeeping(content)) continue
-      const standaloneText = content.length === 1 ? content[0]?.["text"] : undefined
-      const source = row.data["promptSource"]
-      if (
-        visible !== true &&
-        (source === "plugin" ||
-          (source === undefined &&
-            typeof standaloneText === "string" &&
-            standaloneText.trimStart().startsWith("<system-reminder>") &&
-            claudeMidTurnMessage(standaloneText) === undefined))
-      ) {
-        continue
+      lastAppend = { event: input.event, row }
+    }
+    let { event } = lastAppend
+    if (message.role === "toolResult") {
+      const block = event.message.content[message.index]
+      if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
+        throw new Error("an indexed tool result could not be read")
       }
-      door = command === undefined ? "prompt" : "command"
-    } else if (row.type === "system" && row.data["subtype"] === "local_command") {
-      content = contentOf(row.data["content"])
-      if (claudeEchoedCommandLine(content) === undefined) continue
-      door = "command"
-    } else if (row.type === "attachment") {
-      const attachment = row.data["attachment"]
-      if (!isObject(attachment) || attachment["type"] !== "queued_command") continue
-      // The native rendered entry wraps a queued user message in Claude Code's reminder.
-      const rendered = row.data["rendered"]
-      const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
-      content = isObject(first) ? contentOf(first["content"]) : []
-      const text = content[0]?.["text"]
-      if (typeof text !== "string" || claudeMidTurnMessage(text) === undefined) continue
-      door = "delivery"
-    } else {
-      continue
+      const tool = message.toolName
+      event = {
+        ...event,
+        message: { ...event.message, content: [block] },
+        origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
+      }
     }
-    for (const message of options.appendMessages(
-      { ...append, door, message: { ...user, content }, origin: { kind: "unclassified" } },
-      at,
-      visible,
-    )) {
-      lastAt = Math.max(lastAt, at)
-      yield message
+    for (const body of options.appendMessages(event, timestamp, "indexed")) {
+      return body
     }
+    throw new Error("an indexed append no longer produces a message")
   }
 }
 
-async function readIdentities(path: string): Promise<Map<string, ClaudeRowIdentity>> {
-  const identities = new Map<string, ClaudeRowIdentity>()
-  try {
-    for await (const { at, stepId, uuid, visible } of jsonLines(path)) {
-      if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) continue
-      identities.set(uuid, {
-        at,
-        ...(typeof stepId === "string" && { stepId }),
-        uuid,
-        ...(typeof visible === "boolean" && { visible }),
-      })
-    }
-  } catch {
-    // A transcript can predate the index. Native row and response IDs still work in that case.
-  }
-  return identities
+function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
+  const { at, stepId, uuid, visible } = data
+  if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
+  return [
+    uuid,
+    {
+      at,
+      ...(typeof stepId === "string" && { stepId }),
+      uuid,
+      ...(typeof visible === "boolean" && { visible }),
+    },
+  ]
 }
 
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
@@ -326,7 +613,10 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<TranscriptRead | undefined> | undefined
   let prepared = false
+  let seenTranscript = false
   let path: string | undefined
+  let native: JsonlIndex<NativeRow> | undefined
+  let identities: JsonlIndex<ClaudeRowIdentity> | undefined
 
   const flush = async (): Promise<void> => {
     const batch = pending
@@ -347,6 +637,68 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (pending.size > 0) void flush()
   }
 
+  const warnRead = (error: unknown): undefined => {
+    options.warn(
+      `the live view could not read this Claude session's transcript — ${messageFor(error)}`,
+    )
+    return undefined
+  }
+
+  async function read(): Promise<TranscriptRead | undefined> {
+    path ??= await findClaudeTranscript(configDir, sessionId, true)
+    const source = path
+    if (source === undefined) {
+      if (seenTranscript) throw new Error("the native transcript is missing")
+      return { messages: [] }
+    }
+    seenTranscript = true
+    const snapshot = await refreshIndex(source, native, (data, range) =>
+      describeNativeRow(data, range, options),
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") path = undefined
+      throw error
+    })
+    native = snapshot
+    const inFlight = writing
+    try {
+      identities = await refreshIndex(index, identities, describeIdentity)
+    } catch (error) {
+      // Old transcripts may have no annotations. A failure reading a known file is not that.
+      const failure = error as NodeJS.ErrnoException
+      if (failure.code !== "ENOENT" || identities !== undefined) throw error
+    }
+    return {
+      dispatchMessageIdOf: (message: unknown) =>
+        isObject(message) && typeof message["tag"] === "string"
+          ? options.tagFor?.(message["tag"])
+          : undefined,
+      messages: transcriptMessages(
+        snapshot,
+        (uuid) =>
+          pending.get(uuid) ??
+          writing?.get(uuid) ??
+          inFlight?.get(uuid) ??
+          identities?.rows.get(uuid),
+        options,
+      ),
+      async withMessageBodies(use) {
+        try {
+          const file = await open(source, constants.O_RDONLY | constants.O_NONBLOCK)
+          try {
+            if (!sameFile(await file.stat(), snapshot.stamp)) return undefined
+            if (!(await stillCurrent(file, source, snapshot))) return undefined
+            const result = await use(indexedBodies(file, options))
+            return (await stillCurrent(file, source, snapshot)) ? result : undefined
+          } finally {
+            await file.close()
+          }
+        } catch (error) {
+          return warnRead(error)
+        }
+      },
+    }
+  }
+
   return {
     noteRow(identity) {
       if (!/^[\w-]+$/.test(sessionId)) return
@@ -356,28 +708,8 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     },
     read() {
       if (reading !== undefined) return reading
-      reading = (async () => {
-        path ??= await findClaudeTranscript(configDir, sessionId)
-        if (path === undefined) return { messages: [] }
-        const chain = await activeChain(path, sessionId)
-        const inFlight = writing
-        const identities = await readIdentities(index)
-        for (const batch of [inFlight, writing, pending]) {
-          if (batch === undefined) continue
-          for (const [uuid, identity] of batch) identities.set(uuid, identity)
-        }
-        return {
-          dispatchMessageIdOf: (message: unknown) =>
-            isObject(message) && typeof message["tag"] === "string"
-              ? options.tagFor?.(message["tag"])
-              : undefined,
-          // Multiple viewers can consume the same outstanding read. Each gets its own iterator.
-          messages: {
-            [Symbol.iterator]: () => transcriptMessages(chain, identities, options),
-          },
-        }
-      })()
-        .catch(() => undefined)
+      reading = read()
+        .catch(warnRead)
         .finally(() => {
           reading = undefined
         })

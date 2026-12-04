@@ -153,14 +153,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const now = options.now ?? Date.now
   /** The id both subjects name now; it moves with the mod's own id after a `/clear`. */
   let session = options.sessionId
+  let connection = options.connection
   let nativeSession = options.transcript?.sessionId
   let transcript: ClaudeTranscript | undefined
-  let restoreStarted = false
+  let restored = false
   let transcriptPriorTo = 0
-  let restoring: Promise<void> | undefined
+  let restoring: Promise<boolean> | undefined
   /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
-    connection: options.connection,
+    connection,
     session: () => session,
     ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
@@ -189,7 +190,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   })
 
   function attachTranscript(): void {
-    restoreStarted = false
+    restored = false
     restoring = undefined
     transcript = undefined
     if (
@@ -202,6 +203,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     transcriptPriorTo = now()
     transcript = createClaudeTranscript({
       appendMessages: stream.appendMessages,
+      canShowNativeAppend: stream.canShowNativeAppend,
       configDir: options.transcript.configDir,
       sessionId: nativeSession,
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
@@ -211,31 +213,32 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
   attachTranscript()
 
-  function restoreTranscript(): void {
+  function restoreTranscript(): Promise<boolean> | undefined {
     const reader = transcript
-    if (reader === undefined || restoreStarted) return
-    restoreStarted = true
+    if (reader === undefined || restored) return undefined
+    if (restoring !== undefined) return restoring
     const priorTo = transcriptPriorTo
-    restoring = reader
+    const current = (): boolean => !control.stopped && restoring === attempt
+    const attempt: Promise<boolean> = reader
       .read()
-      .then((read) => {
-        if (read === undefined || control.stopped || transcript !== reader) return
+      .then(async (read) => {
+        if (read === undefined || !current()) return false
         // The mod reports current-process rows itself. A read racing its event queue must not
         // restore a just-written response before the mod establishes its live identity.
-        const { messages } = read
-        function* priorTurns() {
-          for (const message of messages) {
-            if (message.timestamp < priorTo) yield message
-          }
-        }
-        publisher.restore(priorTurns(), read.dispatchMessageIdOf)
+        const applied = await publisher.restoreHistory(read, priorTo, current)
+        if (!applied || !current()) return false
+        restored = true
+        return true
       })
       .catch((error: unknown) => {
-        warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
+        if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
+        return false
       })
       .finally(() => {
-        if (transcript === reader) restoring = undefined
+        if (restoring === attempt) restoring = undefined
       })
+    restoring = attempt
+    return attempt
   }
   /** What the mod last said of the session's model, its `/config` rows and its commands. They
    *  survive a session id change: the process and its model do not change with the id. */
@@ -332,18 +335,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     // Taken before this message arms anything, so a bare replay from a client that never
     // attached a viewer gets an empty history rather than the ring.
-    const answer =
-      request.type !== "replay" || !replying
-        ? undefined
-        : publisher.watched && restoring !== undefined
-          ? restoring.then(() => JSON.stringify(publisher.replay(forSession)))
-          : JSON.stringify(publisher.replay(forSession))
+    const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
+    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
     publisher.noteViewer()
     viewerAttached = true
-    restoreTranscript()
+    const attempt = restoreTranscript()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
-    return answer
+    if (!wantsReplay || arming) return bare
+    // No successful replay while native history is missing: Dispatch will try on the next watch.
+    return attempt === undefined
+      ? JSON.stringify(publisher.replay(forSession))
+      : attempt.then((ok) => (ok ? JSON.stringify(publisher.replay(forSession)) : undefined))
   }
 
   /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the
@@ -413,6 +416,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       control.stop()
     },
     useConnection(next: ChannelConnection): void {
+      if (connection !== next) {
+        connection = next
+        restoring = undefined
+      }
       control.useConnection(next)
     },
     sessionAdopted(previous: string, next: string): void {

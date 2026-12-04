@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -106,6 +106,7 @@ test("native response blocks group by message ID, tool results attach, and only 
   const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
   const source = createClaudeTranscript({
     appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
     configDir,
     sessionId: SESSION,
     warn: (warning) => {
@@ -115,7 +116,7 @@ test("native response blocks group by message ID, tool results attach, and only 
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
   publisher.attachHistory(SESSION, source)
-  publisher.restore(read.messages)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
   publisher.noteViewer()
   const frames = publisher.replay(SESSION).frames
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
@@ -151,5 +152,80 @@ test("native response blocks group by message ID, tool results attach, and only 
     output: "tool output",
     toolCallId: "toolu_1",
     toolName: "Read",
+  })
+})
+
+test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await mkdir(project, { recursive: true })
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const indexed: string[] = []
+  const source = createClaudeTranscript({
+    appendMessages: (...args) => {
+      if (args[2] === "metadata") indexed.push(args[0].uuid)
+      return stream.appendMessages(...args)
+    },
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const first = `${JSON.stringify(user("first", null, "début"))}\n`
+  const longText = "🦉界é".repeat(68_000)
+  const large = Buffer.from(JSON.stringify(user("large", "first", longText)))
+  const split = large.indexOf(Buffer.from("🦉")) + 1
+  const next = `${JSON.stringify(user("plugin", "large", "未送信", { promptSource: "plugin" }))}\n`
+  await writeFile(path, first)
+  await appendFile(path, large.subarray(0, split))
+  expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([{ tag: "first" }])
+  await appendFile(path, large.subarray(split))
+  expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([{ tag: "first" }])
+  expect(indexed).toEqual(["first"])
+
+  await appendFile(path, `\n${next}`)
+  const finished = await source.read()
+  if (finished?.withMessageBodies === undefined) throw new Error("Expected an indexed transcript")
+  expect([...finished.messages]).toMatchObject([{ tag: "first" }, { tag: "large" }])
+  expect(indexed).toEqual(["first", "large", "plugin"])
+  const bodies = await finished.withMessageBodies(async (body) => {
+    const [, large] = [...finished.messages]
+    return body(large)
+  })
+  expect(bodies).toMatchObject({ content: [text(longText)], tag: "large" })
+
+  await writeFile(identities, `${JSON.stringify({ at: AT + 17, uuid: "plugin", visible: true })}\n`)
+  expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([
+    { tag: "first" },
+    { tag: "large" },
+    { tag: "plugin", timestamp: AT + 17 },
+  ])
+  expect(indexed).toEqual(["first", "large", "plugin"])
+
+  // Rewrite the middle without changing the first or last bytes of the indexed prefix, then
+  // grow the same inode. This is not an append and cannot serve the old snapshot.
+  const middle = "🦉界é".length * 34_000
+  const changed = `${longText.slice(0, middle)}🦅${longText.slice(middle + "🦉".length)}`
+  const rewritten = `${JSON.stringify(user("large", "first", changed))}\n`
+  const appended = `${JSON.stringify(user("after", "plugin", "after the rewrite"))}\n`
+  await writeFile(path, `${first}${rewritten}${next}${appended}`)
+  expect(await finished.withMessageBodies(async () => "stale snapshot")).toBeUndefined()
+  const updated = await source.read()
+  if (updated?.withMessageBodies === undefined) throw new Error("Expected the rewritten transcript")
+  const messages = [...updated.messages]
+  expect(messages).toMatchObject([
+    { tag: "first" },
+    { tag: "large" },
+    { tag: "plugin" },
+    { tag: "after" },
+  ])
+  expect(await updated.withMessageBodies((body) => body(messages[1]))).toMatchObject({
+    content: [text(changed)],
+    tag: "large",
   })
 })

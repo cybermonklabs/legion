@@ -8,7 +8,7 @@ import {
   type AgentStreamHistoryPage,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
-import { AgentStreamPublisher } from "./agent-stream";
+import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 
 const SESSION = "session";
 const SUBJECT = "agentstream.session.frames";
@@ -254,4 +254,66 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
   stream.attachHistory(SESSION, source);
   expect(await stream.history(SESSION, before)).toBeUndefined();
   expect(stream.replay(SESSION).earlier).toBeNull();
+});
+
+test("indexed history reads bodies only until the page reaches its byte budget", async () => {
+  const stream = publisher();
+  const hydrated: number[] = [];
+  const transcript: AgentStreamHistoryRead = {
+    messages: Array.from({ length: historyMessages }, (_, index) => ({
+      role: "assistant",
+      timestamp: index + 1,
+    })),
+    withMessageBodies: (use) =>
+      use(async (raw) => {
+        if (
+          typeof raw !== "object" ||
+          raw === null ||
+          !("timestamp" in raw) ||
+          typeof raw.timestamp !== "number"
+        ) {
+          throw new Error("Expected indexed metadata");
+        }
+        const at = raw.timestamp;
+        hydrated.push(at);
+        return assistant(at, "字".repeat(partChars));
+      }),
+  };
+  stream.attachHistory(SESSION, { read: () => transcript }, true);
+  stream.restore([assistant(historyMessages + 1, "live")]);
+  stream.noteViewer();
+
+  const page = await older(stream, stream.replay(SESSION).earlier);
+  expect(page.frames.length).toBeGreaterThan(0);
+  expect(page.earlier).toBeString();
+  expect(hydrated).toHaveLength(page.frames.length + 1);
+  expect(ids(page.frames).toReversed()).toEqual(hydrated.slice(0, -1).map((at) => `a${at}`));
+});
+
+test("a page whose bodies are being read cannot reply after the conversation is replaced", async () => {
+  const stream = publisher();
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const transcript: AgentStreamHistoryRead = {
+    messages: [{ role: "assistant", timestamp: 1 }],
+    withMessageBodies: (use) =>
+      use(async () => {
+        reading.resolve();
+        await release.promise;
+        return assistant(1, "old body");
+      }),
+  };
+  const source = { read: () => transcript };
+  stream.attachHistory(SESSION, source, true);
+  stream.restore([assistant(2, "anchor")]);
+  stream.noteViewer();
+  const before = stream.replay(SESSION).earlier;
+  if (typeof before !== "string") throw new Error("Expected an earlier cursor");
+
+  const page = stream.history(SESSION, before);
+  await reading.promise;
+  stream.resetConversation();
+  stream.attachHistory(SESSION, source, true);
+  release.resolve();
+  expect(await page).toBeUndefined();
 });

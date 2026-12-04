@@ -11,6 +11,9 @@ The channel-server process mints one client instance id when it starts and sends
 `src/claude-transcript.ts` reads the native JSONL transcript in Claude Code's project directory.
 The same reader supplies earlier pages and fills the bounded replay after `claude --resume`.
 It follows the active conversation through compaction and excludes subagent and abandoned branches.
+It keeps row locations and ordering metadata in memory, then decodes only the bodies that can fit a replay or page.
+It checks the indexed bytes before it reuses their locations after the file grows.
+If a restart read fails, a later watch or replay request tries again while new turns continue to stream.
 The plugin also writes a host-local index that maps native row IDs to IDs and timestamps already sent by the live stream.
 The index holds no conversation text.
 A transcript without it uses native row and response IDs.

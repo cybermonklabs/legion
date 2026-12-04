@@ -166,11 +166,19 @@ export interface ClaudeAgentStream {
   /** Record what `event` says on `subject`, which is where the publisher sends its frames. An
    *  event that is no message of the conversation records nothing. */
   readonly record: (subject: string, event: ModEvent) => void
+  /** Indexed reads reapply the body rules, but check this process's claims on metadata first. */
   readonly appendMessages: (
     event: AppendEvent,
     at: number,
-    visible?: boolean,
+    mode?: "metadata" | "indexed",
   ) => Iterable<ClaudeStreamMessage>
+  /** The claims made by this process can change after a native row has been indexed. */
+  readonly canShowNativeAppend: (
+    uuid: string,
+    door: AppendEvent["door"],
+    isMeta: boolean,
+    visible: boolean | undefined,
+  ) => boolean
   /**
    * The settings frame's state for the session's `model` (`$.session.model()`'s answer) and the
    * `/config` rows `$.config.list()` answered with. Unreported until the rows have been read:
@@ -196,7 +204,7 @@ export interface ClaudeAgentStream {
 
 /** One block of a row as a part the publisher reads. A kind it does not know crosses as its type
  *  alone, which the viewer shows as `[image]` and the like. */
-function partOf(block: ModContentBlock): ClaudeStreamPart {
+export function partOf(block: ModContentBlock): ClaudeStreamPart {
   const text = block["text"]
   if (block.type === "text" && typeof text === "string") {
     // A line a person typed while a turn was running reaches the view inside framing Claude Code
@@ -375,14 +383,20 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
   }
 
+  const appendVisible = (uuid: string, isMeta: boolean, visible: boolean | undefined): boolean =>
+    visible !== false && (!isMeta || visible === true || deps.appendedRow?.(uuid) === true)
+  const appendClaimed = (uuid: string, door: AppendEvent["door"]): boolean =>
+    (door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) ||
+    (door === "command" && deps.runsCommandRow?.(uuid) === true)
+
   /** Project a non-response row the same way from the hook or native transcript. */
   function* appendMessages(
     event: AppendEvent,
     at: number,
-    visible?: boolean,
+    mode?: "metadata" | "indexed",
   ): Iterable<ClaudeStreamMessage> {
     const { door, message, origin, uuid } = event
-    if (door === "response" || visible === false) return
+    if (door === "response") return
     const row = (role: "assistant" | "user", content: readonly ClaudeStreamPart[]) => ({
       content,
       role,
@@ -421,7 +435,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     //     `origin composer`, `type: "attachment"`, `name: "queued_command"` and no `isMeta`,
     //     so it reaches the reader this rule leaves untouched (`./claude-rows`,
     //     `claudeMidTurnMessage`).
-    if (message.isMeta === true && visible !== true && deps.appendedRow?.(uuid) !== true) return
+    if (mode === undefined && !appendVisible(uuid, message.isMeta === true, undefined)) return
     // Claude Code's own note of where it put a picture's bytes, which it writes beside the
     // message that carried the picture (`./claude-rows`, `isPictureAttachmentRow`). Nobody wrote
     // it, and published it draws a second user row for the one message the person sent: measured
@@ -439,7 +453,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       // message quoting one - which reaches the model and is drawn for nobody (INFRA-1026
       // review, round ten). Every other prompt row is drawn: a person's own, and the card an
       // idle session is handed, which is that card and reaches the conversation nowhere else.
-      if (deps.runsUnreadPrompt?.(uuid) === true) return
+      if (mode === undefined && appendClaimed(uuid, door)) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and
       // no person sent it.
@@ -461,7 +475,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // publisher would drop it.
         if (typeof toolCallId !== "string") continue
         yield {
-          content: claudeRowText(block["content"]),
+          content: mode === "metadata" ? "" : claudeRowText(block["content"]),
           isError: block["is_error"] === true,
           role: "toolResult",
           timestamp: at,
@@ -485,7 +499,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // reaches the page as the message Dispatch stored, which the Agents page shows beside
         // this stream. Drawn, a `/cost` the person sent put `/cost` and `/usage` in front of
         // them as two messages of theirs, measured live on 2.1.310 (INFRA-1026).
-        if (deps.runsCommandRow?.(uuid) === true) return
+        if (mode === undefined && appendClaimed(uuid, door)) return
         yield row("user", [{ text: line, type: "text" }])
         return
       }
@@ -533,6 +547,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
 
   return {
     appendMessages,
+    canShowNativeAppend: (uuid, door, isMeta, visible) =>
+      appendVisible(uuid, isMeta, visible) && !appendClaimed(uuid, door),
     record(subject: string, event: ModEvent): void {
       if (event.kind === "step") recordStep(subject, event)
       else if (event.kind === "append") recordAppend(subject, event)
