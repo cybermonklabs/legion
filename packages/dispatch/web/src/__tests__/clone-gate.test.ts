@@ -275,3 +275,12 @@ test("a start mark on a later line of a block comment that closes before code gi
   );
   expect(code).toBe(1);
 });
+
+test("a copy from a .ts file into a .tsx file fails, naming both files", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.tsx", ORIGINAL);
+  const { code, out } = gate(repo);
+  expect(out).toContain("packages/dispatch/web/src/planted.tsx:1-10");
+  expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(code).toBe(1);
+});

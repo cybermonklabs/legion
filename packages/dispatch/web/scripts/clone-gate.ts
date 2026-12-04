@@ -1,16 +1,16 @@
 /**
- * The clone gate refuses a new copy of code, 50 tokens or more, in the production `.ts`, `.mts`,
- * `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the proof editor
- * (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
+ * The clone gate refuses a new copy of code, of 50 tokens and 5 lines or more, in the production
+ * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the
+ * proof editor (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
  * `web/scripts/jscpd-baseline.json`, which holds the copies that were there before the gate. A
- * copy kept on purpose sits between a `jscpd:ignore-start` mark whose comment says why on its own
- * line and a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
+ * copy kept on purpose sits between a `jscpd:ignore-start` mark that says why on its own line and
+ * a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
  *
  * jscpd's fingerprint is a hash of the clone's text, so editing inside one of the copies the
- * baseline holds, where both sides still hold a copy of 50 tokens or more, makes a new
- * fingerprint: the gate refuses it as a new copy and `--update-baseline` fails the ratchet. This
- * is the design: remove the copy, or put it between a `jscpd:ignore-start` mark that says why on
- * its line and a `jscpd:ignore-end` mark.
+ * baseline holds, where both sides still hold a copy of 50 tokens and 5 lines or more, makes a
+ * new fingerprint: the gate refuses it as a new copy and `--update-baseline` fails the ratchet.
+ * This is the design: remove the copy, or put it between a `jscpd:ignore-start` mark that says
+ * why on its line and a `jscpd:ignore-end` mark.
  *
  * `bun run check:clones [--base <rev>] [--update-baseline]`, from packages/dispatch; the script
  * runs jscpd and git in packages/dispatch whatever the caller's directory. Each run does the three
@@ -20,16 +20,18 @@
  * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
  *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
  *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
- *     ignore file and no git attribute hides one from it or from the marks. It reads the baseline
- *     on disk with `--fail-on-new-clones`. A clone whose fingerprint the baseline does not hold is
- *     new, and its line names both files by their paths below the repository's root, with their
- *     lines. An empty file list, or a scan that read no file, prints a line that starts `UNKNOWN`:
- *     it looked for no copy, so it fails.
+ *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
+ *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
+ *     and no `jscpd` key of a `package.json` in packages/dispatch changes its options. jscpd
+ *     compares the typescript files with the tsx ones (`--cross-formats`), so a copy from a `.ts`
+ *     file into a `.tsx` file is found. It reads the baseline on disk with `--fail-on-new-clones`.
+ *     A clone whose fingerprint the baseline does not hold is new, and its line names both files
+ *     by their paths below the repository's root, with their lines. An empty file list, or a scan
+ *     that read no file, prints a line that starts `UNKNOWN`: it looked for no copy, so it fails.
  * (2) The marks: it reads each `jscpd:ignore-start` in that same list of files, and each mark it
- *     reads carries a reason on its own line in its own comment: a letter or a digit in the text
- *     after the mark, up to the end of that comment where the mark sits in a block comment (or to
- *     the end of the line, where the comment does not close on it), and to the end of the line in
- *     a line comment.
+ *     reads carries a reason on its own line: a letter or a digit in the text after the mark, up
+ *     to the first end of a block comment (a `*` followed by a `/`) after it on that line, or to
+ *     the end of the line where none follows, whatever comment the mark is in.
  * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
@@ -49,7 +51,7 @@
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.
  */
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -61,19 +63,25 @@ const BASELINE = "web/scripts/jscpd-baseline.json";
 
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
-/** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx. */
+/** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx, and compares the
+ *  two formats with each other only under `--cross-formats`, which JSCPD_OPTIONS gives it. */
 const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".tsx"]);
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
 /** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
  *  baseline is recorded with the options it is read with. The paths come first, since
- *  `--fail-on-new-clones` takes an optional number. `--absolute` gives full paths that `repoPath`
- *  turns into paths below the repository's root. */
+ *  `--fail-on-new-clones` takes an optional number. A copy counts at 50 tokens and 5 lines;
+ *  `--min-lines` is jscpd's default, written out so it cannot drift. `--absolute` gives full paths
+ *  that `repoPath` turns into paths below the repository's root. */
 const JSCPD_OPTIONS: readonly string[] = [
   "--min-tokens",
   "50",
+  "--min-lines",
+  "5",
   "--format",
+  "typescript,tsx",
+  "--cross-formats",
   "typescript,tsx",
   "--no-colors",
   "--absolute",
@@ -334,6 +342,20 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
   return files;
 }
 
+/** `body` given JSCPD_OPTIONS with `--config` naming an empty configuration file, and the
+ *  directory that holds it, removed after `body`. Without `--config`, jscpd merges a `.jscpd.json`
+ *  and the `jscpd` key of a `package.json` in packages/dispatch into the options it is given. */
+function inRunDirectory(body: (options: readonly string[], dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "clone-gate-"));
+  try {
+    const config = join(dir, "jscpd.json");
+    writeFileSync(config, "{}");
+    body([...JSCPD_OPTIONS, "--config", config], dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** `--update-baseline`: jscpd rewrites the baseline from the tree on disk and prints how many
  *  fingerprints it added and removed. */
 function updateBaseline(
@@ -342,30 +364,31 @@ function updateBaseline(
   baselinePath: string,
   fault: Fault
 ): void {
-  const done = Bun.spawnSync({
-    cmd: [jscpd, ...paths, ...JSCPD_OPTIONS, "--update-baseline", "--reporters", "silent"],
-    cwd: PACKAGE_DIR,
-    stdout: "inherit",
-    stderr: "inherit",
+  inRunDirectory((options) => {
+    const done = Bun.spawnSync({
+      cmd: [jscpd, ...paths, ...options, "--update-baseline", "--reporters", "silent"],
+      cwd: PACKAGE_DIR,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (done.exitCode !== 0) {
+      fault(
+        annotation(
+          `clone baseline: jscpd --update-baseline exited ${done.exitCode}, so ${baselinePath} may not hold this tree's clones`,
+          baselinePath
+        )
+      );
+    }
   });
-  if (done.exitCode !== 0) {
-    fault(
-      annotation(
-        `clone baseline: jscpd --update-baseline exited ${done.exitCode}, so ${baselinePath} may not hold this tree's clones`,
-        baselinePath
-      )
-    );
-  }
 }
 
 /** Part (1): jscpd over the listed files with the baseline on disk; each new clone is a fault. */
 function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault): void {
-  const out = mkdtempSync(join(tmpdir(), "clone-gate-"));
-  try {
+  inRunDirectory((options, out) => {
     const done = run([
       jscpd,
       ...paths,
-      ...JSCPD_OPTIONS,
+      ...options,
       "--reporters",
       "json",
       "--output",
@@ -414,9 +437,7 @@ function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault
       );
       console.error(done.stderr.trimEnd());
     }
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  });
 }
 
 /** Part (2): each `jscpd:ignore-start` mark in the listed files says why on its own line. */
@@ -438,11 +459,8 @@ function marks(files: readonly ScanFile[], fault: Fault): void {
       const content = lines[index] ?? "";
       const at = content.indexOf(MARK_START);
       if (at === -1) continue;
-      const before = content.slice(0, at);
       const after = content.slice(at + MARK_START.length);
-      const open = before.lastIndexOf("/*");
-      const inBlock = open !== -1 && !before.includes("*/", open + 2);
-      const close = inBlock ? after.indexOf("*/") : -1;
+      const close = after.indexOf("*/");
       const reason = close === -1 ? after : after.slice(0, close);
       found += 1;
       if (!/[\p{L}\p{N}]/u.test(reason)) {
