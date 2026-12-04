@@ -1,4 +1,4 @@
-// The fixed-wait rule of packages/dispatch (R2 of INFRA-7719): each wait whose length is a clock's
+// The fixed-wait rule of packages/dispatch: each wait whose length is a clock's
 // and not the state the test needs. `biome/fixed-waits.json` holds it alone, and the census rule
 // `fixed-waits` (e2e/tools/census/rules/fixed-waits.ts) runs that config over the census's files
 // and compares each diagnostic with its allow-list, so the root biome.json does not load it.
