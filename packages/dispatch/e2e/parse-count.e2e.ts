@@ -1570,11 +1570,11 @@ test("the counter sees the parse a text served with no reading costs", async ({
     if (found === undefined) throw new Error(`the stripped walk has no ${surface}`);
     return found.parses;
   };
-  const failed = (walked: readonly SurfaceWalk[], served: boolean) =>
+  const failed = (walked: readonly SurfaceWalk[], trees: boolean) =>
     walked.flatMap(({ parses }) =>
       parses.failure === undefined
         ? []
-        : [`${parses.surface}, trees ${served ? "served" : "stripped"}: ${parses.failure}`]
+        : [`${parses.surface}, trees ${trees ? "served" : "stripped"}: ${parses.failure}`]
     );
   const words = pages.flatMap((surface, at) => {
     const drawn = served[at]?.words ?? [];
@@ -1588,15 +1588,15 @@ test("the counter sees the parse a text served with no reading costs", async ({
           ? []
           : [`${surface.name}: “${drawn[passage]}”, trees served, holds no “${seed}”`]
       ),
-      ...drawn.flatMap((words, passage) =>
-        read[passage] === words
+      ...drawn.flatMap((drawnWords, passage) =>
+        read[passage] === drawnWords
           ? []
-          : [`${surface.name}: “${read[passage]}”, trees stripped, is not “${words}”`]
+          : [`${surface.name}: “${read[passage]}”, trees stripped, is not “${drawnWords}”`]
       ),
     ];
   });
-  // Each page's counts in both walks, the evidence a description of this change prints: display,
-  // editor, stored, the stored-text reader's chunk asked for, and bodies posted to the worker.
+  // Printed so a run's log shows each page's counts in both walks: display, editor, stored, the
+  // stored-text reader's chunk asked for, and bodies posted to the worker.
   const countsOf = (walked: SurfaceWalk | undefined) =>
     walked === undefined
       ? "-"

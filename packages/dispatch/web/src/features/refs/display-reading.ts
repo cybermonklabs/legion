@@ -17,21 +17,20 @@
  */
 
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import {
   drawWithEngine,
   headlineOf,
   loadedEngine,
-  type MarkdownEngine,
   type MarkdownHeadline,
   NO_REFERENCE_NAMING,
   type ReferenceNaming,
   renderWithEngine,
   type SoftBreaks,
-  warmMarkdownRenderer,
 } from "./markdown-engine";
+import { useLoadedEngine } from "./parsed-references";
 
 /** The closed set of render-path surfaces whose missing-tree parses this module counts. */
 export type ReadingSurface =
@@ -100,15 +99,7 @@ function countParse(surface: ReadingSurface): void {
 /** How many parses this module ran in this process, for one surface or across all surfaces. */
 export function storedTextParses(surface?: ReadingSurface): number {
   if (surface !== undefined) return parseCounts[surface];
-  return (
-    parseCounts["issue-contents"] +
-    parseCounts["target-name"] +
-    parseCounts["decision-change"] +
-    parseCounts["spec-decided-by"] +
-    parseCounts["row-text"] +
-    parseCounts["node-line"] +
-    parseCounts["change-marks"]
-  );
+  return Object.values(parseCounts).reduce((total, count) => total + count, 0);
 }
 
 let readerState: StoredTextReaderState = "idle";
@@ -312,41 +303,19 @@ export function useDrawnStoredText(
   const parsedMarkdown = "markdown" in choice ? choice.markdown : undefined;
   const needsEngine = parsedMarkdown !== undefined;
 
-  const [engineState, setEngineState] = useState<{
-    readonly engine: MarkdownEngine | undefined;
-    readonly failed: boolean;
-  }>(() => ({
-    engine: needsEngine ? loadedEngine() : undefined,
-    failed: false,
-  }));
-  const engine = needsEngine ? (engineState.engine ?? loadedEngine()) : undefined;
-
-  useEffect(() => {
-    if (!needsEngine || engine !== undefined || engineState.failed) {
-      return;
-    }
-    let live = true;
-    warmMarkdownRenderer().then(
-      () => {
-        if (live) setEngineState({ engine: loadedEngine(), failed: false });
-      },
-      () => {
-        if (live) setEngineState({ engine: undefined, failed: true });
-      }
-    );
-    return () => {
-      live = false;
-    };
-  }, [engine, engineState.failed, needsEngine]);
+  // Only a text that must be parsed asks for the engine, and only while no load has resolved, so
+  // a text that carries its tree, or an empty one, starts no load.
+  const loaded = useLoadedEngine(needsEngine && loadedEngine() === undefined);
+  const engine = needsEngine ? (loaded.engine ?? loadedEngine()) : undefined;
 
   return useMemo<DrawnStoredText | { readonly status: "none" }>(() => {
     if (choiceTree !== undefined) return { status: "ready", tree: choiceTree };
     if (parsedMarkdown === undefined) return { status: "none" };
-    if (engine === undefined) return { status: engineState.failed ? "failed" : "loading" };
+    if (engine === undefined) return { status: loaded.failed ? "failed" : "loading" };
     countParse(surface);
     const parsed = engine.parse(parsedMarkdown, softBreaks)?.toJSON() as DisplayTree | undefined;
     return parsed === undefined ? { status: "refused" } : { status: "ready", tree: parsed };
-  }, [choiceTree, engine, engineState.failed, parsedMarkdown, softBreaks, surface]);
+  }, [choiceTree, engine, loaded.failed, parsedMarkdown, softBreaks, surface]);
 }
 
 /**

@@ -479,11 +479,13 @@ function decisionOf(
   const tree = decision.text_tree ?? node?.tree;
   // The one line is cut from the words `lineWordsRaw` reads, as every one-line place cuts a
   // node's, with none of the symbols the cell draws as formatting. A decision the tree holds no
-  // node for is read from its own text and its reading in the same way. Words the stored-text
-  // reader has not read yet are quoted by nothing until it has.
+  // node for is read from its own text and its reading in the same way, and its reading is
+  // remembered for the decision itself. Words the stored-text reader has not read yet are quoted
+  // by nothing until it has.
   const words = lineWordsRaw(
     node ?? { text: decision.text, tree: decision.text_tree },
-    "spec-decided-by"
+    "spec-decided-by",
+    node ?? decision
   );
   // The quote and the name a line gives it among others are cut from the one stood-in line, each
   // before its references are named, so no cut falls inside a word of a name.
@@ -511,6 +513,27 @@ function decisionOf(
   };
 }
 
+/** The holders an answer's chosen labels are remembered under (`labelHolder`), by the answer's
+ *  list of labels: one object for each label, at the label's index. */
+const labelHolders = new WeakMap<readonly string[], object[]>();
+
+/** The holder of the label at `index` of `selected`, the same object each time it is asked for.
+ *  The reading module remembers one reading for each holder (`storedTextReading`), so two labels
+ *  read under one holder each replace the other's reading. */
+function labelHolder(selected: readonly string[], index: number): object {
+  let holders = labelHolders.get(selected);
+  if (holders === undefined) {
+    holders = [];
+    labelHolders.set(selected, holders);
+  }
+  let holder = holders[index];
+  if (holder === undefined) {
+    holder = {};
+    holders[index] = holder;
+  }
+  return holder;
+}
+
 /** A person's answer to `ask` as the column draws it: the first sentence of the words it opens
  *  with (`firstBlockWordsRaw`) with each reference named, or the options they chose where they
  *  wrote none (R5), with the whole answer as stored wherever it is not what the quote draws, and
@@ -536,8 +559,9 @@ function answerDecision(
   // An option's label is a plain line too, and markdown as the answer is, read the same way from
   // the server's reading of it where the read sent one (`selectedTrees`), so each reference it
   // cites is named as the quote names one, wherever the options are drawn: the quote, the cell's
-  // line of what was chosen, each line naming the decision. Each label is remembered for the
-  // answer's list of them, so reading one keeps the answer's own reading. The quote and the name a
+  // line of what was chosen, each line naming the decision. Each label is remembered under a
+  // holder of its own, for as long as the answer's list of labels lives (`labelHolder`), so
+  // reading one keeps every other label's reading and the answer's own. The quote and the name a
   // line gives it among others are cut from the one stood-in line, each before its references are
   // named.
   const labels = answer.selected.map((label, index) => {
@@ -545,7 +569,7 @@ function answerDecision(
       label,
       answer.selectedTrees?.[index],
       "spec-decided-by",
-      answer.selected
+      labelHolder(answer.selected, index)
     );
     return read === undefined ? undefined : references.standIn(firstBlockWordsRaw(read));
   });

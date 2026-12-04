@@ -86,9 +86,7 @@ export function VersionView({
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   // The server's reading of this version's text, in its version mode: what the editor draws,
-  // with no parse of its own. `DisplayTree` is the same JSON `DocumentJSON` describes - one
-  // ProseMirror node - typed openly because a response carries whatever the server's schema
-  // wrote.
+  // with no parse of its own.
   const tree = isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined;
   // The version's own markdown, beside its display tree; `features/refs/display-reading.ts`
   // (`storedTextChoice`) decides whether the read-only editor draws the tree or imports the
@@ -176,6 +174,8 @@ export function VersionView({
       // deep-linked into is drawn already, and serializing the whole document again would buy
       // nothing.
       const choice = storedTextChoice(markdown, tree);
+      // `DisplayTree` is the same JSON `DocumentJSON` describes - one ProseMirror node - typed
+      // openly because a response carries whatever the server's schema wrote.
       const chosenTree = "tree" in choice ? (choice.tree as DocumentJSON) : undefined;
       if ("markdown" in choice) {
         editor.setMarkdown(choice.markdown);

@@ -205,9 +205,9 @@ function paragraphOf(lines: readonly string[]): DisplayTree {
 }
 
 /** The reading of a stored text by the parse alone (`STORED_TEXT_PARSE`), with no plain path and
- *  nothing remembered: what `storedReading` reads a text by where it holds no reading of it, and
- *  what a test holds the plain path (`plainReading`) equal to. The text's link reference
- *  definitions are read only once a reference link asks for one (`definedLinks`). */
+ *  nothing remembered: what `storedReading` reads a text by where the text holds markup
+ *  (`isPlainText`), and what a test holds the plain path (`plainReading`) equal to. The text's
+ *  link reference definitions are read only once a reference link asks for one (`definedLinks`). */
 export function parsedReading(markdown: string): DisplayTree {
   const root = fromMarkdown(markdown, STORED_TEXT_PARSE);
   let defined: ReadonlyMap<string, DisplayTree> | undefined;

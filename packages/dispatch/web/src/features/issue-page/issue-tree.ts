@@ -522,7 +522,8 @@ export function lineReading(node: {
  * while the stored-text reader loads, which the caller draws as not read yet. A title - the
  * issue's and a child issue's - is no markdown and is read as one text run (`titleReading`), as
  * its one line is projected (`lineReading`). A `TreeNode` passes as it is, and a decision as
- * `{ text, tree: text_tree }`. The reading is remembered for the node while the node lives.
+ * `{ text, tree: text_tree }`. The reading is remembered for `holder` while it lives: the node
+ * itself, or the object a caller names for a node it builds anew on each call.
  */
 export function lineWordsRaw(
   node: {
@@ -530,12 +531,13 @@ export function lineWordsRaw(
     readonly tree?: DisplayTree;
     readonly type?: NodeType;
   },
-  surface: ReadingSurface
+  surface: ReadingSurface,
+  holder: object = node
 ): string | undefined {
   if (node.type === "issue" || node.type === "child_issue") {
     return firstBlockWordsRaw(titleReading(node.text)).replace(/\s+/gu, " ").trim();
   }
-  const reading = storedTextReading(node.text, node.tree, surface, node);
+  const reading = storedTextReading(node.text, node.tree, surface, holder);
   if (reading === undefined) return undefined;
   // The reading the read sent is read as it stands; the stored-text reader's has its white space
   // collapsed, as above.

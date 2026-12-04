@@ -276,6 +276,28 @@ test("an answer with no prose is quoted by its chosen label's reading", () => {
   expect(storedTextParses("spec-decided-by") - before, "a label read with no reading").toBe(1);
 });
 
+// R5: an answer of two chosen options reads each label once, however many times the filter reads
+// the tree. The reading module remembers one reading for each holder (`storedTextReading`), so
+// each label is remembered under a holder of its own: two labels under one holder each replace
+// the other's reading, and every pass of the filter parses both again.
+test("two chosen labels with no readings are each parsed once over two passes of the filter", () => {
+  const tree = issueTree([
+    readQuestion(
+      answeredAsk("ask-1", {
+        selected: ["The **brass** sextant", "The *steel* compass"],
+        text: "",
+      })
+    ),
+    statement("r1"),
+  ]);
+  const before = storedTextParses("spec-decided-by");
+  const first = bodyOf(tree, ANSWERED)[0]?.runs[0]?.decision;
+  const second = bodyOf(tree, ANSWERED)[0]?.runs[0]?.decision;
+  expect(first?.chose).toEqual(["The brass sextant", "The steel compass"]);
+  expect(second?.chose).toEqual(["The brass sextant", "The steel compass"]);
+  expect(storedTextParses("spec-decided-by") - before).toBe(2);
+});
+
 // The stored-text reader counts each parse under the view that asked for it: the Spec filter's
 // quote of an agent's decision with no reading is the Spec filter's parse, and none of the
 // Contents list's, though both read a node's line by the same rule (`lineWordsRaw`).

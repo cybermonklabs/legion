@@ -193,10 +193,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 // tree. A block draws its text_tree (blockTrees), and an issue's title and a document's name are
 // drawn as the characters they are, so none of them is given one.
 func postNameTrees(answers []model.ReferenceTarget, trees bool) {
-	if !trees {
-		return
-	}
-	shapeBuilt(true, func(reader *displayTreeReader) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			answer := &answers[index]
 			switch answer.Kind {

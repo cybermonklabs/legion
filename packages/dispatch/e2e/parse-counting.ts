@@ -76,13 +76,19 @@ type ReaderKind = (typeof readerKinds)[keyof typeof readerKinds];
 /** How many call sites of each reader one rewrite replaced, by kind. */
 export type RewrittenCallSites = Readonly<Record<ReaderKind, number>>;
 
+/** The property name each kind's calls go through: `readerKinds` read from kind to reader, which
+ *  is what the page's `count` answers. */
+const readerOfKind = Object.fromEntries(
+  Object.entries(readerKinds).map(([reader, kind]) => [kind, reader] as const)
+);
+
 /** The prelude every rewritten asset carries, so the first one to run defines the counter for the
  *  page and for the parse worker alike. */
 const prelude =
   "globalThis.__dispatchParseCounts ??= { display: 0, editor: 0, stored: 0, workerRequests: 0 };" +
   "globalThis.__dispatchCountParse ??= (kind) => {" +
   "globalThis.__dispatchParseCounts[kind] += 1;" +
-  'return kind === "editor" ? "setMarkdown" : kind === "stored" ? "storedReading" : "parseMarkdown";' +
+  `return ${JSON.stringify(readerOfKind)}[kind];` +
   "};";
 
 /** `source` with every reader's call site counted, and how many of each kind were rewritten. */

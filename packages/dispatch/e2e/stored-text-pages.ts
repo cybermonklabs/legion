@@ -9,10 +9,10 @@
  *  History). `e2e/__tests__/stored-text-pages.test.ts` holds the inventory to those lists both
  *  ways, and `e2e/parse-count.e2e.ts` walks `storedTextSurfaces`, in this order.
  *
- *  An exclusion is one of two kinds only: a text Dispatch does not store (a live turn's streamed
- *  frames), and an edit path, where the writer's editor takes the stored text in as Markdown. A
+ *  An exclusion is one of three kinds: a text Dispatch does not store (a live turn's streamed
+ *  frames); an edit path, where the writer's editor takes the stored text in as Markdown; and a
  *  page whose answer carries no tree at this head (`/people/:login`, until INFRA-7366's
- *  person-node tree) is excluded until it does.
+ *  person-node tree), which is excluded until it does.
  *
  *  This module holds data only, and imports types alone, so the bun test reads it without
  *  Playwright and the browser spec reads it without the web build. */
@@ -165,9 +165,10 @@ export const storedTextRoutes = {
   "/agents/:sessionId/artifacts/:slug": { surfaces: ["an agent's artifact page"] },
   "/agents/:sessionId/live": {
     excluded:
-      "A live turn's streamed frames and their reasoning, a frame that repeats a stored " +
-      "message's body included, are texts Dispatch does not store (`UNTREED_ROWS`' " +
-      "`agent-turn-text` and `agent-turn-reasoning`, web/src/features/refs/surface-lists.test.ts; " +
+      "A live turn's streamed text frames, a frame that repeats a stored message's body " +
+      "included, are the session's transcript, which Dispatch does not store, and carry no " +
+      "tree; nor does the reasoning beside them (`UNTREED_ROWS`' `agent-turn-reasoning`, " +
+      "web/src/features/refs/surface-lists.test.ts; " +
       "dispatch://INFRA-7678/comment/de5e2580-65e2-45bb-901c-89f4d371fcab). The messages and " +
       "replies Dispatch stores are walked with the session's stream turned off.",
     surfaces: ["the live agent page (stored messages and replies)"],

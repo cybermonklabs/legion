@@ -52,15 +52,9 @@ function withQueries(children: ReactNode): ReactNode {
 }
 
 function surfaceSnapshot(): Record<ReadingSurface, number> {
-  return {
-    "change-marks": storedTextParses("change-marks"),
-    "decision-change": storedTextParses("decision-change"),
-    "issue-contents": storedTextParses("issue-contents"),
-    "node-line": storedTextParses("node-line"),
-    "row-text": storedTextParses("row-text"),
-    "spec-decided-by": storedTextParses("spec-decided-by"),
-    "target-name": storedTextParses("target-name"),
-  };
+  return Object.fromEntries(
+    ALL_SURFACES.map((surface) => [surface, storedTextParses(surface)])
+  ) as Record<ReadingSurface, number>;
 }
 
 function surfaceDeltas(before: Record<ReadingSurface, number>): Record<ReadingSurface, number> {
