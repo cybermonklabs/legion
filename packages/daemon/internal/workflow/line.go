@@ -136,9 +136,9 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // PlaceOf is the first place of w's line that runs as p, the place of the first position of the
 // line that holds p (record.PlaceOn): the step of the line that runs as p, at its place from 1, or the
-// retro or the merge at place 0. A phase the line does not hold has no place. Two steps that run as
-// step are two places, so a reader of where the task stands reads placeIn, and PlaceOf serves a
-// phase that stands once in its line.
+// retro or the merge at place 0. A phase the line does not hold has no place. Any phase can stand at
+// two places of a line, two steps of one role or two steps that run as step, so a reader of where the
+// task stands reads placeIn, and PlaceOf answers the first.
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.PlaceOn(w.Line, p)
 }
