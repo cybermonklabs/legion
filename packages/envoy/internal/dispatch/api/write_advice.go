@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type adviceAsk struct {
@@ -298,21 +298,17 @@ const declinedAskHeadUnits = 200
 // declinedAskHeadUnits UTF-16 units with an ellipsis where it was cut, so a reader is never
 // shown a sentence that stops for no reason.
 //
-// The count is itemblocks.Units16's, the unit the rest of this package bounds a text in, and
-// the walk reads whole runes, so a character whose UTF-16 form is a surrogate pair is carried
-// whole or not at all (model.EventBody cuts the same way). A combining sequence can still be
-// cut in two, exactly as textHead's own slice cuts one: the two sides agree, and the mark that
-// is left behind sits on the ellipsis.
-func declinedAskHead(text string) string {
-	flat := strings.Join(strings.Fields(text), " ")
-	units := 0
-	for index, r := range flat {
-		if units+utf16.RuneLen(r) > declinedAskHeadUnits {
-			return flat[:index] + "…"
-		}
-		units += utf16.RuneLen(r)
+// The cut is text.HeadUnits16's, in the unit the rest of this package bounds a text in, of
+// whole runes, so a character whose UTF-16 form is a surrogate pair is carried whole or not at all
+// (model.EventBody cuts the same way). A combining sequence can still be cut in two, exactly as
+// textHead's own slice cuts one: the two sides agree, and the mark that is left behind sits on the
+// ellipsis.
+func declinedAskHead(body string) string {
+	head, cut := text.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
+	if cut {
+		return head + "…"
 	}
-	return flat
+	return head
 }
 
 // declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it

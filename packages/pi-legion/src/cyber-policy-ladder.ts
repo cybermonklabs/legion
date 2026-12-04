@@ -15,9 +15,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
 
 /**
  * What a Legion role does when OpenAI refuses its turn under `cyber_policy`, before anything
- * reaches the daemon. The operator asked for a retry ladder before a hold: a plain retry, a retry
- * with a message appended, a compacted retry, and then a weaker model of the same family from the
- * configured fallback chain, never another family. A content filter is often stochastic, so the
+ * reaches the daemon. A content filter is often stochastic, so the
  * same request can pass a second time.
  *
  * One pass of four rungs, one try each, each after its own wait:

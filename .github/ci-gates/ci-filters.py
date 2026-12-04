@@ -35,6 +35,10 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                            "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
                            "reads every action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
+    (".github/scripts/ci_ok_classes.py", "`.github/scripts/ci_filter_coverage.py#import ci_ok_classes` reads ci-ok's "
+                                         "classes through it for rule 7"),
+    (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "
+                                         "rule 7 holds to ci.yaml's if:s"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
@@ -48,6 +52,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                  "its directory walk, its constraint-name reader, is_tag, platforms and its go list "
                  "stream decoder"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
+    ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),
     (CLIENT_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (INFRA_TARGETS, "ci_job_reads.py expands the notices runs over it"),
@@ -63,6 +68,12 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                              "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls; so does "
                              "ci_report_rule.py's check_report_steps, which holds a job of any of them that runs the "
                              "results action to its list of go test lines"),
+    # Rule 27 (m) reads the spec files directly in .dispatch/spec, which holds no file on main; the
+    # read names .dispatch whole because a read that matches no file is refused, as envoy-go-build's
+    # read of the same directory does.
+    (".dispatch/**", "ci_workflow_rules.py's check_ci_results_workflow, rule 27 (m), reads each spec file of "
+                     ".dispatch/spec and holds the job each program check names to a job of ci-results.yaml that "
+                     "reports, so a change to a spec file must run this check"),
     # Every filter is computed from two sets this check reads in every Go file: the //ci: lines
     # of the tests, and the repository's Go test files the `!` patterns keep a filter off. A test
     # file added, deleted or given a //ci: line anywhere changes what the changes job computes, so

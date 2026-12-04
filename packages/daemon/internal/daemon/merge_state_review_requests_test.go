@@ -354,9 +354,9 @@ func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
 	rig.refuseREST.Store(true)
 	rig.start(t)
-	testwait.Eventually(t, "the base's read to end the round", func() bool {
+	testwait.Eventually(t, "the base's read to end the round and log its follow line", func() bool {
 		got, _ := capturePhase(t, rig.pool)
-		return got == phase.Accepting
+		return got == phase.Accepting && len(rig.follows(t)) > 0
 	})
 	const climbRead = "read GitHub's merge state for an issue whose read was asked for"
 	refused := loggedLines(t, rig.logs.String(), climbRead)
@@ -422,7 +422,7 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseRead(ghrepo.MustParse("acme/widgets"), "main", map[string]string{"CAPTURE-1": "code"}, false)
+	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
 	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
 		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
 	})

@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// gcloudChildFile is the variable that names the file the stub gcloud's child writes its pid to
-// (GcloudStubIn). The child inherits it, so it also marks the child's environment as this test's
-// (ours).
 const gcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
 
 // GcloudChild is the child of the stub gcloud GcloudStubIn writes, by the file it writes its pid
@@ -76,7 +73,6 @@ func (c GcloudChild) CleanUp(t *testing.T) {
 	c.Kill(t, pid)
 }
 
-// Pid is the pid the child wrote, 0 while it has written none.
 func (c GcloudChild) Pid() int {
 	data, err := os.ReadFile(c.PidFile)
 	if err != nil {

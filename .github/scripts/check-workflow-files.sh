@@ -72,15 +72,20 @@
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
-#      word for word (GitHub evaluates the name only where the job runs); named by an expression
-#      that can yield the check's name in any other form, which this rule cannot read; and, in its
+#      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' ||
+#      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
+#      (GitHub evaluates the name only where the job runs); named by an expression that can yield
+#      the check's name in any other form (in an arm between the first and the last, or in the
+#      first of four arms or more), which this rule cannot read; and, in its
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
-#      its condition fails (the `ci-ok (dispatch)` name of the main CI workflow) is evaluated wherever its job runs, and
+#      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
+#      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF,
-#      `.github/workflows/ci.yaml#private-names`) is held to its own `if:` but sets no condition for the other jobs of its
+#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
+#      condition, `.github/workflows/ci.yaml#private-names`) is held to its `if:` as any other is
+#      but sets no condition for the other jobs of its
 #      file, since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
@@ -353,10 +358,14 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
                           f"with no signal on the head." + limits(path))
 
 
-# Rule 9. A name that yields a check only where a condition holds: `<condition> && '<check>' ||
-# '<other>'`, the whole of it in one `${{ }}` or in none, a quote in a literal written twice.
-NAMED_CHECK = re.compile(r"^\s*(?:\$\{\{)?\s*(?P<condition>.*?)\s*&&\s*'(?P<check>(?:[^']|'')*)'\s*\|\|\s*"
-                         r"'(?P<other>(?:[^']|'')*)'\s*(?:\}\})?\s*$", re.S)
+# Rule 9. A name that yields a check only where a condition holds, read arm by arm:
+# `<condition> && '<check>' || '<other>'`, or `<condition> && '<check>' || <second condition> &&
+# '<other>' || '<last>'`, the whole of it in one `${{ }}` or in none, a quote in a literal written
+# twice. An arm ends at the first `&& '<name>' ||` after its start, so each name is read beside the
+# condition that yields it, and a later arm's name is never taken for the first's.
+NAME_OPEN = re.compile(r"\s*(?:\$\{\{)?\s*")
+NAME_ARM = re.compile(r"(?P<condition>.*?)\s*&&\s*'(?P<name>(?:[^']|'')*)'\s*\|\|\s*", re.S)
+NAME_LAST = re.compile(r"'(?P<name>(?:[^']|'')*)'\s*(?:\}\})?\s*")
 QUOTED_LITERAL = re.compile(r"'((?:[^']|'')*)'")
 # The workflow whose call a caller must hold the queue beside (rule 9's last clause), and the check
 # it posts.
@@ -389,6 +398,19 @@ def carried_names(name: str) -> set[str]:
     if "${{" not in name:
         return {name}
     return {unquote(q) for q in QUOTED_LITERAL.findall(name)}
+
+
+def name_arms(name: str) -> list[tuple[str, str]] | None:
+    """A name's arms in rule 9's form, in order: each `<condition> && '<name>'` as its condition's
+    words and its name, and the last, `'<name>'`, with no condition; None for any other form."""
+    arms, at = [], NAME_OPEN.match(name).end()
+    while (last := NAME_LAST.fullmatch(name, at)) is None:
+        arm = NAME_ARM.match(name, at)
+        if arm is None:
+            return None
+        arms.append((condition_text(arm.group("condition")), unquote(arm.group("name"))))
+        at = arm.end()
+    return arms + [("", unquote(last.group("name")))] if arms else None
 
 
 def check_check_posters(path: Path, jobs: dict) -> None:
@@ -434,26 +456,30 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         yields = carried_names(name) & set(REQUIRED_CHECKS)
         if not yields:
             continue
-        match = NAMED_CHECK.match(name)
-        if match is None:
+        arms = name_arms(name)
+        required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
+        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
-                          f"'<another name>' }}}}`, with the job's `if:` as its condition."
+                          f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
+                          f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
+                          f"|| '<another name>' }}}}` with `if: (<condition>) || <second condition>`."
                           + limits(path))
             continue
-        check = unquote(match.group("check"))
-        if check not in REQUIRED_CHECKS:
-            continue  # it yields the check only where its condition fails (the header's rule 9)
+        if 0 not in required:
+            continue  # it yields the check only where its conditions fail (the header's rule 9)
+        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
         if check == CI_VERDICT:
             verdict_named = True
-        wanted = condition_text(match.group("condition"))
-        if wanted != own:
+        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        if runs != own:
+            named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
-                          f"requires, where `{wanted}` holds, and runs where "
+                          f"requires, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
-                          f"GitHub evaluates the name only where the job runs, so the two must be "
-                          f"one text, or the check is posted where it should not be, or "
+                          f"GitHub evaluates the name only where the job runs, so its `if:` must be "
+                          f"`{runs}`, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
         # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
         # request out of the queue, so it sets no condition for the other jobs of its file: the

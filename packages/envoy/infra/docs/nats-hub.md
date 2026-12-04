@@ -147,7 +147,8 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls included, with a plain `notifications.>` subscribe nothing uses any more. Give it that
+  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
   `machineId` instead, since a session holding this set could create, pull and delete any
@@ -173,6 +174,9 @@ It refuses:
   `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
   entries and that delete, for its project.
+
+  The set holds nothing of the task bucket `legion_tasks`, whose one writer is the daemon: the
+  daemon code that writes the bucket brings the daemon's grant.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
@@ -224,6 +228,16 @@ every registration that asks for consumer delivery `503 no_grant`, so a session 
 through it is not registered at all and receives nothing until its listener's grant carries the
 session consumers. Every set above subscribes to the role lanes in the queue group every listener
 shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
+
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
+other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
+Legion daemon's record of each claim's current task: its stream's info, its direct and
+stored-message gets, its watch's consumer create and delete and their flow-control replies, with
+which a listener that gives consumer delivery relays each claim's value to the session holding the
+claim's role. They hold no create, update or write of the bucket, whose one writer is the daemon.
+The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
+`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
+daemon code that writes the bucket brings the daemon's grant.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -893,6 +907,12 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
+The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
+nothing of it; that changes the rendered users of every hub with a `listener` or a
+`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with neither keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

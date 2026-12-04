@@ -2,7 +2,12 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
 import type { HandoffSummary, IssueSteps } from "../../api/types";
-import { pageInkText, pageLineBorder, pageMutedText, pageQuietText } from "../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
@@ -38,15 +43,7 @@ export function HistoryTasks({
   // read already out (`retryRead`), and hands the focus it held to the heading as its line goes.
   const runsRetry = useRetryHandOff(() => heading.current);
   const handoffsRetry = useRetryHandOff(() => heading.current);
-  // The experiment and the variant the newest run's records name, once, above the list: the
-  // steps model's own line (`stepVariant`), as today's Steps tab draws it.
   const variant = runs.data === undefined ? null : stepVariant(runs.data);
-  // The groups of the tasks of the runs read, under that line and above the list (`TaskGroup`):
-  // what today's Steps tab draws of a task besides its runs, which are entries of the list. Each
-  // task in the server's order (`stepTasks`), the tasks of the issue's plan first, with a line of
-  // needs (`taskNeedsLine`), with steps the plan gives it, or none of whose steps has run has a
-  // group; a task with none of the three - one the plan does not hold, which ran - has none: its
-  // runs' entries are all the history draws of it.
   const groups = useMemo(
     () =>
       (runs.data === undefined ? [] : stepTasks(runs.data)).filter(
@@ -54,8 +51,6 @@ export function HistoryTasks({
       ),
     [runs.data]
   );
-  // A handoff's page address whose id the answered list does not hold says that no such handoff
-  // exists, under the heading; while the list holds no answer, its own line says why instead.
   const handoffMissing =
     handoffId !== undefined &&
     handoffs.data !== undefined &&
@@ -152,9 +147,6 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   );
 }
 
-/** Where a step of the plan stands, as the Steps tab says it: `not started` before any run of it,
- *  in the quiet grey, then where its newest run stands, in the words and the colour of a run's
- *  result (`StateWords`). */
 function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   if (step.state === "not started") {
     return (

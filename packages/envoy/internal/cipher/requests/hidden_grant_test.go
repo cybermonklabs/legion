@@ -132,7 +132,7 @@ func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 			adopter, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 			nameProjects(t, m, adopter, c.adopts...)
 			// An adoption moves the session's grant and its request to the enrollment of the box the
-			// session runs on now (enroll.adopt); the record keeps the enrollment that asked.
+			// session runs on now (enroll.Service.adopt); the record keeps the enrollment that asked.
 			if _, err := m.Store.Pool.Exec(t.Context(), `with moved as (update grants set enrollment_id=$2 where id=$1 returning request_id)
 				update requests set enrollment_id=$2 where id=(select request_id from moved)`, grantID, adopter); err != nil {
 				t.Fatalf("move the grant to the adopting enrollment: %v", err)
