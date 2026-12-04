@@ -604,6 +604,12 @@ func runFold(ctx context.Context, args []string, stdout io.Writer) error {
 	return nil
 }
 
+// runReplay replays the record at --record through the evaluator in a database of its own, prints
+// the report (replay.Report.String) to stdout and to --report where set, and returns the exit
+// status replay.ExitCode gives it, with each of the report's reasons on stderr where it is 1: a
+// verdict that breaks a rule, an unchecked item that names no unread fact of the record or whose
+// verdict posts a new success, a question the record holds no answer for, or a request the fakes
+// do not serve. An unchecked item that names an unread fact of the record fails nothing (R3).
 func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) (int, error) {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	var recordPath, databaseURL, reportPath, windowRaw string

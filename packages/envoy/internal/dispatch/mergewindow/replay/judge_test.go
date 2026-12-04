@@ -102,7 +102,8 @@ func TestJudgeDecidesEachRuleFromTheRecordAlone(t *testing.T) {
 
 // A holder that is a layer of a GitHub stack may hold at the rank of a ready layer above it (R7),
 // which the judge does not follow: #1's line held by #2, a stack layer whose own rank is below
-// #1's, is unchecked by (a), not a break of it.
+// #1's, is unchecked by (a), not a break of it. No unread fact of the record explains it, so it
+// names none, and the report is not Ok and exits 1 for it.
 func TestJudgeLeavesAStackedHoldersRankUnchecked(t *testing.T) {
 	t.Parallel()
 	rec := judgeRecord(true)
@@ -126,11 +127,129 @@ func TestJudgeLeavesAStackedHoldersRankUnchecked(t *testing.T) {
 	for _, u := range j.Unchecked {
 		if u.Rule == RuleHeld {
 			held = append(held, fmt.Sprintf("#%d: %s", u.Pull, u.Reason))
+			if u.Unread != nil {
+				t.Errorf("the judge's (a) on #%d names the unread fact %+v, want none: the record holds no Unread", u.Pull, *u.Unread)
+			}
 		}
 	}
 	want := "#1: #2 is a layer of GitHub stack 7 on main: the judge follows no stack's ranks"
 	if !slices.Equal(held, []string{want}) {
 		t.Errorf("the judge leaves (a) unchecked as %q, want %q", held, want)
+	}
+	report := NewReport(rec, res, j, nil)
+	if reason := "1 unchecked items that name no unread fact of the record"; !slices.Contains(report.Reasons(), reason) || report.Ok() || ExitCode(report) != 1 {
+		t.Errorf("the report gives the reasons %q and exit code %d, want %q among them and exit code 1:\n%s", report.Reasons(), ExitCode(report), reason, report)
+	}
+	if !strings.Contains(report.String(), "    names no unread fact of the record\n") {
+		t.Errorf("the report does not say that the unchecked (a) names no unread fact:\n%s", report)
+	}
+}
+
+// Where a rule's facts at a post's moment hold a fact that the record holds as unread, the judge
+// leaves that rule unchecked for the post and names that Unread of the record, as data: the queue
+// stays of a queued pull request leave (d) unchecked at its head's posts that are no success, as
+// #4601's did in legion's week to 2026-11-29, and a holder's reviews, or Dispatch's issue of it,
+// leave (a) and (c) unchecked. None of them is a break or a reason to fail: the report is Ok and
+// exits 0, and it prints each item's unread fact with its kind and span. An unchecked item that
+// no Unread of the record explains (a line of a pull request at a head the record does not hold it
+// at) names none and fails the report; so does one on a post that is a new success, whatever fact
+// it names, and (e) is still checked on that post.
+func TestJudgeNamesTheUnreadFactOfAnUncheckedItem(t *testing.T) {
+	t.Parallel()
+	post := func(d time.Duration, head byte, conclusion string, line mergewindow.PullRequestVerdict) Post {
+		return Post{At: at(d), Head: recSHA(head), Method: http.MethodPost, Conclusion: conclusion,
+			Verdict: &mergewindow.HeadVerdict{Head: recSHA(head), Conclusion: conclusion, PullRequests: []mergewindow.PullRequestVerdict{line}}}
+	}
+	unreadOfOne := func(fact, kind string) []Unread {
+		return []Unread{{Fact: fact, Pull: 1, Kind: kind, From: at(0), To: at(time.Hour)}}
+	}
+	queued := mergewindow.PullRequestVerdict{Number: 1, Kind: mergewindow.Queued}
+	heldByOne := mergewindow.PullRequestVerdict{Number: 2, Kind: mergewindow.Held, Holders: []mergewindow.Holder{{Number: 1, Layer: 1}}}
+	for _, row := range []struct {
+		name   string
+		unread []Unread
+		// queued puts #1 in the merge queue from before the window.
+		queued            bool
+		posts             []Post
+		breaks, unchecked []string
+		// named is whether each unchecked item names the record's one Unread.
+		named   bool
+		reasons []string
+	}{
+		{
+			name:   "the queue stays of a queued pull request leave (d) unchecked",
+			unread: unreadOfOne("the merge queue stays of #1", UnreadQueue), queued: true,
+			posts:     []Post{post(time.Minute, 'b', "failure", queued), post(2*time.Minute, 'b', "failure", queued)},
+			unchecked: []string{"(d) #1 post 0", "(d) #1 post 1"}, named: true,
+		},
+		{
+			name:      "a holder's reviews leave (a) and (c) unchecked",
+			unread:    unreadOfOne("the reviews of #1", UnreadReviews),
+			posts:     []Post{post(time.Minute, 'c', "failure", heldByOne)},
+			unchecked: []string{"(a) #2 post 0", "(c) #2 post 0"}, named: true,
+		},
+		{
+			name:      "Dispatch's issue of a holder leaves (a) and (c) unchecked",
+			unread:    unreadOfOne("the Dispatch issue of #1", UnreadAttribution),
+			posts:     []Post{post(time.Minute, 'c', "failure", heldByOne)},
+			unchecked: []string{"(a) #2 post 0", "(c) #2 post 0"}, named: true,
+		},
+		{
+			name:      "a line at a head the record does not hold its pull request at names no unread fact",
+			posts:     []Post{post(time.Minute, 'e', "failure", heldByOne)},
+			unchecked: []string{"() #2 post 0"},
+			reasons:   []string{"1 unchecked items that name no unread fact of the record"},
+		},
+		{
+			name:   "an unchecked item on a new success fails the report, and (e) is still checked there",
+			unread: unreadOfOne("the Dispatch issue of #1", UnreadAttribution),
+			posts:  []Post{post(time.Minute, 'b', "success", mergewindow.PullRequestVerdict{Number: 1, Kind: mergewindow.Free})},
+			breaks: []string{"(e) #1 post 0"}, unchecked: []string{"(b) #1 post 0"}, named: true,
+			reasons: []string{"1 rule breaks", "1 unchecked items whose verdict posts a new success"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rec := judgeRecord(true)
+			rec.Unread = row.unread
+			if row.queued {
+				rec.Pulls[0].Queue = []QueueStay{{Entered: at(-30 * time.Minute)}}
+			}
+			if err := rec.Validate(); err != nil {
+				t.Fatalf("the record: %v", err)
+			}
+			res := &Result{Posts: row.posts}
+			j := Judge(rec, res)
+			report := NewReport(rec, res, j, Merges(rec, res))
+			var breaks, unchecked []string
+			for _, b := range j.Breaks {
+				breaks = append(breaks, fmt.Sprintf("(%s) #%d post %d", b.Rule, b.Pull, b.Post))
+			}
+			for _, u := range j.Unchecked {
+				unchecked = append(unchecked, fmt.Sprintf("(%s) #%d post %d", u.Rule, u.Pull, u.Post))
+				if named := u.Unread != nil; named != row.named || named && u.Unread != &rec.Unread[0] {
+					t.Errorf("the unchecked (%s) on #%d at post %d names the Unread %v, want the record's own %v (named %v): %s", u.Rule, u.Pull, u.Post, u.Unread, rec.Unread, row.named, u.Reason)
+				}
+			}
+			if !slices.Equal(breaks, row.breaks) || !slices.Equal(unchecked, row.unchecked) {
+				t.Errorf("the judge found breaks %v and unchecked %v, want %v and %v:\n%s", breaks, unchecked, row.breaks, row.unchecked, report)
+			}
+			code := 0
+			if len(row.reasons) > 0 {
+				code = 1
+			}
+			if !slices.Equal(report.Reasons(), row.reasons) || report.Ok() != (code == 0) || ExitCode(report) != code {
+				t.Errorf("the report gives the reasons %q and exit code %d, want %q and %d:\n%s", report.Reasons(), ExitCode(report), row.reasons, code, report)
+			}
+			says := "    names no unread fact of the record\n"
+			if row.named {
+				u := rec.Unread[0]
+				says = fmt.Sprintf("    unread fact: %s (%s, from %s to %s)\n", u.Fact, u.Kind, stamp(u.From), stamp(u.To))
+			}
+			if !strings.Contains(report.String(), says) {
+				t.Errorf("the report does not say %q of its unchecked items:\n%s", says, report)
+			}
+		})
 	}
 }
 
@@ -437,7 +556,8 @@ func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
 // A pull request based on the default branch with no open pull request based on its head branch
 // is judged as its own run whatever its stack read (read, unread, or none), unless a stack read
 // names another trunk. With an open pull request based on its head branch, the judge keeps
-// leaving its line unchecked.
+// leaving its line unchecked, naming the record's Unread of its stack where its stack is unread
+// and no unread fact where its stack read names another trunk.
 func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
 	t.Parallel()
 	seven := 7
@@ -455,6 +575,8 @@ func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
 		setup         func(*Record)
 		wantChecked   int
 		wantUnchecked string
+		// wantUnread is whether the unchecked line names the record's Unread of the stack.
+		wantUnread bool
 	}{
 		{
 			name: "unread stack, no layer above",
@@ -470,6 +592,7 @@ func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
 				rec.Unread = []Unread{{Fact: "the stack of #1", Pull: 1, Kind: UnreadStack, From: at(0), To: at(time.Hour)}}
 			},
 			wantUnchecked: "the stack of #1 not read: the judge follows no stack",
+			wantUnread:    true,
 		},
 		{
 			name: "unread stack, closed layer above",
@@ -514,7 +637,10 @@ func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
 				return
 			}
 			if len(j.Unchecked) != 1 || j.Unchecked[0].Rule != "" || j.Unchecked[0].Pull != 1 || j.Unchecked[0].Reason != tc.wantUnchecked {
-				t.Errorf("the judge left %+v unchecked, want one unchecked on #1 with reason %q", j.Unchecked, tc.wantUnchecked)
+				t.Fatalf("the judge left %+v unchecked, want one unchecked on #1 with reason %q", j.Unchecked, tc.wantUnchecked)
+			}
+			if u := j.Unchecked[0].Unread; (u != nil) != tc.wantUnread || tc.wantUnread && u != &rec.Unread[0] {
+				t.Errorf("the unchecked line of #1 names the Unread %v, want the record's Unread of its stack: %v", u, tc.wantUnread)
 			}
 		})
 	}
@@ -523,7 +649,8 @@ func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
 // A pull request with no writer's approval submitted by the moment, no queue place, and its
 // reviews and queue read is not ready whatever its push time or state: R4 decides a merge pair
 // against it as not listed rather than leaving it unchecked. Unread reviews, an unread queue, or
-// a standing writer's approval keep leaving readiness unchecked while its push time is unread.
+// a standing writer's approval keep leaving readiness unchecked while its push time is unread:
+// the pair names the record's Unread of the push time, so it is no reason to fail the report.
 func TestMergesDecidesUnapprovedPullWithUnreadPushTimeNotReady(t *testing.T) {
 	t.Parallel()
 	base0, head1, head2, mergeCommit := recSHA('a'), recSHA('1'), recSHA('2'), recSHA('c')
@@ -625,7 +752,14 @@ func TestMergesDecidesUnapprovedPullWithUnreadPushTimeNotReady(t *testing.T) {
 				return
 			}
 			if len(got) != 1 || got[0].Merged != 2 || got[0].Broken != 1 || !strings.Contains(got[0].Unchecked, pushUnread.Fact) {
-				t.Errorf("Merges returned %+v, want one unchecked pair (#2 against #1) naming %q", got, pushUnread.Fact)
+				t.Fatalf("Merges returned %+v, want one unchecked pair (#2 against #1) naming %q", got, pushUnread.Fact)
+			}
+			if got[0].Unread != &rec.Unread[0] {
+				t.Errorf("the unchecked pair names the Unread %v, want the record's own %+v", got[0].Unread, rec.Unread[0])
+			}
+			report := NewReport(rec, &Result{}, Judgement{}, got)
+			if !report.Ok() || ExitCode(report) != 0 {
+				t.Errorf("the report is not Ok (exit code %d, reasons %q):\n%s", ExitCode(report), report.Reasons(), report)
 			}
 		})
 	}

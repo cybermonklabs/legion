@@ -249,7 +249,9 @@ type AnswerSet struct {
 
 // Unread is a fact the recorder could not read, in the span [From, To). Fact names it in the
 // words a verdict names it ("the reviews of #12"); Kind is one of the Unread* kinds; Pull, Issue
-// and Head say whose it is, zero where it is no pull request's, issue's or head's.
+// and Head say whose it is, zero where it is no pull request's, issue's or head's. A rule of R3
+// whose facts at a verdict's moment hold one is not checked for that verdict: the unchecked item
+// names it (Unchecked.Unread, BrokenMerge.Unread for R4's pair).
 type Unread struct {
 	Fact     string
 	Pull     int
@@ -843,12 +845,21 @@ func (r *Record) MainAt(t time.Time) string {
 
 // UnreadAt is the first Unread of kind whose span holds t and that match accepts.
 func (r *Record) UnreadAt(kind string, t time.Time, match func(Unread) bool) (Unread, bool) {
-	for _, u := range r.Unread {
-		if u.Kind == kind && !t.Before(u.From) && t.Before(u.To) && match(u) {
-			return u, true
-		}
+	if u := r.unreadAt(kind, t, match); u != nil {
+		return *u, true
 	}
 	return Unread{}, false
+}
+
+// unreadAt is UnreadAt's Unread as the record's own entry, nil for none, so that a check the
+// judge leaves open names the Unread of the record it stems from.
+func (r *Record) unreadAt(kind string, t time.Time, match func(Unread) bool) *Unread {
+	for i := range r.Unread {
+		if u := &r.Unread[i]; u.Kind == kind && !t.Before(u.From) && t.Before(u.To) && match(*u) {
+			return u
+		}
+	}
+	return nil
 }
 
 // answerIndex is the record's answers decoded once into pointer-free per-base tables: each base

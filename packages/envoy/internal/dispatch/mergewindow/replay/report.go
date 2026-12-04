@@ -124,15 +124,48 @@ func (r Report) Unchecked() int {
 	return n
 }
 
+// UncheckedNamingNoUnread is the number of unchecked items that name no unread fact of the
+// record: no Unread of the record explains why they are open.
+func (r Report) UncheckedNamingNoUnread() int {
+	n := 0
+	for _, u := range r.Judgement.Unchecked {
+		if u.Unread == nil {
+			n++
+		}
+	}
+	for _, m := range r.Merges {
+		if m.Unchecked != "" && m.Unread == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// UncheckedOnNewSuccess is the number of the judge's unchecked items whose verdict posts a new
+// success, whatever fact they name.
+func (r Report) UncheckedOnNewSuccess() int {
+	n := 0
+	for _, u := range r.Judgement.Unchecked {
+		if u.NewSuccess {
+			n++
+		}
+	}
+	return n
+}
+
 // Reasons is why r is not Ok, one reason for each kind of failure it holds, in words; none where
-// it is Ok.
+// it is Ok. An unchecked item that names an unread fact of the record is no reason (R3): one that
+// names none is, and so is one whose verdict posts a new success, whatever fact it names.
 func (r Report) Reasons() []string {
 	var reasons []string
 	if len(r.Judgement.Breaks) > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d rule breaks", len(r.Judgement.Breaks)))
 	}
-	if n := r.Unchecked(); n > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d unchecked items", n))
+	if n := r.UncheckedNamingNoUnread(); n > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d unchecked items that name no unread fact of the record", n))
+	}
+	if n := r.UncheckedOnNewSuccess(); n > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d unchecked items whose verdict posts a new success", n))
 	}
 	if r.Unanswered > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d unanswered questions", r.Unanswered))
@@ -146,12 +179,15 @@ func (r Report) Reasons() []string {
 	return reasons
 }
 
-// Ok is whether the replay proved the window on its record: no verdict broke a rule, every check
-// was decided, the record answered every question, and no client asked a host but the fakes or
-// asked the fake GitHub what it does not know; that is, Reasons holds none.
+// Ok is whether the replay proved the window on its record: no verdict broke a rule, every
+// unchecked item names an unread fact of the record and none is on a verdict that posts a new
+// success, the record answered every question, and no client asked a host but the fakes or asked
+// the fake GitHub what it does not know; that is, Reasons holds none.
 func (r Report) Ok() bool { return len(r.Reasons()) == 0 }
 
-// ExitCode is the exit status of the command that printed r: 0 where r is Ok, else 1.
+// ExitCode is the exit status of the command that printed r: 0 where r is Ok, else 1. So the
+// replay exits non-zero where a verdict breaks a rule or an unchecked item names no unread fact
+// of the record (R3), and on each other reason Reasons gives.
 func ExitCode(r Report) int {
 	if r.Ok() {
 		return 0
@@ -204,7 +240,8 @@ func (r Report) String() string {
 		counts[i] = fmt.Sprintf("%s %d", kindName(k), r.Verdicts[k])
 	}
 	line("Verdict lines by kind: %s", strings.Join(counts, ", "))
-	line("Rule checks the record decided: %d; breaks: %d; unchecked items: %d", r.Judgement.Checked, len(r.Judgement.Breaks), r.Unchecked())
+	line("Rule checks the record decided: %d; breaks: %d; unchecked items: %d, of which %d name no unread fact of the record and %d are on a verdict that posts a new success",
+		r.Judgement.Checked, len(r.Judgement.Breaks), r.Unchecked(), r.UncheckedNamingNoUnread(), r.UncheckedOnNewSuccess())
 	line("Questions the record held no answer for: %d distinct, asked %d times", len(r.UnansweredQuestions), r.Unanswered)
 	line("Requests to a host but the fakes: %d; requests the fake GitHub did not know: %d", len(r.Foreign), len(r.Unexpected))
 
@@ -215,17 +252,23 @@ func (r Report) String() string {
 			line("    %s", fact)
 		}
 	}
-	line("\nUnchecked (%d):", r.Unchecked())
+	line("\nUnchecked (%d, of which %d name no unread fact of the record):", r.Unchecked(), r.UncheckedNamingNoUnread())
 	for _, u := range r.Judgement.Unchecked {
 		rule := "every rule"
 		if u.Rule != "" {
-			rule = "(" + string(u.Rule) + ")"
+			rule = fmt.Sprintf("(%s) %s", u.Rule, u.Rule.Text())
 		}
-		line("- %s at %s on %s, #%d: %s", rule, stamp(u.At), short(u.Head), u.Pull, u.Reason)
+		conclusion := u.Conclusion
+		if u.NewSuccess {
+			conclusion = "new success"
+		}
+		line("- %s, at %s on %s, #%d, its post a %s: %s", rule, stamp(u.At), short(u.Head), u.Pull, conclusion, u.Reason)
+		line("    %s", unreadText(u.Unread))
 	}
 	for _, m := range r.Merges {
 		if m.Unchecked != "" {
 			line("- R4, the merge of #%d at %s against #%d: %s", m.Merged, stamp(m.At), m.Broken, m.Unchecked)
+			line("    %s", unreadText(m.Unread))
 		}
 	}
 	if len(r.UnansweredQuestions) > 0 {
@@ -254,4 +297,13 @@ func (r Report) String() string {
 			stamp(m.ReadySince), m.Merged, m.VerdictText(r.From), undecided)
 	}
 	return b.String()
+}
+
+// unreadText is the unread fact of the record an unchecked item names, in words: its fact, kind
+// and span; or that it names none.
+func unreadText(u *Unread) string {
+	if u == nil {
+		return "names no unread fact of the record"
+	}
+	return fmt.Sprintf("unread fact: %s (%s, from %s to %s)", factOf(*u), u.Kind, stamp(u.From), stamp(u.To))
 }

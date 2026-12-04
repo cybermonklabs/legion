@@ -30,7 +30,11 @@ const (
 // place in Result.Posts of the newest post with a structured verdict at MergedHead before that
 // entry, the window's verdict when it entered, and Verdict Merged's line of it; -1 and nil where
 // none was posted. Unchecked says what the record lacks where it cannot decide whether the pair
-// belongs on the list ("" where it decides it does).
+// belongs on the list ("" where it decides it does), and Unread the Unread of the record it stems
+// from: the one that holds unread the readiness or the rank of a pull request of the pair at a
+// moment R4 reads (Record.Unread's own entry), nil where Unchecked is "" or no Unread of the
+// record explains it, as for an answer the record lacks. A pair whose Unchecked names no Unread
+// fails the replay (Report.Reasons).
 type BrokenMerge struct {
 	Merged, Broken         int
 	At                     time.Time
@@ -45,6 +49,7 @@ type BrokenMerge struct {
 	Post                   int
 	Verdict                *mergewindow.PullRequestVerdict
 	Unchecked              string
+	Unread                 *Unread
 }
 
 // VerdictText is the window's verdict on Merged when it entered, in words: Held with its holders,
@@ -85,7 +90,7 @@ func (b BrokenMerge) VerdictText(from time.Time) string {
 // open and ready then, whose delivery rank is above m's, ready from a time at or before m's last
 // queue entry before tm through tm, and to whose head the record answers that landing m's head on
 // B adds a conflict. A pair whose facts the record leaves open, and none decided against it, is
-// listed with Unchecked set.
+// listed with Unchecked set, naming the Unread of the record it stems from where one does.
 func Merges(rec *Record, res *Result) []BrokenMerge { return merges(rec, res, nil) }
 
 // merges is Merges, telling needed, where set (Collect), each conflict question and forward-merge
@@ -177,9 +182,10 @@ func brokenBy(rec *Record, res *Result, p *Pull, mergedAt time.Time, needed *nee
 			answer, _ := m.answerAt(conflicts.Question{Head: merged.s.Head, Protected: r.s.Head})
 			files = answer.Files
 		}
+		why := joined(c.open)
 		list = append(list, BrokenMerge{Merged: merged.n, Broken: r.n, At: at, Base: m.base, BaseFrom: baseFrom, MergedHead: merged.s.Head, BrokenHead: r.s.Head,
 			Entered: entered, Queued: queued, ReadySince: since, MergedRank: rankText(merged.rank), BrokenRank: rankText(r.rank),
-			Files: files, Post: post, Verdict: verdict, Unchecked: strings.Join(c.open, "; ")})
+			Files: files, Post: post, Verdict: verdict, Unchecked: why.fact, Unread: why.unread})
 	}
 	return list
 }
@@ -187,23 +193,24 @@ func brokenBy(rec *Record, res *Result, p *Pull, mergedAt time.Time, needed *nee
 // readySince is the start of pull request n's last span of readiness up to m, walking back from m
 // over the times its readiness can change; the zero time where it is not ready at m. Where the
 // walk meets a readiness the record leaves unread while the span still starts after entered, it
-// answers what the record lacks. Its moments' lookups are told to m.needed.
-func (m *moment) readySince(n int, entered time.Time) (time.Time, string) {
+// answers what the record lacks, with the Unread that holds it unread then where one does. Its
+// moments' lookups are told to m.needed.
+func (m *moment) readySince(n int, entered time.Time) (time.Time, lack) {
 	var since time.Time
 	for _, at := range readinessChanges(m.rec, n, m.at) {
 		f := newMoment(m.rec, at, m.needed).pull(n)
 		switch {
-		case f == nil || !f.open || !f.ready && f.readyUnread == "":
-			return since, ""
-		case f.readyUnread != "":
+		case f == nil || !f.open || !f.ready && f.readyUnread.fact == "":
+			return since, lack{}
+		case f.readyUnread.fact != "":
 			if !since.IsZero() && !since.After(entered) {
-				return since, ""
+				return since, lack{}
 			}
-			return since, fmt.Sprintf("whether #%d was ready at %s: %s", n, stamp(at), f.readyUnread)
+			return since, f.readyUnread.saying(fmt.Sprintf("whether #%d was ready at %s: %s", n, stamp(at), f.readyUnread.fact))
 		}
 		since = at
 	}
-	return since, ""
+	return since, lack{}
 }
 
 // readinessChanges is every time at or before before that pull request n's readiness can change

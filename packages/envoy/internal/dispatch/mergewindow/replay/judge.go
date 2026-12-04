@@ -47,7 +47,8 @@ var ruleTexts = map[Rule]string{
 func (r Rule) Text() string { return ruleTexts[r] }
 
 // Judgement is what Judge found: how many checks of a rule the record decided, each verdict that
-// breaks a rule, and each check the record could not decide.
+// breaks a rule, and each check the record could not decide, with the unread fact of the record it
+// names where one explains it.
 type Judgement struct {
 	Checked   int
 	Breaks    []Break
@@ -68,15 +69,27 @@ type Break struct {
 }
 
 // Unchecked is one check the record could not decide, which counts as no pass: the rule (""
-// for every rule of a post's line, or of a post), the post and the pull request it is of, and
-// why.
+// for every rule of a post's line, or of a post); the post (its place in Result.Posts, its time,
+// head and conclusion, and whether it is a new success: a success where its head's previous post
+// was none or no success); the pull request it is of; why; and the Unread of the record that
+// holds unread a fact of the rule's facts at the post's moment (Record.Unread's own entry). Where
+// a rule's facts hold such a fact, R3 does not check that rule for that verdict, and counts it as
+// unchecked, not as a break. Unread is nil where no Unread of the record explains the open check:
+// the judge follows no stack, a line of a pull request based on another branch, or one the record
+// holds not open or at another head than the post's, a post that matched no structured verdict,
+// an answer the record lacks, a rank not read because Dispatch had attributed the pull request to
+// nothing yet or its issue did not exist yet, and the like. Such an item, and one whose post is a
+// new success whatever it names, fails the replay (Report.Reasons).
 type Unchecked struct {
-	Rule   Rule
-	Post   int
-	At     time.Time
-	Head   string
-	Pull   int
-	Reason string
+	Rule       Rule
+	Post       int
+	At         time.Time
+	Head       string
+	Conclusion string
+	NewSuccess bool
+	Pull       int
+	Reason     string
+	Unread     *Unread
 }
 
 // Judge checks each post of res against R3's rules with the facts of the post's moment, rebuilt
@@ -119,7 +132,11 @@ type Unchecked struct {
 // ready pull requests, as R6 judges it. A check that needs a fact or an answer the record does not
 // hold, a line of a pull request based on another branch, one with an open pull request based on
 // its head branch whose stack is read or unread, one whose stack read names another trunk, and
-// every line of a post that matched no structured verdict, are Unchecked, with the reason.
+// every line of a post that matched no structured verdict, are Unchecked, with the reason. Where a
+// rule's facts at a post's moment hold a fact that the record holds as unread, that rule is not
+// checked for that verdict: its Unchecked names the post, the rule and that Unread of the record,
+// and counts as unchecked, not as a break, and (e) is still checked on that verdict. An Unchecked
+// that no Unread of the record explains names none.
 func Judge(rec *Record, res *Result) Judgement { return judge(rec, res, nil) }
 
 // judge is Judge, telling needed, where set (Collect), each conflict question and forward-merge
@@ -132,10 +149,11 @@ func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
 		m := j.moment(post.At)
 		previous, posted := last[post.Head]
 		last[post.Head] = post.Conclusion
+		j.fresh = post.Conclusion == "success" && (!posted || previous != "success")
 		j.queued(k, post, m)
-		j.newSuccess(k, post, m, posted && previous == "success")
+		j.newSuccess(k, post, m)
 		if post.Verdict == nil {
-			j.unchecked("", k, post, 0, "the post matched no structured verdict of the snapshot its pass loaded, so none of its lines is checked")
+			j.unchecked("", k, post, 0, lack{fact: "the post matched no structured verdict of the snapshot its pass loaded, so none of its lines is checked"})
 			continue
 		}
 		for _, line := range post.Verdict.PullRequests {
@@ -145,15 +163,19 @@ func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
 	return j.out
 }
 
-// judging is one run of Judge: the moment of the post it judges, what it found, and the sink its
-// moments tell each answer the record lacks (nil for none).
+// judging is one run of Judge: the moment of the post it judges, whether that post is a new
+// success, what it found, and the sink its moments tell each answer the record lacks (nil for
+// none).
 type judging struct {
 	rec    *Record
 	needed *neededBuilder
 	// cur is the moment last rebuilt. A moment is the record's facts at its time alone, and the
 	// posts come in time order, so it is rebuilt only where a post's time differs.
 	cur *moment
-	out Judgement
+	// fresh is whether the post judged now is a new success: a success where its head's previous
+	// post was none or no success.
+	fresh bool
+	out   Judgement
 }
 
 func (j *judging) moment(at time.Time) *moment {
@@ -163,17 +185,45 @@ func (j *judging) moment(at time.Time) *moment {
 	return j.cur
 }
 
-// cond is one check's conditions as the record decides them: the facts that fail one, and the
-// facts the record lacks to decide one.
+// cond is one check's conditions as the record decides them: the facts that fail one, and what
+// the record lacks to decide one.
 type cond struct {
-	failed, open []string
+	failed []string
+	open   []lack
 }
 
-// need adds one condition: it holds where ok, fails with fact where not, and is open with the
-// fact the record lacks where unread is set.
-func (c *cond) need(ok bool, unread, fact string) {
+// lack is a fact the record lacks to decide a condition, in words, and the Unread of the record
+// that holds it unread at the moment (Record.Unread's own entry): one of a pull request's queue
+// stays, reviews, checks, state or stack, or of Dispatch's attribution of it or the issue that
+// names, which also leaves its rank not read. unread is nil where no Unread of the record explains
+// the lack: the judge follows no stack, an answer the record lacks, and the like. The zero lack is
+// none.
+type lack struct {
+	fact   string
+	unread *Unread
+}
+
+// saying is l's Unread with fact as its words.
+func (l lack) saying(fact string) lack { return lack{fact, l.unread} }
+
+// joined is lacks as one: their facts in words, and the first Unread among them.
+func joined(lacks []lack) lack {
+	facts := make([]string, len(lacks))
+	var unread *Unread
+	for i, l := range lacks {
+		facts[i] = l.fact
+		if unread == nil {
+			unread = l.unread
+		}
+	}
+	return lack{strings.Join(facts, "; "), unread}
+}
+
+// need adds one condition: it holds where ok, fails with fact where not, and is open with what
+// the record lacks where unread is set.
+func (c *cond) need(ok bool, unread lack, fact string) {
 	switch {
-	case unread != "":
+	case unread.fact != "":
 		c.open = append(c.open, unread)
 	case !ok:
 		c.failed = append(c.failed, fact)
@@ -181,7 +231,8 @@ func (c *cond) need(ok bool, unread, fact string) {
 }
 
 // decide records one check of rule on pull request n of post k: a Break where a condition
-// failed, with those facts and then context; Unchecked where one is open; else a pass.
+// failed, with those facts and then context; Unchecked where one is open, naming the first Unread
+// of the record among them; else a pass.
 func (j *judging) decide(rule Rule, k int, post *Post, n int, c cond, context ...string) {
 	switch {
 	case len(c.failed) > 0:
@@ -189,14 +240,16 @@ func (j *judging) decide(rule Rule, k int, post *Post, n int, c cond, context ..
 		j.out.Breaks = append(j.out.Breaks, Break{Rule: rule, Post: k, At: post.At, Head: post.Head, Pull: n,
 			Conclusion: post.Conclusion, Title: post.Title, Facts: slices.Concat(c.failed, context)})
 	case len(c.open) > 0:
-		j.unchecked(rule, k, post, n, strings.Join(c.open, "; "))
+		j.unchecked(rule, k, post, n, joined(c.open))
 	default:
 		j.out.Checked++
 	}
 }
 
-func (j *judging) unchecked(rule Rule, k int, post *Post, n int, reason string) {
-	j.out.Unchecked = append(j.out.Unchecked, Unchecked{Rule: rule, Post: k, At: post.At, Head: post.Head, Pull: n, Reason: reason})
+// unchecked records the check of rule on pull request n of post k as Unchecked, for why.
+func (j *judging) unchecked(rule Rule, k int, post *Post, n int, why lack) {
+	j.out.Unchecked = append(j.out.Unchecked, Unchecked{Rule: rule, Post: k, At: post.At, Head: post.Head, Conclusion: post.Conclusion,
+		NewSuccess: j.fresh, Pull: n, Reason: why.fact, Unread: why.unread})
 }
 
 // line checks one pull request line of post k: a Held line by (a) and (c), a Free line by (b).
@@ -210,16 +263,16 @@ func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullReques
 	p := m.pull(line.Number)
 	switch {
 	case p == nil || !p.open:
-		j.unchecked("", k, post, line.Number, fmt.Sprintf("the record holds #%d not open at %s", line.Number, stamp(m.at)))
+		j.unchecked("", k, post, line.Number, lack{fact: fmt.Sprintf("the record holds #%d not open at %s", line.Number, stamp(m.at))})
 		return
 	case p.s.Head != post.Head:
-		j.unchecked("", k, post, p.n, fmt.Sprintf("the record holds #%d at %s then, not at the head the post is on", p.n, short(p.s.Head)))
+		j.unchecked("", k, post, p.n, lack{fact: fmt.Sprintf("the record holds #%d at %s then, not at the head the post is on", p.n, short(p.s.Head))})
 		return
-	case p.stack != "":
-		j.unchecked("", k, post, p.n, p.stack+": the judge follows no stack")
+	case p.stack.fact != "":
+		j.unchecked("", k, post, p.n, p.stack.saying(p.stack.fact+": the judge follows no stack"))
 		return
 	case p.s.Base != j.rec.DefaultBranch:
-		j.unchecked("", k, post, p.n, fmt.Sprintf("#%d is based on %s, not %s: the judge follows no stack", p.n, p.s.Base, j.rec.DefaultBranch))
+		j.unchecked("", k, post, p.n, lack{fact: fmt.Sprintf("#%d is based on %s, not %s: the judge follows no stack", p.n, p.s.Base, j.rec.DefaultBranch)})
 		return
 	}
 	if line.Kind == mergewindow.Free {
@@ -246,21 +299,21 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 		// An entry already in the merge queue holds p at any rank, so the ranks p's head is
 		// judged at decide nothing of it.
 		entry, queueUnread := q.queueEntry()
-		if unread != "" && !entry {
+		if unread.fact != "" && !entry {
 			c.open = append(c.open, unread)
 		}
 		onMain, trunkUnread := m.landsOnMain(q)
 		c.need(onMain, trunkUnread, fmt.Sprintf("the holder #%d lands on %s, not %s", q.n, q.trunk, j.rec.DefaultBranch))
-		if q.stack != "" && onMain {
-			c.open = append(c.open, q.stack+": the judge follows no stack's ranks")
+		if q.stack.fact != "" && onMain {
+			c.open = append(c.open, q.stack.saying(q.stack.fact+": the judge follows no stack's ranks"))
 		}
 		c.need(q.ready, q.readyUnread, fmt.Sprintf("the holder #%d is not ready: %s", q.n, q.basis))
 		// A holder with an open layer above it (or based on another branch) in a stack may hold at
 		// the rank of a ready layer above it (R7), which the judge does not follow, so its own rank
 		// decides nothing: the check stays open, as in holderOf.
-		if unread == "" && q.stack == "" && !entry {
+		if unread.fact == "" && q.stack.fact == "" && !entry {
 			above, rankUnread := aboveAny(q, ranks)
-			if !above && rankUnread == "" {
+			if !above && rankUnread.fact == "" {
 				// One that ranks above none may yet be an entry in the queue, which the record
 				// cannot tell while it holds the queue unread.
 				rankUnread = queueUnread
@@ -279,12 +332,13 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewindow.PullRequestVerdict) {
 	// others is each holder that is no entry already in the queue; queueOpen, each holder whose
 	// queue the record holds unread.
-	var others, queueOpen []string
+	var others []string
+	var queueOpen []lack
 	for _, h := range line.Holders {
 		entry, queueUnread := m.pull(h.Number).queueEntry()
 		switch {
-		case queueUnread != "":
-			queueOpen = append(queueOpen, fmt.Sprintf("whether the holder #%d is in the merge queue: %s", h.Number, queueUnread))
+		case queueUnread.fact != "":
+			queueOpen = append(queueOpen, queueUnread.saying(fmt.Sprintf("whether the holder #%d is in the merge queue: %s", h.Number, queueUnread.fact)))
 		case !entry:
 			others = append(others, fmt.Sprintf("#%d", h.Number))
 		}
@@ -295,13 +349,13 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 	}
 	var c cond
 	switch {
-	case p.readyUnread != "":
+	case p.readyUnread.fact != "":
 		c.open = append(c.open, p.readyUnread)
 	case !p.ready:
 		j.out.Checked++
 		return
 	case !p.rank.Known:
-		c.open = append(c.open, p.rank.Unread)
+		c.open = append(c.open, p.rankUnread)
 	}
 	if len(c.open) > 0 {
 		j.decide(RuleTop, k, post, p.n, c)
@@ -317,8 +371,9 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 			j.out.Checked++
 			return
 		}
-		if (onMain || trunkUnread != "") && (q.ready || q.readyUnread != "") && (above || rankUnread != "") {
-			c.open = append(c.open, fmt.Sprintf("whether #%d outranks #%d: %s", q.n, p.n, cmp.Or(trunkUnread, q.readyUnread, rankUnread)))
+		if (onMain || trunkUnread.fact != "") && (q.ready || q.readyUnread.fact != "") && (above || rankUnread.fact != "") {
+			why := cmp.Or(trunkUnread, q.readyUnread, rankUnread)
+			c.open = append(c.open, why.saying(fmt.Sprintf("whether #%d outranks #%d: %s", q.n, p.n, why.fact)))
 		}
 	}
 	switch {
@@ -341,7 +396,7 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 // (holderOf): a ready one that ranks above it, or an entry already in the merge queue.
 func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 	ranks, unread := m.judgedAt(p)
-	if unread != "" {
+	if unread.fact != "" {
 		j.unchecked(RuleFree, k, post, p.n, unread)
 		return
 	}
@@ -370,40 +425,40 @@ func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 // p's head adds a conflict, and that is either ready and ranks above r or an entry already in the
 // merge queue, of any rank (R25), in words; or, where none is and the record cannot rule one out,
 // what it lacks.
-func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
-	var open []string
+func (m *moment) holderOf(p, r *pullFacts) (string, []lack) {
+	var open []lack
 	for _, q := range m.open() {
 		if q.s.Head == p.s.Head {
 			continue
 		}
 		onMain, trunkUnread := m.landsOnMain(q)
-		if !onMain && trunkUnread == "" || !q.ready && q.readyUnread == "" {
+		if !onMain && trunkUnread.fact == "" || !q.ready && q.readyUnread.fact == "" {
 			continue
 		}
 		entry, queueUnread := q.queueEntry()
-		holds, rankUnread := entry, ""
+		holds, rankUnread := entry, lack{}
 		if !entry {
 			holds, rankUnread = aboveAny(q, []*pullFacts{r})
 		}
-		if q.stack != "" {
+		if q.stack.fact != "" {
 			// A stack layer with an open layer above it (or based on another branch) may count at
 			// the rank of a ready layer above it (R7).
-			holds, rankUnread = false, cmp.Or(rankUnread, q.stack+": the judge follows no stack's ranks")
+			holds, rankUnread = false, cmp.Or(rankUnread, q.stack.saying(q.stack.fact+": the judge follows no stack's ranks"))
 		}
-		if !holds && rankUnread == "" {
+		if !holds && rankUnread.fact == "" {
 			// One that ranks below r may yet be an entry in the queue, which the record cannot
 			// tell while it holds the queue unread.
 			rankUnread = queueUnread
 		}
-		if !holds && rankUnread == "" {
+		if !holds && rankUnread.fact == "" {
 			continue
 		}
 		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
-		if !conflict && answerUnread == "" {
+		if !conflict && answerUnread.fact == "" {
 			continue
 		}
-		if why := cmp.Or(trunkUnread, q.readyUnread, rankUnread, answerUnread); why != "" {
-			open = append(open, fmt.Sprintf("whether #%d holds #%d: %s", q.n, p.n, why))
+		if why := cmp.Or(trunkUnread, q.readyUnread, rankUnread, answerUnread); why.fact != "" {
+			open = append(open, why.saying(fmt.Sprintf("whether #%d holds #%d: %s", q.n, p.n, why.fact)))
 			continue
 		}
 		if entry {
@@ -431,12 +486,12 @@ func (j *judging) queued(k int, post *Post, m *moment) {
 	}
 }
 
-// newSuccess checks (e) on post k, a success where the head's previous post was none or no
-// success (wasSuccess false): no pull request at the head, a line of the verdict or one that may
-// be a subject of it, has an unread fact or a rank not read. A head where a pull request is
-// queued keeps its success by (d).
-func (j *judging) newSuccess(k int, post *Post, m *moment, wasSuccess bool) {
-	if post.Conclusion != "success" || wasSuccess {
+// newSuccess checks (e) on post k where it is a new success (j.fresh): no pull request at the
+// head, a line of the verdict or one that may be a subject of it, has an unread fact or a rank not
+// read. A head where a pull request is queued keeps its success by (d). It checks every new
+// success, whatever rule of the post is unchecked.
+func (j *judging) newSuccess(k int, post *Post, m *moment) {
+	if !j.fresh {
 		return
 	}
 	var pulls []*pullFacts
@@ -451,11 +506,11 @@ func (j *judging) newSuccess(k int, post *Post, m *moment, wasSuccess bool) {
 		if q.s.Head != post.Head {
 			continue
 		}
-		if q.s.Queued && q.queueUnread == "" {
+		if q.s.Queued && q.queueUnread.fact == "" {
 			j.out.Checked++
 			return
 		}
-		if onMain, trunkUnread := m.landsOnMain(q); q.subject && (onMain || trunkUnread != "") && !slices.Contains(pulls, q) {
+		if onMain, trunkUnread := m.landsOnMain(q); q.subject && (onMain || trunkUnread.fact != "") && !slices.Contains(pulls, q) {
 			pulls = append(pulls, q)
 		}
 	}
@@ -497,17 +552,22 @@ type pullFacts struct {
 	// subject is whether it may get a verdict: queued, or not a draft with a standing approval at
 	// any commit, or with its state or reviews unread.
 	subject bool
-	// ready and basis are its readiness and the words for it; readyUnread is the fact its
-	// readiness needs and the record holds unread, "" where the record holds them all.
-	ready              bool
-	basis, readyUnread string
-	queueUnread        string
-	rank               mergewindow.DeliveryRank
+	// ready and basis are its readiness and the words for it; readyUnread is what its readiness
+	// needs and the record lacks, zero where the record holds it all.
+	ready       bool
+	basis       string
+	readyUnread lack
+	queueUnread lack
+	// rank is its delivery rank, and rankUnread what the record lacks where it is not read (its
+	// fact is rank.Unread), zero where it is.
+	rank       mergewindow.DeliveryRank
+	rankUnread lack
 	// trunk is the branch it lands on, "" where its stack is unread and it is based on another
-	// branch; stack says why it is not judged as its own run ("" for a pull request with no stack,
-	// or one based on the default branch with no open pull request based on its head branch and no
-	// stack read naming another trunk).
-	trunk, stack string
+	// branch; stack says why it is not judged as its own run (zero for a pull request with no
+	// stack, or one based on the default branch with no open pull request based on its head branch
+	// and no stack read naming another trunk).
+	trunk string
+	stack lack
 	// unread is the facts the record holds unread at its moment that (e) reads.
 	unread []string
 }
@@ -571,14 +631,14 @@ func (m *moment) hasLayerAbove(headRef string) bool {
 	return m.openBases[headRef]
 }
 
-// unreadOf is the fact of the first Unread of kind whose span holds m and that match accepts,
-// "" for none.
-func (m *moment) unreadOf(kind string, match func(Unread) bool) string {
-	u, ok := m.rec.UnreadAt(kind, m.at, match)
-	if !ok {
-		return ""
+// unreadOf is the first Unread of kind whose span holds m and that match accepts, as what the
+// record lacks: its fact and the Unread itself; zero for none.
+func (m *moment) unreadOf(kind string, match func(Unread) bool) lack {
+	u := m.rec.unreadAt(kind, m.at, match)
+	if u == nil {
+		return lack{}
 	}
-	return factOf(u)
+	return lack{factOf(*u), u}
 }
 
 // facts rebuilds the facts of pull request s.Number at m.
@@ -603,42 +663,42 @@ func (m *moment) facts(s PullState) *pullFacts {
 			approvals = append(approvals, v.Commit)
 		}
 	}
-	f.subject = f.open && (s.Queued || stateUnread != "" || reviewsUnread != "" || !s.Draft && len(approvals) > 0)
+	f.subject = f.open && (s.Queued || stateUnread.fact != "" || reviewsUnread.fact != "" || !s.Draft && len(approvals) > 0)
 
 	switch {
-	case s.Queued && f.queueUnread == "":
+	case s.Queued && f.queueUnread.fact == "":
 		f.ready, f.basis = true, "queued"
-	case !s.Queued && len(approvals) == 0 && reviewsUnread == "" && f.queueUnread == "":
+	case !s.Queued && len(approvals) == 0 && reviewsUnread.fact == "" && f.queueUnread.fact == "":
 		f.basis = "no approval by a writer"
-	case stateUnread != "":
+	case stateUnread.fact != "":
 		f.readyUnread = stateUnread
 	case s.Draft:
 		f.basis = "a draft"
-	case reviewsUnread != "":
+	case reviewsUnread.fact != "":
 		f.readyUnread = reviewsUnread
 	default:
 		m.approvalReadiness(f, approvals)
 	}
-	if !f.ready && f.readyUnread == "" && f.queueUnread != "" {
+	if !f.ready && f.readyUnread.fact == "" && f.queueUnread.fact != "" {
 		f.readyUnread = f.queueUnread
 	}
 
-	f.rank = m.rank(n)
+	f.rank, f.rankUnread = m.rank(n)
 	loneOnMain := func() bool {
 		return s.Base == rec.DefaultBranch && (p == nil || !m.hasLayerAbove(p.HeadRef))
 	}
 	switch stack := m.unreadOf(UnreadStack, byPull); {
-	case stack != "":
+	case stack.fact != "":
 		if s.Base == rec.DefaultBranch {
 			f.trunk = s.Base
 		}
 		if !loneOnMain() {
-			f.stack = stack + " not read"
+			f.stack = stack.saying(stack.fact + " not read")
 		}
 	case s.Stack != nil && s.Stack.Number != nil:
 		f.trunk = s.Stack.Trunk
 		if s.Stack.Trunk != rec.DefaultBranch || !loneOnMain() {
-			f.stack = fmt.Sprintf("#%d is a layer of GitHub stack %d on %s", n, *s.Stack.Number, s.Stack.Trunk)
+			f.stack = lack{fact: fmt.Sprintf("#%d is a layer of GitHub stack %d on %s", n, *s.Stack.Number, s.Stack.Trunk)}
 		}
 	default:
 		f.trunk = s.Base
@@ -693,7 +753,7 @@ func (m *moment) approvalReadiness(f *pullFacts, approvals []string) {
 	}
 	if f.approved == "" {
 		if missing != "" {
-			f.readyUnread = missing
+			f.readyUnread = lack{fact: missing}
 		} else {
 			f.basis = "no approval stands at its head"
 		}
@@ -701,13 +761,13 @@ func (m *moment) approvalReadiness(f *pullFacts, approvals []string) {
 	}
 	if checks := m.unreadOf(UnreadChecks, func(u Unread) bool {
 		return (u.Pull == 0 || u.Pull == f.n) && (u.Head == "" || u.Head == s.Head)
-	}); checks != "" {
+	}); checks.fact != "" {
 		f.readyUnread = checks
 		return
 	}
 	failed, err := m.failedChecks(f.n, s.Head)
 	if err != nil {
-		f.readyUnread = fmt.Sprintf("the checks of #%d at %s, which the record's runs do not rebuild: %v", f.n, short(s.Head), err)
+		f.readyUnread = lack{fact: fmt.Sprintf("the checks of #%d at %s, which the record's runs do not rebuild: %v", f.n, short(s.Head), err)}
 		return
 	}
 	if len(failed) > 0 {
@@ -738,72 +798,76 @@ func (m *moment) failedChecks(n int, head string) ([]string, error) {
 	return failed, nil
 }
 
-// rank is pull request n's delivery rank at m (R1).
-func (m *moment) rank(n int) mergewindow.DeliveryRank {
+// rank is pull request n's delivery rank at m (R1), and what the record lacks where it is not
+// read: the Unread of Dispatch's attribution of n, or of the issue that names, where the record
+// holds one unread; none where Dispatch had attributed n to nothing yet or its issue did not exist
+// yet.
+func (m *moment) rank(n int) (mergewindow.DeliveryRank, lack) {
 	rec := m.rec
-	unread := mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
-	if fact := m.unreadOf(UnreadAttribution, func(u Unread) bool { return u.Pull == n }); fact != "" {
-		unread.Unread = fact
-		return unread
+	notRead := func(why lack) (mergewindow.DeliveryRank, lack) {
+		return mergewindow.DeliveryRank{Unread: why.fact}, why
+	}
+	issueOf := lack{fact: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	if why := m.unreadOf(UnreadAttribution, func(u Unread) bool { return u.Pull == n }); why.fact != "" {
+		return notRead(why)
 	}
 	key, ok := rec.AttributionAt(n, m.at)
 	switch {
 	case !ok:
-		return unread
+		return notRead(issueOf)
 	case key == "":
-		return mergewindow.DeliveryRank{Known: true}
+		return mergewindow.DeliveryRank{Known: true}, lack{}
 	}
-	if fact := m.unreadOf(UnreadIssue, func(u Unread) bool { return u.Issue == key }); fact != "" {
-		unread.Unread = fact
-		return unread
+	if why := m.unreadOf(UnreadIssue, func(u Unread) bool { return u.Issue == key }); why.fact != "" {
+		return notRead(why)
 	}
 	state, ok := rec.IssueAt(key, m.at)
 	if !ok {
-		return unread
+		return notRead(issueOf)
 	}
 	issue, _ := rec.Issue(key)
 	return mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: key, Project: issue.Project,
-		Priority: rec.ResolvedPriority(key, m.at), BoardRank: state.Rank}
+		Priority: rec.ResolvedPriority(key, m.at), BoardRank: state.Rank}, lack{}
 }
 
-// landsOnMain is whether q lands on the default branch, and the fact the record lacks to say
-// where it does not know.
-func (m *moment) landsOnMain(q *pullFacts) (bool, string) {
+// landsOnMain is whether q lands on the default branch, and what the record lacks to say where it
+// does not know.
+func (m *moment) landsOnMain(q *pullFacts) (bool, lack) {
 	if q.trunk == "" {
 		return false, q.stack
 	}
-	return q.trunk == m.rec.DefaultBranch, ""
+	return q.trunk == m.rec.DefaultBranch, lack{}
 }
 
 // queueEntry is whether f is an entry already in the merge queue at its moment (R25): open, and
 // held queued there with its queue stays read. Where the record holds its queue unread it cannot
-// tell, and answers that fact. A nil f, a pull request not opened by then, is none.
-func (f *pullFacts) queueEntry() (bool, string) {
+// tell, and answers that lack. A nil f, a pull request not opened by then, is none.
+func (f *pullFacts) queueEntry() (bool, lack) {
 	switch {
 	case f == nil || !f.open:
-		return false, ""
-	case f.queueUnread != "":
+		return false, lack{}
+	case f.queueUnread.fact != "":
 		return false, f.queueUnread
 	}
-	return f.s.Queued, ""
+	return f.s.Queued, lack{}
 }
 
 // conflict is whether landing head adds a conflict to protected at m's base, as the record
 // answers it, with the answer in words; or, where the record holds no answer or an error, what
-// it lacks.
-func (m *moment) conflict(head, protected string) (bool, string, string) {
+// it lacks, which no Unread of the record explains.
+func (m *moment) conflict(head, protected string) (bool, string, lack) {
 	a, ok := m.answerAt(conflicts.Question{Head: head, Protected: protected})
 	switch {
 	case !ok:
-		return false, "", fmt.Sprintf("the record holds no answer at %s whether landing %s adds a conflict to %s", short(m.base), short(head), short(protected))
+		return false, "", lack{fact: fmt.Sprintf("the record holds no answer at %s whether landing %s adds a conflict to %s", short(m.base), short(head), short(protected))}
 	case a.Verdict == conflicts.VerdictError:
-		return false, "", fmt.Sprintf("the record's answer at %s whether landing %s adds a conflict to %s is an error: %s", short(m.base), short(head), short(protected), a.Error)
+		return false, "", lack{fact: fmt.Sprintf("the record's answer at %s whether landing %s adds a conflict to %s is an error: %s", short(m.base), short(head), short(protected), a.Error)}
 	}
 	words := string(a.Verdict)
 	if len(a.Files) > 0 {
 		words += " in " + strings.Join(a.Files, ", ")
 	}
-	return a.Verdict == conflicts.VerdictConflict, words, ""
+	return a.Verdict == conflicts.VerdictConflict, words, lack{}
 }
 
 // answerAt is the record's conflict answer to q at m's base, telling m.needed where it holds none.
@@ -829,28 +893,28 @@ func (m *moment) forwardMergeAt(pair conflicts.ForwardMergePair) (conflicts.Forw
 // head that no ready subject there outranks; p alone where none at the head is ready, or where
 // p's own rank or readiness is unread, so that p keeps its own verdict. It answers what the
 // record lacks where a subject at the head has its readiness, or a ready one its rank, unread.
-func (m *moment) judgedAt(p *pullFacts) ([]*pullFacts, string) {
-	if !p.rank.Known || p.readyUnread != "" {
-		return []*pullFacts{p}, ""
+func (m *moment) judgedAt(p *pullFacts) ([]*pullFacts, lack) {
+	if !p.rank.Known || p.readyUnread.fact != "" {
+		return []*pullFacts{p}, lack{}
 	}
 	var ready []*pullFacts
 	for _, q := range m.open() {
 		onMain, trunkUnread := m.landsOnMain(q)
-		if q.s.Head != p.s.Head || !q.subject || !onMain && trunkUnread == "" {
+		if q.s.Head != p.s.Head || !q.subject || !onMain && trunkUnread.fact == "" {
 			continue
 		}
 		switch {
-		case q.readyUnread != "":
-			return nil, fmt.Sprintf("#%d shares #%d's head, and its readiness is unread: %s", q.n, p.n, q.readyUnread)
+		case q.readyUnread.fact != "":
+			return nil, q.readyUnread.saying(fmt.Sprintf("#%d shares #%d's head, and its readiness is unread: %s", q.n, p.n, q.readyUnread.fact))
 		case !q.ready:
 			continue
 		case !q.rank.Known:
-			return nil, fmt.Sprintf("#%d shares #%d's head, and its rank is unread: %s", q.n, p.n, q.rank.Unread)
+			return nil, q.rankUnread.saying(fmt.Sprintf("#%d shares #%d's head, and its rank is unread: %s", q.n, p.n, q.rankUnread.fact))
 		}
 		ready = append(ready, q)
 	}
 	if len(ready) == 0 {
-		return []*pullFacts{p}, ""
+		return []*pullFacts{p}, lack{}
 	}
 	var tops []*pullFacts
 	for _, q := range ready {
@@ -858,21 +922,18 @@ func (m *moment) judgedAt(p *pullFacts) ([]*pullFacts, string) {
 			tops = append(tops, q)
 		}
 	}
-	return tops, ""
+	return tops, lack{}
 }
 
 // aboveAny is whether q ranks above one of ranks, and what the record lacks where it cannot say.
-func aboveAny(q *pullFacts, ranks []*pullFacts) (bool, string) {
-	unread := ""
-	if !q.rank.Known {
-		unread = q.rank.Unread
-	}
+func aboveAny(q *pullFacts, ranks []*pullFacts) (bool, lack) {
+	unread := q.rankUnread
 	for _, r := range ranks {
 		switch {
 		case !r.rank.Known:
-			unread = cmp.Or(unread, r.rank.Unread)
+			unread = cmp.Or(unread, r.rankUnread)
 		case q.rank.Known && mergewindow.CompareRank(q.rank, r.rank) == mergewindow.Above:
-			return true, ""
+			return true, lack{}
 		}
 	}
 	return false, unread
@@ -884,8 +945,8 @@ func (m *moment) describe(f *pullFacts) string {
 	switch {
 	case f.ready:
 		readiness = "ready, " + f.basis
-	case f.readyUnread != "":
-		readiness = "readiness not read: " + f.readyUnread
+	case f.readyUnread.fact != "":
+		readiness = "readiness not read: " + f.readyUnread.fact
 	default:
 		readiness = "not ready: " + f.basis
 	}
