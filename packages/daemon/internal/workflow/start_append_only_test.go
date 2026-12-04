@@ -146,7 +146,7 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	first := owedStartsOf(t, pool, root.Key)
 	implementer := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 	if len(first) != 1 || first[0].role != claim.RoleImplementer || len(implementer) != 1 ||
@@ -154,7 +154,7 @@ func TestTwoTransitionsOfOneTasksAgentsBeforeTheSlotLeaveOneStart(t *testing.T) 
 		t.Fatalf("the start rows after the gate's opening = %+v (the implementer's: %+v), want the one the implementer's agent is owed, of task a", first, implementer)
 	}
 
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
 	second := owedStartsOf(t, pool, root.Key)
 	reviewer := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)

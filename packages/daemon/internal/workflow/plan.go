@@ -380,7 +380,7 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
 	issue, w := s.issue, s.walk
-	step, recorded := stepAt(w, issue, phase.Retro)
+	step, recorded := stepAt(w, issue, standingIn(phase.Retro))
 	if !recorded {
 		return nil
 	}

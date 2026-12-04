@@ -402,12 +402,12 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // holdForChildren moves the issue of s to awaiting_children in place of the start of to that
 // trigger's row of s's walk chose for it (awaitChildren). The move first names the end of the step
 // the copy stood in as the move would have (nameMoveEnd): the parent's wait is what follows the
-// step, not how it ended. The task then moves to the place of to (moveTask), as a move into to moves
-// it, and stands there through the wait, which the issue's write holds it to (putScope). The hold
-// keeps the task the start would have given its worker, built as transition builds one (task) on a
-// copy of the issue standing in to, at the standing of the work there (standingPart), as it was
-// composed, with none of the decorations the start would have added, which the return's start adds
-// once to the task it gives, after the words that name the return and the children that merged
+// step, not how it ended. The task then moves to place (moveTask), as a move into to moves it, and
+// stands there through the wait, which the issue's write holds it to (putScope). The hold keeps the
+// task the start would have given its worker, built as transition builds one (task) on a copy of
+// the issue standing in to, at the standing of the work there (standingPart), as it was composed,
+// with none of the decorations the start would have added, which the return's start adds once to
+// the task it gives, after the words that name the return and the children that merged
 // (ReturnFromChildren, start). So the testing task the return builds for a held testing that the
 // implementer's completion raised opens with the held task, since both are built over the
 // implementer's handoff. The release of a hold (retryPhase) holds the task the same way, built on
@@ -417,15 +417,15 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // leaves, or the daemon's own move on a review it read, which leaves the reviewer that has just
 // made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
+	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
 	issue := s.issue
-	if err := e.nameMoveEnd(ctx, s.walk, issue, trigger, to, handoff); err != nil {
+	if err := e.nameMoveEnd(ctx, s.walk, issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return err
 	}
 	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended)
 	moved := s
-	if err := e.moveTask(ctx, tx, &moved, to, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &moved, to, place, record.TaskRunning); err != nil {
 		return err
 	}
 	at, err := e.standingPart(ctx, tx, moved, nil)
@@ -899,8 +899,13 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	}
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
-	// to an earlier step moves it to the place of that step.
-	if err := e.moveTask(ctx, tx, &back, to, record.TaskRunning); err != nil {
+	// to an earlier step moves it to the place of that step (placeOfMove), which refuses a start
+	// the walk's line holds no place of.
+	place, err := w.placeOfMove(s.issue.Key, to)
+	if err != nil {
+		return err
+	}
+	if err := e.moveTask(ctx, tx, &back, to, place, record.TaskRunning); err != nil {
 		return err
 	}
 	// The role the return starts is read on the walk moveTask moved: the role the step at the task's
