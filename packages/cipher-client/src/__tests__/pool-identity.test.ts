@@ -173,7 +173,7 @@ test("the pool answers the token generateIdToken minted, as a machine's Google i
 });
 
 // Google's answer is named by its status and its error code alone, never its body: a service, or
-// anything at its URL, can echo the token it was sent there.
+// anything at its URL, can echo the token it was sent there (#4140, P-f).
 test("a security token service that refuses is an error naming it, its status and its code", async () => {
   const reason = JSON.stringify({
     error: "invalid_grant",

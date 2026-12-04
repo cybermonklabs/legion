@@ -604,7 +604,7 @@ export class DispatchUnreachableError extends Error {
 }
 
 /**
- * A read of a route that answers `as_of` (the plan's kind "answers"): the
+ * A read of a route that answers `as_of` (the plan's kind "answers", dispatch://INFRA-4620): the
  * one way this client sends a cut. `asOf` is the cut, an RFC 3339 time, and the read sends it as
  * `as_of`. Dispatch then answers as the records stood at the cut, names the cut in
  * `Dispatch-As-Of`, and names in `Dispatch-As-Of-Absent` each field the records at the cut cannot
@@ -655,7 +655,7 @@ export class AnswerCut implements AsOfRead {
 /**
  * An answer to a read that sent `as_of` with no `Dispatch-As-Of` header. A Dispatch older than
  * `as_of` ignores the parameter and answers the present, so the answer is not the read at the cut
- * and nothing of it is used.
+ * and nothing of it is used (decision 4 of dispatch://INFRA-4620).
  */
 export class AsOfNotAnswered extends Error {
   override readonly name = "AsOfNotAnswered";
@@ -1897,7 +1897,7 @@ export class DispatchClient {
 
   /**
    * One page of `GET /api/v1/issues?limit=&offset=`, used as Dispatch served it: `IssueSummaryPage`
-   * . Any other answer is refused, naming the request sent, what arrived and
+   * (sjawhar/legion#1612). Any other answer is refused, naming the request sent, what arrived and
    * whether a retry can help; a bare array answered to this paged request means a Dispatch older
    * than that change or a regression of it.
    */
@@ -2411,10 +2411,10 @@ export class DispatchClient {
   /** `GET /api/v1/projects/{key}/architecture-sources`: the project's architecture sources, one
    *  per repository, in the order the project added them; `[]` when it has none.
    *
-   *  The plugin and the server ship separately, so a rollout mixes versions. A server
+   *  The plugin and the server ship separately, so a rollout mixes versions (#1522). A server
    *  older than this route has no route for it (`404 NOT_FOUND`, "no route for …"). Once every
    *  attempt met no route (`DispatchNoRouteError`), the client asks its
-   *  `GET /api/v1/projects/{key}/architecture-source` instead: `200 null` (or a
+   *  `GET /api/v1/projects/{key}/architecture-source` instead: `200 null` (or a pre-#1522
    *  `404 SOURCE_NOT_FOUND`) is `[]`, and a row is that one source. Any other answer throws, so a
    *  project the server does not know (`404 NOT_FOUND`, "not found") is still an error. */
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {

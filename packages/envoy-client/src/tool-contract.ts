@@ -56,8 +56,8 @@ export const STORED_DELIVERY = storedDelivery(
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`
-// ): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
+// The listener's publish route refuses these topics by name (`publishHandler`, R7 of
+// dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
 // refuse an HTTP caller of a listener whose own user holds one, the Legion wake subject, and the
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];

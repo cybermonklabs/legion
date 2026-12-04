@@ -230,7 +230,7 @@ describe("one registration", () => {
     expect([report.told, report.restored]).toEqual([[NO_RELAY], [16_000]]);
   });
 
-  // a stopping session closes its own relay on purpose, and its
+  // R24 of dispatch://INFRA-3589: a stopping session closes its own relay on purpose, and its
   // record is deleted next, so a registration refused, answered or skipped during the stop says
   // nothing about what it receives.
   test("a session that has begun to stop is told nothing of a registration with no relay subject or a refused one, though it was told of both before", async () => {
@@ -276,7 +276,10 @@ describe("one registration", () => {
     expect([report.told, report.restored]).toEqual([[NO_RELAY], []]);
   });
 
-  // Row (e) of check l23 (R24, against R26): the listener answers its
+  // The rows of the topics a registration carries, of a refused registration, of one whose relay
+  // could not be opened and of one accepted after an outage are in `relay-registration.test.ts`.
+
+  // Row (e) of check l23 (R24 of dispatch://INFRA-3589, against R26): the listener answers its
   // bus-outage 503 to a registration whose known-session record did not land, after it made the
   // session's consumer, so the session still receives what the stream stores for it. Such a
   // refusal is held as the start race is: no notice inside the bound, and a registration accepted

@@ -1748,7 +1748,7 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
-  // Finding 7 of the read-ahead at 73c124fe (R26): the listener answers a
+  // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
   // registration whose known-session record did not land with its bus-outage 503, and its route
   // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
   // retry that got no answer says nothing more. So the registration fails with that 503: the

@@ -18,7 +18,7 @@ import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
 
 /**
- * `dispatch proxy --socket <path> -- <command>`: a local
+ * `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R6): a local
  * proxy to Dispatch for the life of one command. It listens on a unix socket, sends a GET under
  * `/api/` and a comment POST that carries an `Idempotency-Key` to the Dispatch server this
  * session's `dispatch` command resolves, with the session's one broker credential, and gives back

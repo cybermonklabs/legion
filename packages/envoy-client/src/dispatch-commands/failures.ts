@@ -185,7 +185,7 @@ const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"
 /**
  * The answer of `call`, with an older Dispatch's refusal of a post correction replaced by the one
  * sentence that names the real cause. The plugins release from main as this merges while
- * Dispatch's own server is deployed by hand, so for a while these
+ * Dispatch's own server is deployed by hand (dispatch://INFRA-1464), so for a while these
  * commands run against a server with no route by which an agent edits or deletes a post or reads
  * the bodies one replaced: its router answers `404 NOT_FOUND` "no route for …" to both deletes,
  * the message edit and the history reads. Every client call retries such an answer, so what
@@ -196,10 +196,10 @@ const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"
  * credential and the build. It first reads the person it acts for (`actingPerson`), which
  * answers a credential without the person scope `403 OAUTH_SCOPE_REQUIRED`; the route at this
  * head names no scope, so only an older build answers that code there. A credential with that
- * scope, a person's own token included, passes. A build older than that change then decodes the body
+ * scope, a person's own token included, passes. A build older than #2461 then decodes the body
  * into an input holding only `body`, `base_revision` and `blocks`, refusing an undeclared
  * member; the body this client sends always carries `actor`, so it answers `400 INVALID_JSON`
- * naming the unknown field `actor` before it compares the author. A newer build ignores
+ * naming the unknown field `actor` before it compares the author. A build from #2461 on ignores
  * that member and compares the comment's author with the person: it takes the edit of the
  * person's own comment and keeps no earlier body, and it refuses the edit of a comment a session
  * the token names wrote `403 NOT_AUTHOR`, which is passed through as it is, since a true
@@ -242,7 +242,7 @@ export async function throughPostCorrections<T>(
 /**
  * The refusal of a call on one post by its id: Dispatch's own `404 NOT_FOUND` names neither the
  * post nor the id, so a reader cannot tell a post that is not there from an issue or a route that
- * is not, and the id the call used says which. Any other answer, a
+ * is not, and the id the call used says which (dispatch://INFRA-1523). Any other answer, a
  * router's no-route 404 among them, is returned as it is.
  */
 export function refuseMissingPost(
@@ -342,7 +342,7 @@ export class DocumentNotFoundError extends Error {}
 /**
  * The refusal a reference's own read of a post or an ask earns when Dispatch answers
  * `404 NOT_FOUND`: its `not found` names neither the item nor its owner, so a reader cannot tell
- * an item that is not there from an issue or a document that is not.
+ * an item that is not there from an issue or a document that is not (dispatch://INFRA-1523).
  * `readOwner` reads the reference's own owner, and its answer decides the refusal: an issue
  * Dispatch itself does not hold is refused in those words, a document reference that names no
  * document of its owner meets that read's own refusal, and an owner that stands names the item it

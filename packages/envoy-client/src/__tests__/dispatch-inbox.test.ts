@@ -446,7 +446,7 @@ describe("dispatch inbox", () => {
     ]);
   });
 
-  // the Inbox gives an expired request no control to approve or deny
+  // dispatch://INFRA-3921 R1: the Inbox gives an expired request no control to approve or deny
   // it, and the web Inbox links an expired row nowhere (CredentialRequestsSection's
   // ExpiredRowLines). The command is a reader of that same list, so an expired secret request's
   // line names no broker page to decide it on, while a pending one's still does.

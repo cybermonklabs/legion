@@ -120,7 +120,7 @@ const recorded: Priorities = {
         moved_by: ana,
       },
       // In the icebox, so the row names the status it was moved to rather than one word for
-      // both (Verification v73).
+      // both (INFRA-2947, Verification v73).
       {
         key: "DSP-10",
         title: "Retire the old ledger",
@@ -506,7 +506,7 @@ describe("dispatch priorities", () => {
         "- DSP-10 [icebox] Retire the old ledger · DSP · advances ship-the-daemon (own) · moved to icebox 2026-10-03T00:00:00Z by ana@example.com · changed 2026-10-04T00:00:00Z",
       ].join("\n")
     );
-    // check e911206c (Verification v73): no line printed holds the word the person
+    // INFRA-2947 check e911206c (Verification v73): no line printed holds the word the person
     // refused for work in backlog or icebox, in any case. The bracket keeps the word itself out
     // of this file, as check 1a3e1452 reads it.
     expect(stdout.split("\n").filter((line) => /(?<![sS])p[a]rk/i.test(line))).toEqual([]);

@@ -414,7 +414,7 @@ describe("dispatch issue-update with an option of the status change", () => {
   });
 
   // A call that names no owner keeps every other problem of its rule in the refusal, for every
-  // command. dispatch issue-update's
+  // command (the architect's ruling of 2026-11-21 on this change's CLI). dispatch issue-update's
   // issue is a field its schema requires, so with neither --issue nor LEGION_ISSUE the reason's and
   // the options' parts must still be named beside the missing issue: supplying the issue alone
   // leaves both, and the next call is refused again for them.
@@ -877,7 +877,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
   });
 
-  // a parent may be an issue of another project. A credential that names one
+  // Since main's #4896 a parent may be an issue of another project. A credential that names one
   // project writes an issue of another project in each step of a status change, as a credential
   // that names no project does. Only a private project it does not name is refused, and no
   // project is private yet. So a refusal that names an issue of another project prints the same

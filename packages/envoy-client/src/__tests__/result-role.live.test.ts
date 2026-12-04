@@ -10,7 +10,7 @@ import {
 // the real `dispatch` CLI, run as a child process against a real Dispatch server of this checkout,
 // on a database of its own. Dispatch stores the role the recording session holds on the issue, as
 // the Legion daemon last published it (PUT /api/v1/issues/{key}/role-holders), and never the role
-// the request names. The server's own Go rows (result_role_test.go) prove
+// the request names (dispatch://INFRA-3994). The server's own Go rows (result_role_test.go) prove
 // the stored role and the answer's notice, and the CLI's unit rows prove the sentences it builds
 // from an answer it is handed; neither proves that the answer the server sends is the answer the
 // CLI reads and prints, which is what the rows below record a real result to find out.

@@ -371,7 +371,7 @@ export type EnvoyClientConfig = {
    */
   readonly credential?: RequestCredential | undefined;
   /**
-   * The host's reading that its session's stop has begun: the
+   * The host's reading that its session's stop has begun (R24 of dispatch://INFRA-3589): the
    * stop gate. It is read before each attempt and before each retry, and once it answers true a
    * call of the session's registration or role state is refused before anything is sent
    * (`STOP_GATE`). A call none of whose attempts was sent throws `EnvoyStoppingError`. A call
@@ -392,7 +392,7 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  * registration this client makes carries one or is refused (`parseSubscribeAnswer`): a session
  * receives only what its own consumer holds. A serving-port registration, which the listener
  * answers without one when it could give none and pushes to the port instead, is made by no
- * caller of this client any more — the OpenCode plugin that made them is gone.
+ * caller of this client any more — the OpenCode plugin that made them is gone (sjawhar/legion#2607).
  */
 export type SubscribeResult = Interest & { readonly delivery: DeliveryAnswer };
 
@@ -1088,7 +1088,7 @@ export type EnvoyClient = {
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 /**
- * The stop gate's one list: what becomes of each call once the
+ * The stop gate's one list (R24 of dispatch://INFRA-3589): what becomes of each call once the
  * host's stop has begun (`EnvoyClientConfig.stopping`). Every call of the session's registration
  * and role state is refused: a registration and a heartbeat (`subscribe`), a removal of topics
  * (`unsubscribe`), a read of the session's registry entry (`getInterest`), a role claim, transfer

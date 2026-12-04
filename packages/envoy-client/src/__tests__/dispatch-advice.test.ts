@@ -344,7 +344,7 @@ describe("Dispatch write advice", () => {
   });
 
   // A spec whose questions are text says so before the count, which alone reads as a spec that
-  // needs no decision; a non-primary document gets the same line, and no count.
+  // needs no decision (LEGION-416); a non-primary document gets the same line, and no count.
   test.each([
     [
       "a primary spec",

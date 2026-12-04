@@ -10,8 +10,8 @@ import { messageFor } from "../errors";
 
 // A `dispatch` write that may have reached Dispatch prints the words the command prints for such an
 // ending ("may or may not have taken effect") and says to check before retrying; a refusal Dispatch
-// decided prints none of them, and neither does a request that writes nothing (
-// ). The command reads what it prints, so each row runs a command through
+// decided prints none of them, and neither does a request that writes nothing (INFRA-4071 R16,
+// dispatch://INFRA-4395). The command reads what it prints, so each row runs a command through
 // `executeDispatchTool` against a stub on a real socket: a dropped connection is Bun's own
 // transport failure, and a body that breaks off after its status and headers came is Bun's own
 // failure to read it, each passed through the command's fetch as a session meets it.

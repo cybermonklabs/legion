@@ -136,7 +136,7 @@ const ownerStandInIssue = "OWNER-1";
  * no id leaves something in the request's path that is not an id: a blank one and the dot
  * segments the URL parse removes each reach /api/v1/comments/ or /api/v1/, which every build
  * answers with its router's no-route 404, whatever its age, and that 404 is this release's own
- * tell for a server without the correction routes. No reading of that
+ * tell for a server without the correction routes (dispatch://INFRA-1523). No reading of that
  * answer separates the two, so the id is refused here, before anything is sent, for dispatch
  * resolve-comment, dispatch follow and dispatch unfollow as much as for the two corrections, since
  * all five read this argument the same way. The rule is the server's own: a whole uuid, or a
@@ -474,7 +474,7 @@ function dispatchRefAtFirst(refArgument: string, bases: readonly unknown[]): str
 
 /**
  * `refArgument` in its dispatch:// form where it is a dashboard URL of the server this command
- * calls: first of `dashboardUrls`, the addresses the command is configured
+ * calls (R10 of INFRA-5491): first of `dashboardUrls`, the addresses the command is configured
  * with, and where none of them matches an absolute http or https URL, of any origin the server
  * names in one `whoami` read (`GET /api/v1/whoami`'s `origins`: its canonical, served and former
  * addresses). No client setting holds a copy of that list. A `whoami` that fails, or an answer

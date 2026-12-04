@@ -47,8 +47,8 @@ export async function answersCommand(
       details: { session: sessionId, since: response.since },
     };
   }
-  // At a cut the window is the 72 hours before it, as the server reads it
-  // : nothing the list prints counts from this machine's clock.
+  // At a cut the window is the 72 hours before it, as the server reads it (decision 12 of
+  // dispatch://INFRA-4620): nothing the list prints counts from this machine's clock.
   return {
     text: renderSessionAnswersList(response.items ?? [], readTime(cut)),
     details: { session: sessionId, since: response.since, total: response.total },

@@ -772,7 +772,7 @@ describe("DispatchClient's writes", () => {
 
   const replayed = () => json(posted, 201, { "Idempotency-Replayed": "?1" });
 
-  // Measured from the transcript store: one write cut off for silence took 52 s
+  // Measured on 2026-11-02 from the transcript store: one write cut off for silence took 52 s
   // when it was sent again, and succeeded. Dispatch finishes a keyed write whatever its client
   // does, so the call keeps asking under its key, each repeat answered 409 KEY_IN_FLIGHT, until
   // the first run's stored answer comes back. Before, it stopped asking 30 s after it began.
@@ -1218,7 +1218,7 @@ describe("DispatchClient's writes", () => {
   };
 
   // The last attempt's failure is the client's own error: the URL as `urlForText` names it and the
-  // failure by its class, since the runtime's message repeats the host it dialed. A
+  // failure by its class, since the runtime's message repeats the host it dialed (#4140, B1). A
   // Dispatch that is down refuses the connection (`ECONNREFUSED`, as Bun 1.4 names it), which
   // sends nothing, so no attempt can have landed and the write is told Dispatch is unreachable.
   test("a refused connection on every attempt throws the last one, named by its class", async () => {
@@ -2476,7 +2476,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unsettled: true, unknown: true, posts: 2, keys: 1 });
   });
 
-  // This row read an echoed 422 KEY_REUSED after a possible landing as unknown. The rule
+  // This row read an echoed 422 KEY_REUSED after a possible landing as unknown. The rule of #4379
   // holds instead: every attempt of one call sends the call's one key and its body encoded once,
   // and Dispatch's digest of a keyed request covers the method, the route, its path values, the
   // query, the content type less its boundary and the body (`writeRequestFields`,

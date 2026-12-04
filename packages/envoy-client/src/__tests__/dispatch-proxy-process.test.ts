@@ -1,6 +1,6 @@
 // packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts
 //
-// `dispatch proxy --socket <path> -- <command>` (R1, R4 and R6) as
+// `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1, R4 and R6) as
 // the shell runs it: the real entry, `bin/dispatch.ts`, as its own process under the same Bun as
 // this test, with standard input, output and error given as files of a temporary directory, as
 // `dispatch-cli.test.ts`'s "the dispatch entry as its own process" runs it. What a call inside

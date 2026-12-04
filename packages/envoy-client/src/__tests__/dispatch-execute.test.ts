@@ -148,7 +148,7 @@ type FixtureNode = Pick<GraphNode, "kind" | "id"> & Partial<GraphNode>;
 type ReferenceLinkRow = Omit<ReferenceLink, "node"> & { readonly node: FixtureNode };
 
 /** `GET /api/v1/issues/{key}/references` as a fixture answers it: `links` and `linked_from` are
- *  absent from the answer of a Dispatch from before those fields. */
+ *  absent from the answer of a Dispatch from before INFRA-4704. */
 interface ReferencesAnswer {
   readonly members:
     | readonly {
@@ -252,7 +252,7 @@ function issueComponents(
 /**
  * How the server answers the architecture source read: a current server's list route, or (the
  * `older-` states) a server older than the list route, which answers it with no route and serves
- * the singular read instead: `200 null`, a `404 SOURCE_NOT_FOUND`, or one source row.
+ * the singular read instead: `200 null`, a pre-#1522 `404 SOURCE_NOT_FOUND`, or one source row.
  */
 type ArchitectureSourceState =
   | "one"
@@ -3956,7 +3956,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("dispatch read --ref");
   });
 
-  // Every Dispatch the hosts reach pages the listing, so an array answered to
+  // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to
   // dispatch_issues means an older server or a regression, and the agent gets a refusal naming both
   // rather than a page the client cut from every issue. The message itself is pinned in
   // dispatch-http.test.ts.
@@ -4573,7 +4573,7 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  // The plugin and the server ship separately: a server older than the list route answers
+  // The plugin and the server ship separately (#1522): a server older than the list route answers
   // it with no route at each of the four attempts, and the singular read it does serve says
   // whether the project has a model.
   test.each([
@@ -8427,7 +8427,7 @@ describe("executeDispatchTool", () => {
 
   // A reply carries no anchor, so a read of the comments anchored on the document misses every
   // reply: a thread a person reopened by replying read as its root's id alone, and the reply's text
-  // never reached the agent. A person's reply under an open ask is the same:
+  // never reached the agent (sjawhar/legion#2366). A person's reply under an open ask is the same:
   // the ask printed its question alone.
   test("dispatch_doc_read prints each open anchored thread with its root and every reply", async () => {
     const requests: string[] = [];
@@ -8845,7 +8845,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/issues/DSP-42", "/api/v1/artifacts/image-8/versions/1"]);
   });
 
-  // a plan stored as a file becomes a document with the next Markdown upload, and
+  // INFRA-4071 R15: a plan stored as a file becomes a document with the next Markdown upload, and
   // keeps its earlier versions. Version 1 is still the file it was: Dispatch serves its bytes under
   // their own type rather than the JSON of a document version, so the read decides by the version's
   // own entry (a file version carries sha256) and reads it as a file is read. Version 2 is a
@@ -12720,7 +12720,7 @@ describe("executeDispatchTool", () => {
     expect(await (file as Blob).text()).toBe("artifact from Dispatch cwd");
   });
 
-  // Dispatch stores an upload as the kind its declared type makes (text/markdown is
+  // INFRA-4071 R15: Dispatch stores an upload as the kind its declared type makes (text/markdown is
   // a document), so the command's type decides the kind, and the name says it wherever it has an
   // extension (uploadTypeFrom). A name whose extension is .md or .markdown goes up as
   // text/markdown whatever its path; a name with any other extension goes up as that extension's
@@ -12994,7 +12994,7 @@ describe("executeDispatchTool", () => {
     // resolve to notes.md, and each pair goes up both ways, read from the path and with the bytes
     // AskGate read; each pair whose two answers part is named with both.
     //
-    // more paths: `../notes.md/` resolves to the
+    // INFRA-4071, review 6012684631 at e0d2289b, more paths: `../notes.md/` resolves to the
     // notes.md one directory up, `<cwd>/notes.md/.` to notes.md by its absolute path, and `a/b/..`
     // and `notes.md/..` to the directories a and <cwd>. A directory cannot be read, so with no
     // bytes of AskGate's the command refuses that upload as it reads the path, before anything
@@ -13872,7 +13872,7 @@ describe("executeDispatchTool", () => {
       throw new Error(`unexpected request: ${pathname}`);
     };
 
-  // an attribute's position carries no meaning, so a typed block whose attributes
+  // INFRA-4678 R1: an attribute's position carries no meaning, so a typed block whose attributes
   // differ from Dispatch's spelling only in their order is stored in Dispatch's order, and the
   // answer names the block and that order. The order is the stored line's own, here the one
   // pmdoc's renderTypedAttributes writes for a check (schema/blocks.json): ci_check comes last.
@@ -13950,7 +13950,7 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // Dispatch writes U+2028 and U+2029 in a value unescaped, so a value may hold
+  // INFRA-4678 R1: Dispatch writes U+2028 and U+2029 in a value unescaped, so a value may hold
   // either, and a block whose value holds one is read as any other: its reorder goes up.
   test.each([
     ["U+2028", "\u2028"],
@@ -13987,9 +13987,9 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // R1: the refusal names the first difference by the attribute or the word that
-  // differs, whole. A quote of each line cut at 200 characters hid a difference past the cut:
-  // both quotes ended before it, and a writer read the cut as an attribute dropped.
+  // INFRA-4678 R1: the refusal names the first difference by the attribute or the word that
+  // differs, whole. A quote of each line cut at 200 characters hid a difference past the cut: on
+  // 2026-11-19 both quotes ended before it, and a writer read the cut as an attribute dropped.
   test("names a difference past character 200 of its line whole", async () => {
     const control = `negative_control="${"Without the check, a reordered block is refused. ".repeat(5)}The count of refusals goes from 0 to > 0."`;
     // The store writes a `>` in an attribute's value as `&gt;` (escapeDirectiveAttribute).
@@ -17705,7 +17705,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ issue: "DSP-42" });
   });
 
-  // an issue's references read answers one hop each way, `links` (every
+  // dispatch://INFRA-4704: an issue's references read answers one hop each way, `links` (every
   // node the issue's own content links to) and `linked_from` (every node that links to the issue
   // or to its own content), and the read prints each related node once (spec R2). `References:`
   // prints the rows of `links`, less the nodes under `Links:` and the sources of a structural edge
@@ -19298,7 +19298,7 @@ describe("executeDispatchTool", () => {
       "ask id rule-nobody-wrote must be a full uuid, a prefix of at least 8 hex characters, or the id of an :::ask block on DSP-42"
     );
     // The ask Dispatch does not hold is named, as a missing comment or message is, and the
-    // issue it names standing is what tells the two apart.
+    // issue it names standing is what tells the two apart (dispatch://INFRA-1523).
     expect(await refusal("deadbeef-0000-4000-8000-000000000000")).toContain(
       "DSP-42 holds no ask deadbeef-0000-4000-8000-000000000000"
     );
@@ -20336,7 +20336,7 @@ test("dispatch read --history of a full page ends with the route that reads the 
 });
 
 // The plugins release from main as this merges, while Dispatch's own server is deployed by hand
-// , so each of these commands runs for a while against a server that has
+// (dispatch://INFRA-1464), so each of these commands runs for a while against a server that has
 // no route by which an agent edits or deletes a post or reads the bodies one replaced. Each says
 // that itself, as `dispatch answers` says a build is older than the answers route, rather than
 // handing on a refusal that sends an agent asking for a scope.
@@ -20448,14 +20448,14 @@ test("a comment edit refused INVALID_JSON naming another field keeps that refusa
   expect((error as Error).message).not.toContain("predates post corrections");
 });
 
-// A build from that change on ignores a member its input does not declare, so the actor this
+// A build from main's #2461 on ignores a member its input does not declare, so the actor this
 // client sends is no longer refused there, and a person's own credential reaches that build's
 // comment edit, which a person has always had: the edit lands. Such a build predates post
 // corrections and keeps no earlier body (it has no post_body_history and no /history route), and
 // its comment row carries no deleted_at or deleted_by. Production ran exactly such a build,
-// 3aef4ebb, and a person signed in on a machine reaches it through this command
-// . Telling that person "Dispatch keeps the body it replaced" is false: the words
-// they replaced are gone (R4, and the older-server reading of review round 6).
+// 3aef4ebb, on 2026-11-15, and a person signed in on a machine reaches it through this command
+// (main's #4029). Telling that person "Dispatch keeps the body it replaced" is false: the words
+// they replaced are gone (INFRA-1523, R4, and the older-server reading of review round 6).
 test("an edit an older build takes does not say Dispatch keeps the body it replaced", async () => {
   const { result } = await runCorrection(
     "dispatch_edit_comment",
@@ -20534,7 +20534,7 @@ for (const [tool, args] of [
 // route: the positive controls below drive an id of the right shape through the same fixture
 // and meet it. Without them, the claim that the refusal says nothing of the server's age would
 // hold whatever the command did, since no answer of the fixture could say it
-// .
+// (dispatch://INFRA-1523).
 const noRouteFixture = () => {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -20742,7 +20742,7 @@ for (const [name, reference, routeAnswer, named, absent] of [
   });
 }
 
-// A refusal names only what it read. When the read of a reference's
+// A refusal names only what it read (dispatch://INFRA-1523). When the read of a reference's
 // owner fails - a gateway page, Dispatch's own 500, a router's no-route answer, a transport
 // failure - the command has not learned whether the owner exists, so the refusal names that
 // failed read and its failure and must not say that the owner holds no such item: for an owner
@@ -20859,7 +20859,7 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
 }
 
 // A reference naming a project document reads that document once for the whole command
-// : the read that resolves the reference is the one the refusal of a
+// (dispatch://INFRA-1523): the read that resolves the reference is the one the refusal of a
 // missing item stands on, so a document read that would fail a second time changes nothing.
 // The fixture answers the document's first read and refuses every later one with a gateway
 // page; a second read would turn the true answer into a failed read. The last row reads a

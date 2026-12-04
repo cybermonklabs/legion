@@ -467,9 +467,9 @@ describe("AskGate at the dispatch CLI", () => {
     expect(existsSync(left)).toBe(false);
   });
 
-  // the ledger line that tells pi-envoy a write
+  // The attack on the marker design at cf3f1e021, N4: the ledger line that tells pi-envoy a write
   // went out unreviewed was written after the post, so a ledger that failed then hid the write.
-  // the result's line
+  // In warn mode the CLI now writes that line on its own before it sends, and the result's line
   // after it carries no `askgate` field, so the report counts the write once.
   test("in warn mode a write with no marker is logged first, then posts and warns", async () => {
     writeRecord("ses-1", undefined, "warn");

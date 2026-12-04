@@ -304,7 +304,7 @@ export interface DeliveryDedupe {
  * forgotten key reaches the agent again: one of the places the promise fails
  * (`DELIVERY_DUPLICATE_WINDOW_MS`). The stream bounds its own record by the window alone. This
  * bound is two and a half times what the whole production stream stored in one 72-hour window
- * (100,028 messages), and the stream carries every subject a host follows but the role
+ * (100,028 messages, 2026-09-30), and the stream carries every subject a host follows but the role
  * lanes, so a host reaches it only once traffic grows past that. Full, the record holds about
  * 70 MB of heap (up to 272 bytes a key across the key shapes measured, Bun 1.3.14).
  */

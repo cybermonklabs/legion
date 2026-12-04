@@ -31,7 +31,7 @@ import {
 import { fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// The calls of each read command under `--as-of`. The plan's table
+// The calls of each read command under `--as-of` (dispatch://INFRA-4620). The plan's table
 // "Routes and their kinds" gives each route a read command calls one kind. A route of kind
 // "answers" takes `as_of` and answers as of the cut. A route of kind "no history" answers only the
 // present. Whoami describes the caller now. Each row below runs one form of one command with

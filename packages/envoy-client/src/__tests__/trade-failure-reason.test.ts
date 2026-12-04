@@ -17,8 +17,8 @@ import { tradeFailureReason } from "../nats-credential";
 
 // What the NATS line prints of a failed trade for the session's token (`tradeFailureReason`). A
 // peer at AGENT_SECRETS_URL can put the subject token it was sent in its refusal's text, so the
-// broker's text prints only where it is one of its known refusals; a trade that got
-// no answer keeps its class, which cipher-client's own text already holds.
+// broker's text prints only where it is one of its known refusals (#4140, S1); a trade that got
+// no answer keeps its class, which cipher-client's own text already holds (#4140, S2).
 describe("tradeFailureReason", () => {
   const token = () =>
     `eyJ${randomBytes(18).toString("base64url")}.${randomBytes(24).toString("base64url")}`;
@@ -37,7 +37,7 @@ describe("tradeFailureReason", () => {
   });
 
   // A code the clients do not handle is a peer's choice of characters, which can be the token
-  // lowercased past the case-sensitive scrub: it prints as its length alone (AcceptE2-2's
+  // lowercased past the case-sensitive scrub: it prints as its length alone (#4140, AcceptE2-2's
   // x-code-lowercased-token).
   test("a code the clients do not handle prints as its length alone", () => {
     const echoed = token();

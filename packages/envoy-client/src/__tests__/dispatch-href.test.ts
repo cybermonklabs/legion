@@ -21,7 +21,7 @@ test("a dashboard URL from another server is not a reference", () => {
   expect(dispatchRefFromUrl("http://elsewhere.test/issues/CORE-1", server)).toBeUndefined();
 });
 
-// a reference
+// The Activity tab's own page and reference, and the Conversation's unchanged one: a reference
 // written before the Activity tab existed still names the conversation.
 test("the issue's activity and conversation pages keep their own references", () => {
   expect(dispatchRefFromUrl(`${server}/issues/CORE-1/activity`, server)).toBe(

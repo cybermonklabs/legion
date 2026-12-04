@@ -11,7 +11,7 @@ const nul = (character: number) =>
 const notUtf8 = (byte: string, character: number) =>
   `INVALID_UTF8: content holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store`;
 
-// R3 (spec v27): the bytes a file or stdin held are refused as Dispatch refuses them
+// INFRA-4224 R3 (spec v27): the bytes a file or stdin held are refused as Dispatch refuses them
 // (`unstorableText`, packages/envoy/internal/dispatch/api/storable_text.go): at the first U+0000 or
 // byte that is not UTF-8, whichever comes first, read as Go's `utf8.DecodeRune` reads them, and
 // where it stands counted from 1 in UTF-16 units.

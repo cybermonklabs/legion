@@ -465,7 +465,7 @@ describe("newAsks", () => {
 
   // The server cuts the matched item's own marker off a `with` its marker selected and parses
   // what is left (replacementMarkdown), so the gate scans that reading too: measured against this
-  // repository's server, a `with` of "-:::ask{#q urgency=\"med\"}\nShould we ship
+  // repository's server on 2026-11-11, a `with` of "- :::ask{#q urgency=\"med\"}\nShould we ship
   // it?\n:::" over the item `- a` selected by its marker is applied and opens the ask with the
   // question. Read as sent, the ask opens inside the list item and holds no text at all, so the
   // rules model would match on nothing.
@@ -490,7 +490,7 @@ describe("newAsks", () => {
   });
 
   // The server cuts a leading `[x] ` or `[ ] ` over a task item's text as well, so the box opens
-  // the same ask the markdown under it opens. a `with` of "[x]:::ask{#q
+  // the same ask the markdown under it opens. Measured on 2026-11-11, a `with` of "[x] :::ask{#q
   // urgency=\"med\"}\nQ?\n:::" over an unticked task item is refused (a task item whose first
   // paragraph is empty cannot hold another block after it), so this reading opens nothing there
   // and the gate over-reports it, which is the side it fails to.

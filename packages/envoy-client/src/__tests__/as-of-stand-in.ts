@@ -27,7 +27,7 @@ import {
 import { fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// A stand-in Dispatch for the read commands at a cut (R3). It answers one
+// A stand-in Dispatch for the read commands at a cut (dispatch://INFRA-4620, R3). It answers one
 // world: the routes that one form of each of the seven read commands calls. A call that sends
 // `as_of` to a route of kind "answers" is answered as the world stood at that cut, with the cut
 // in `Dispatch-As-Of` and each field the world leaves out at a cut in `Dispatch-As-Of-Absent`, as

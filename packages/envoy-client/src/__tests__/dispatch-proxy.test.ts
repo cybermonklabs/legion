@@ -1,6 +1,6 @@
 // packages/envoy-client/src/__tests__/dispatch-proxy.test.ts
 //
-// `dispatch proxy --socket <path> -- <command>` (R1-R7), run in this
+// `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R7), run in this
 // test's own process through `runDispatchCli(["proxy", …])`, in a pod's environment under
 // `DISPATCH_TOKEN_BROKER=1`, against a stand-in secrets broker and a stand-in Dispatch. A row
 // starts the proxy with a command that waits for a file the row makes (`DONE_LOOP`), makes its

@@ -10,7 +10,7 @@ import { resetAdviceMemory } from "../dispatch-execute";
 // takes the priority of the nearest issue above it that has one, so a move under another parent,
 // a clear of the issue's own priority and a new child with no priority can make work P0 too, and
 // Dispatch refuses each the same way, unless the new child's writer is its P0 parent's architect
-// . The command adds no rule of its own: it sends the write, prints
+// (J2 of dispatch://INFRA-5793). The command adds no rule of its own: it sends the write, prints
 // Dispatch's code and words, and its help says what the write needs. The stub answers each write
 // as the server answers a credential without p0 (the refusals of
 // `packages/envoy/internal/dispatch/api/p0_scope.go`), in the shape of `dispatch-review.test.ts`:

@@ -16,7 +16,7 @@ import {
 import { AT, ISSUE } from "./dispatch-command-surface-responses";
 
 // Each read command of spec R3 run with and without `--as-of` against a stand-in Dispatch that
-// records every request. At the cut a command sends the cut
+// records every request (dispatch://INFRA-4620). At the cut a command sends the cut
 // as `as_of` to every route of kind "answers" it calls, calls no route that holds no history,
 // names in its `Left out at <cut>:` line each part it did not read and each field an answer named
 // absent, and prints a field left out as left out, never as a value. The test's clock stands

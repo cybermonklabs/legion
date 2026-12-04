@@ -5,8 +5,8 @@ import { type DispatchToolResult, optionalString, type SessionContext } from "./
 
 /**
  * The parts a read command does not read at a cut, in the words its `Left out at` line names
- * them. Each is read from a route that holds no history (the plan's kind "no history"
- * ), which answers only the present and refuses `as_of`.
+ * them. Each is read from a route that holds no history (the plan's kind "no history",
+ * dispatch://INFRA-4620), which answers only the present and refuses `as_of`.
  */
 export const LEFT_OUT = {
   /** `GET /api/v1/references`: the node line, `Referenced by:` and `Links:`. */
@@ -222,7 +222,7 @@ export interface Reading {
 
 /**
  * Reads `GET /api/v1/whoami` before any other request of a read command. A token that carries a
- * cut reads at that cut, whatever `--as-of` the call names,
+ * cut reads at that cut, whatever `--as-of` the call names (decision 6 of dispatch://INFRA-4620),
  * so its cut replaces the call's own. A Dispatch older than the cut names none. A token's cut
  * refuses `dispatch results --at` here, before any other request, as `check.ts` refuses `--at`
  * beside `--as-of` before any request at all. `whoami` is the command's one read of

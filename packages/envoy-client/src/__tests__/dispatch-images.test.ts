@@ -1088,7 +1088,7 @@ describe("reading pictures", () => {
     expect(result.images).toHaveLength(7);
   });
 
-  // a deleted post gives no part of its body to a read, so no
+  // R3 of dispatch://INFRA-1523: a deleted post gives no part of its body to a read, so no
   // picture its body embedded is shown. A post deleted before the log is read has events that
   // carry no body. The log's events are one request and each cut body's whole read another, so a
   // post deleted between the two reaches the read with the part its event carried, and its whole

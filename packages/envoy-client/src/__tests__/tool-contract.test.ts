@@ -716,7 +716,7 @@ describe("sendConfirmationText for a state", () => {
 
   // A Claude Code terminal with no mod runs and holds its relay subject, but nothing writes a
   // message into its conversation. The listener answers no_receiver and names no registry state,
-  // and the line must not call that session live (R12).
+  // and the line must not call that session live (dispatch://INFRA-3589, R12).
   const noReceiver = {
     envelope: { event_id: "evt_01" },
     recipient: "ses_target",

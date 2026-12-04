@@ -95,7 +95,7 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
 
 // An issuer, or anything at AGENT_SECRETS_SIGNIN_ISSUER, can put the refresh token and the client
 // secret it was sent in its refusal's text, so the text is withheld and the status and code name
-// the refusal (S1).
+// the refusal (#4140, S1).
 test("an issuer's refusal prints its status and code, never the text that echoes what it was sent", async () => {
   const record = await signedIn(PERSON);
   const issuer = await issuerFor(() => ({

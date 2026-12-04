@@ -1,16 +1,3 @@
-// A failing test at fde450dadf, found by the acceptance (AcceptE2-2): a session that
-// switches to a session whose pod registration is missing, then back, cannot take its own token
-// again. The forward merge brought a rule into the trade: with nothing live in hand it waits
-// out a missing registration, trading again (15 s doubling to 5 minutes) until the registration
-// lands or its caller stops waiting (`BrokerTokenClient.token`). `brokerNatsCredential`'s
-// `renew` makes a caller that comes while a trade is in flight wait for that trade to settle, and
-// the NATS token source passes no signal (`brokerTokenFor`). So the renewal for the session the
-// host is back on waits for as long as the other session's registration is missing. On the real
-// stack (the acceptance's bin/stream-scenarios.sh, failed-switch), the host's queued rebind is
-// abandoned at 30 s, its reconcile pass stalls, and the first session's agent stream answers no
-// replay after the return; at 20babd9838 the same run answers it. Put it in
-// packages/envoy-client/src/__tests__/ and run `bun test src/__tests__/nats-switch-unregistered.test.ts`
-// in packages/envoy-client.
 import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";

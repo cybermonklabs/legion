@@ -429,7 +429,7 @@ describe("one registration", () => {
   }
 
   test("a project refusal answered once the host began stopping drops nothing, sends nothing again and tells nothing", async () => {
-    // a stopping session registers nothing and is told nothing. The
+    // R24 of dispatch://INFRA-3589: a stopping session registers nothing and is told nothing. The
     // refusal is then a refusal as any other: the registration fails with it, and the topic it
     // names stays followed, since the session's record is deleted next.
     const { SLACK, refused, outcome, sent, dropped, logs, told, unfollowed } =

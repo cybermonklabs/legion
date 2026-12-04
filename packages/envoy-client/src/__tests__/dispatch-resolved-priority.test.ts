@@ -5,7 +5,7 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
 // The priority an issue takes from the issues above it, as the `dispatch` command prints it
-// (J1). An issue with no priority of its own takes the priority of the
+// (dispatch://INFRA-5793, J1). An issue with no priority of its own takes the priority of the
 // nearest issue above it that has one: Dispatch answers it as `resolved_priority`, with the key of
 // the issue it comes from as `priority_from` (null where the priority is the issue's own or there
 // is none), beside `priority`, which stays the issue's own. Every line that prints a priority

@@ -20,7 +20,7 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 // version states no token, --force alone. Of another kind, by Dispatch's rule (declared Markdown
 // is a document, PNG, JPEG, GIF or WebP bytes a picture, anything else a file), the name cannot
 // take it, so the refusal names another name and nothing else. Each row runs the command whole,
-// through runDispatchCli, against a stub Dispatch that keeps artifacts and answers reads
+// through runDispatchCli, against a stub Dispatch that keeps DSP-1's artifacts and answers reads
 // and uploads as Dispatch does.
 
 const makeDirectory = temporaryDirectories("artifact-held-file-name");

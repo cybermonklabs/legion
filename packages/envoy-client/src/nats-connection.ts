@@ -35,8 +35,8 @@ export const NATS_MAX_PINGS_OUT = 2;
  * closes the dial during its handshake fails it at once (patches/nats@2.29.3.patch), so this
  * bounds a server that says nothing. nats.js's own default is 20 s. Measured in a scratch pod on
  * the worker image: a healthy dial through the in-cluster bridge to the hub took at most 134 ms
- * (300 dials), and Oh My Pi's start blocked the event loop for up to 3.7 s (8 starts
- * ). A block past the bound fails the dial at the bound once the loop runs again, and
+ * (300 dials, 2026-11-17), and Oh My Pi's start blocked the event loop for up to 3.7 s (8 starts,
+ * 2026-11-18). A block past the bound fails the dial at the bound once the loop runs again, and
  * `connectNats` dials again.
  */
 export const NATS_DIAL_TIMEOUT_MS = 10_000;
@@ -409,7 +409,7 @@ export const NATS_DIAL_TOKEN_DROPPED =
 
 /**
  * The shortest bound a later dial starts with. A healthy dial through the in-cluster bridge took
- * at most 134 ms (300 dials), so a dial with less than this left would fail at its
+ * at most 134 ms (300 dials, 2026-11-17), so a dial with less than this left would fail at its
  * bound and report that rather than the failure it followed.
  */
 export const NATS_MIN_REDIAL_BOUND_MS = 500;

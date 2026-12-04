@@ -883,7 +883,7 @@ describe("readSessionAnswers", () => {
   // A password holding an unencoded '@' names no host, and the URL parser reads the password's
   // tail as one. Resolving it fails, and the runtime's error names the host it was handed; the line
   // both plugins add to every model request names the failure by its class and the URL by its
-  // fixed phrase (B1). The fetch is a stand-in that throws what Bun's own fetch throws for a
+  // fixed phrase (#4140, B1). The fetch is a stand-in that throws what Bun's own fetch throws for a
   // name that does not resolve (measured on Bun 1.4.4: a TypeError `getaddrinfo ENOTFOUND <host>`,
   // with that code and syscall), for the host the URL parser read, so the row asks no DNS server
   // and does not wait on how fast the machine's DNS answers. The read waits 10 s, not the 800 ms a

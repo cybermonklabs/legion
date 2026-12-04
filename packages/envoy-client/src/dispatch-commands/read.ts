@@ -472,7 +472,7 @@ export async function readCommand(
 }
 
 /**
- * A block read at a cut. The reference graph, which a block
+ * A block read at a cut (decision 16 of dispatch://INFRA-4620). The reference graph, which a block
  * read reads at the present, holds no history, so the block comes from its document, its ask or
  * its post read at the cut, and the graph sections are left out. What only the graph records is
  * left out too: when the block last changed, how a pinned block stands against its pin, and where

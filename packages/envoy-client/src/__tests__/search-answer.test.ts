@@ -31,7 +31,7 @@ function degradedResponse(
 }
 
 describe("searchAnswer: degraded wording", () => {
-  // The acceptance criterion ("with the embedder down, search answers with keyword
+  // LEGION-549's acceptance criterion ("with the embedder down, search answers with keyword
   // results and says it did") is a server-side behavior proven in Go
   // (TestSearchAnswersKeywordOnlyWhenTheEmbedderFails); this is the client-side half - that the
   // tool's own text and details surface the degraded flag the server sends, which was previously

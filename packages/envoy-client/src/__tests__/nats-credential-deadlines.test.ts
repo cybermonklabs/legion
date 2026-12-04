@@ -138,7 +138,7 @@ describe("ready", () => {
     "a pod session the broker holds no registration for fails it at the deadline, naming the session",
     async () => {
       // The token client waits out a missing registration for as long as its caller waits
-      // , so a start that handed it no deadline waited until the registration landed, and
+      // (#4153), so a start that handed it no deadline waited until the registration landed, and
       // then said the broker had not answered, which it had.
       const broker = stubBroker(600);
       broker.state.unregistered = true;

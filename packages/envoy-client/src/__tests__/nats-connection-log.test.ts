@@ -75,8 +75,12 @@ const failureLine = (error: unknown) =>
 
 const CODE_REASON = /^(?:[a-z]+ )?[A-Za-z][A-Za-z0-9_]*$/;
 
-// Each row runs real nats.js and holds first that nats.js's own error carries the
-// secret, so it can fail for the leak.
+// Every spelling a red team found where nats.js dials, and its error then names, something a
+// rule on the server's spelling let through (five rounds of them: `/ ? #`, `\`, commas, percent
+// escapes, Unicode, mixed case, digits read as the port, hyphens, special schemes, one-case
+// secrets). Each row runs real nats.js and holds first that nats.js's own error carries the
+// secret, so it can fail for the leak. The line it prints is then the fixed form, the setting's
+// name and a code, and holds none of the secret.
 describe("a failed dial's line holds no part of the server", () => {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed());
   const tokens = {

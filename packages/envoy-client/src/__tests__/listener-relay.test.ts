@@ -173,7 +173,7 @@ describe("a relay socket", () => {
     );
   });
 
-  // a session is told that it receives nothing only
+  // R24 of dispatch://INFRA-3589 on this path: a session is told that it receives nothing only
   // when its socket is closed and does not open again soon. A 4401 or a 1012 close opens again at
   // once. So the host's outage report, which the socket and the registrations share, is told
   // nothing, and the registration after the reopens tells no restore, since no outage was told.
@@ -207,7 +207,7 @@ describe("a relay socket", () => {
     expect([told, restored]).toEqual([[], []]);
   });
 
-  // A first open that does not land within the host's
+  // R24 of dispatch://INFRA-3589 on this path. A first open that does not land within the host's
   // bound is a socket the client opens again. So the registration after it, which finds no relay
   // subject, is held: `held` hears of it at once, and the session is told nothing inside the
   // bound. A relay subject the listener refuses is the listener's answer, so the socket tells it

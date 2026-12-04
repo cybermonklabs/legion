@@ -856,7 +856,7 @@ export class ListenerRelay implements InboundConnection {
       );
       // The session's own relay subject: the session receives nothing on this socket. The refusal
       // is the listener's answer, not an open still being tried, so the session is told at once,
-      // as a refused registration is. The host's report holds a
+      // as a refused registration is (R24 of dispatch://INFRA-3589). The host's report holds a
       // registration that found no relay subject only while an open may still succeed.
       if (subscription.subject === deliverSubject(session)) this.#outage.refused(refused);
       return;

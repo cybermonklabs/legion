@@ -114,8 +114,8 @@ function projectRefusedTopics(
 export class NoRelaySubjectError extends Error {}
 
 /**
- * Why a registration is refused once its session's stop has begun
- * : the stop closes the relay on purpose and deletes the session's record
+ * Why a registration is refused once its session's stop has begun (R24 of
+ * dispatch://INFRA-3589): the stop closes the relay on purpose and deletes the session's record
  * next, so the registration has nothing to ask for. `registerWithRelay` throws it, and so does a
  * host that refuses a registration before it builds one.
  */

@@ -8,7 +8,7 @@ import {
 
 // A read command (`reads` in the command table: read, doc-read, search, results, answers,
 // open-asks and inbox) reads `GET /api/v1/whoami` before any other request, since a token that
-// carries a cut reads Dispatch at that cut. A stand-in written for
+// carries a cut reads Dispatch at that cut (dispatch://INFRA-4620). A stand-in written for
 // another part of a read answers whoami through this: a token that carries no cut, so the
 // command reads the present, as it did before. The calls of a read under a cut are
 // `dispatch-as-of-calls.test.ts`'s.

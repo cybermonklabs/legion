@@ -2007,7 +2007,7 @@ describe("a file the settings read reads", () => {
   /** When the late writer writes. A read that waits without holding the event loop gets the
    *  tick's text within one tick of its open: from the race's start to the tick's write took 10 to
    *  151 ms (median 12 ms) over 165 reads of these four rows, 40 runs at a 1-minute load of 700 to
-   *  1070 on this repository's 288-CPU dev box. 5 s is 33 times the slowest, past the
+   *  1070 on this repository's 288-CPU dev box, 2026-11-21. 5 s is 33 times the slowest, past the
    *  three times `docs/testing.md` asks; only the control, and a read that holds the loop, wait it
    *  out. */
   const LATE_WRITER_MS = 5_000;

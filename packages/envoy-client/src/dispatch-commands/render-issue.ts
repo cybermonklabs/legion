@@ -550,7 +550,7 @@ export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]
  * carry words that are gone, and the newest `edited` event carries the words the post holds now.
  * The read of the event stamps every event of such a post with the time of its last edit
  * (`attachPostMarks`, `api/events.go`), so the line names that time and a reader can tell which
- * it is meeting. A reader given stale words with no mark is the fault the mark
+ * it is meeting. A reader given stale words with no mark is the fault dispatch://INFRA-1523
  * exists for.
  *
  * The payload is named in the reading a `DispatchEvent` carries, the one Dispatch writes, so

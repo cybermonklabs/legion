@@ -3,7 +3,7 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { READ_COMMANDS, startAsOfStandIn } from "./as-of-stand-in";
 
 // A Dispatch older than `as_of` ignores the parameter and answers the present, with no
-// `Dispatch-As-Of` header. Each of the seven read commands
+// `Dispatch-As-Of` header (dispatch://INFRA-4620, decision 4). Each of the seven read commands
 // refuses such an answer: it exits 1, names the route the answer came from, and prints nothing
 // of the answer.
 
