@@ -17,6 +17,12 @@
 # store, the logs) is under one `mktemp -d` directory under ${TMPDIR:-/tmp}, removed on exit; a
 # failed run prints the last lines of each process's log first.
 #
+# The base build is one of two kinds, and the run prints which it was given. A base commit that
+# carries f3f6e061, the commit after which a role claim's write keeps each field of the record its
+# build does not know, gives a base build that writes back the holder_epoch the head bound to a
+# claim (the merge base with main); one that does not carry it gives a base build that drops it
+# (legion-envoy-v35.111.0). The repository must hold f3f6e061 too, so the run can tell.
+#
 # Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` and the
 # run reads the port it logs (report_port, lib/rig.sh), and each listener binds PORT=0 and the
 # run reads its "envoy-listener listening" line. Both listeners run with a 30m live window and a
@@ -51,8 +57,10 @@
 # It passes when each build's answer names the holder each step left; on the head's answer a
 # claim the head granted carries an epoch that each change of holder raised and that no other
 # step changed, lowered or repeated (the base build's registrations and hand-back included); a
-# claim the base build granted carries no epoch until the head's renewal binds one, and an epoch
-# the base build's renewal dropped comes back higher at the head's next renewal; and no epoch is
+# claim the base build granted carries no epoch, even where it replaced a claim that carried one,
+# until the head's renewal binds one; with a base that drops the claim fields it does not know,
+# an epoch the base build's renewal dropped comes back higher at the head's next renewal, and with
+# a base that keeps them, the epoch is unchanged after the base build's renewal; and no epoch is
 # lower than an epoch the head's answer gave before it.
 #
 # It ends with a restore. Midway through the second order it copies the bucket's records; after
@@ -64,9 +72,10 @@
 # A failed check prints what it expected and what it saw, and the run's last line is FAIL; a run
 # that passed every step prints PASS with its time and exits 0 (lib/run-verdict.sh).
 #
-# Negative control: run it on a copy of the head that keeps the epoch of a
-# grant in a field of its own in the claim record. The base build's renewal drops the field, and
-# the check of that renewal, the second registration of the first order, fails.
+# Negative control: run it with a base that drops the claim fields it does not know, on a copy of
+# the head that keeps the epoch of a grant in a field of its own in the claim record. The base
+# build's renewal drops the field, and the check of that renewal, the second registration of the
+# first order, fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -159,6 +168,26 @@ done
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   fail "--base-commit '$base_commit' names no commit of this repository (a shallow clone holds none but its head)"
 note "base commit $base_sha"
+# keeps_commit is the commit after which a role claim's write keeps each field of the record that
+# its build does not know. A base build that carries it writes back the holder_epoch the head
+# bound, on its renewal and hand-back and on a claim it grants over that record alike; one that
+# does not carry it drops the field. base_keeps says which kind the base build is.
+keeps_commit=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435
+git -C "$root" rev-parse --verify --quiet "$keeps_commit^{commit}" >/dev/null ||
+  fail "this repository holds no commit $keeps_commit, the commit after which a role claim's write keeps the fields its build does not know, so the run cannot tell which kind the base build is"
+ancestry=0
+git -C "$root" merge-base --is-ancestor "$keeps_commit" "$base_sha" || ancestry=$?
+case $ancestry in
+  0)
+    base_keeps=true
+    note "the base build keeps claim fields it does not know (it carries $keeps_commit)"
+    ;;
+  1)
+    base_keeps=false
+    note "the base build drops claim fields it does not know (it does not carry $keeps_commit)"
+    ;;
+  *) fail "git merge-base --is-ancestor $keeps_commit $base_sha failed with exit $ancestry" ;;
+esac
 
 step build
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-epoch-two-builds.XXXXXXXX")
@@ -519,13 +548,14 @@ show_disagreement() {
 # The epochs this run has seen: max_seen is the highest epoch any answer of the head's or any
 # record or marker carried so far. The claim the order drives carries cur_epoch (0 for none),
 # was granted by the cur_grant build, and was written at last_revision with last_grant;
-# dropped is the last epoch a base build's write dropped.
+# dropped is the last epoch a base build's write dropped, and stays 0 with a base build that keeps
+# the claim fields it does not know (base_keeps true).
 max_seen=0 cur_epoch=0 cur_grant='' last_revision=0 last_grant='' dropped=0
 
 # after_step BUILD KIND judges the step of KIND (grant, renew, handback, release) just made
 # through BUILD, against the record and both answers it left.
 after_step() {
-  local build=$1 kind=$2 want
+  local build=$1 kind=$2 want why seen
   until_true 30 "the record and each build's answer to name $(expected_text)" agree
   [ "$base_epoch" = 0 ] ||
     fail "expected the base build's answer to carry no holder_epoch, saw $base_epoch: --base-commit $base_sha names a build that already has the holder epoch"
@@ -546,9 +576,12 @@ after_step() {
       if [ "$build" = head ]; then
         [ "$raw_epoch" -gt "$max_seen" ] ||
           fail "expected the head's grant to carry an epoch above $max_seen, the highest epoch seen before it, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound)"
-      else
-        [[ $raw_grant =~ ^[0-9a-f]{32}$ ]] && [ "$raw_epoch" = 0 ] ||
-          fail "expected the base build's grant to carry no epoch (a grant_id of 32 hex digits and no holder_epoch), saw grant_id $raw_grant and holder_epoch $raw_bound"
+      elif ! [[ $raw_grant =~ ^[0-9a-f]{32}$ ]] || [ "$raw_epoch" != 0 ]; then
+        seen="grant_id $raw_grant and holder_epoch $raw_bound"
+        if [ "$base_keeps" = true ] && [ "$raw_bound" != 0 ] && [ "$raw_bound" = "$cur_epoch" ]; then
+          seen+=", the holder_epoch of the claim it replaced, which the base build kept as a field it does not know, so the new grant repeats that claim's epoch"
+        fi
+        fail "expected the base build's grant to carry no epoch (a grant_id of 32 hex digits and no holder_epoch), saw $seen"
       fi
       cur_grant=$build
       cur_epoch=$raw_epoch
@@ -557,7 +590,15 @@ after_step() {
       [ "$raw_grant" = "$last_grant" ] ||
         fail "expected the $kind through the $build build to carry grant_id $last_grant over, saw $raw_grant"
       want=$cur_epoch
-      if [ "$cur_grant" = base ] && [ "$build" = base ]; then want=0; fi
+      why=''
+      if [ "$cur_grant" = base ] && [ "$build" = base ]; then
+        if [ "$base_keeps" = true ]; then
+          why=" (the base build keeps the claim fields it does not know, so its write leaves the epoch unchanged)"
+        else
+          want=0
+          why=" (the base build drops the claim fields it does not know)"
+        fi
+      fi
       if [ "$cur_grant" = base ] && [ "$build" = head ] && [ "$kind" = renew ] && [ "$cur_epoch" = 0 ]; then
         [ "$raw_epoch" -gt "$max_seen" ] ||
           fail "expected the head's renewal to bind an epoch above $max_seen, the highest epoch seen before it, to the base build's grant, saw $(epoch_text "$raw_epoch")"
@@ -565,7 +606,7 @@ after_step() {
         want=$raw_epoch
       fi
       [ "$raw_epoch" = "$want" ] ||
-        fail "expected the $kind through the $build build to leave the claim of $role carrying epoch $(epoch_text "$want"), saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound)"
+        fail "expected the $kind through the $build build to leave the claim of $role carrying epoch $(epoch_text "$want")$why, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound)"
       if [ "$cur_epoch" != 0 ] && [ "$want" = 0 ]; then dropped=$cur_epoch; fi
       cur_epoch=$want
       ;;
@@ -656,8 +697,10 @@ run_order() {
       after_step "$build" renew
     done
   done
-  # The copy the restore puts back: the second order's claim carries the epoch the head's last
-  # renewal bound, below the epochs the steps after it give.
+  # The copy the restore puts back: the second order's claim carries the epoch a renewal of the
+  # head's bound (its last, where the base build drops the claim fields it does not know; its
+  # first, kept by every renewal after it, where the base build keeps them), below the epochs the
+  # steps after it give.
   [ "$n" != 2 ] || take_copy
 
   step "$order: the hand-back through the $second build"

@@ -263,12 +263,13 @@ Each item below names a script, then what it proves.
 
 - `envoy-role-epoch-two-builds.sh`
 
-  the holder epoch of a role claim never goes down or repeats while two listener builds write one role bucket, driven over HTTP through two real `envoy-listener` binaries on one `natsd` of the run's own — the build of the commit `--base-commit` names (the merge base with main), taken with `git archive <rev> packages/envoy` into the run's own directory, and the build of this checkout, the way a rolling release serves both at once:
+  the holder epoch of a role claim never goes down or repeats while two listener builds write one role bucket, driven over HTTP through two real `envoy-listener` binaries on one `natsd` of the run's own — the build of the commit `--base-commit` names (the merge base with main, or `legion-envoy-v35.111.0`), taken with `git archive <rev> packages/envoy` into the run's own directory, and the build of this checkout, the way a rolling release serves both at once:
   in both orders of the builds each step goes through one named build — a claim, 5 registrations of its holder through each build, a hand-back, a claim by another process of the session, a claim by another session, a release and a claim again — and after each step the run reads `GET /v1/roles/<role>` of both builds and the claim's last record from the role bucket's stream;
   each answer names the holder the step left, the head's answer names the epoch, and the record shows the epoch the base build read and wrote back, in its `grant_id` or its `holder_epoch` and in a delete marker's `Envoy-Holder-Epoch`, read by a small Go program the script builds from the head's module, so no `nats` CLI is needed;
+  the run prints which kind the base build is: one whose commit carries f3f6e061, after which a role claim's write keeps each field of the record its build does not know, leaves the epoch unchanged at its renewal, and one whose commit does not carry it drops the epoch, which then comes back higher at the head's next renewal;
   it ends with a restore of the bucket to a copy taken midway, the head's `envoy-listener raise-holder-epochs`, and the head listener again, each epoch above every epoch seen before.
-  Run as a Job of the builds namespace from a full clone with `go`, `git`, `tar`, `curl` and `jq`, with no Postgres and no secret: `bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit "$(git merge-base HEAD origin/main)"`.
-  A head that keeps a grant's epoch in a field of its own in the claim record fails at the base build's first renewal, which drops the field: that is the negative control
+  Run as a Job of the builds namespace from a full clone with `go`, `git`, `tar`, `curl` and `jq`, with no Postgres and no secret, once with each kind of base: `bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit "$(git merge-base HEAD origin/main)"` and `bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit legion-envoy-v35.111.0`.
+  With `legion-envoy-v35.111.0`, a head that keeps a grant's epoch in a field of its own in the claim record fails at the base build's first renewal, which drops the field: that is the negative control
 
 - `dispatch-search-two-builds.sh`
 
