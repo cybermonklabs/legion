@@ -3996,8 +3996,11 @@ an envoy-dispatch of an earlier build and one of this tree against one Postgres 
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
-dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
+dispatch-multiprocess is: a row waits out durable hand-overs, tens of seconds each, and the
+earlier builds are built here first. The rows run beside each other within the package's process
+slots (cmd/dispatch/process_slots_test.go), each reserving the most processes it runs at once
+before its first start, and two stay serial, since load from rows beside them could break their
+time bounds. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
@@ -4034,7 +4037,9 @@ from the first-rollout build's, and each direction's page served by one build ag
 build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
-not after it, on the runs its own `if:` admits (that job's comment says why).
+not after it, on the runs its own `if:` admits (that job's comment says why). That job builds this
+tree with build-dispatch-build.sh in its own checkout (the script's checkout mode), after its
+`bun install`, with no `git archive` copy and no second install.
 
 ## Why the two-builds jobs restore go-envoy-test
 
@@ -4055,10 +4060,13 @@ at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -de
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53
 of the modules, so a restore of go-envoy would still download and compile most of the set. The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
-modules and the compiled dependencies match, while the tree's own packages, built from the
-script's `git archive` directory, compile again, since without -trimpath Go keys a package
-outside the module cache on its directory.
+dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches, and the
+modules and the compiled dependencies match. That build runs in the job's checkout
+(build-dispatch-build.sh's checkout mode), so the twobuild step's go test, in the same checkout,
+reuses the build's compile of the module's packages the server imports. The compile of a build in
+the script's `git archive` directory could not be reused: without -trimpath Go keys the compile of
+a package outside the module cache on its directory, and the archive is another directory. Nor
+would -trimpath help, since it adds itself to every compile's key and go test compiles without it.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
