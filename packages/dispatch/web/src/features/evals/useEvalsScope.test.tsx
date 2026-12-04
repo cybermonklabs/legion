@@ -1,9 +1,14 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { evalsAnswer, openLiveSocket, queryOf } from "../../__tests__/evals-fixture";
+import {
+  evalsAnswer,
+  holdBootWorkForTabUncapped,
+  openLiveSocket,
+  queryOf,
+} from "../../__tests__/evals-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import {
@@ -13,7 +18,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { laterShellWorkHeld } from "../shell/boot-work";
 import type { EvalsUrlState } from "./evals-url";
-import { bootWorkMayRun, firstScreenDrawn, holdBootWorkForTab } from "./firstPaint";
+import { bootWorkMayRun, firstScreenDrawn } from "./firstPaint";
 import { useEvalsScope, useTabScopes } from "./useEvalsScope";
 import { type EvalsScope, useEvalsViews } from "./useEvalsViews";
 
@@ -79,20 +84,6 @@ test("a custom compare range and compare off do not move at midnight", async () 
   }
 });
 
-/** Holds the page's boot work for the tab, as the page does on the tab's address (`main.tsx`),
- *  with the timer that would end the hold BOOT_WORK_HOLD_MS on never run: only the tab's first
- *  screen ends the wait the row reads, however slowly the row runs. */
-function holdForTab(): void {
-  const timers = spyOn(window, "setTimeout").mockImplementation(
-    (() => 0) as unknown as typeof window.setTimeout
-  );
-  try {
-    holdBootWorkForTab();
-  } finally {
-    timers.mockRestore();
-  }
-}
-
 /** The tab's scope over `narrowing`, the facets set, with the delivery view its sections draw
  *  from it (`useEvalsViews`), which keeps the view of the narrowing the tab holds subscribed. */
 function useTab(narrowing: string): EvalsScope {
@@ -122,7 +113,7 @@ function deliveryViews(socket: FakeLiveSocket): { narrowing: string; sub: string
 // painted (`main.tsx`), and the tab subscribes the narrowing its address sets only then.
 test("a tab opened with a facet set subscribes no narrowed delivery view until its first screen has painted, though the unnarrowed one has answered; a facet set after that subscribes at once", async () => {
   const sockets = installFakeLiveSockets();
-  holdForTab();
+  holdBootWorkForTabUncapped();
   try {
     expect(laterShellWorkHeld()).toBe(true);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

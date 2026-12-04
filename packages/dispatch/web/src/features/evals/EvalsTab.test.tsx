@@ -8,6 +8,7 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
   answerJobLists,
+  holdBootWorkForTabUncapped,
   installTextLayout,
   marked,
   openLiveSocket,
@@ -55,7 +56,7 @@ import bandReadings from "./charts/__fixtures__/band-readings.json";
 import xyReadings from "./charts/__fixtures__/xy-readings.json";
 import * as sections from "./EvalsSection";
 import { EvalsTab } from "./EvalsTab";
-import { bootWorkMayRun, holdBootWorkForTab, holdTabFrames } from "./firstPaint";
+import { bootWorkMayRun, holdTabFrames } from "./firstPaint";
 import { layoutItemOf } from "./layout";
 
 // The state table of a section (dispatch://INFRA-2918/artifact/plan-md, "The state table of a
@@ -1354,7 +1355,7 @@ const stateRows: [string, () => Promise<void>][] = [
     "subscribed | the layout views refused as a kind the server does not know | the socket stays, the held evals frames apply, and no section says the views are not served",
     async () => {
       bootWorkMayRun();
-      holdBootWorkForTab();
+      holdBootWorkForTabUncapped();
       const { queryClient } = renderTab();
       holdTabFrames(queryClient, "ACME");
       try {
@@ -1395,7 +1396,7 @@ const stateRows: [string, () => Promise<void>][] = [
       });
       spies.push({ mockRestore: installTextLayout(COLUMN_WIDTH, { column: false }) });
       bootWorkMayRun();
-      holdBootWorkForTab();
+      holdBootWorkForTabUncapped();
       const { queryClient } = renderTab();
       holdTabFrames(queryClient, "ACME");
       try {
@@ -1545,8 +1546,9 @@ const OLDER_SERVER_REFUSAL =
 /** Every section but the merge timeline (which says so once opened), the target cards first, says
  *  the server does not serve the tab's views, in place of its loading line or its error. The
  *  tab tells its first screen painted two animation frames after it has drawn it
- *  (`firstScreenDrawn`), which ends a hold of the boot work that a later row takes
- *  (`holdBootWorkForTab`) if it lands in that row, so the frames pass here. */
+ *  (`firstScreenDrawn`), which ends the first-screen wait of a hold of the boot work that a later
+ *  row takes (`holdBootWorkForTabUncapped`), and the frames it holds, if it lands in that row, so
+ *  the frames pass here. */
 async function expectEverySectionUnserved(): Promise<void> {
   const names = ["Target cards", "Legion measures", "CI health", "Deploys and lead time", "Logged"];
   await waitFor(() => {
@@ -1972,7 +1974,7 @@ test("the page's boot work, held for the tab, runs once every section has drawn,
   await waitFor(() => expect(idle.held()).toBe(1));
 
   // The page held its boot work on the tab's address (main.tsx), and asked for it.
-  holdBootWorkForTab();
+  holdBootWorkForTabUncapped();
   const ran: string[] = [];
   deferBootWork(() => ran.push("boot"));
   // A timer set after the work's own fires after it: once it has, the work found the hold.

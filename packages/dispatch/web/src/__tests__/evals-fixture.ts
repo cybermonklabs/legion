@@ -14,6 +14,7 @@ import type {
   LiveSubscribe,
 } from "../api/types";
 import type { EvalRange, EvalSeriesValues } from "../features/evals/chart-model";
+import { holdBootWorkForTab } from "../features/evals/firstPaint";
 import type { BoxLayout } from "../features/evals/sectionSizes";
 import {
   collapsed,
@@ -226,6 +227,22 @@ export function drawnValueStrings(root: Element): string[] {
       .map((name) => element.getAttribute(name))
       .join(" ")
   );
+}
+
+/** Holds the page's boot work for the tab, as the page does on the tab's address (`main.tsx`),
+ *  with the timer that would end the hold BOOT_WORK_HOLD_MS on never run: only the tab ends the
+ *  wait the row reads, its first screen painted (`firstScreenDrawn`) or every section drawn
+ *  (`bootWorkMayRun`), however slowly the row runs. A row that holds it with
+ *  `holdBootWorkForTab` reads what the timer leaves once its body takes longer than that. */
+export function holdBootWorkForTabUncapped(): void {
+  const timers = spyOn(window, "setTimeout").mockImplementation(
+    (() => 0) as unknown as typeof window.setTimeout
+  );
+  try {
+    holdBootWorkForTab();
+  } finally {
+    timers.mockRestore();
+  }
 }
 
 /** The page's live socket, once it has opened one, as Dispatch accepts it. */
