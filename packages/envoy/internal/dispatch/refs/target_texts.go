@@ -88,8 +88,6 @@ func BlockTexts(ctx context.Context, q Queryer, targets []Target) (map[Target]st
 	return texts, documents, nil
 }
 
-// scanDocumentBlockTexts reads rows of a document block's node id, its document's id, its block
-// id and its text into texts and documents under kind block, and closes them.
 func scanDocumentBlockTexts(rows pgx.Rows, texts map[Target]string, documents map[Target]DocumentBlock) error {
 	defer rows.Close()
 	for rows.Next() {
@@ -104,8 +102,6 @@ func scanDocumentBlockTexts(rows pgx.Rows, texts map[Target]string, documents ma
 	return rows.Err()
 }
 
-// scanBlockTexts reads rows of a block's node id and its text into texts under kind, and closes
-// them.
 func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 	defer rows.Close()
 	for rows.Next() {

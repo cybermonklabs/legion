@@ -495,9 +495,10 @@ jobs:
       # the CI-filter check's go list over a scratch module, the legion release path check's over
       # a scratch pair of modules, the build-cache prune's builds of a scratch module, the
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
-      # a scratch module, the go.work.sum check's download of the root workspace, its harness's
-      # downloads over fixture workspaces from a file proxy, the build-tag lister and the go test
-      # runs of the red-at-base harness's scratch repository, none of which
+      # a scratch module, the go.work.sum check's downloads of the root workspace and of
+      # packages/envoy's, its harness's downloads over fixture workspaces from a file proxy, the
+      # build-tag lister and the go test runs of the red-at-base harness's scratch repository,
+      # none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
       - id: setup-go
@@ -609,10 +610,11 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
 
-      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work pins the same
-      # version, so the check switches no toolchain. After the harnesses above are queued, so they
-      # run beside its download rather than after it.
-      - name: Check that every checksum a root workspace download needs is committed
+      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
+      # packages/envoy/go.work pin the same version, so the check switches no toolchain in either
+      # workspace. After the harnesses above are queued, so they run beside its downloads rather
+      # than after them.
+      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
@@ -637,7 +639,7 @@ jobs:
       # before the harnesses above ran beside it. app-logins.test.ts's rows, 32.5 s in that run, are
       # one file in one worker, the floor of the step at any worker count.
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
+        name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
