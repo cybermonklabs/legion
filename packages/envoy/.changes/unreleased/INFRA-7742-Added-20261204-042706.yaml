@@ -9,7 +9,10 @@ body: |-
   answer holds a time that moves on every read, or that a decision keeps from conditional reads,
   carry no `ETag`, and each route's row says why (`routeShape.NoETag`). `If-None-Match` is read as
   RFC 9110 reads it on every route, `/api/v1` included: a list of tags compared weakly, or `*`.
-  No other `/api/v1` answer changes.
+  `GET /api/v2/artifacts/{id}/versions/{number}` tags a file's bytes and a document's Markdown
+  download with a quoted hash of the stored hash, or of the Markdown, and the file name, so a
+  rename moves the tag, and answers `304` to a read that still names it; `/api/v1` keeps a file's
+  bare hash and answers no `304`. No other `/api/v1` answer changes.
 time: 2026-12-04T04:27:06Z
 custom:
   Issue: INFRA-7742

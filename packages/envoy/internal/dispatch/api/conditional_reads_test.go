@@ -13,13 +13,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
 // conditional_reads_test.go holds the conditional-read layer (conditional_reads.go) to
 // dispatch://INFRA-7742's spec: every /api/v2 GET whose answer is JSON carries a strong ETag of the
 // bytes it sends and answers 304 to it (R1), a route that makes its own validator keeps it (R2), a
-// row that names NoETag carries none (R3), and If-None-Match is read as RFC 9110 §13.1.2 reads it
-// (R4). The route tour's subtest conditional-reads reads every route the tour walks through
+// row that names NoETag carries none (R3), If-None-Match is read as RFC 9110 §13.1.2 reads it
+// (R4), and the version read answers a quoted tag and a 304 for each form whose bytes it sends
+// itself (R6). The route tour's subtest conditional-reads reads every route the tour walks through
 // requireConditionalReads, and TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows of the
 // INFRA-979 tree that carry an ETag, which the tour leaves out. No test of this file reads the test
 // hooks' /api/v2/_test GET mounts, which the layer serves as it serves every other /api/v2 GET.
@@ -390,6 +394,120 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	if kept.Code != http.StatusOK || kept.Header().Get("ETag") != bodyETag(kept.Body.Bytes()) || kept.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("GET %s answered %d with ETag %q and Cache-Control %q, want 200 with the layer's %s and its handler's no-store", cached,
 			kept.Code, kept.Header().Get("ETag"), kept.Header().Get("Cache-Control"), bodyETag(kept.Body.Bytes()))
+	}
+}
+
+// TestAVersionReadAnswers304UnderAQuotedTag holds R6 on GET /api/v2/artifacts/{id}/versions/{number}.
+// Three of its forms send bytes that are no JSON, which the layer passes as their handler wrote
+// them: a file's bytes inline, the same with download=true, and a document's Markdown with
+// download=true. Each carries a strong, quoted ETag of its own (versionETag) and answers a reader
+// who names it 304 with no body, under the ETag and the Cache-Control of its 200 and none of the
+// headers that describe a body, so a browser that keeps the bytes is not sent them again. The tag
+// holds the file name Content-Disposition names, so after a rename a reader who holds the bytes
+// under the old name is answered them whole under the new one, not a 304 that would keep the old
+// name. GET /api/v1/artifacts/{id}/versions/{number} answers as it did before (INFRA-2946 R3.1): a
+// file's ETag is its stored SHA-256, bare, a Markdown download carries none, and no If-None-Match
+// is read, `*` included.
+func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := fileIssue(t, handler)
+	image := pngBytes("the pixels a version read answers")
+	upload := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("upload shot.png: status=%d body=%s", upload.Code, upload.Body.String())
+	}
+	file := decodeBody[uploaded](t, upload).Artifact
+	const markdown = "# Notes\n\nThe text a version's download answers.\n"
+	document := createIssueDocument(t, handler, issue, "notes.md", markdown)
+	// The settlement writes after the create answers, and would move the answer between the reads.
+	awaitSettledDocuments(t, database)
+
+	// The rename route corrects a document's title and refuses a file (ARTIFACT_KIND_MISMATCH),
+	// which keeps the name it was uploaded with, so the file's row is renamed in the database: the
+	// name Content-Disposition reads either way.
+	renameFile := func(t *testing.T, name string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `update artifacts set name = $2 where id = $1`, file.ID, name); err != nil {
+			t.Fatalf("rename the file to %s: %v", name, err)
+		}
+	}
+	renameDocument := func(t *testing.T, name string) {
+		t.Helper()
+		correctedTitle(t, handler, document.ID, name)
+	}
+	fileVersion := "/api/v2/artifacts/" + file.ID + "/versions/1"
+	for _, read := range []struct {
+		name, target, cacheControl string
+		body                       []byte
+		rename                     func(*testing.T, string)
+		renamed                    string
+	}{
+		{"the file inline", fileVersion, versionCacheControl, image, renameFile, "renamed-inline.png"},
+		{"the file with download=true", fileVersion + "?download=true", downloadCacheControl, image, renameFile, "renamed-download.png"},
+		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", downloadCacheControl, []byte(markdown),
+			renameDocument, "renamed-notes.md"},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			what := "GET " + read.target
+			first := listRead(t, handler, read.target, listReadOptions{})
+			tag := listETagOf(t, first, what)
+			if !strongETag(tag) {
+				t.Errorf("%s carries ETag %q, want a strong tag: quoted, with no W/", what, tag)
+			}
+			if !bytes.Equal(first.Body.Bytes(), read.body) {
+				t.Errorf("%s answered %q, want the version's bytes %q", what, first.Body.Bytes(), read.body)
+			}
+			if got := first.Header().Get("Cache-Control"); got != read.cacheControl {
+				t.Errorf("%s carries Cache-Control %q, want %q", what, got, read.cacheControl)
+			}
+
+			again := listRead(t, handler, read.target, listReadOptions{etag: tag})
+			requireNotModified(t, again, tag, what+" naming its own tag")
+			if got := again.Header().Get("Cache-Control"); got != read.cacheControl {
+				t.Errorf("%s naming its own tag: its 304 carries Cache-Control %q, want %q as its 200 does", what, got, read.cacheControl)
+			}
+			for _, describesABody := range []string{"Content-Type", "Content-Length", "Content-Disposition"} {
+				if got := again.Header().Values(describesABody); len(got) > 0 {
+					t.Errorf("%s naming its own tag: its 304 carries %s %q, want none: it has no body", what, describesABody, got)
+				}
+			}
+
+			read.rename(t, read.renamed)
+			renamed := listRead(t, handler, read.target, listReadOptions{etag: tag})
+			if renamed.Code != http.StatusOK || !bytes.Equal(renamed.Body.Bytes(), read.body) {
+				t.Fatalf("%s after a rename to %s, naming the tag it had before, answered %d with %q, want 200 with the version's bytes",
+					what, read.renamed, renamed.Code, renamed.Body.Bytes())
+			}
+			if moved := renamed.Header().Get("ETag"); !strongETag(moved) || moved == tag {
+				t.Errorf("%s after a rename to %s carries ETag %q, want a strong tag other than the %s it had before", what, read.renamed, moved, tag)
+			}
+			if before, after := first.Header().Get("Content-Disposition"), renamed.Header().Get("Content-Disposition"); after == before {
+				t.Errorf("%s after a rename to %s carries Content-Disposition %q, the one it had before", what, read.renamed, after)
+			}
+		})
+	}
+
+	stored := files.SHA256(image)
+	v1File := "/api/v1/artifacts/" + file.ID + "/versions/1"
+	v1First := listRead(t, handler, v1File, listReadOptions{})
+	v1Tag := v1First.Header().Get("ETag")
+	if v1First.Code != http.StatusOK || !bytes.Equal(v1First.Body.Bytes(), image) || v1Tag != stored {
+		t.Fatalf("GET %s answered %d with %d bytes and ETag %q, want 200 with the image's %d bytes and its stored SHA-256 %s, bare",
+			v1File, v1First.Code, v1First.Body.Len(), v1Tag, len(image), stored)
+	}
+	for _, ifNoneMatch := range []string{v1Tag, "*"} {
+		again := listRead(t, handler, v1File, listReadOptions{etag: ifNoneMatch})
+		if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), image) || again.Header().Get("ETag") != stored {
+			t.Errorf("GET %s naming If-None-Match: %s answered %d with %d bytes and ETag %q, want 200 with the image's %d bytes and ETag %s",
+				v1File, ifNoneMatch, again.Code, again.Body.Len(), again.Header().Get("ETag"), len(image), stored)
+		}
+	}
+	v1Download := "/api/v1/artifacts/" + document.ID + "/versions/1?download=true"
+	downloaded := listRead(t, handler, v1Download, listReadOptions{etag: "*"})
+	if downloaded.Code != http.StatusOK || downloaded.Body.String() != markdown || len(downloaded.Header().Values("ETag")) > 0 {
+		t.Errorf("GET %s naming If-None-Match: * answered %d with %q and ETag %q, want 200 with the Markdown and no ETag",
+			v1Download, downloaded.Code, downloaded.Body.String(), downloaded.Header().Values("ETag"))
 	}
 }
 
