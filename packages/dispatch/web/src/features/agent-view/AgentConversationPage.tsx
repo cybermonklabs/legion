@@ -276,7 +276,7 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, replays, responding, status } = useAgentStream(sessionId);
+  const { conversation, replayedIds, replays, responding, status } = useAgentStream(sessionId);
   // What the registry's last list says of the session, read from the kept rows: it holds the
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
@@ -528,6 +528,7 @@ export function AgentConversationPage({
               : `Message ${label} — delivered as ${MODE_LABELS[mode]}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
+          replayedIds={replayedIds}
           resetKey={sessionId}
           sendDisabled={switchPending}
           sessionId={sessionId}

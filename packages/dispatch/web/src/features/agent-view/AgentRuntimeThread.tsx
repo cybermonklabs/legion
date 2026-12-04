@@ -22,6 +22,8 @@ import {
   type DispatchTurn,
   dispatchTurns,
   matchTurnBody,
+  type StreamMessage,
+  type StreamPosition,
   toThreadMessages,
 } from "./conversation";
 import {
@@ -79,10 +81,12 @@ function sendRow(
   slot: SendSlot,
   message: Omit<KeyedMessage, "id">,
   marks: DispatchMarks,
-  storedAt?: string
+  storedAt?: string,
+  stream?: StreamPosition
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   return {
+    bound: slot.kind === "bound",
     message: {
       ...message,
       id: sendRowId(slot.rowKey),
@@ -90,13 +94,14 @@ function sendRow(
     },
     restored: slot.restored,
     storedAt,
+    stream,
   };
 }
 
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one. */
 function mergeTranscript(
-  stream: readonly KeyedMessage[],
+  stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   stored: readonly AgentConversationMessage[],
   rows: ReconciledRows,
@@ -106,6 +111,7 @@ function mergeTranscript(
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
   const local = new Map<string, TranscriptSend>();
+  const deferredPlaces = new Map<string, StreamPosition | null>();
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
@@ -118,7 +124,8 @@ function mergeTranscript(
         slot,
         message,
         { ...marks, dispatchTurn: dispatchId(source.id), turn: undefined },
-        source.created_at
+        source.created_at,
+        message.stream
       )
     );
   }
@@ -126,8 +133,25 @@ function mergeTranscript(
   const taken = new Set<string>();
   const reported = new Set<string>();
   for (const message of stream) {
-    if (deferred.has(message.id)) continue;
+    const waiting = deferred.get(message.id);
     const turn = turns.get(message.id);
+    if (waiting !== undefined) {
+      const slot = slots.get(waiting.rowKey);
+      const body =
+        slot?.kind === "held"
+          ? slot.send.draft.draft.body
+          : slot?.kind === "acknowledged"
+            ? slot.body
+            : undefined;
+      if (turn !== undefined && body !== undefined && matchTurnBody(turn, body) !== undefined) {
+        // The current holder and a single matching tag can suggest a position, not an identity.
+        deferredPlaces.set(
+          waiting.rowKey,
+          deferredPlaces.has(waiting.rowKey) ? null : message.stream
+        );
+      }
+      continue;
+    }
     if (turn === undefined) {
       timeline.push(message);
       continue;
@@ -203,7 +227,13 @@ function mergeTranscript(
     let row = local.get(slot.rowKey);
     if (row === undefined && (slot.kind === "held" || slot.kind === "acknowledged")) {
       const body = slot.kind === "held" ? slot.send.draft.draft.body : slot.body;
-      row = sendRow(slot, { content: [{ text: body, type: "text" }], role: "user" }, {});
+      row = sendRow(
+        slot,
+        { content: [{ text: body, type: "text" }], role: "user" },
+        {},
+        undefined,
+        deferredPlaces.get(slot.rowKey) ?? undefined
+      );
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
@@ -232,6 +262,7 @@ export function AgentRuntimeThread({
   sends,
   placeholder,
   replayCount,
+  replayedIds,
   resetKey,
   sendDisabled,
   sessionId,
@@ -266,6 +297,7 @@ export function AgentRuntimeThread({
   /** Bumped once per rebuild of the whole transcript from the session's replay
    *  (`useAgentStream`'s `replays`). */
   replayCount: number;
+  replayedIds: ReadonlySet<string>;
   resetKey: string;
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
@@ -287,18 +319,19 @@ export function AgentRuntimeThread({
     () => mergeTranscript(stream, turns, storedRows, rows, sessionId, viewer),
     [rows, sessionId, storedRows, stream, turns, viewer]
   );
-  const initialReady =
-    stored !== undefined &&
-    (replayCount > 0 || streamStatus === "not-answering" || streamStatus === "unavailable");
+  const streamUnavailable = streamStatus === "unavailable";
+  const initialReady = stored !== undefined && (replayCount > 0 || streamUnavailable);
   const transcript = useMemo(
     () =>
       placeSendRows(
         previous.current?.transcript ?? null,
         merged.timeline,
         merged.sends,
-        initialReady
+        replayedIds,
+        initialReady,
+        streamUnavailable
       ),
-    [initialReady, merged]
+    [initialReady, merged, replayedIds, streamUnavailable]
   );
   useLayoutEffect(() => {
     previous.current = { rows, transcript };

@@ -2,9 +2,9 @@ import type { AgentConversationMessage, MessageWithTrees } from "@legion/contrac
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
-import { type HeldSend, useSessionSendLandings } from "../conversation/held-sends";
+import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { isViewer } from "../refs/actor";
-import { type DispatchTurn, matchTurnBody } from "./conversation";
+import { type DispatchTurn, matchTurnBody, type StreamPosition } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
 
 // Match the recent root window in listAgentMessages. Unread conversations in the GET are
@@ -263,7 +263,7 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
   if (slot.kind === "acknowledged") return true;
   if (slot.kind !== "held") return false;
   const send = slot.send;
-  return send.status === "sending" || (send.status === "late" && !send.stopping);
+  return send.status === "sending" || stoppable(send);
 }
 
 interface TranscriptTail {
@@ -272,26 +272,36 @@ interface TranscriptTail {
 }
 
 /** A stored row keeps the precision that its render time (a Date) cannot hold. */
-export type TranscriptMessage = KeyedMessage & { readonly storedAt?: string };
+export type TranscriptMessage = KeyedMessage & {
+  readonly storedAt?: string;
+  readonly stream?: StreamPosition;
+};
 
 export interface TranscriptSend {
+  readonly bound: boolean;
   readonly message: KeyedMessage;
   readonly restored?: true;
   readonly storedAt?: string;
+  readonly stream?: StreamPosition;
 }
 
-// A pinned empty transcript has no predecessor. A floating Send has not chosen one yet.
-type SendPosition = TranscriptTail | null | "floating";
+// A null anchor pins the Send before every transcript row.
+type SendPosition = TranscriptTail | null | { readonly seenStreamTail: StreamPosition | undefined };
 
 interface PlacedTranscript {
   readonly indices: ReadonlyMap<string, number>;
   readonly messages: readonly KeyedMessage[];
   readonly positions: ReadonlyMap<string, SendPosition>;
   readonly ready: boolean;
+  readonly streamTail: StreamPosition | undefined;
   readonly tail: TranscriptTail | null;
 }
 
 const messageTime = (message: KeyedMessage): number => message.createdAt?.getTime() ?? 0;
+
+function compareStream(left: StreamPosition, right: StreamPosition): number {
+  return left.at - right.at || left.sequence - right.sequence;
+}
 
 function anchorOf(message: KeyedMessage | undefined): TranscriptTail | null {
   return message === undefined ? null : { at: messageTime(message), id: messageKey(message) };
@@ -320,33 +330,47 @@ function anchoredIndex(
   return anchor === undefined ? firstAfterTime(timeline, position.at) : anchor + 1;
 }
 
-function floatingIndex(
+function provisionalIndex(
   timeline: readonly TranscriptMessage[],
-  storedAt: string | undefined
+  send: TranscriptSend,
+  seenStreamTail: StreamPosition | undefined,
+  replayedIds: ReadonlySet<string>
 ): number {
-  if (storedAt === undefined) return timeline.length;
-  // Start with rows in the Send's millisecond, but only compare exact Dispatch times:
-  // a stored reply may arrive in the same read and millisecond, and replay has its own clock.
-  const at = new Date(storedAt).getTime();
-  for (let index = firstAfterTime(timeline, at - 1); index < timeline.length; index += 1) {
-    const other = timeline[index]?.storedAt;
-    if (other !== undefined && compareTimestamps(other, storedAt) > 0) return index;
+  const firstStored =
+    send.storedAt === undefined
+      ? timeline.length
+      : firstAfterTime(timeline, new Date(send.storedAt).getTime() - 1);
+  for (const [index, row] of timeline.entries()) {
+    if (index >= firstStored && row.storedAt !== undefined && send.storedAt !== undefined) {
+      if (compareTimestamps(row.storedAt, send.storedAt) > 0) return index;
+    } else if (row.stream !== undefined) {
+      if (send.stream !== undefined) {
+        if (compareStream(row.stream, send.stream) > 0) return index;
+      } else if (
+        !replayedIds.has(row.id) &&
+        row.id !== seenStreamTail?.id &&
+        (seenStreamTail === undefined || compareStream(row.stream, seenStreamTail) > 0)
+      ) {
+        return index;
+      }
+    }
   }
   return timeline.length;
 }
 
-/** Only a press on an already-ready transcript can keep its previous visible tail. A row
- *  present at mount, restored later, or pressed before readiness waits for initial history. */
-function firstPosition(previous: PlacedTranscript | null, send: TranscriptSend): SendPosition {
-  if (previous?.ready !== true || send.restored) return "floating";
-  return previous.tail;
-}
-
+/** A Send pressed with history ready stays after the last visible transcript row. Otherwise
+ *  place it provisionally before the first later row: compare exact Dispatch times for stored
+ *  rows, and the echo's host time and sequence for stream rows. Until an echo can place it,
+ *  keep it ahead of new frames but after replayed and already visible stream history. Fix that
+ *  position only after the stored read confirms the Send and the initial replay and matching
+ *  echo have arrived, or after the stored read confirms it and Dispatch has refused the stream. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
   local: ReadonlyMap<string, TranscriptSend>,
-  initialReady: boolean
+  replayedIds: ReadonlySet<string>,
+  initialReady: boolean,
+  streamUnavailable: boolean
 ): PlacedTranscript {
   const ready = initialReady || previous?.ready === true;
   const positions = new Map<string, SendPosition>();
@@ -355,25 +379,45 @@ export function placeSendRows(
     if (local.has(id)) positions.set(id, position);
   }
   for (const [id, send] of local) {
-    if (!positions.has(id)) positions.set(id, firstPosition(previous, send));
+    if (positions.has(id)) continue;
+    positions.set(
+      id,
+      previous?.ready === true && !send.restored
+        ? previous.tail
+        : { seenStreamTail: send.restored ? undefined : previous?.streamTail }
+    );
   }
   const anchorTimes = new Set<number>();
   for (const position of positions.values()) {
-    if (position !== null && position !== "floating") anchorTimes.add(position.at);
+    if (position !== null && "at" in position) anchorTimes.add(position.at);
   }
   const timeline = [...candidates].sort((left, right) => {
     const at = messageTime(left);
     const byTime = at - messageTime(right);
-    if (byTime !== 0 || previous === null || !anchorTimes.has(at)) return byTime;
-    // New turns in an anchor's millisecond go after the turns that were already visible.
-    const leftIndex = previous.indices.get(messageKey(left)) ?? Infinity;
-    const rightIndex = previous.indices.get(messageKey(right)) ?? Infinity;
-    return leftIndex === rightIndex ? 0 : leftIndex - rightIndex;
+    if (byTime !== 0) return byTime;
+    if (previous !== null && anchorTimes.has(at)) {
+      // New turns in an anchor's millisecond go after the turns that were already visible.
+      const leftIndex = previous.indices.get(messageKey(left)) ?? Infinity;
+      const rightIndex = previous.indices.get(messageKey(right)) ?? Infinity;
+      if (leftIndex !== rightIndex) return leftIndex - rightIndex;
+    }
+    if (left.stream === undefined) return right.stream === undefined ? 0 : 1;
+    return right.stream === undefined ? -1 : compareStream(left.stream, right.stream);
   });
   const tail = anchorOf(timeline.at(-1));
   const indices = new Map<string, number>();
-  for (const [index, message] of timeline.entries()) indices.set(messageKey(message), index);
-  if (local.size === 0) return { indices, messages: timeline, positions, ready, tail };
+  let streamTail: StreamPosition | undefined;
+  for (const [index, message] of timeline.entries()) {
+    indices.set(messageKey(message), index);
+    const stream = message.stream;
+    if (
+      stream !== undefined &&
+      (streamTail === undefined || compareStream(stream, streamTail) > 0)
+    ) {
+      streamTail = stream;
+    }
+  }
+  if (local.size === 0) return { indices, messages: timeline, positions, ready, streamTail, tail };
   const inserts = new Map<number, KeyedMessage[]>();
   // A stored row with a known position can also set an upper bound on earlier floating Sends.
   // Walk backwards so POST or GET cannot make that row pass a Send that was already before it.
@@ -382,25 +426,33 @@ export function placeSendRows(
     const send = local.get(id);
     if (send === undefined) continue;
     let index: number;
-    if (position === "floating") {
-      index = Math.min(floatingIndex(timeline, send.storedAt), nextIndex);
-      if (ready) positions.set(id, anchorOf(timeline[index - 1]));
+    if (position !== null && "seenStreamTail" in position) {
+      const provisional = provisionalIndex(timeline, send, position.seenStreamTail, replayedIds);
+      index = Math.min(provisional, nextIndex);
+      if (
+        index === provisional &&
+        ready &&
+        send.bound &&
+        (send.stream !== undefined || streamUnavailable)
+      ) {
+        positions.set(id, anchorOf(timeline[index - 1]));
+      }
     } else {
       index = anchoredIndex(timeline, indices, position);
     }
     nextIndex = index;
     const here = inserts.get(index);
     if (here === undefined) inserts.set(index, [send.message]);
-    else here.push(send.message);
+    else here.unshift(send.message);
   }
 
   const messages: KeyedMessage[] = [];
   for (const [index, message] of timeline.entries()) {
     const here = inserts.get(index);
-    if (here !== undefined) messages.push(...here.reverse());
+    if (here !== undefined) messages.push(...here);
     messages.push(message);
   }
   const end = inserts.get(timeline.length);
-  if (end !== undefined) messages.push(...end.reverse());
-  return { indices, messages, positions, ready, tail };
+  if (end !== undefined) messages.push(...end);
+  return { indices, messages, positions, ready, streamTail, tail };
 }
