@@ -118,7 +118,10 @@ export function SnoozePick({
             <ChevronDownIcon className="max-md:hidden" />
           </>
         ) : (
-          <span aria-hidden="true" className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}>
+          <span
+            aria-hidden="true"
+            className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}
+          >
             {badge}
           </span>
         )}

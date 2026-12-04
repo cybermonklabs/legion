@@ -2996,16 +2996,23 @@ function InboxBody({
   // the whole head (`tightPage`, spec R2 v12), with no page title above it, so the card beside
   // the list and the list's first row each start within 128 px of the window's top.
   const controlRow = (
-    <ControlRow
-      chips={chips}
-      display={displayMenu}
-      onClear={clearFilters}
-      search={searchBox}
-      trigger={filterTrigger}
-    >
-      {pageControls}
-      {tightPage ? answersLink : null}
-    </ControlRow>
+    // The head carries this part's own mark, which its rows read the Inbox's one row by
+    // (`data-inbox-bar`, row 27: from the split width to 1279 px the head is one row holding
+    // the search box, the Inbox's controls and Blocked on you). `InboxBar` carried it before
+    // #3729 put the Inbox's bar on the shared `ControlRow`; the mark rides on a box of no
+    // layout of its own (`contents`), so the row drawn is #3729's and nothing else.
+    <div className="contents" data-inbox-bar="">
+      <ControlRow
+        chips={chips}
+        display={displayMenu}
+        onClear={clearFilters}
+        search={searchBox}
+        trigger={filterTrigger}
+      >
+        {pageControls}
+        {tightPage ? answersLink : null}
+      </ControlRow>
+    </div>
   );
   // Everything above the list, the same whether or not any band has a row, and a sibling of the
   // scrolling list rather than an item in it: the controls stay put while the rows move.

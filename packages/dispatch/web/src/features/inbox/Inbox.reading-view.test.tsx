@@ -1693,7 +1693,9 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    // The card's head draws Assign to me in this part's look, whose name is the act alone
+    // (`AssignToMe`'s `look="design"`), where main's named the issue: "Assign CORE-3 to me".
+    await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );

@@ -2175,13 +2175,16 @@ test("the default shapes keep their recorded class strings", async () => {
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
     // The shared list wraps the badge in a trigger and puts the clear action inside the list
-    // as Inherit. The trigger has a separate description.
+    // as Inherit. The trigger has a separate description. The wrapper and the trigger are this
+    // part's (`badge-select.ts`): the wrapper is the design language's one control height,
+    // 28 px from `md` and 36 px below it, and `ds-control` on the trigger gives it that height
+    // and its 44 px press square in place of `main`'s 44 px box pulled back by a margin.
     "RepoControl wrapper":
-      "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "ds-control relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "RepoControl box, its own":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl box, inherited":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl clear": null,
     "RepoControl description": "sr-only",
     "RepoControl refusal":

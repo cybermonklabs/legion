@@ -35,7 +35,7 @@ import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
-import { listTrigger } from "./filters";
+import { listOf, listTrigger } from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import {
   AGENT_TITLES,
@@ -3916,13 +3916,18 @@ const CARD_FIELDS: readonly CardField[] = [
     strip: true,
   },
   {
-    check: async ({ named, scope }) => {
+    check: async ({ named, page, scope }) => {
       const priority = scope.locator("[data-ask-priority]").first();
       await soft(priority, named).toBeVisible();
+      // The pick is the shared list's single pick since #3729: its options stand in the panel
+      // its trigger opens, where a native menu's `option` elements stood.
+      const trigger = priority.getByRole("button").first();
+      await trigger.click();
       await soft(
-        priority.locator("option", { hasText: /^Unset$/ }),
-        `${named}: its menu holds Unset`
+        listOf(trigger).getByRole("option", { name: "Unset" }),
+        `${named}: the list it opens holds Unset`
       ).toHaveCount(1);
+      await page.keyboard.press("Escape");
     },
     name: "the priority, the control that changes it",
     shapes: SHAPES,
@@ -4011,13 +4016,15 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    check: async ({ named, page, scope }) => {
+    check: async ({ named, scope }) => {
       await soft(scope, `${named}: "Waiting on you"`).toContainText("Waiting on you");
       await soft(
+        // The turn's words and the control that hands the question on are one thing: the
+        // wrapper `[data-ask-hand-on]` holds them (`AskHandOn`'s `framed`), where main drew the
+        // words beside it.
         scope
-          .locator(":is(p, div, span)")
+          .locator("[data-ask-hand-on]")
           .filter({ hasText: /^Waiting on/ })
-          .filter({ has: page.locator("[data-ask-hand-on]") })
           .first(),
         `${named}: "you" is the control that hands it on`
       ).toBeVisible();
@@ -6175,9 +6182,10 @@ test("row 24: Escape closes each list of the new page's header @phone", async ({
     const header = page.locator("[data-issue-header]").first();
     const sidebar = page.locator("[data-issue-sidebar]").first();
     for (const [what, control] of [
-      ["the header's Status", header.getByRole("combobox", { name: PROPERTY_LABELS.status })],
-      ["the header's Priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
-      ["the sidebar's Assignee", sidebar.getByRole("combobox", { name: `Assignee of ${key}` })],
+      // Each pick is the shared list's trigger, a button since #3729 (`listTrigger`).
+      ["the header's Status", listTrigger(header, PROPERTY_LABELS.status)],
+      ["the header's Priority", listTrigger(header, `Priority of ${key}`)],
+      ["the sidebar's Assignee", listTrigger(sidebar, `Assignee of ${key}`)],
     ] as const) {
       const picker = control.first();
       const named = (read: string) => `${what} at ${width} px: ${read}`;
@@ -8806,10 +8814,10 @@ test("row 33: no element of the new page's header or sidebar carries a tooltip",
     }
 
     // The status's word is in its control's own name, where its tooltip said it.
-    const status = page
-      .locator('[data-testid="issue-header"]')
-      .first()
-      .getByRole("combobox", { name: PROPERTY_LABELS.status });
+    const status = listTrigger(
+      page.locator('[data-testid="issue-header"]').first(),
+      PROPERTY_LABELS.status
+    ).first();
     await expect(status, `${named}: the status control`).toBeVisible();
     await expect(
       status,

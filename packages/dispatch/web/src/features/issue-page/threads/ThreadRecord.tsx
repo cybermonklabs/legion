@@ -92,7 +92,6 @@ function messageThread(
  *  open to edit. One stands open at a time (R9). */
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
-
 /**
  * Escape with the caret in a box takes the caret out of it, and the record and the box's words
  * stay (R12): the page's Escape that closes the record waits for the next press, with no caret

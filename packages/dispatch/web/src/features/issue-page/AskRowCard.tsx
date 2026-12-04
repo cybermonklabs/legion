@@ -42,7 +42,6 @@ export function useRowAsk(
   return useIssueRowAsk(useOutlineWriter()?.issueKey, askId);
 }
 
-
 /** The first document an approval request covers, read under the document page's own key, as
  *  the Inbox's column reads it (`artifactQueryOptions`), so the card's approval state draws its
  *  chip: "Awaiting approval", "Approved v1", "Changes requested", "Approved v1 · changed
@@ -107,40 +106,40 @@ export function AskRowCard({
     // away, so each card is the whole list its controls need.
     <AskAssignWritesProvider>
       <AskSnoozeWritesProvider>
-      <div className="my-1 min-w-0" data-row-ask-card={ask.id}>
-      <AskCard
-        // The request's state, as the Inbox's column draws it under the question (the design's
-        // 9.6 row 2): the document's chip and each document the request covers.
-        approvalState={
-          ask.kind === "approval" ? <ApprovalState artifact={artifact} ask={ask} /> : undefined
-        }
-        ask={ask}
-        // The head the Inbox's reading pane draws, without the issue line, since the page is
-        // that issue (the design's 9.1): the kind, the urgency, the issue's priority, Snooze
-        // and the "⋯" menu. Snooze writes what the Inbox's Snooze writes (`useAskSnooze`).
-        // "Open page" in that menu opens the ask's own address, the whole thread, which is
-        // where a list of cards sends a reader who wants more than the row holds; the Inbox's
-        // own hosts send them to the issue or document page they are not on.
-        head={{
-          // Assign to me and Snooze, as the Inbox's hosts offer them.
-          assigns: true,
-          issueLine: false,
-          snoozes: true,
-          unassigned,
-          ...(viewer === undefined ? {} : { viewer }),
-          // An ask of a project document has no issue page, so it offers no Open page.
-          ...(ask.issue_key === null
-            ? {}
-            : { openPage: buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" }) }),
-          priority,
-        }}
-        initialSelected={held?.selected}
-        initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={updatedAt}
-        mode={held?.replacing === undefined ? "answer" : "change"}
-        variant="compact"
-      />
-      </div>
+        <div className="my-1 min-w-0" data-row-ask-card={ask.id}>
+          <AskCard
+            // The request's state, as the Inbox's column draws it under the question (the design's
+            // 9.6 row 2): the document's chip and each document the request covers.
+            approvalState={
+              ask.kind === "approval" ? <ApprovalState artifact={artifact} ask={ask} /> : undefined
+            }
+            ask={ask}
+            // The head the Inbox's reading pane draws, without the issue line, since the page is
+            // that issue (the design's 9.1): the kind, the urgency, the issue's priority, Snooze
+            // and the "⋯" menu. Snooze writes what the Inbox's Snooze writes (`useAskSnooze`).
+            // "Open page" in that menu opens the ask's own address, the whole thread, which is
+            // where a list of cards sends a reader who wants more than the row holds; the Inbox's
+            // own hosts send them to the issue or document page they are not on.
+            head={{
+              // Assign to me and Snooze, as the Inbox's hosts offer them.
+              assigns: true,
+              issueLine: false,
+              snoozes: true,
+              unassigned,
+              ...(viewer === undefined ? {} : { viewer }),
+              // An ask of a project document has no issue page, so it offers no Open page.
+              ...(ask.issue_key === null
+                ? {}
+                : { openPage: buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" }) }),
+              priority,
+            }}
+            initialSelected={held?.selected}
+            initialThread={{ ask, ...ask.thread }}
+            initialThreadUpdatedAt={updatedAt}
+            mode={held?.replacing === undefined ? "answer" : "change"}
+            variant="compact"
+          />
+        </div>
       </AskSnoozeWritesProvider>
     </AskAssignWritesProvider>
   );

@@ -346,8 +346,7 @@ function RepositoryList({
       : parentKey === undefined
         ? CONTROL_LABELS.repository_inherited
         : `${CONTROL_LABELS.repository_from} ${parentKey}`;
-  const description =
-    resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
+  const description = resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
   // so it shows none.
@@ -412,6 +411,21 @@ function RepositoryList({
           {description}
         </span>
       </span>
+      {/* Why the repository shown may not be the issue's own, in words beside the badge, as
+          the new page's box draws them (`RepositoryBox`): today's sidebar kept them in a
+          screen-reader span alone, so a reader saw the inherited value as a badge and was
+          never told where it came from (the design's 11.2, Code; row 60). Hidden from
+          assistive technology because the trigger's description says the same thing, and
+          nothing is said twice. */}
+      {resolvedRepo === null || repo !== null ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${textSecondaryOnSurface}`}
+          data-repo-inherited=""
+        >
+          {inheritedFrom}
+        </span>
+      )}
       {failure === null ? null : (
         <QueryError
           message={failure}

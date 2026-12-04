@@ -49,13 +49,13 @@ export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wr
 const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 /** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority, the issue
- *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. Below
- *  1280 px every button is at least 44 px tall (`styles.css`), while the wrapper is the design
- *  language's one control height, 28 px from `md` and 36 px below it: there the trigger
- *  overhangs it by 8 px, and by 4 px, above and below rather than make its line taller, so the
- *  line is the height the design gives it and the trigger is still the 44 px target the native
- *  select laid over the badge was. */
-export const badgeSelectTrigger = `${badgeSelectTriggerFrame} max-md:-my-1 md:max-xl:-my-2`;
+ *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. The trigger
+ *  is the button itself, so `ds-control` is on it: below 1280 px with a finger the 44 px floor
+ *  every button takes gives way to the design language's one control height, 28 px from `md`
+ *  and 36 px below it, which it takes from the wrapper it stretches to, and the 44 px press
+ *  square is its `::after`, which takes no room in the line (`styles.css`, and the audit of
+ *  every control's height). It drew 44 px tall before, overhanging its own line by 8 px. */
+export const badgeSelectTrigger = `ds-control ${badgeSelectTriggerFrame}`;
 /** The same trigger in `badgeSelectPageWrapper` and in `badgeSelectHeaderWrapper`, each of
  *  which is `badgeSelectWrapper`'s height: it narrows with its wrapper, so the badge inside it
  *  wraps within the line. */

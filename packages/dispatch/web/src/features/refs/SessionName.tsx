@@ -46,6 +46,15 @@ export function isSessionActor(actor: Actor): actor is SessionActor {
   return actor.kind === "session";
 }
 
+/** Whether `drawnName` is the short id that names nobody - `session:<8>…`, the form a session
+ *  with no title takes - so a host's word for an agent nothing names stands in for it. A Legion
+ *  daemon's id is its own name (`shortSessionId` hands it back whole), and a record that says
+ *  the daemon closed the issue must say which daemon (`AskResolutionLine`, the row that an
+ *  agent session's close names the session on the withdrawn decision). */
+export function namesNobody(sessionId: string, drawnName: string): boolean {
+  return drawnName === shortSessionId(sessionId) && !sessionId.startsWith("legion-daemon:");
+}
+
 /** An agent to name: an actor, or a bare session id with the title stamped where it was
  *  recorded. */
 export type AgentRef = { actor: Actor } | { sessionId: string; storedTitle: string | undefined };
@@ -283,7 +292,7 @@ export function SessionAgentName({
   const drawn = drawnSessionName(subject, registry, page);
   // A session named by nothing but its short id is drawn by the host's word for it, where the
   // host gives one (`unnamedAs`); its whole id stays the tooltip below.
-  const shortId = drawn.name === shortSessionId(sessionId);
+  const shortId = namesNobody(sessionId, drawn.name);
   const name = tooltips && shortId && unnamedAs !== undefined ? unnamedAs : drawn.name;
   const { unnamed } = drawn;
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it

@@ -344,13 +344,16 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers("InboxBody | ThreadCardRow | key | <ThreadCardRow key={id}>", { reason: REASONS[13] }),
-  ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...shared}>", {
+  ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...closeIt}>", {
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | conditional | !(row.kind === "ask") ? …', {
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | early return | if (mode !== "cards") return …', {
+    reason: REASONS[12],
+  }),
+  ...answers("InboxBody | ThreadCardRow | early return | if (id !== openInDrawer) return …", {
     reason: REASONS[12],
   }),
   ...answers("InboxBody | ThreadCardRow | conditional | drawn by drawn.flatMap(…)", {
@@ -453,6 +456,9 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | form | if (mode !== "cards") return …', {
+    reason: REASONS[13],
+  }),
+  ...answers("InboxBody | ThreadCardRow | form | if (id !== openInDrawer) return …", {
     reason: REASONS[13],
   }),
   ...answers("InboxBody | ThreadCardRow | form | <div hidden={readingView}>", {

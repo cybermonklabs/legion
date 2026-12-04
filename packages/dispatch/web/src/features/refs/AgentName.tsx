@@ -1,4 +1,4 @@
-import { actorActText, shortSessionId } from "@legion/contracts/actor-label";
+import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -13,6 +13,7 @@ import {
   type AgentVariant,
   drawnSessionName,
   isSessionActor,
+  namesNobody,
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
@@ -248,7 +249,7 @@ export const UNNAMED_AGENT = "An agent";
  *  (`refs/reference-names.tsx`; `doc-boot-test-envs-390x844-whole-36.png`). */
 export function actorShownText(actor: Actor): string {
   const text = actorLabelText(actor);
-  return isSessionActor(actor) && text === shortSessionId(actor.id) ? UNNAMED_AGENT : text;
+  return isSessionActor(actor) && namesNobody(actor.id, text) ? UNNAMED_AGENT : text;
 }
 
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
@@ -331,13 +332,13 @@ export function useAgentText(): AgentText {
           ? authorName(actor, registry, page)
           : actor === undefined
             ? ""
-            : label({ actor }) === shortSessionId(isSessionActor(actor) ? actor.id : "")
+            : isSessionActor(actor) && namesNobody(actor.id, label({ actor }))
               ? UNNAMED_AGENT
               : label({ actor }),
       initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
       label: (actor: Actor, unnamedAs?: string) => {
         const text = label({ actor });
-        return unnamedAs !== undefined && isSessionActor(actor) && text === shortSessionId(actor.id)
+        return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
           ? unnamedAs
           : text;
       },
@@ -347,7 +348,7 @@ export function useAgentText(): AgentText {
       sessionText: (sessionId: string, storedTitle: string | undefined) =>
         resolveAgent({ sessionId, storedTitle }, registry).name,
       unnamedSession: (actor: Actor) =>
-        isSessionActor(actor) && label({ actor }) === shortSessionId(actor.id),
+        isSessionActor(actor) && namesNobody(actor.id, label({ actor })),
     };
   }, [page, registry]);
 }
