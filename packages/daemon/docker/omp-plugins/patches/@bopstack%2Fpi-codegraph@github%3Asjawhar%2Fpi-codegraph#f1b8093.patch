@@ -1,30 +1,16 @@
 diff --git a/src/help.ts b/src/help.ts
-index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bbecb24b9a 100644
+index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511afe1b9f110 100644
 --- a/src/help.ts
 +++ b/src/help.ts
 @@ -8,6 +8,7 @@
   */
  
  import { type ActionDescriptor, DESCRIPTORS } from "./descriptors";
-+import { LEGION_CODEGRAPH_RULE } from "./index";
++import { LEGION_CODEGRAPH_RULE, MAINTENANCE_ACTIONS } from "./legion";
  import { UNSUPPORTED } from "./unsupported";
  
  // ---------------------------------------------------------------------------
-@@ -22,6 +23,13 @@ const cli_preview = (desc: ActionDescriptor): string => {
- 	return `\`codegraph ${desc.cli_command}\``;
- };
- 
-+const MAINTENANCE_ACTIONS: Record<string, true> = {
-+	init: true,
-+	index: true,
-+	sync: true,
-+	unlock: true,
-+};
-+
- /** Lookup table mapping action names to short example calls. */
- const ACTION_EXAMPLES: Record<string, string> = {
- 	help: '`codegraph({ action: "help" })`',
-@@ -36,10 +44,6 @@ const ACTION_EXAMPLES: Record<string, string> = {
+@@ -36,10 +37,6 @@ const ACTION_EXAMPLES: Record<string, string> = {
  	status: '`codegraph({ action: "status" })`',
  	impact: '`codegraph({ action: "impact", symbol: "render_help", depth: 2 })`',
  	affected: '`codegraph({ action: "affected", files: ["src/help.ts"] })`',
@@ -35,7 +21,7 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bb
  };
  
  /** Builds a short example call for an action. */
-@@ -76,8 +80,8 @@ const decision_tree = (): string => {
+@@ -76,8 +73,8 @@ const decision_tree = (): string => {
  		"| Find outgoing callees? | `callees` |",
  		"| Estimate blast radius for a symbol? | `impact` |",
  		"| Find tests affected by changed files? | `affected` |",
@@ -46,14 +32,14 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bb
  		"| Unsure which action fits? | `help` |",
  		"",
  	].join("\n");
-@@ -93,9 +97,13 @@ const supported_reference = (): string => {
+@@ -93,9 +90,13 @@ const supported_reference = (): string => {
  	out += "|---|---|---|---|---|---|\n";
  
  	for (const desc of entries) {
 -		const cli = cli_preview(desc);
  		const req = required_list(desc);
  		const opt = optional_list(desc);
-+		if (Object.hasOwn(MAINTENANCE_ACTIONS, desc.action)) {
++		if (MAINTENANCE_ACTIONS.has(desc.action)) {
 +			out += `| \`${desc.action}\` | — | ${req} | ${opt} | the launcher's warm-up only | — |\n`;
 +			continue;
 +		}
@@ -61,7 +47,7 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bb
  		const safety = desc.safety === "caution" ? "⚠ caution" : "safe";
  		const ex = action_example(desc);
  		out += `| \`${desc.action}\` | ${cli} | ${req} | ${opt} | ${safety} | ${ex} |\n`;
-@@ -150,8 +158,9 @@ const workflow_examples = (): string => {
+@@ -150,8 +151,9 @@ const workflow_examples = (): string => {
  		"",
  		"### 3. Find affected tests after edits",
  		"",
@@ -72,7 +58,7 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bb
  		'codegraph({ action: "affected", files: ["src/..."])  // Find test files',
  		"```",
  		"",
-@@ -175,6 +184,8 @@ export const render_help = (): string => {
+@@ -175,6 +177,8 @@ export const render_help = (): string => {
  	return [
  		"# CodeGraph Tool Help",
  		"",
@@ -82,18 +68,18 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..c388deab86630cc3139e9e4b0538a2bb
  		"",
  		decision_tree(),
 diff --git a/src/index.ts b/src/index.ts
-index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b533c3333 100644
+index ddf694b13fb47fa986d864fa5b478f9100f8a57e..cea24cbb520d24210c19540fb8f061cdce573fe4 100644
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -7,20 +7,20 @@ import { Type } from "typebox";
+@@ -4,6 +4,7 @@
+ 
+ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+ import { Type } from "typebox";
++import { LEGION_CODEGRAPH_RULE } from "./legion";
  import { render_call, render_result } from "./render";
  import { route_action } from "./router";
  
-+export const LEGION_CODEGRAPH_RULE =
-+	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
-+
- const CODEGRAPH_GUIDELINES = [
- 	'Use `codegraph` with `action: "explore"` first for architecture questions, bug investigation, unfamiliar areas, and edit preparation because it returns relevant source and call paths in one result.',
+@@ -12,15 +13,12 @@ const CODEGRAPH_GUIDELINES = [
  	'Use `codegraph` with `action: "node"` when you need exact symbol source or exact file content with line numbers; pass the file path as the node target for file mode and use `offset`/`limit` for slices.',
  	'Use `codegraph` with `action: "search"` to discover symbol names by name, natural language, or `kind`; this action renders/runs as CLI `codegraph query`.',
  	'Use `codegraph` with `action: "files"` to inspect the indexed project structure, optionally with `filter`, `pattern`, `format`, `max_depth`, or `no_metadata`-style fields before broad filesystem browsing.',
@@ -111,7 +97,7 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b
  	'Use `codegraph` with `action: "help"` when unsure which action fits; help lists supported actions, unsupported boundaries, and examples.',
  	"Do not use `codegraph` for setup/admin work such as installing MCP config for other agents, toggling telemetry, checking upgrades, package upgrades, daemon management, or destructive removal.",
  ].join("\n");
-@@ -41,7 +41,7 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
+@@ -41,7 +39,7 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
  			if (system_prompt.some((block) => block.includes("Use `codegraph`"))) {
  				return;
  			}
@@ -120,7 +106,7 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b
  		}
  		if (system_prompt.includes("Use `codegraph`")) {
  			return;
-@@ -53,9 +53,9 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
+@@ -53,9 +51,9 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
  		name: "codegraph",
  		label: "CodeGraph",
  		description:
@@ -132,7 +118,7 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b
  		promptGuidelines: CODEGRAPH_GUIDELINES.split("\n"),
  		parameters: Type.Object({
  			action: Type.String({
-@@ -123,7 +123,8 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
+@@ -123,7 +121,8 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
  			),
  			force: Type.Optional(
  				Type.Boolean({
@@ -142,24 +128,25 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b
  				}),
  			),
  		}),
-diff --git a/src/output.ts b/src/output.ts
-index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737f0c5632e 100644
---- a/src/output.ts
-+++ b/src/output.ts
-@@ -23,11 +23,507 @@ const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*[a-zA-Z]`, "g");
- /** Matches OSC sequences like `ESC]0;title\x07`. */
- const OSC_RE = new RegExp(`${ESC}\\].*?(?:\\x07|${ESC}\\\\)`, "g");
- 
--/**
-- * Removes terminal escape sequences from CodeGraph CLI output.
-- */
--export const strip_ansi = (value: string): string =>
--	value.replace(ANSI_RE, "").replace(OSC_RE, "").trim();
+diff --git a/src/legion.ts b/src/legion.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f937b9abc1221cb3f5b686e71d4dc247dbb5081
+--- /dev/null
++++ b/src/legion.ts
+@@ -0,0 +1,566 @@
++import { createReadStream } from "node:fs";
++
++export const LEGION_CODEGRAPH_RULE =
++	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
++
++export const MAINTENANCE_ACTIONS = new Set(["init", "index", "sync", "unlock"]);
++
++const ESC = "\x1b";
++const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*[a-zA-Z]`, "g");
++const OSC_RE = new RegExp(`${ESC}\\].*?(?:\\x07|${ESC}\\\\)`, "g");
++
 +const without_ansi = (value: string): string =>
 +	value.includes(ESC) ? value.replace(ANSI_RE, "").replace(OSC_RE, "") : value;
-+
-+/** Removes terminal escape sequences from CodeGraph CLI output. */
-+export const strip_ansi = (value: string): string => without_ansi(value).trim();
 +
 +const CHANGED_FILE =
 +	"Read it from the source: only the launcher's warm-up updates the index.";
@@ -363,7 +350,7 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737
 +		],
 +		rules: [
 +			{
-+				pattern: /^Usage: codegraph (init|index|sync|unlock) \[options\] \[path\]$/,
++				pattern: /^Usage: codegraph \w+ \[options\] \[path\]$/,
 +				replacement: MAINTENANCE_ONLY,
 +				scope: "help",
 +			},
@@ -592,74 +579,140 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737
 +const FRESHNESS_START = "CodeGraph cannot answer from this index:";
 +const FRESHNESS_LIST =
 +	/^(?:These files changed or became unavailable after their last sync:|Freshness could not be verified within the validation budget for \d+ files:|- .+)$/;
++const MAX_ADVICE_LINE_LENGTH = 4096;
 +
-+/** Filters a stream one line at a time, without consuming source or file data. */
-+export const create_advice_filter = (
-+	stream: Stream,
-+	action: string,
-+	warnings_only = false,
-+): ((raw: string) => string | undefined) => {
++type LineFilter = (raw: string) => string | undefined;
++
++/** Filters a stream one line at a time, without rewriting source or file data. */
++const create_advice_filter = (stream: Stream, action: string, warnings_only: boolean): LineFilter => {
 +	let fence = "";
 +	let worktree_line = 0;
 +	let freshness = false;
 +	let help = false;
 +	const plain_output = stream === "stdout" && (action === "explore" || action === "node");
-+	const usage = stream === "stdout" ? `Usage: codegraph ${action} [options] [path]` : "";
++	const usage = stream === "stdout" && MAINTENANCE_ACTIONS.has(action)
++		? `Usage: codegraph ${action} [options] [path]`
++		: undefined;
++
 +	return (raw) => {
 +		if (help) return undefined;
-+		const line = without_ansi(raw);
-+		const fence_match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-+		if (fence || fence_match || /^\d+\t/.test(line)) {
++		const clean = without_ansi(raw);
++		const fence_match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(clean);
++		if (fence || fence_match || /^\d+\t/.test(clean)) {
 +			if (!fence && fence_match) fence = fence_match[1]!;
 +			else if (fence_match?.[1]?.startsWith(fence) && !fence_match[2]?.trim()) fence = "";
 +			worktree_line = 0;
 +			freshness = false;
-+			return warnings_only ? undefined : raw;
++			return warnings_only ? undefined : clean;
 +		}
 +
-+		const prefix = DIAGNOSTIC_PREFIX.exec(line)?.[0] ?? "";
-+		const body = line.slice(prefix.length);
-+		const warning = WARNING_PREFIX.test(line);
-+		const worktree_end = worktree_line === 3;
-+		const freshness_end = freshness;
++		const prefix = DIAGNOSTIC_PREFIX.exec(clean)?.[0] ?? "";
++		const body = clean.slice(prefix.length);
++		const warning = WARNING_PREFIX.test(clean);
++		const active: Record<Scope, boolean> = {
++			diagnostic: prefix !== "",
++			stderr: stream === "stderr",
++			plain: plain_output,
++			worktree: worktree_line === 3,
++			freshness,
++			help: clean === usage,
++		};
 +		if (warning && body === WORKTREE_START) worktree_line = 1;
-+		else if (worktree_line === 1 && /^  Running in: .+$/.test(line)) worktree_line = 2;
-+		else if (worktree_line === 2 && /^  Index from: .+$/.test(line)) worktree_line = 3;
++		else if (worktree_line === 1 && /^  Running in: .+$/.test(clean)) worktree_line = 2;
++		else if (worktree_line === 2 && /^  Index from: .+$/.test(clean)) worktree_line = 3;
 +		else worktree_line = 0;
-+		freshness = (warning && body === FRESHNESS_START) || (freshness && FRESHNESS_LIST.test(line));
++		freshness = (warning && body === FRESHNESS_START) || (freshness && FRESHNESS_LIST.test(clean));
 +
 +		if (warnings_only && !warning) return undefined;
-+		const is_help = line === usage && usage !== "";
-+		if (!prefix && stream === "stdout" && !plain_output && !worktree_end && !freshness_end && !is_help) return raw;
++		if (clean.length > MAX_ADVICE_LINE_LENGTH || !Object.values(active).some(Boolean)) return clean;
 +		for (const { pattern, replacement, scope = "diagnostic" } of ADVICE_RULES) {
-+			if (scope === "diagnostic" && !prefix) continue;
-+			if (scope === "stderr" && stream !== "stderr") continue;
-+			if (scope === "plain" && !plain_output) continue;
-+			if (scope === "worktree" && !worktree_end) continue;
-+			if (scope === "freshness" && !freshness_end) continue;
-+			if (scope === "help" && !is_help) continue;
++			if (!active[scope]) continue;
 +			if (!pattern.test(body)) continue;
 +			if (scope === "help") help = true;
 +			return replacement ? prefix + body.replace(pattern, replacement) : undefined;
 +		}
-+		return raw;
++		return clean;
 +	};
 +};
 +
-+const filter_text = (text: string, stream: Stream, action: string, warnings_only = false): string => {
-+	const filter = create_advice_filter(stream, action, warnings_only);
-+	const lines: string[] = [];
-+	for (const line of text.split(/\r?\n/)) {
-+		const filtered = filter(line);
-+		if (filtered !== undefined) lines.push(filtered);
++/** Appends complete lines and returns the unfinished tail, if any. */
++function filter_lines(
++	text: string,
++	out: string[],
++	filter: LineFilter,
++	newlines: "normalize" | "preserve",
++	first_newline_from = 0,
++): string {
++	let start = 0;
++	for (let end = text.indexOf("\n", first_newline_from); end !== -1; end = text.indexOf("\n", start)) {
++		const line_end = end > start && text[end - 1] === "\r" ? end - 1 : end;
++		const line = filter(text.slice(start, line_end));
++		if (line !== undefined) {
++			out.push(line, newlines === "preserve" && line_end !== end ? "\r\n" : "\n");
++		}
++		start = end + 1;
 +	}
-+	const filtered = without_ansi(lines.join("\n"));
-+	return filtered.trim() ? filtered.replace(/^(?:[ \t]*\n)+|\n+$/g, "") : "";
++	return text.slice(start);
++}
++
++function trim_blank_lines(text: string): string {
++	let start = 0;
++	for (let cursor = 0; cursor < text.length; cursor++) {
++		const ch = text[cursor];
++		if (ch === "\n") start = cursor + 1;
++		else if (ch !== " " && ch !== "\t") break;
++	}
++	let end = text.length;
++	while (end > start && text[end - 1] === "\n") end--;
++	const trimmed = text.slice(start, end);
++	return /\S/.test(trimmed) ? trimmed : "";
++}
++
++export const filter_text = (text: string, stream: Stream, action: string, warnings_only = false): string => {
++	const filter = create_advice_filter(stream, action, warnings_only);
++	const out: string[] = [];
++	const carry = filter_lines(text, out, filter, "normalize");
++	const tail = carry && filter(carry);
++	if (tail) out.push(tail);
++	return trim_blank_lines(out.join(""));
 +};
++
++/** Streams filtered full output, preserving line endings and emitting stderr first. */
++export async function* filtered_output(stderr_path: string, stdout_path: string, action: string) {
++	let separate = false;
++	for (const [path, stream] of [[stderr_path, "stderr"], [stdout_path, "stdout"]] as const) {
++		const filter = create_advice_filter(stream, action, false);
++		let carry = "";
++		for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
++			const out: string[] = [];
++			carry = filter_lines(carry + chunk, out, filter, "preserve", carry.length);
++			if (out.length > 0) {
++				yield (separate ? "\n" : "") + out.join("");
++				separate = false;
++			}
++		}
++		if (carry) {
++			const line = filter(carry);
++			if (line !== undefined) {
++				yield (separate ? "\n" : "") + line;
++				separate = true;
++			}
++		}
++	}
++}
+diff --git a/src/output.ts b/src/output.ts
+index 59a694e6dd12a654b32e005736c5b191b85ad4b2..7783541eb9cf8c993a9e0204b4880f0404bd5453 100644
+--- a/src/output.ts
++++ b/src/output.ts
+@@ -4,6 +4,7 @@
+  * Task 5: text-first output with local dual-runtime truncation helpers.
+  */
  
- /** Shape returned by the streaming runner. */
- export type RunnerResult = {
-@@ -82,18 +578,17 @@ export const format_output = (
++import { filter_text } from "./legion";
+ import {
+ 	DEFAULT_MAX_BYTES,
+ 	DEFAULT_MAX_LINES,
+@@ -82,18 +83,17 @@ export const format_output = (
  	runner: RunnerResult,
  	meta: OutputMeta,
  ): FormattedOutput => {
@@ -667,6 +720,10 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737
 -
 -	if (text.length === 0 && runner.stderr.length > 0) {
 -		text = runner.stderr;
+-	}
+-
+-	if (runner.exit_code !== 0 && runner.stderr.length > 0 && text.length > 0) {
+-		text += `\n\n[stderr]\n${strip_ansi(runner.stderr)}`;
 +	const stdout = filter_text(runner.stdout_head, "stdout", meta.action);
 +	let text = stdout;
 +	if (!stdout || runner.exit_code !== 0) {
@@ -678,29 +735,24 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737
 +		if (warnings) text = `${warnings}\n\n${stdout}`;
  	}
  
--	if (runner.exit_code !== 0 && runner.stderr.length > 0 && text.length > 0) {
--		text += `\n\n[stderr]\n${strip_ansi(runner.stderr)}`;
--	}
--
 -	text = strip_ansi(text);
 -
  	const trunc_result: TruncationResult = truncate_head(text, {
  		maxBytes: DEFAULT_MAX_BYTES,
  		maxLines: DEFAULT_MAX_LINES,
 diff --git a/src/router.ts b/src/router.ts
-index f6a77895481df7e95de7d17b707360d85331917e..5db411ed100bcffde04a870dceb1003d7c9770cc 100644
+index f6a77895481df7e95de7d17b707360d85331917e..f58d84f79fca4a1d5a45a2d5637309c30a2e6e11 100644
 --- a/src/router.ts
 +++ b/src/router.ts
-@@ -12,7 +12,7 @@ import { resolve } from "node:path";
+@@ -12,6 +12,7 @@ import { resolve } from "node:path";
  import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
  import { DESCRIPTORS } from "./descriptors";
  import { render_help } from "./help";
--import { format_output } from "./output";
-+import { format_output, MAINTENANCE_ONLY } from "./output";
++import { MAINTENANCE_ACTIONS, MAINTENANCE_ONLY } from "./legion";
+ import { format_output } from "./output";
  import { run_codegraph } from "./run";
  import { render_unsupported, UNSUPPORTED } from "./unsupported";
- 
-@@ -67,30 +67,26 @@ const force_guard = (
+@@ -67,30 +68,26 @@ const force_guard = (
  		action === "init" &&
  		(project_path.length === 0 || is_home_or_root(project_path))
  	) {
@@ -732,13 +784,13 @@ index f6a77895481df7e95de7d17b707360d85331917e..5db411ed100bcffde04a870dceb1003d
   */
  const missing_param_text = (action: string, name: string): string => {
 +	const missing = `CodeGraph action "${action}" is missing the required "${name}" parameter.\n\n`;
-+	if (action === "init" || action === "index") {
++	if (MAINTENANCE_ACTIONS.has(action)) {
 +		return missing + MAINTENANCE_ONLY;
 +	}
  	const parts: Record<string, string> = {
  		query: 'query: "auth session"',
  		symbol: 'symbol: "main"',
-@@ -98,10 +94,7 @@ const missing_param_text = (action: string, name: string): string => {
+@@ -98,10 +95,7 @@ const missing_param_text = (action: string, name: string): string => {
  		file: 'file: "src/index.ts"',
  	};
  	const example = parts[name] ?? `${name}: "<value>"`;
@@ -751,7 +803,7 @@ index f6a77895481df7e95de7d17b707360d85331917e..5db411ed100bcffde04a870dceb1003d
  
  /**
 diff --git a/src/run.ts b/src/run.ts
-index 7753a6bdc22824bec993b186b17ded773b7912e8..509ae57507a090441bc177f9ffd93a5a1d01273c 100644
+index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e54b958f95 100644
 --- a/src/run.ts
 +++ b/src/run.ts
 @@ -1,16 +1,19 @@
@@ -766,15 +818,14 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..509ae57507a090441bc177f9ffd93a5a
  
  import { spawn } from "node:child_process";
  import { randomBytes } from "node:crypto";
--import { createWriteStream } from "node:fs";
-+import { createReadStream, createWriteStream } from "node:fs";
+ import { createWriteStream } from "node:fs";
 +import { rm } from "node:fs/promises";
  import { tmpdir } from "node:os";
  import { join } from "node:path";
 +import type { Readable } from "node:stream";
 +import { pipeline } from "node:stream/promises";
 +import { StringDecoder } from "node:string_decoder";
-+import { create_advice_filter } from "./output";
++import { filtered_output } from "./legion";
  
  /** Shape returned by the streaming runner. */
  export type RunnerResult = {
@@ -924,7 +975,7 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..509ae57507a090441bc177f9ffd93a5a
  			}, STOP_GRACE_MS);
  			if (child.exitCode === null && child.signalCode === null) {
  				child.kill("SIGTERM");
-@@ -146,59 +148,66 @@ export const run_codegraph = (
+@@ -146,59 +148,36 @@ export const run_codegraph = (
  		}, deadline_ms);
  		const on_abort = (): void => stop("CodeGraph execution was cancelled.");
  
@@ -1006,33 +1057,3 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..509ae57507a090441bc177f9ffd93a5a
 +		written: pipeline(stream, createWriteStream(path, { flags: "w" })),
 +	};
  };
-+
-+/** Reads only a chunk at a time plus any line that crosses a chunk boundary. */
-+async function* filtered_output(stderr_path: string, stdout_path: string, action: string) {
-+	let separate = false;
-+	for (const [path, stream] of [[stderr_path, "stderr"], [stdout_path, "stdout"]] as const) {
-+		const filter = create_advice_filter(stream, action);
-+		let carry = "";
-+		for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
-+			const text = carry + chunk;
-+			let start = 0;
-+			for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
-+				const line_end = end > start && text[end - 1] === "\r" ? end - 1 : end;
-+				const line = filter(text.slice(start, line_end));
-+				if (line !== undefined) {
-+					yield (separate ? "\n" : "") + line + text.slice(line_end, end + 1);
-+					separate = false;
-+				}
-+				start = end + 1;
-+			}
-+			carry = text.slice(start);
-+		}
-+		if (carry) {
-+			const line = filter(carry);
-+			if (line !== undefined) {
-+				yield (separate ? "\n" : "") + line;
-+				separate = true;
-+			}
-+		}
-+	}
-+}

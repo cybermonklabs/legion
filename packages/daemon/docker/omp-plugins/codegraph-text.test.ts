@@ -45,8 +45,7 @@ const dist = join(cliRoot, "lib", "dist");
 // The caller selects which installed plugin tree this standalone test imports.
 const { default: register } = await import(join(pluginSrc, "index.ts"));
 const { route_action: route } = await import(join(pluginSrc, "router.ts"));
-const output = await import(join(pluginSrc, "output.ts"));
-const { format_output: format } = output;
+const { format_output: format } = await import(join(pluginSrc, "output.ts"));
 const { render_result: render } = await import(join(pluginSrc, "render.ts"));
 const { UNSUPPORTED } = await import(join(pluginSrc, "unsupported.ts"));
 
@@ -150,9 +149,9 @@ describe("A — registered tool and prompt", () => {
   });
   test("A5 — installed source contains the rule verbatim", () => {
     includes(
-      readFileSync(join(pluginSrc, "index.ts"), "utf8"),
+      readFileSync(join(pluginSrc, "legion.ts"), "utf8"),
       LEGION_CODEGRAPH_RULE,
-      "installed index.ts"
+      "installed legion.ts"
     );
   });
 });
@@ -1177,7 +1176,8 @@ for (const { label, warning, ...terminal } of terminalModes)
         DO_NOT_TRACK: "1",
         NO_COLOR: "1",
       };
-      expect(command(cli, ["--version"], root, env).trim()).toBe("1.6.4");
+      const { version } = JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8"));
+      expect(command(cli, ["--version"], root, env).trim()).toBe(version);
       base = fresh("base");
       writeSources(base);
       init(base);
@@ -1807,13 +1807,16 @@ function* distJs(dir: string): Generator<string> {
   }
 }
 
-test("I — every bundle advice literal is claimed by ADVICE_ENTRIES or explicitly excluded", () => {
-  const entries: unknown = output.ADVICE_ENTRIES;
+test("I — every bundle advice literal is claimed by ADVICE_ENTRIES or explicitly excluded", async () => {
+  const legionPath = join(pluginSrc, "legion.ts");
+  const entries: unknown = existsSync(legionPath)
+    ? (await import(legionPath)).ADVICE_ENTRIES
+    : undefined;
   const claims: Source[] = [];
   const files = new Map<string, string>();
   const failures: string[] = [];
   if (!Array.isArray(entries) || entries.length === 0) {
-    failures.push("src/output.ts: missing exported ADVICE_ENTRIES advice table");
+    failures.push("src/legion.ts: missing exported ADVICE_ENTRIES advice table");
   } else {
     for (const [index, entry] of entries.entries()) {
       const sources = Array.isArray(entry?.source) ? entry.source : [entry?.source];
