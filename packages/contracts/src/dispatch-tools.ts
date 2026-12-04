@@ -1625,7 +1625,7 @@ export const dispatchToolSpecs = [
       "POSSIBLE_REPEAT until --force is set, and the refusal names each one; read each, use the " +
       "one that settles your question, and set --force only when none does. " +
       `${RELATED_CHECK_RESULT} With --force, the result also names each earlier answer you asked past. ` +
-      `An ask among the related items says whether it is answered, by whom and with which options. ` +
+      `An ask among the related items shows its state and a link to the original ask. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2970,7 +2970,7 @@ export const dispatchToolSpecs = [
       "first), each ask with whether it is answered. Use it to check a draft before filing it. " +
       "It calls the POST form of the related route, which is the form that also lists the " +
       "answered asks of other projects: at most two answered questions of another project, " +
-      "each naming the project it is in, its answer and who gave it, ranked by meaning alone " +
+      "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; when " +
