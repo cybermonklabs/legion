@@ -32,10 +32,12 @@ const (
 type testingJudgement struct {
 	// Waiting is each check whose state is not conclusive: one with no state, or, reading every
 	// check, one a CI job runs whose job has not ended at the head, or whose end Dispatch could not
-	// read (cicase.NotEnded), while its state names no result (no_result, read_failed).
+	// read (cicase.NotEnded), while its state names no result (no_result, read_failed) and the
+	// pull request has not moved away from the tested head.
 	Waiting []string
-	// Failing is each check with a conclusive state that is not yes, with that state and its
-	// reason: k2 no for fail, k3 unknown for pass_and_fail, k4 unknown for read_failed.
+	// Failing is each check judged that does not read yes and that the move does not wait for,
+	// with its state and reason. A CI check that would wait at the current head instead fails at
+	// a former head, and names the head the pull request moved to.
 	Failing []record.FailingCheck
 }
 
@@ -56,15 +58,17 @@ type testingJudgement struct {
 // Dispatch holds no head to read at, GitHub did not answer, a result of the job named no repository
 // Dispatch could resolve, or the read had not started when its batch's bound ended), or where its
 // case is one this daemon does not know, which a Dispatch released after it can publish
-// (cicase.Known). That is no state the check ends at, so the move sends such a check back only
-// once its job ended there without a pass. A fail or a pass and a fail is a fail whatever its CI
-// run says.
+// (cicase.Known). At the current head the move sends such a check back only once its job ended
+// there without a pass. If movedTo is set, the pull request is at that different head, and the
+// move reads the waiting CI check as not passed: Dispatch's CI reconcile pass reads only the
+// current head, so the result at the tested head may never come. No state at movedTo counts here.
+// A fail or a pass and a fail is a fail whatever its CI run says.
 //
 // Every other state of a check judged is conclusive, and one that is not yes fails: a fail, a pass
 // and a fail, and a state Dispatch published because a read it needed failed (read_failed) of a
 // check no CI job runs, which is a state of the check all the same. false is no set held at the
 // head, which judges nothing.
-func judgeStates(head record.HeadStates, leaveCI bool) (testingJudgement, bool) {
+func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJudgement, bool) {
 	if head.Checks == nil {
 		return testingJudgement{}, false
 	}
@@ -79,7 +83,11 @@ func judgeStates(head record.HeadStates, leaveCI bool) (testingJudgement, bool) 
 		case state.State == stateYes:
 			continue
 		case state.CICase != "" && !cicase.Ended(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
-			judgement.Waiting = append(judgement.Waiting, check)
+			if movedTo == "" {
+				judgement.Waiting = append(judgement.Waiting, check)
+			} else {
+				judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason, MovedTo: movedTo})
+			}
 		default:
 			judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason})
 		}
@@ -139,7 +147,9 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 // them, as the daemon wires it; only the checks that no CI job runs where it is on): a head with no
 // set held, or a check the judgement waits for, a check with no state among them, moves nothing,
 // whatever the other checks read, since a later state of the waiting check changes what the task
-// must name. Then every check it reads passing moves the issue on to the task's next step, and the
+// must name. The move reads only the tested head, even when the pull request records a different
+// head; a CI check that would otherwise wait there does not pass and names the new head. Then
+// every check it reads passing moves the issue on to the task's next step, and the
 // step the completion named for its task to return to (row.ReturnTo) is not used, which the log
 // says once, when the pass moves the issue out of testing. Otherwise the work goes back, the task
 // naming each check it reads that does not pass with its state and its reason: to the step the
@@ -149,7 +159,8 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 // of the step the work goes back to and the architect's notice and the notice's fields from the
 // same values. atCompletion is whether the tester's completion is the fact deciding: only that one
 // tells the architect of a wait, in one phase-finished notice that names what the move waits for,
-// so each later state event that leaves the move waiting tells nothing more.
+// so each later check state or pull request head change that leaves the move waiting tells
+// nothing more.
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
 	repo, head := testedHead(issue, row, pr)
 	if head == "" {
@@ -166,7 +177,11 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI)
+	var movedTo string
+	if pr != nil && pr.HeadSHA != "" && pr.HeadSHA != head {
+		movedTo = pr.HeadSHA
+	}
+	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI, movedTo)
 	switch {
 	case !judged:
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet})
@@ -280,7 +295,7 @@ func (e *Engine) namedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // testingWaits is the testing move holding issue in testing for wait. At the tester's completion
 // it tells the architect, in wait's phase-finished notice of the tester's, and logs the wait from
-// the same move (logTestingMove); at a later state event it does neither, since the architect was
+// the same move (logTestingMove); at a later decision it does neither, since the architect was
 // told.
 func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, atCompletion bool, wait testingMove) error {
 	if !atCompletion {
@@ -326,10 +341,11 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // only an event that changed a state or a set. An event of an issue the workflow does not record
 // is no state of its work and is held nowhere.
 //
-// While the issue is in testing and its tester has completed, the event decides the testing move
-// again (decideTesting), whatever head it names: an event at another head can still be the one the
-// fence waits for. In any other phase, and before the tester's completion, it is held and moves
-// nothing, so a fail that arrives while the tester works starts no implementer.
+// After the tester has completed, the event decides the testing move again (redecideTesting),
+// whatever head it names: an event at another head can still be the one the fence waits for. A
+// changed pull request head also decides the move again, since a wait for CI at a former head can
+// no longer rely on Dispatch's CI reconcile pass. Before the tester completes, or outside
+// testing, the event is held and moves nothing.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {
@@ -355,16 +371,26 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
 			"state", fact.State, "reason", fact.Reason)
 	}
+	return intake.Result{}, e.redecideTesting(ctx, tx, *issue, nil)
+}
+
+// redecideTesting decides a completed tester's move again after a check state or a pull request
+// head change. It does not tell the architect of another wait. The head change passes the pull
+// request as it just recorded it; a check state passes nil to read the record once the tester's
+// completion stands.
+func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	if issue.Phase != phase.Testing {
-		return intake.Result{}, nil
+		return nil
 	}
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
 	if err != nil || !row.Completed() {
-		return intake.Result{}, err
+		return err
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
-	if err != nil {
-		return intake.Result{}, err
+	if pr == nil {
+		pr, err = e.store.PullRequest(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
 	}
-	return intake.Result{}, e.decideTesting(ctx, tx, *issue, row, pr, false)
+	return e.decideTesting(ctx, tx, issue, row, pr, false)
 }

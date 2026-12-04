@@ -13,7 +13,10 @@ body: |-
     ends at, the issue goes on to the task's next step, `reviewing` in the default steps, when every
     check reads yes there, and otherwise back to the step the completion's `returnTo` named, or the
     first implementation step before the tester, with a task naming each check that does not pass
-    with its state and reason. A wait at the completion tells the architect once, in a
+    with its state and reason. With `TestingLeavesCI` off, the move does not wait for a CI result
+    at a former head if the held state names no result and the job is not known to have ended,
+    and names the check, the tested head and the pull request's new head in the task.
+    A wait at the completion tells the architect once, in a
     `phase-finished` notice whose `reason` names what the move waits for and whose fields `head`,
     `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
     state events, every tested issue stays in `testing`. The setting `TestingLeavesCI` (wired off)

@@ -57,7 +57,10 @@ func TestOnlyTheStateEventMovesTheTester(t *testing.T) {
 // The move reads the states at the head the tester's record names, not at the head of the pull
 // request on record: k1 and k2 read yes from the tester at H1, and k2 reads no at H2, where the
 // pull request now stands. A record of H1 goes to reviewing, and one of H2 goes back to
-// implementing naming k2.
+// implementing naming k2. Reading CI checks too, k3 has no result at H1 and its job has not ended,
+// but k3 reads yes at H2. The move waits while H1 is the pull request's head, and goes back once
+// the pull request stands at H2, whether that is known at the completion or learned from a
+// synchronize while the move waits. Both tasks name k3 and the two heads.
 func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -81,6 +84,62 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 			}
 		})
 	}
+
+	k3Waiting := ofSet(inCI(stateOf("k3", "no", "no_result"), "not_completed"), "k1", "k2", "k3")
+	k3Passed := ofSet(inCI(passOf("k3", "ci"), "success"), "k1", "k2", "k3")
+	movedBack := func(r *statesRig) {
+		r.t.Helper()
+		failing := failingOf("k3", "no", "no_result")
+		failing.MovedTo = headTwo
+		r.movedBackFailing(headOne, failing)
+		r.taskNames([]string{"k3"}, "k1", "k2")
+		if task := startTask(r.t, r.pool, claim.RoleImplementer); !strings.Contains(task, headOne) || !strings.Contains(task, headTwo) {
+			r.t.Fatalf("the implementer's task %q does not name both %s and %s", task, headOne, headTwo)
+		}
+	}
+	t.Run("the tested head was already replaced at completion", func(t *testing.T) {
+		r := newStatesRig(t, phase.Testing)
+		r.engine.cfg.TestingLeavesCI = false
+		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+			HeadSHA: headTwo, CheckedHead: headTwo, Failing: []string{}})
+		r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
+		r.states(headTwo, 4, passOf("k1", "tester"), passOf("k2", "tester"), k3Passed)
+		r.complete(headOne, 6)
+		movedBack(r)
+
+		// The two strict decoders read the actual notice the move queued, including moved_to.
+		for _, row := range issueOutboxOf(t, r.pool, "LEGION-208", string(record.OutboxKindNotice)) {
+			notice, err := record.DecodeNotice(row.payload)
+			if err != nil {
+				t.Fatalf("decode queued notice: %v", err)
+			}
+			payload, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindNotice, Issue: "LEGION-208", Payload: row.payload})
+			if err != nil || !reflect.DeepEqual(payload, notice) {
+				t.Fatalf("decode outbox notice: got %+v, %v, want %+v", payload, err, notice)
+			}
+		}
+	})
+
+	t.Run("the tested head is replaced while the move waits", func(t *testing.T) {
+		r := newStatesRig(t, phase.Testing)
+		r.engine.cfg.TestingLeavesCI = false
+		r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
+		r.complete(headOne, 3)
+		r.waitsFor(headOne, "checks", "k3")
+
+		if result, err := intake.ApplyFact(t.Context(), r.pool, "github", "synchronize-tested-head", intake.PullRequestSynchronized{
+			Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: headOne, HeadSHA: headTwo,
+		}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("apply the synchronize from %s to %s: %+v, %v", headOne, headTwo, result.Refusal, err)
+		}
+		movedBack(r)
+
+		r.states(headTwo, 4, k3Passed)
+		assertPhase(t, r.pool, phase.Implementing)
+		if starts := roleStarts(t, r.pool, claim.RoleImplementer); starts != 1 {
+			t.Fatalf("after the pass at %s the implementer started %d times, want once", headTwo, starts)
+		}
+	})
 }
 
 // A tester's completion whose test record named no head holds the move and reads no state: the

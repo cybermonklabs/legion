@@ -636,18 +636,30 @@ type NoticeGiveUp struct {
 
 // FailingCheck is one check that does not pass at the tested head, as the testing move judged the
 // state Dispatch published of it there (workflow's judgeStates): the check's id, its state, no or
-// unknown, and the reason of that state, "" where Dispatch gave none. The tester's phase-finished
-// notice of a move back carries each (Notice.Failing), and the implementer's task and that
-// notice's reason name each as String writes it.
+// unknown, and the reason of that state, "" where Dispatch gave none. It also records the new
+// head where moving away from the tested head is why the check no longer waits for CI. The
+// tester's phase-finished notice of a move back carries each (Notice.Failing), and the
+// implementer's task and that notice's reason name each as String writes it.
 type FailingCheck struct {
 	Check  string `json:"check"`
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	// MovedTo is the pull request's new head when the check would have waited for CI at the
+	// tested head, but Dispatch's CI reconcile pass no longer reads that head.
+	MovedTo string `json:"moved_to,omitempty"`
 }
 
 // String is the check as a task and a notice's reason name it: its id and its state, then its
-// reason in brackets where it has one.
+// reason in parentheses where it has one, and the moved-to head where the move stopped waiting
+// for CI.
 func (c FailingCheck) String() string {
+	if c.MovedTo != "" {
+		var separator string
+		if c.Reason != "" {
+			separator = "; "
+		}
+		return c.Check + ": " + c.State + " (" + c.Reason + separator + "the pull request moved to " + c.MovedTo + ")"
+	}
 	if c.Reason == "" {
 		return c.Check + ": " + c.State
 	}

@@ -156,8 +156,8 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // request: it keeps its newest review, which orders every review it will have, and its pushes and
 // head run, which are facts about commits. A reopen at
 // another head than the recorded one - commits pushed while the pull request was closed, which no
-// synchronize reports - is judged as a synchronize to that head would be
-// (classify.AdvancePullRequestHead). A new generation
+// synchronize reports - updates the head the same way (classify.Reopen) and decides a completed
+// tester's move again, as a synchronize would. A new generation
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
 // its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
 // request opened from its branch is not recorded, while an issue set back to todo reruns and its
@@ -250,6 +250,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
+	if issue.Phase == phase.Testing && recorded != nil && classify.MovesBy(*recorded, pr.HeadSHA) {
+		return intake.Result{}, e.redecideTesting(ctx, tx, *issue, &pr)
+	}
 	if issue.Phase != phase.Implementing {
 		// A reopen lands under whatever phase the issue stands in, a reviewing round with an
 		// approval standing among them, and GitHub recomputes the merge state of a pull request
@@ -282,7 +285,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing a head that arrives once the implementer has completed is the pull request its
-// completion waited for.
+// completion waited for. In testing a head that moves after the tester has completed decides
+// the move again (redecideTesting): a check waiting for CI at the tested head no longer waits
+// once the pull request stands at another head.
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -341,6 +346,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
+	case phase.Testing:
+		if !moved {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.redecideTesting(ctx, tx, *issue, pr)
 	case phase.Implementing:
 		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
 		if err != nil || !row.Completed() {
