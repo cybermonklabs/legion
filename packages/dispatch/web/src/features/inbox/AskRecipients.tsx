@@ -361,6 +361,7 @@ export function AskRecipients({
                     <AgentName sessionId={follower.session_id} storedTitle={undefined} />
                   </span>
                   <button
+                    aria-haspopup="dialog"
                     className={sessionRemoveButtonClassName}
                     disabled={unfollow.isPending}
                     onClick={() =>
@@ -416,6 +417,7 @@ export function AskRecipients({
                     </span>
                     {subscriber.removable ? (
                       <button
+                        aria-haspopup="dialog"
                         className={sessionRemoveButtonClassName}
                         disabled={unsubscribe.isPending}
                         onClick={() =>

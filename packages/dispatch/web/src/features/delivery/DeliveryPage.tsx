@@ -602,6 +602,7 @@ function DeliveryControls({
               ))}
               {data === undefined ? null : (
                 <button
+                  aria-haspopup="dialog"
                   className={`text-xs underline ${linkText}`}
                   onClick={() => setEditingGroups(true)}
                   type="button"

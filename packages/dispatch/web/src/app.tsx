@@ -455,6 +455,7 @@ function NavigationContents({
         ) : null}
       </div>
       <RailButton
+        aria-haspopup="dialog"
         ariaKeyshortcuts="Control+K Meta+K"
         className="mt-4"
         label="Search"
@@ -467,6 +468,7 @@ function NavigationContents({
       {/* The hint is `AppShell`'s global `create` binding, written as `?` and the palette write
           it (`c`); `aria-keyshortcuts` names the same key in ARIA's uppercase form. */}
       <RailButton
+        aria-haspopup="dialog"
         ariaKeyshortcuts="C"
         className="mt-1"
         label="New issue"
@@ -1101,6 +1103,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 ) : (
                   <>
                     <button
+                      aria-haspopup="dialog"
                       aria-label="Peek at the inbox without leaving this page"
                       className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
                       onClick={() => setInboxDrawerOpen(true)}

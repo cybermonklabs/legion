@@ -277,6 +277,7 @@ export function Sidebar({
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
             <button
+              aria-haspopup="dialog"
               aria-label="Peek at the inbox without leaving this page"
               className={`mt-1 shrink-0 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onOpenInboxDrawer}

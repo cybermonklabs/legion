@@ -816,6 +816,10 @@ export function AgentThread({
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
+              // The pickers this box opens, a hook the review layer's opener rows read
+              // (`e2e/accessibility.e2e.ts`): a typed `@`, `#` or `[[` opens "References", a `/`
+              // opens "Slash commands", and neither opens from an element ARIA marks.
+              data-picker-field="references slash-commands"
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => referenceKeys.current?.(event)}

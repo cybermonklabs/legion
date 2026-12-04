@@ -1218,6 +1218,18 @@ export function ProofDocument({
     }
   }, [highlightTerm, page]);
 
+  // The reference picker opens in the editor where the reader writes (`DocumentRefPicker`'s
+  // `enabled` below), and the editor's field says so in the hook the review layer's opener rows
+  // read (`data-picker-field`, `e2e/accessibility.e2e.ts`): a typed `@`, `#` or `[[` opens no
+  // element the ARIA attributes mark.
+  const refPickerEnabled = editorAccess(page, isClosed, schemaReadOnly) === "edit";
+  useEffect(() => {
+    const field = editorHandle?.view.dom;
+    if (field === undefined) return;
+    if (refPickerEnabled) field.setAttribute("data-picker-field", "references");
+    else field.removeAttribute("data-picker-field");
+  }, [editorHandle, refPickerEnabled]);
+
   return (
     <section aria-label="Document editor" className="space-y-4">
       <NameVersionDialog
@@ -1398,7 +1410,7 @@ export function ProofDocument({
         <DocumentReferences editor={editorHandle} source={textSource} />
         <DocumentRefPicker
           editor={editorHandle}
-          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+          enabled={refPickerEnabled}
           issueKey={owner.kind === "issue" ? owner.key : undefined}
           project={owner.kind === "document" ? owner.project : undefined}
         />

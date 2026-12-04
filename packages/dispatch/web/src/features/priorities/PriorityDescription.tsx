@@ -476,6 +476,10 @@ export function PriorityDescription({
     box.setAttribute("aria-label", label);
     if (writes) box.removeAttribute("aria-readonly");
     else box.setAttribute("aria-readonly", "true");
+    // The reference picker opens where the reader writes (`DocumentRefPicker`'s `enabled`), and
+    // the field says so in the hook the review layer's opener rows read (`data-picker-field`).
+    if (writes) box.setAttribute("data-picker-field", "references");
+    else box.removeAttribute("data-picker-field");
     if (unreadable) box.setAttribute("aria-describedby", why);
     else box.removeAttribute("aria-describedby");
   }, [editor, label, unreadable, why, writes]);

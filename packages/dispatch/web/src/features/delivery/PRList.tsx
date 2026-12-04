@@ -262,6 +262,7 @@ function Deployed({
       ) : (
         // The list's way to a deploy's drill-down, which the chart offers only to a pointer.
         <button
+          aria-haspopup="dialog"
           aria-label={`Open deploy run #${runId}`}
           className="underline"
           onClick={(event) => {

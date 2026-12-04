@@ -638,6 +638,7 @@ export function ApprovalChip({
             // focus, which then falls to the body. Outside it is `disabled` while the write is
             // out, in the header's second action's look (`secondaryButton`).
             aria-disabled={(page !== null && review.isPending) || undefined}
+            aria-haspopup="dialog"
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"

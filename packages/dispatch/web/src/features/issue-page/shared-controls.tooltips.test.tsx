@@ -2516,7 +2516,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
       mountNamed("ApprovalChip, each state, and the Request changes dialog"),
       // The stale chip is the second of the three the mount draws, read by its place so that
       // this case reads its `title` whatever its words say.
-      (view) => [...view.container.querySelectorAll("button[aria-haspopup='dialog']")].slice(1, 2),
+      (view) => [...view.container.querySelectorAll("button[data-approval-artifact]")].slice(1, 2),
     ],
     [agentsAtHeartbeat, (view) => [scope(view).getByTestId("agent-unresponsive")]],
     [
@@ -2837,7 +2837,9 @@ test("inside NoTooltips the words come from the page's word list and carry their
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     "inside",
     (view) => {
-      const chips = [...view.container.querySelectorAll("button[aria-haspopup='dialog']")];
+      const chips = [...view.container.querySelectorAll("button[aria-haspopup='dialog']")].filter(
+        (button) => button.textContent !== "Request changes"
+      );
       expect(chips.map((chip) => chip.getAttribute("data-approval-artifact"))).toEqual([
         notes.id,
         notes.id,
@@ -3198,9 +3200,10 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
       </>
     ),
   };
-  const chips = (view: RenderResult) => [
-    ...view.container.querySelectorAll("button[aria-haspopup='dialog']"),
-  ];
+  const chips = (view: RenderResult) =>
+    [...view.container.querySelectorAll("button[aria-haspopup='dialog']")].filter(
+      (button) => button.textContent !== "Request changes"
+    );
 
   await readDrawn(stale, "inside", (view, elements) => {
     expect(chips(view).map((chip) => chip.textContent)).toEqual([

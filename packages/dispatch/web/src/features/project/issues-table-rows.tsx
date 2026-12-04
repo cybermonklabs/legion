@@ -257,6 +257,7 @@ function EpicActions({
           return (
             <>
               <button
+                aria-haspopup="dialog"
                 className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
                 onClick={() => {
                   close();
@@ -306,6 +307,7 @@ function EpicActions({
                     </MultiSelect>
                   </div>
                   <button
+                    aria-haspopup="dialog"
                     className={`mx-2 my-1 rounded border px-2 py-1 text-sm disabled:opacity-40 ${borderDefault} ${surfaceMutedHoverBg}`}
                     disabled={target === ""}
                     onClick={() => {

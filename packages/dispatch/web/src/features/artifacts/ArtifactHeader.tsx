@@ -138,6 +138,7 @@ export function ArtifactHeader({
   const nameVersion =
     toolbar === undefined ? null : (
       <button
+        aria-haspopup="dialog"
         className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
         disabled={isClosed}
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
