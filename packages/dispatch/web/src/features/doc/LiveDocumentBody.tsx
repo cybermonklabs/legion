@@ -25,6 +25,7 @@ import {
   markPlacements,
   selectionBarKindFor,
 } from "./marks";
+import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
@@ -81,7 +82,6 @@ interface LiveDocumentBodyProps {
   blockAsks: readonly AskWithTrees[];
   blockMarks: readonly BlockMark[];
   cancelEditorFocus(): void;
-  countChip: string;
   documentRef: string;
   focusInEditor(focus: () => void, refocus?: () => void): void;
   highlightTerm: string;
@@ -107,7 +107,6 @@ export function LiveDocumentBody({
   blockAsks,
   blockMarks,
   cancelEditorFocus,
-  countChip,
   documentRef,
   focusInEditor,
   highlightTerm,
@@ -138,10 +137,6 @@ export function LiveDocumentBody({
     ...artifactBlocksQuery(artifactId),
     enabled: !pastVersion,
   });
-  // When the aside is drawn, leave 3rem for its 2.75rem button and a gap.
-  const hasBlockReferences = blockReferencesQuery.data?.some(
-    (block) => block.references.comments + block.references.asks > 0
-  );
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
   const anchoredBlockId = anchoredThread?.blockId;
@@ -372,11 +367,24 @@ export function LiveDocumentBody({
   }, [highlightTerm, page]);
 
   const admissionHidesEditor = page && admission !== undefined && admission.kind !== "failed";
+  // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
+  const referenceItems: BlockReferenceRailItem[] = [];
+  for (const block of blockReferencesQuery.data ?? []) {
+    const count = block.references.comments + block.references.asks;
+    if (count > 0) {
+      referenceItems.push({
+        id: block.id,
+        count,
+        top: margin.blockPlacements.get(block.id)?.top ?? 0,
+      });
+    }
+  }
+
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the editor handles keyboard activation.
     <article
       aria-label="Document"
-      className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+      className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
       data-document-drawn={editor !== undefined || undefined}
       data-live-document
       data-read-only={isClosed || schemaReadOnly}
@@ -388,8 +396,6 @@ export function LiveDocumentBody({
       {anchoredThread === undefined || anchoredHost === undefined
         ? null
         : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
-      {/* The editor paints the body and draws references as decorations; see the reading list's
-          `document-body` surface. */}
       <DocumentReferences editor={editor} source={textSource} />
       <DocumentRefPicker
         editor={editor}
@@ -413,34 +419,11 @@ export function LiveDocumentBody({
           />
         );
       })}
-      {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
-        <aside
-          aria-label="Block references"
-          className="pointer-events-none absolute top-0 right-0 z-10 w-8"
-        >
-          {blockReferencesQuery.data
-            .filter((block) => block.references.comments + block.references.asks > 0)
-            .map((block) => {
-              const count = block.references.comments + block.references.asks;
-              return (
-                <button
-                  aria-label={`${count} references on block`}
-                  className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
-                  data-block-references={block.id}
-                  key={block.id}
-                  onClick={() => {
-                    marginRef.current.filterToBlock(block.id);
-                    focusInEditor(() => editorRef.current?.focusBlock(block.id));
-                  }}
-                  style={{ top: `${margin.blockPlacements.get(block.id)?.top ?? 0}px` }}
-                  type="button"
-                >
-                  {count}
-                </button>
-              );
-            })}
-        </aside>
-      ) : null}
+      <BlockReferenceRail
+        items={referenceItems}
+        onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}
+        onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+      />
     </article>
   );
 }

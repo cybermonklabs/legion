@@ -3,54 +3,35 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { PendingState } from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageFailedText } from "../../theme/classes";
+import { dangerText, pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import {
-  ArtifactDropZone,
-  ArtifactUploadRow,
-  CLOSED_ISSUE_UPLOAD_REFUSAL,
-  useArtifactUpload,
-} from "../artifacts/ArtifactUpload";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { PlainText } from "../refs/plain-text";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { ChangeView } from "./ChangeView";
 import type { ConnectionState } from "./connection";
 import type { EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
 import { NameVersionDialog } from "./NameVersionDialog";
+import { DocumentRebuildPanel } from "./panels/DocumentRebuildPanel";
+import { DocumentRepairPanel } from "./panels/DocumentRepairPanel";
+import { DocumentVersionPanel } from "./panels/DocumentVersionPanel";
+import { OpenDecisionsBar } from "./panels/OpenDecisionsBar";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
-import { VersionView } from "./VersionView";
 
 /**
  * The mark the drawn document carries once its editor has built every one of its blocks, which
@@ -202,7 +183,6 @@ export function ProofDocument({
     });
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
-  const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
   const queryClient = useQueryClient();
   // Where a `#id` in this document's text resolves: this document, whose question blocks
   // declare the asks it names (`refs.ScopeOf` of a document version is the document).
@@ -215,25 +195,13 @@ export function ProofDocument({
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const tooltips = useTooltips();
-  // Inside `NoTooltips` each colour the document's own lines and controls draw is one of the new
-  // issue page's: a refusal is its failed red, a reading of the document its muted words, a
-  // count its label chip, the open decision a link in the ink, and a control its header
-  // control's rule and muted words on the paper. What the editor, the decision blocks and the
-  // references draw is theirs.
+  // Inside `NoTooltips` the document's own refusal lines use the issue page's failed red.
   const failedText = tooltips ? dangerText : pageFailedText;
-  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
-  // The repair replaces this document, so it uploads under the document's own name whatever the
-  // picked file is called; a closed issue takes none.
-  const repairUpload = useArtifactUpload(
-    owner.kind === "issue" ? { issue: owner.key } : { project: owner.project },
-    { name: artifact.name, refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null }
-  );
   /** The document's own page, as against the Inbox's reading column: the page claims the
    *  page-level singletons (the keymap scope, the margin, the search highlights and the
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
@@ -497,11 +465,6 @@ export function ProofDocument({
         ]
       : []
   );
-  useEffect(() => {
-    setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
-  }, [openBlockAsks.length]);
-
-  const openDecision = openBlockAsks[Math.min(openDecisionIndex, openBlockAsks.length - 1)];
 
   // A pane reports no toolbar: the version controls, the connection dot and the block-link copy
   // belong to the page the document is the page of, never to a column beside a list.
@@ -567,57 +530,21 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
-      {repairError === undefined ? null : (
-        <div className="space-y-3" role="alert">
-          <p className={failedText}>{repairError.message}</p>
-          <p>Upload markdown to replace and repair this document.</p>
-          <ArtifactDropZone upload={repairUpload}>
-            <ArtifactUploadRow upload={repairUpload} />
-          </ArtifactDropZone>
-        </div>
-      )}
+      <DocumentRepairPanel
+        artifactName={artifact.name}
+        isClosed={isClosed}
+        message={repairError?.message}
+        owner={owner}
+      />
       {rebuildError === undefined ? null : (
-        <div className="space-y-3" role="alert">
-          <p className={failedText}>{rebuildError.message}</p>
-          <p>
-            Rebuilding discards the unreadable document history and restores its latest saved
-            version.
-          </p>
-          <button
-            // Inside `NoTooltips` the button keeps its focus while it rebuilds: it is
-            // `aria-disabled` then, in place of `disabled`, and a press does nothing. Outside it
-            // is `disabled` while it rebuilds, as on `main`.
-            aria-disabled={(!tooltips && rebuild.isPending) || undefined}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
-            disabled={tooltips && rebuild.isPending}
-            onClick={() => {
-              if (rebuild.isPending) return;
-              if (
-                window.confirm(
-                  "Rebuild this document from its latest version? This discards its unreadable history."
-                )
-              ) {
-                rebuild.mutate();
-              }
-            }}
-            type="button"
-          >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
-          </button>
-          {rebuild.isError ? (
-            <p className={failedText}>
-              {/* A rebuild the reader stopped may have been made, and the button above is a
-                  press of its own, under a key of its own. */}
-              {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
-                  })
-                : rebuild.error instanceof Error
-                  ? rebuild.error.message
-                  : "Could not rebuild this document."}
-            </p>
-          ) : null}
-        </div>
+        <DocumentRebuildPanel
+          artifactName={artifact.name}
+          error={rebuild.error}
+          isError={rebuild.isError}
+          isPending={rebuild.isPending}
+          message={rebuildError.message}
+          onRebuild={() => rebuild.mutate()}
+        />
       )}
       {/* The server admits a socket read-only for a closed issue as it does for a page the
           fleet's schema numbers do not admit, so the admission alone cannot say whether a reload
@@ -626,74 +553,14 @@ export function ProofDocument({
           the document editable again. A closed issue shows its own line above instead, and a
           socket that is not connected shows nothing: its reconnect's admission decides. */}
       {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
-      {/* The Open-decisions navigator walks the page's own document; a pane leaves it to the
-          list beside it. Inside `NoTooltips` no title gives back what an ellipsis cut, and the
-          question is a value, so it breaks anywhere and the row grows to hold it. */}
-      {page && version === undefined && openDecision !== undefined ? (
-        <nav
-          aria-label="Open decisions"
-          className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
-        >
-          <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
-          >
-            {openBlockAsks.length === 1
-              ? "1 open decision"
-              : `${openBlockAsks.length} open decisions`}
-          </span>
-          {/* A link's words and its `title` hold no markup, so the question is read as its plain
-              words: the reading list's `document-open-decision` (`DISPATCH_READING_SURFACES`).
-              The question is an ask block of this document, so a `#id` in it names a question
-              of this document. */}
-          <PlainText
-            markdown={openDecision.question}
-            source={textSource}
-            surface="document-open-decision"
-            tree={openDecision.question_tree}
-          >
-            {(question) => (
-              <a
-                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
-                href={blockFragment(openDecision.block_id ?? "")}
-                onClick={(event) => {
-                  event.preventDefault();
-                  const blockID = openDecision.block_id;
-                  if (blockID === undefined || blockID === null) {
-                    return;
-                  }
-                  window.location.hash = blockFragment(blockID);
-                  focusInEditor(() => editorRef.current?.focusBlock(blockID));
-                }}
-                // Until the engine has answered, the question as written, so the link is never
-                // left with no words: the reading list's `document-open-decision`.
-                title={tooltips ? (question ?? openDecision.question) : undefined}
-              >
-                {tooltips ? (
-                  // The same load state: the reading list's `document-open-decision`.
-                  <TruncatedText>{question ?? openDecision.question}</TruncatedText>
-                ) : (
-                  // The same, uncut: the reading list's `document-open-decision`.
-                  (question ?? openDecision.question)
-                )}
-              </a>
-            )}
-          </PlainText>
-          {openBlockAsks.length > 1 ? (
-            <button
-              aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
-              onClick={() =>
-                setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
-              }
-              type="button"
-            >
-              <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
-                <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-            </button>
-          ) : null}
-        </nav>
-      ) : null}
+      {/* Keep the navigator's place while a past version hides it. A pane leaves its
+          decisions to the list beside it. */}
+      <OpenDecisionsBar
+        decisions={openBlockAsks}
+        hidden={!page || version !== undefined}
+        onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+        source={textSource}
+      />
       {specMarks.changed === undefined ? null : (
         <p className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageMutedText}`} role="status">
           {readLineText(specMarks.changed)}
@@ -704,13 +571,14 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
+      {/* The editor paints the body and draws references as decorations; see the reading list's
+          `document-body` surface. */}
       <LiveDocumentBody
         anchoredThread={anchoredThread}
         artifactId={artifact.id}
         blockAsks={blockAsks}
         blockMarks={specMarks.marks}
         cancelEditorFocus={cancelEditorFocus}
-        countChip={countChip}
         documentRef={documentRef}
         focusInEditor={focusInEditor}
         highlightTerm={highlightTerm}
@@ -729,49 +597,20 @@ export function ProofDocument({
         servedAsk={servedAsk}
         textSource={textSource}
       />
-      {version === undefined ? null : versionQuery.isError ? (
-        <section aria-label={`Document version ${version}`} className="space-y-3">
-          <p>
-            No version {version} of {artifact.name}.
-          </p>
-          <Link
-            to={
-              owner.kind === "document"
-                ? buildProjectPath({
-                    kind: "document",
-                    project: owner.project,
-                    slug: owner.slug,
-                  })
-                : artifact.primary
-                  ? buildIssuePath({ key: owner.key, kind: "spec" })
-                  : buildIssuePath({
-                      key: owner.key,
-                      kind: "artifact",
-                      slug: artifact.slug,
-                    })
-            }
-          >
-            View current version
-          </Link>
-        </section>
-      ) : versionMarkdown === undefined ? (
-        <p>Loading version…</p>
-      ) : showDiff ? (
-        // The exact characters a change swaps: the reading list's `change-view-diff`.
-        <ChangeView after={liveMarkdown} before={versionMarkdown} />
-      ) : (
-        <div data-testid="version-view">
-          <VersionView
-            artifactId={artifact.id}
-            asks={blockAsks}
-            createdAt={versions.find((item) => item.number === version)?.created_at}
-            highlight={highlight}
-            issueKey={artifact.issue_key}
-            owner={owner.kind === "document" ? owner : undefined}
-            servedAsk={servedAsk}
-            version={version}
-          />
-        </div>
+      {version === undefined ? null : (
+        <DocumentVersionPanel
+          artifact={artifact}
+          asks={blockAsks}
+          highlight={highlight}
+          isError={versionQuery.isError}
+          liveMarkdown={liveMarkdown}
+          owner={owner}
+          servedAsk={servedAsk}
+          showDiff={showDiff}
+          version={version}
+          versionMarkdown={versionMarkdown}
+          versions={versions}
+        />
       )}
     </section>
   );

@@ -1,0 +1,103 @@
+import { type ReactNode, useEffect, useState } from "react";
+
+import type { AskWithTrees } from "../../../api/types";
+import { TruncatedText } from "../../../components/TruncatedText";
+import { useTooltips } from "../../../components/tooltips";
+import { badgeMed, pageLabelChip, pagePaperBg } from "../../../theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+} from "../../../theme/shell-classes";
+import { blockFragment } from "../../refs/block-reference";
+import { PlainText } from "../../refs/plain-text";
+import type { TextSource } from "../../refs/text-references";
+
+export function OpenDecisionsBar({
+  decisions,
+  hidden = false,
+  onFocusBlock,
+  source,
+}: {
+  decisions: readonly Pick<AskWithTrees, "block_id" | "question" | "question_tree">[];
+  hidden?: boolean;
+  onFocusBlock(blockId: string): void;
+  source: TextSource | undefined;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
+  const count = decisions.length;
+  useEffect(() => {
+    setOpenDecisionIndex((current) => Math.min(current, Math.max(count - 1, 0)));
+  }, [count]);
+  const openDecision = decisions[Math.min(openDecisionIndex, count - 1)];
+  if (hidden || openDecision === undefined) return null;
+  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
+  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  return (
+    <nav
+      aria-label="Open decisions"
+      className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
+    >
+      <span
+        className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
+      >
+        {count === 1 ? "1 open decision" : `${count} open decisions`}
+      </span>
+      {/* A link's words and its `title` hold no markup, so the question is read as its plain
+          words: the reading list's `document-open-decision` (`DISPATCH_READING_SURFACES`).
+          The question is an ask block of this document, so a `#id` in it names a question
+          of this document. */}
+      <PlainText
+        markdown={openDecision.question}
+        source={source}
+        surface="document-open-decision"
+        tree={openDecision.question_tree}
+      >
+        {(question) => (
+          <a
+            className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+            href={blockFragment(openDecision.block_id ?? "")}
+            onClick={(event) => {
+              event.preventDefault();
+              const blockID = openDecision.block_id;
+              if (blockID === undefined || blockID === null) {
+                return;
+              }
+              window.location.hash = blockFragment(blockID);
+              onFocusBlock(blockID);
+            }}
+            // Until the engine has answered, the question as written, so the link is never
+            // left with no words: the reading list's `document-open-decision`.
+            title={tooltips ? (question ?? openDecision.question) : undefined}
+          >
+            {tooltips ? (
+              // The same load state: the reading list's `document-open-decision`.
+              <TruncatedText>{question ?? openDecision.question}</TruncatedText>
+            ) : (
+              // The same, uncut: the reading list's `document-open-decision`.
+              (question ?? openDecision.question)
+            )}
+          </a>
+        )}
+      </PlainText>
+      {count > 1 ? (
+        <button
+          aria-label="Next open decision"
+          className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+          onClick={() => setOpenDecisionIndex((current) => (current + 1) % count)}
+          type="button"
+        >
+          <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
+            <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+        </button>
+      ) : null}
+    </nav>
+  );
+}

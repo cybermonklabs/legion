@@ -1098,7 +1098,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-version-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/doc/ProofDocument.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+      "packages/dispatch/web/src/features/doc/panels/OpenDecisionsBar.tsx",
+    ],
     proof: {
       file: "packages/dispatch/web/src/features/doc/ProofDocument.decisions.test.tsx",
       test: "the open-decision link reads its question's plain-text projection",
