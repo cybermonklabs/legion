@@ -183,7 +183,7 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"first Dispatch start", name, holding)
 	}
 	if err := s.pool.take(n); err != nil {
-		var refused pausedRefusal
+		var refused takeRefusal
 		if errors.As(err, &refused) && n+refused.paused > testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. These %d beside the %d that paused tests hold are "+
 				"more than testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
@@ -282,12 +282,12 @@ type slotTaker struct {
 }
 
 // take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the slots no paused test holds (pausedRefusal).
+// at once why it cannot: n is more than the slots no paused test holds (takeRefusal).
 func (p *slotPool) take(n int) error {
 	p.mu.Lock()
 	if n > p.size-p.paused {
 		defer p.mu.Unlock()
-		return pausedRefusal{n: n, size: p.size, paused: p.paused}
+		return takeRefusal{n: n, size: p.size, paused: p.paused}
 	}
 	if len(p.queue) == 0 && p.free >= n {
 		p.free -= n
@@ -301,11 +301,21 @@ func (p *slotPool) take(n int) error {
 	return nil
 }
 
-// pausedRefusal is take's answer to a take of n of the pool's size slots that could wait on one of
-// the paused slots that tests paused at t.Parallel hold.
-type pausedRefusal struct{ n, size, paused int }
+// takeRefusal is take's answer to a take of n slots that the pool cannot give without waiting on a
+// slot no take gives back in time: more than the pool's size, or more than the slots no paused test
+// holds.
+type takeRefusal struct{ n, size, paused int }
 
-func (r pausedRefusal) Error() string {
+func (r takeRefusal) Error() string {
+	if r.paused == 0 {
+		return fmt.Sprintf("it needs %d process slots at once, more than the %d this binary may "+
+			"run at once", r.n, r.size)
+	}
+	if r.n > r.size {
+		return fmt.Sprintf("it needs %d process slots at once, more than the %d this binary may "+
+			"run at once, and tests paused at t.Parallel hold %d of those until the serial "+
+			"tests have run", r.n, r.size, r.paused)
+	}
 	return fmt.Sprintf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
 		"the serial tests have run, so it could wait on a test that waits on it", r.n, r.size, r.paused)
 }
