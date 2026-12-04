@@ -129,7 +129,7 @@ async function openIssueAndInbox(
   }
   const decision = documentEditor(page).locator('[data-dispatch-ask-block="decision"]');
   await expectOpenDecision(decision);
-  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
+  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
   await expect(page.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
   return { decision, inbox, page, sockets };
 }
@@ -230,7 +230,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     );
     await page.getByRole("button", { name: "Reopen" }).click();
     await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
     // The reopen brought the ask back on the server, which the card reads, so the record is gone
     // at once, and it dropped the document's socket again, so its reconnect, a draw of its own, is
     // admitted writable: the row waits for the page that settles, editable, with the block

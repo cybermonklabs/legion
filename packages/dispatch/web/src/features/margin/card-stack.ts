@@ -4,21 +4,35 @@ import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "
 const CARD_GAP = 8;
 
 /**
- * Where the anchored region's own content starts, in viewport terms, with the margin's scroll
- * taken back out. A card's `top` is an offset inside that content, so measuring a mark against
- * the region's *current* box folds the margin's scroll into the placement: the margin scrolls a
- * linked card into view, the next relayout places the card that much lower, the column grows,
- * and the correction scrolls further still. Subtracting the scroll of every scrollport above the
- * region leaves the mark's offset in the document's own layout, which is all a placement may
- * depend on. One read per layout pass: the answer is the same for every card in it.
+ * Where the column the cards stand in starts, in viewport terms, with the margin's scroll taken
+ * back out: the top of the margin's own scrollport, not the top of the cards' region inside it.
+ *
+ * A card's `top` is an offset inside the region's content, and the region may start well down
+ * the margin's scroll: today's issue page draws the sidebar's groups above Comments and Pinned
+ * (the design's 11.2), 1,122 px of them at 1280 px. Measured from the region's own box, every
+ * mark above that room wanted a place above the region's start, which the stack clamps away, so
+ * each such card stacked at the region's start instead of standing against its mark (the margin
+ * rows of `e2e/deep-links.e2e.ts`). Measured from the scrollport, the mark's offset is the one
+ * it has in the document's own layout, whatever stands over the cards; the margin's landing
+ * scrolls that room out of the way, so the card stands at its mark (`useCardHold.ts`).
+ *
+ * The scrollport's own box is where the measurement starts because it does not move when the
+ * margin scrolls: measuring against the region's *current* box folded that scroll into the
+ * placement - the margin scrolled a linked card into view, the next relayout placed the card
+ * that much lower, the column grew, and the correction scrolled further still - which adding
+ * the scroll of every port above it undid. A page scroll moves the mark and this box together,
+ * so it cancels on its own. One read per layout pass: the answer is the same for every card in
+ * it.
  */
 function regionOrigin(region: HTMLElement): number {
-  let scrolled = 0;
   const root = region.ownerDocument.documentElement;
   for (let node = region.parentElement; node !== null && node !== root; node = node.parentElement) {
-    scrolled += node.scrollTop;
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") {
+      return node.getBoundingClientRect().top;
+    }
   }
-  return region.getBoundingClientRect().top + scrolled;
+  return region.getBoundingClientRect().top;
 }
 
 /** One region's stack of cards (`useCardStack`). */

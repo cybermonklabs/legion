@@ -368,15 +368,21 @@ export function MarginSheet({
         >
           {covered ? null : (
             <>
-              {/* Today's sidebar groups stand under the cards, not over them: a box above the
-                  cards moves the start of the column they are placed in, and a card is placed
-                  against its mark from that start (`card-stack.ts`'s `regionOrigin`), so 1,122
-                  px of groups over them put every card that far below its mark and the margin
-                  had to scroll 729 px to land a linked one (step 9's review, #6627's rows of
-                  `e2e/deep-links.e2e.ts`). Below the cards the groups take nothing from that
-                  placement, and the reader reaches them by scrolling the margin on. Only
-                  today's issue page fills the box (`useMarginSidebarBox`); every other page
-                  leaves it empty, and an empty box takes no room. */}
+              {/* Today's issue page draws its sidebar's groups here, above the tabs, while the
+                  margin is a column (`useMarginSidebarBox`; the design's 11.2, and
+                  `issue/IssuePage.tsx`: "the sidebar stands in it, above Comments and Pinned";
+                  INFRA-6758's architect, 2026-11-30). Every other page leaves the box empty,
+                  and an empty box takes no room. The groups take nothing from where a card
+                  stands against its mark: the cards are placed from the start of their own
+                  region, and a landing scrolls the margin so the linked card stands at its
+                  mark, with the groups scrolled out of the way (`useCardHold.ts`). */}
+              {compactSheet || drawer ? null : (
+                <div
+                  className={`mb-4 border-b pb-4 empty:hidden ${borderDefault}`}
+                  data-margin-sidebar=""
+                  ref={sidebarBoxRef}
+                />
+              )}
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"
@@ -518,13 +524,6 @@ export function MarginSheet({
               viewerLogin={viewerLogin}
             />
           ) : null}
-          {compactSheet || drawer ? null : (
-            <div
-              className={`mt-4 border-t pt-4 empty:hidden ${borderDefault}`}
-              data-margin-sidebar=""
-              ref={sidebarBoxRef}
-            />
-          )}
         </SheetBody>
         {isPhoneViewport &&
         phoneThread !== undefined &&

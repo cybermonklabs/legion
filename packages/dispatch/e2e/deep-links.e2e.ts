@@ -916,7 +916,22 @@ test("the margin stops holding a landed card once the reader works the document"
     // starts, only after the card, and a press before that works nothing.
     await expect(markSpan(page, markId)).toBeInViewport();
     const landed = await landingSettled(sheet);
-    expect(landed.scrollTop).toBe(0);
+    // Today's page draws the sidebar's groups over the cards in the margin's own scroll (the
+    // design's 11.2), and the landing scrolls that room out of the way so the linked card
+    // stands at its mark (`margin/useCardHold.ts`). Where the margin rests is therefore the
+    // room over the cards, not 0: what this row holds is that the margin stays there once the
+    // reader works the document, so it reads that resting scroll here and holds the later one
+    // to it.
+    const resting = landed.scrollTop;
+    const [markTop, cardTop] = await Promise.all([
+      markSpan(page, markId)
+        .first()
+        .evaluate((element) => element.getBoundingClientRect().top),
+      card.evaluate((element) => element.getBoundingClientRect().top),
+    ]);
+    expect(Math.abs(cardTop - markTop), "the landed card does not stand at its mark").toBeLessThan(
+      2
+    );
 
     // The reader works the document: three presses and a selection, none of them in the margin.
     for (const offset of [0, 40, 80]) {
@@ -931,7 +946,7 @@ test("the margin stops holding a landed card once the reader works the document"
     // Those asks push the card out of the margin's scrollport. The reader has taken over, so the
     // margin leaves its scroll exactly where they left it.
     const settled = await landingSettled(sheet);
-    expect(settled.scrollTop).toBe(0);
+    expect(settled.scrollTop).toBe(resting);
     const [cardBounds, sheetBounds] = await Promise.all([
       card.evaluate((element) => element.getBoundingClientRect().toJSON()),
       sheet.evaluate((element) => element.getBoundingClientRect().toJSON()),

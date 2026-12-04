@@ -180,10 +180,11 @@ export function IssuePropertiesRow({
               data-testid="issue-whose-turn"
               {...pageChrome}
             >
-              {/* One item, as the count's words are above, so they are laid out as a line of words
-              and not as flex items side by side. */}
+              {/* One item, as the count's words are above, so they are laid out as a line of
+              words and not as flex items side by side, and the count stands after a middle dot
+              as the design's 11.1 row 6 draws it ("Waiting on agents · N"). */}
               <span>
-                {PROPERTY_LABELS.waiting_on_agents} (<span {...authorText}>{agentsTurn}</span>)
+                {PROPERTY_LABELS.waiting_on_agents} · <span {...authorText}>{agentsTurn}</span>
               </span>
             </span>
           ) : null}

@@ -666,7 +666,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
       reviewActions(approvalEntry(page, "spec")),
       "the spec's entry carries actions though no request of it waits"
     ).toHaveCount(0);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await waitingCount(page).click();
     await expect(page).toHaveURL(dashboardAddress(root.key));
     await expect
@@ -903,7 +903,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       // Two questions wait on alice, and the count is a button.
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       expect(await waitingCount(page).evaluate((count) => count.tagName)).toBe("BUTTON");
 
       await press(waitingCount(page), how);
@@ -944,7 +944,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await page.setViewportSize(viewportAt(DESKTOP.width));
     await gotoIssue(page, `/issues/${lone.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await press(waitingCount(page), pointer);
     await expect(page).toHaveURL(dashboardAddress(lone.key));
     await expect
@@ -970,7 +970,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await requestApproval(verification.artifact.id, { summary: "Read it." });
     await gotoIssue(page, `/issues/${verifying.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await press(waitingCount(page), pointer);
     await expect(page).toHaveURL(dashboardAddress(verifying.key));
     await expect
@@ -1006,7 +1006,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await gotoIssue(page, `/issues/${decided.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page), "a decision on the review list is not counted").toHaveText(
-      "Waiting on you (1)"
+      "Waiting on you · 1"
     );
     await press(waitingCount(page), pointer);
     await expect(
@@ -1044,7 +1044,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       // absence is read once the sidebar draws the assignee, where the design puts it (11.2).
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(alice)).toHaveText("Waiting on you · 1");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
       await expect(sidebarBadgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
@@ -1062,13 +1062,13 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(sidebarBadgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
-      await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(alice)).toHaveText("Waiting on you · 2");
 
       // The issue handed to bob: both questions wait on him now, and none on alice.
       await patchIssue(issue.key, { assignee: "bob" });
       expect(await waitingOnPersonOf(asked.id)).toBe("bob");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
-      await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(bob)).toHaveText("Waiting on you · 2");
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
       await expect(sidebarBadgeValue(alice, `Assignee of ${issue.key}`)).toHaveText("bob");
@@ -1679,10 +1679,11 @@ function drawnWords(control: Locator): Promise<string> {
   });
 }
 
-// The count of what waits reads "Waiting on you (N)", and a reader reads the words the screen
-// draws, not the text the element holds: it once drew "Waiting on you ( 2 )" (its flex gap opens
-// between the brackets and the number) while every row's `toHaveText` read the right words in
-// the text content. On the phone it reads the same at 390 px.
+// The count of what waits reads "Waiting on you · N" (the design's 11.1 row 6), and a reader
+// reads the words the screen draws, not the text the element holds: it once drew
+// "Waiting on you ( 2 )", its flex gap opening around the number, while every row's
+// `toHaveText` read the right words in the text content. On the phone it reads the same at
+// 390 px.
 //
 // The labels' count was the row's other count, and it is gone from the header with the labels:
 // the design's 11.7 rewrites R13 with "R13 holds the labels in the header's one properties line.
@@ -1783,7 +1784,7 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
               issueSidebar(page).locator("[data-sidebar-under-it]"),
               "the sidebar draws nothing for what is done under the issue"
             ).toBeVisible();
-            if (waiting) await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+            if (waiting) await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
             await expectHeaderWithinItsLimit(page, width, waiting, TYPEFACE);
           }
         }
@@ -1873,7 +1874,7 @@ test("the header holds its 1440 px limit on a root whose project gates two or th
             }
             if (waiting) {
               await expect(waitingCount(page)).toHaveText(
-                `Waiting on you (${root.documents.length})`
+                `Waiting on you · ${root.documents.length}`
               );
             }
             await expectHeaderWithinItsLimit(
@@ -2695,7 +2696,7 @@ test("an approval entry's a approves that entry's document and no other", async 
       // and the issue nothing else, so the outline has no row and the page places no focus.
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       for (const step of ["criteria", "spec"]) {
         for (const [words, name] of [
           ["Approve", /^Approve\b/],
@@ -2729,7 +2730,7 @@ test("an approval entry's a approves that entry's document and no other", async 
         (await getArtifact(seeded.spec)).approval?.state,
         "a on the Verification document's entry answered the spec's request"
       ).toBe("awaiting");
-      await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
       await expect(
         approvalEntry(page, "criteria").getByRole("button", {
           name: /^(Approve|Request changes)\b/,
@@ -3636,7 +3637,7 @@ test("an approval entry's a approves its own document when an earlier entry also
       // and the issue nothing else, so the outline has no row and the page places no focus.
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       const chip = approvalEntry(page, "spec").locator("[data-approval-artifact]");
       await expect(chip, "the spec's entry draws another document's chip").toHaveAttribute(
         "data-approval-artifact",
@@ -3655,7 +3656,7 @@ test("an approval entry's a approves its own document when an earlier entry also
         (await getArtifact(seeded.verification)).approval?.state,
         "a on the spec's entry answered the Verification document's request"
       ).toBe("awaiting");
-      await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     }
   );
 });

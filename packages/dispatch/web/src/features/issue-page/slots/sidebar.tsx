@@ -126,7 +126,12 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
               <SidebarGroup ownHeading={false} title="The row you are on">
                 <DetailsFocusedNode issue={issue} state={state} />
               </SidebarGroup>
-              <SidebarGroup title="Your pins">
+              {/* The group's own heading is the one heading here: `IssuePins` draws the
+                  section's heading, which the reader's focus lands on, so a group heading of
+                  its own read "Your pins" and then "Pinned" under it (step 9's review, fix
+                  22). The group is named all the same, for a screen reader that lists the
+                  sidebar's groups (`SidebarGroup`'s `aria-label`). */}
+              <SidebarGroup ownHeading={false} title="Your pins">
                 <IssuePins
                   dismissed={
                     state === undefined

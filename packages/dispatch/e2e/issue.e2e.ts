@@ -741,7 +741,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
     const close = page.getByRole("button", { name: "Close issue" });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     // The Details panel is gone (the design's 11.4). At 390 px the sidebar's groups stand after
     // the body, always drawn, so the header carries no control that opens them: the fold, what
     // is left of Details' control, stands only from 761 to 1279 px (11.2).
@@ -797,7 +797,7 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1536 });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     // At a desktop width a row of the sidebar draws its value beside its label (`SidebarRow`:
     // "its 12 px label, then its value as plain 14 px text beside it, or under it on a phone").
     await openIssueDetails(page);
@@ -826,17 +826,17 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
   try {
     await page.goto(`/issues/${issue.key}`);
     const indicator = page.getByTestId("issue-whose-turn");
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
 
     // A human clarification hands the turn to the asker, live and after a reload.
     await createComment(issue.key, { ask_id: ask.id, body: "Which widths matter?" });
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
     await page.reload();
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
 
     // The agent's reply hands it back.
     await createComment(issue.key, { ask_id: ask.id, body: "390, 1280 and 1536." }, session);
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
   } finally {
     await context.close();
   }

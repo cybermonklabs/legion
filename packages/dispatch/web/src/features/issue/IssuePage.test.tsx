@@ -2574,7 +2574,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
         ],
       });
     });
-    expect(await screen.findByText("Waiting on agents (1)")).not.toBeNull();
+    expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {
     view.unmount();
     restore();

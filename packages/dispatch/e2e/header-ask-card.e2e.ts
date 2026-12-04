@@ -4593,9 +4593,10 @@ function sidebarRow(sidebar: Locator, label: string): Locator {
 }
 
 /** What the header says waits on the reader, or whose turn it is, in the words both issue pages
- *  draw today, which the plan's trace keeps: "Waiting on you (1)", "Waiting on agents (1)". */
+ *  draw: "Waiting on you · 1", "Waiting on agents · 1" (the design's 11.1 row 6; step 9's
+ *  review, fix 24, where today's page drew brackets and counted other items). */
 function waitingWords(label: string, count: number): string {
-  return `${label} (${count})`;
+  return `${label} · ${count}`;
 }
 
 const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>> = {
@@ -5406,7 +5407,7 @@ test("today's sidebar holds Blocks, All under it and Collaborators", async ({ pa
   expect(reads.length, "the press reads the collaborators once").toBe(1);
 });
 
-test("the header's count of what waits is one item for each approval request: both issue pages read Waiting on you (1)", async ({
+test("the header's count of what waits is one item for each approval request: both issue pages read Waiting on you · 1", async ({
   page,
 }) => {
   // One request that covers spec.md and verification.md (the plan's trace, under its table).
@@ -8888,12 +8889,20 @@ test("row 38: the header's ⋯ menu opens inside the window @phone", async ({ pa
     await more.click();
     const panel = page.locator(`[id="${await more.getAttribute("aria-controls")}"]`);
     await expect(panel, `${named}: the menu is open`).toBeVisible();
-    const box = await panel.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return { left: rect.left, right: rect.right };
+    // The panel and every row in it: a panel inside the window whose rows run past its right
+    // edge says nothing the reader can press there.
+    const edges = await panel.evaluate((element) => {
+      const boxes = [element, ...element.querySelectorAll("a, button")].map((part) => {
+        const rect = part.getBoundingClientRect();
+        return { left: rect.left, right: rect.right };
+      });
+      return {
+        left: Math.min(...boxes.map((rect) => rect.left)),
+        right: Math.max(...boxes.map((rect) => rect.right)),
+      };
     });
-    expect(Math.round(box.right), `${named}: the menu's right edge`).toBeLessThanOrEqual(width);
-    expect(Math.round(box.left), `${named}: the menu's left edge`).toBeGreaterThanOrEqual(0);
+    expect(Math.round(edges.right), `${named}: the menu's right edge`).toBeLessThanOrEqual(width);
+    expect(Math.round(edges.left), `${named}: the menu's left edge`).toBeGreaterThanOrEqual(0);
   }
 });
 
