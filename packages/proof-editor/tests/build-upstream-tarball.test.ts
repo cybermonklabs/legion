@@ -84,7 +84,7 @@ function listing(archive: string): string[] {
 }
 
 function member(archive: string, name: string): string {
-  const result = spawnSync("tar", ["--extract", "--to-stdout", "--file", archive, name], {
+  const result = spawnSync("tar", ["--extract", "-O", "--file", archive, name], {
     encoding: "utf8",
   });
   expect(result.status).toBe(0);

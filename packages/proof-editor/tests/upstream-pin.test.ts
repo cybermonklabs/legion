@@ -67,7 +67,7 @@ const extracted = temporaryDirectory("proof-sdk-pin");
 const packed = join(extracted, "package");
 
 beforeAll(() => {
-  const result = spawnSync("tar", ["--extract", "--gzip", `--file=${tarball}`, "-C", extracted], {
+  const result = spawnSync("tar", ["--extract", "-z", `--file=${tarball}`, "-C", extracted], {
     encoding: "utf8",
   });
   if (result.status !== 0) throw new Error(`tar could not extract ${tarball}: ${result.stderr}`);

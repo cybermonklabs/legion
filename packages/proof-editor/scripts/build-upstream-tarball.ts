@@ -51,6 +51,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -59,7 +60,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -304,9 +304,9 @@ function members(stageDir: string): string[] {
  * is executable by anybody.
  *
  * The archive is packed from a staged tree in a scratch directory: the source's `src/` and
- * `LICENSE` are links into `sourceDir`, which tar follows (`--dereference`) and so packs each with
- * its own bytes and mode, and `package.json` (the source's, with `exports`) and `types/` are
- * written there. `sourceDir` itself is only read.
+ * `LICENSE` are copied into it, so tar packs each file's own bytes and mode without following
+ * links, and `package.json` (the source's, with `exports`) and `types/` are written there.
+ * `sourceDir` itself is only read.
  *
  * tar is handed the member list rather than the directory, so the order is this process's sorted
  * one rather than the filesystem's, and no directory entry, no stray file beside the four and no
@@ -328,7 +328,7 @@ export function packUpstream({ sourceDir, mtime, outputPath, modules }: PackOpti
     const stageDir = join(workDir, "package");
     mkdirSync(stageDir);
     for (const name of ["src", "LICENSE"]) {
-      symlinkSync(resolve(sourceDir, name), join(stageDir, name));
+      cpSync(resolve(sourceDir, name), join(stageDir, name), { recursive: true });
     }
     const manifest = JSON.parse(readFileSync(join(sourceDir, "package.json"), "utf8"));
     delete manifest.exports;
@@ -355,7 +355,6 @@ export function packUpstream({ sourceDir, mtime, outputPath, modules }: PackOpti
         `--file=${tarPath}`,
         `--directory=${stageDir}`,
         "--no-recursion",
-        "--dereference",
         "--verbatim-files-from",
         "--files-from=-",
         "--transform=s|^|package/|",
