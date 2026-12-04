@@ -1,0 +1,7 @@
+{
+  "status": 404,
+  "body": {
+    "error": "no live session ses_contract; this listener does not know when it last registered",
+    "state": "gone"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "status": 503,
+  "body": {
+    "error": "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: permissions violation for JetStream API"
+  }
+}

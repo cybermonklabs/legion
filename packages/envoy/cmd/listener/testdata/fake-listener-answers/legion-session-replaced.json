@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "body": {
+    "answering": false,
+    "harness": "omp",
+    "issue": "INFRA-448",
+    "legion_project": "infra",
+    "live": false,
+    "recorded_at": "2026-01-01T00:00:00Z",
+    "replaced_at": "2026-01-01T00:00:00Z",
+    "replaced_by": "ses-contract-tester",
+    "role": "tester",
+    "role_token": "legion-infra-infra-448-tester",
+    "session_id": "ses-contract-tester-first",
+    "started_at": "2026-01-01T00:00:00Z",
+    "title": "Legion tester · INFRA-448"
+  }
+}

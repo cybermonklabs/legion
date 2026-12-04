@@ -1,0 +1,7 @@
+{
+  "status": 503,
+  "retry_after": "1",
+  "body": {
+    "error": "envoy: the legion agent registry did not answer: bus: NATS is reconnecting"
+  }
+}

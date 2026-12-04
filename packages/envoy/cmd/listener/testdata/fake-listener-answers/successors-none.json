@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "body": {
+    "principal": "",
+    "session_id": "ses_contract",
+    "successors": []
+  }
+}

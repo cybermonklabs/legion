@@ -1,0 +1,12 @@
+{
+  "status": 404,
+  "body": {
+    "claim_released": false,
+    "claim_revision": 1,
+    "error": "role reviewer holder ses_contract lapsed; claim retained (last seen 1767225600000)",
+    "holder": "ses_contract",
+    "holder_state": "unresponsive",
+    "last_seen": 1767225600000,
+    "reason": "holder_lapsed"
+  }
+}

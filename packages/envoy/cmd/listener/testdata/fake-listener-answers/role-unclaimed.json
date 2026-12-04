@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "body": {
+    "claim_revision": 0,
+    "error": "no holder for role reviewer",
+    "reason": "unclaimed"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "dedupe_key": "agent.ses_contract.contract-key-1",
+    "event_id": "00000000000000000000000000000000",
+    "expects_reply": "optional",
+    "issued_at": 1767225600000,
+    "last_seen": 1767225600000,
+    "payload": "{\"event\":{\"id\":1,\"issue_key\":\"CORE-1\"},\"delivery\":{\"attempt\":1,\"mode\":\"aside\"}}",
+    "payload_summary": "Heads up: the plan is ready for review.",
+    "recipient": "ses_contract",
+    "recipient_state": "live",
+    "source": "dispatch",
+    "source_event_id": "00000000000000000000000000000000",
+    "state": "connected",
+    "topic": "notifications.agent.ses_contract",
+    "trace_id": "00000000000000000000000000000000",
+    "urgency": "low"
+  }
+}

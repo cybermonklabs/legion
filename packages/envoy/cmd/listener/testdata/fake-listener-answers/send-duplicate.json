@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "dedupe_key": "agent.ses_contract.contract-key-1",
+    "duplicate": true,
+    "event_id": "00000000000000000000000000000000",
+    "expects_reply": "optional",
+    "issued_at": 1767225600000,
+    "last_seen": 1767225600000,
+    "payload_summary": "",
+    "recipient": "ses_contract",
+    "recipient_state": "live",
+    "source": "",
+    "source_event_id": "",
+    "state": "connected",
+    "topic": "notifications.agent.ses_contract",
+    "trace_id": ""
+  }
+}

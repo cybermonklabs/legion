@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "capabilities": [],
+      "delivery": "consumer",
+      "dir": "",
+      "host": "test-machine",
+      "last_seen": 1767225600000,
+      "machine_id": "test-machine",
+      "port": 0,
+      "roles": [],
+      "self_subscribed": true,
+      "session_id": "ses_contract",
+      "state": "live",
+      "title": "Legion planner · CORE-1",
+      "topics": [
+        "notifications.agent.ses_contract"
+      ],
+      "updated_at": 1767225600000
+    }
+  ]
+}
