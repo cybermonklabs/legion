@@ -585,7 +585,7 @@ function heldUnder(
     if (address === undefined || held.status !== "refused" || sameAddress(held.request, address)) {
       return held;
     }
-    if (stopped === undefined && retriesUnderItsKey(held.refusal)) stopped = held;
+    if (stopped === undefined && held.refusal instanceof SendStoppedError) stopped = held;
   }
   return stopped;
 }
@@ -691,11 +691,12 @@ export class HeldSends {
     }
   }
 
-  /** Supersedes a definitive refusal at the same address, or an unconfirmed request retried
-   *  under its original key. Other requests stay recoverable. */
+  /** Retries a matching stopped send under its original key, leaving other requests recoverable.
+   *  If none matches, replaces only the newest definitive refusal at the same address. */
   #retryCompose(mutationKey: MutationKey, next: SentRequest): SentRequest {
     const rows = this.#writes.rows();
     const name = hashKey(mutationKey);
+    let definitive: Extract<Write<ComposerSend>, { status: "refused" }> | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       if (row === undefined) continue;
@@ -703,12 +704,20 @@ export class HeldSends {
       if (write?.status !== "refused" || hashKey(write.detail.mutationKey) !== name) continue;
       const { request } = write.detail;
       if (!sameAddress(request, next)) continue;
-      const retry = requestFor(request, write.refusal, next);
-      if (retry.sendKey !== request.sendKey && !refusedByDispatch(write.refusal)) continue;
-      this.#writes.supersede(write.id);
-      return retry;
+      if (retriesUnderItsKey(write.refusal)) {
+        const retry = requestFor(request, write.refusal, next);
+        if (retry.sendKey === request.sendKey) {
+          this.#writes.supersede(write.id);
+          return retry;
+        }
+      } else if (definitive === undefined && refusedByDispatch(write.refusal)) {
+        definitive = write;
+      }
     }
-    return next;
+    if (definitive === undefined) return next;
+    const retry = requestFor(definitive.detail.request, definitive.refusal, next);
+    this.#writes.supersede(definitive.id);
+    return retry;
   }
 
   /** Whether a send under `mutationKey` is out now - from the task that starts it on. */

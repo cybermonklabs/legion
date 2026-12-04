@@ -350,13 +350,15 @@ it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
 If an earlier message, model change or thinking change to the same session delays your direct
 message, select **Stop trying** to stop the earlier request without leaving the dialog.
-After a one-recipient send stops or is refused, return to the original recipient and issue to
+After a one-recipient send stops or is refused, return to its original recipient and issue to
 see its error. If you move a stopped draft to another issue, its notice names the original
-destination.
-Sending to a different issue makes a new request. Resending at the same destination replaces a
-draft that Dispatch definitively refused. If Dispatch may already have received the original
-request, it stays available for recovery. Sending the same text to the same destination
-retries that original request.
+destination even after the request's key expires.
+An unchanged resend to the same destination retries the stopped request with its original key
+while the key is valid. Any newer draft that Dispatch definitively refused stays available for
+recovery.
+A new send replaces only the newest definitive refusal at its destination. It leaves earlier
+unconfirmed requests available for recovery. Sending to a different issue makes a new request
+and leaves the previous issue's requests intact.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.

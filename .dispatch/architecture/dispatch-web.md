@@ -47,10 +47,12 @@ The dialog stays open until the send settles.
 The held-sends store names a dialog's one-recipient writes by dialog ID and session ID.
 Compose shows **Stop trying** while its direct message waits behind a late write on the same session line.
 It uses the shared write store's join order. The earlier write can be a message or a model or thinking change.
-The editor shows a refusal at its original address first. A stopped send shown at another address names where it originally went.
-A new send at the same address replaces a definitive refusal. A send that may have reached Dispatch stays recoverable unless retried under its original idempotency key.
+The editor shows a refusal at its original address first.
+At another address it shows a stopped send's original destination, even after its key expires.
+An unchanged retry of a stopped send uses its original idempotency key while the key is valid.
+It leaves any newer definitive refusal at that address recoverable.
+A new send replaces only the newest definitive refusal at its own address.
 Sending at a different address does not move or replace an earlier request.
-An unchanged retry of an unconfirmed request uses its original idempotency key.
 Either **Discard draft?** prompt discards only that dialog's writes.
 On close or reload, the shell's **Pending changes** shows kept one-recipient issue comments and offers their text, Retry and Discard.
 Kept direct messages stay in their recipient's session, not in **Pending changes** or the next dialog.
