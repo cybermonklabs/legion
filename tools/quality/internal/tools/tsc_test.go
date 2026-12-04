@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,14 +22,21 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// tscCaptured reads one captured output of testdata/tsc. Each was made with TypeScript 5.9.3 by
+// tscCaptured reads one captured output of testdata/tsc. Each was made with TypeScript 5.9.3 in a
+// temporary directory, where <npm> is an install of tools/quality/npm: each diagnostics capture,
+// tsNNNN.out, by
 //
 //	bun <npm>/node_modules/typescript/lib/tsc.js -p <program> --noEmit --pretty false \
 //	  --incremental false --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes \
 //	  --noImplicitOverride > <name>
 //
-// in a temporary directory, where <npm> is an install of tools/quality/npm; each test names its
-// program and the exit status.
+// (ts6305.out without --incremental false), and each configuration capture,
+// showconfig-<kind>.json.out, by
+//
+//	bun <npm>/node_modules/typescript/lib/tsc.js --showConfig -p <config> > <name>
+//
+// whose name ends in .out so that Biome, which formats every .json file of the tree, keeps what tsc
+// printed. Each test names its program and the exit status.
 func tscCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "tsc", name))
@@ -155,12 +164,16 @@ func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if want := []string{"docs/site/tsconfig.json", "packages/proof-editor/tsconfig.json"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"docs/site/tsconfig.json", "packages/dispatch/tsconfig.base.json", "packages/proof-editor/tsconfig.json"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("excluded programs %v, want %v", names, want)
 	}
+	// packages/dispatch/tsconfig.json stays a program by path, as does another tsconfig.base.json:
+	// only the package's options-only base is excluded.
 	repo := testgit.Init(t, map[string]string{
 		"docs/site/tsconfig.json":                   "{}\n",
 		"docs/site/tsconfig.tools.json":             "{}\n",
+		"packages/dispatch/tsconfig.base.json":      "{}\n",
+		"packages/dispatch/tsconfig.json":           "{}\n",
 		"packages/proof-editor/tsconfig.json":       "{}\n",
 		"packages/proof-editor/tsconfig.check.json": "{}\n",
 		"tsconfig.base.json":                        "{}\n",
@@ -170,7 +183,8 @@ func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"docs/site/tsconfig.tools.json", "packages/proof-editor/tsconfig.check.json", "tsconfig.base.json"}; !reflect.DeepEqual(got, want) {
+	want := []string{"docs/site/tsconfig.tools.json", "packages/dispatch/tsconfig.json", "packages/proof-editor/tsconfig.check.json", "tsconfig.base.json"}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("programs %v, want %v", got, want)
 	}
 }
@@ -292,5 +306,178 @@ func TestIntegrationTsc(t *testing.T) {
 	added := prepareJSNew(before.Findings, after.Findings)
 	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/src/a.ts" || added[0].Line != 2 {
 		t.Fatalf("new findings %#v, want exactly TS2322 at packages/app/src/a.ts:2", added)
+	}
+}
+
+// tscCompositeProgram is a tsconfig of packages/app for a composite program over its directory
+// dir: it writes declarations only, into .tsbuild/<name>, and references each config of
+// references, a path from packages/app.
+func tscCompositeProgram(name, dir string, references ...string) string {
+	refs := make([]string, len(references))
+	for i, r := range references {
+		refs[i] = fmt.Sprintf(`{ "path": %q }`, r)
+	}
+	return fmt.Sprintf(`{
+  "compilerOptions": {
+    "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "composite": true, "emitDeclarationOnly": true, "rootDir": ".", "outDir": ".tsbuild/%s"
+  },
+  "include": [%q],
+  "references": [%s]
+}
+`, name, dir, strings.Join(refs, ", "))
+}
+
+// tscAppValues is the app program's file, and tscTestValues the test program's, which imports it
+// through the test program's reference to the app program.
+const (
+	tscAppValues  = "export function values(): number[] {\n  return [1, 2];\n}\n"
+	tscTestValues = "import { values } from \"../src/values\";\n\nexport const count: number = values().length;\n"
+)
+
+func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
+	requireTools(t, "bun", "git")
+	// The base checks the app and its test as one plain program, as packages/dispatch was checked
+	// before its split.
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.json": `{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "include": ["src", "test"]
+}
+`,
+		"packages/app/src/values.ts":       tscAppValues,
+		"packages/app/test/values.test.ts": tscTestValues,
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// The head splits it into an app program and a test program that references it, with no
+	// solution, and the test's file, at its import of the app's, now holds TS2322 under
+	// --noUncheckedIndexedAccess.
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/test/values.test.ts": "import { values } from \"../src/values\";\n\nexport const first: number = values()[0];\n",
+	}, []string{"packages/app/tsconfig.json"}, "split into composite programs and plant TS2322")
+	env := prepareJSEnv(t, repo, base)
+	files := []string{"packages/app/test/values.test.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
+		t.Fatalf("plan units %v, want %v", plan.Units, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []run.Result{before, after} {
+		if r.Version != "5.9.3" || r.Inputs != 1 {
+			t.Fatalf("result version %q, inputs %d; want 5.9.3 and 1 program: the base's plain one, the head's test one", r.Version, r.Inputs)
+		}
+	}
+	added := prepareJSNew(before.Findings, after.Findings)
+	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/test/values.test.ts" || added[0].Line != 3 {
+		t.Fatalf("new findings %#v, want exactly TS2322 at packages/app/test/values.test.ts:3", added)
+	}
+	// The head's check read the app program's declarations, which its build wrote; the clean
+	// deleted them, and each program's .tsbuildinfo with them.
+	for _, outDir := range []string{"app", "test"} {
+		err := filepath.WalkDir(filepath.Join(repo, "packages", "app", ".tsbuild", outDir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				t.Errorf("Run left %s", p)
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/values.ts":       tscAppValues,
+		"packages/app/test/values.test.ts": tscTestValues,
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// The head's app program references the test program, which references it: a cycle, which
+	// `tsc -b` refuses (TS6202, exit 4).
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "./tsconfig.test.json"),
+	}, nil, "a reference cycle")
+	env := prepareJSEnv(t, repo, base)
+	tool := NewTsc()
+	ctx := context.Background()
+	// A change of tsconfig files alone is a whole plan, which lists no program.
+	plan, err := tool.Plan(ctx, env, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
+		t.Fatalf("plan units %v, want %v", plan.Units, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
+	if err != nil || before.Inputs != 2 {
+		t.Fatalf("the base, with no cycle, read %d programs, err %v; want 2 and no error", before.Inputs, err)
+	}
+	_, err = tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
+	var u *run.Unreadable
+	if !errors.As(err, &u) || !strings.Contains(u.Reason, "tsc -b ") || !strings.Contains(u.Reason, "exited 4") || !strings.Contains(u.Reason, "TS6202") {
+		t.Fatalf("err = %v, want *run.Unreadable naming the build, its exit 4 and TS6202", err)
+	}
+}
+
+func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.json":       `{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.test.json" }] }` + "\n",
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/values.ts":       tscAppValues,
+		"packages/app/test/values.test.ts": tscTestValues,
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// The head changes the app's file alone, and so breaks the test's file, which reads it through
+	// the test program's reference: TS2532.
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/src/values.ts": "export function values(): number[] | undefined {\n  return [1, 2];\n}\n",
+	}, nil, "values may be undefined")
+	env := prepareJSEnv(t, repo, base)
+	files := []string{"packages/app/src/values.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Inputs != 2 || after.Inputs != 2 {
+		t.Fatalf("inputs %d and %d, want 2 programs on each side", before.Inputs, after.Inputs)
+	}
+	added := prepareJSNew(before.Findings, after.Findings)
+	if len(added) != 1 || added[0].Rule != "TS2532" || added[0].Path != "packages/app/test/values.test.ts" || added[0].Line != 3 {
+		t.Fatalf("new findings %#v, want exactly TS2532 at packages/app/test/values.test.ts:3", added)
 	}
 }
