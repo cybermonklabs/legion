@@ -593,7 +593,7 @@ export interface OutlineLook {
  *  lay the line out again under the pointer and its click would land on nothing. The keyboard
  *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
  *  the document, whose events React hands to the control's own parents - is the dialog's. */
-function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
   if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
     event.preventDefault();
   }
@@ -1974,20 +1974,15 @@ export function MentionComposer({
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
         <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
           {outline.kinds.map((choice) => (
-            <button
-              aria-pressed={kind === choice.kind}
-              className={`${pageComposer.chip} ${pageComposerControl} ${
-                kind === choice.kind
-                  ? pageComposer.chipOn[choice.kind]
-                  : pageComposer.chipOff[choice.kind]
-              }`}
-              data-composer-kind={choice.kind}
+            <Chip
+              hooks={{ "data-composer-kind": choice.kind }}
               key={choice.kind}
               onClick={() => onKindChange?.(choice.kind)}
-              type="button"
+              pageShape={{ composerKind: choice.kind }}
+              selected={kind === choice.kind}
             >
               {choice.label}
-            </button>
+            </Chip>
           ))}
           <RefusableButton
             busy={sendBusy}
