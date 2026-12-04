@@ -58,8 +58,8 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Role is WorkspaceWork's role.
-	Role claim.Role
+	// Token is WorkspaceWork's claim.
+	Token claim.Token
 	// AllHeads is the scope requested of the pod's launcher.
 	AllHeads bool
 	// StartAt is StartAtBranch's bookmark, base, and merged head.
@@ -419,11 +419,11 @@ func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("Workspace
 
 // WorkspaceWork records its call and answers what FailWorkspaceWork set for the issue, else what
 // ScriptWorkspaceWork set, else no work.
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
+func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Role: role})
+	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token})
 	return r.workspaceWork(issue)
 }
 
@@ -447,7 +447,7 @@ func (r *Runtime) reading() {
 }
 
 // PodWorkspaceWork is the read the Sandbox runtime has the issue pod's launcher make: it records
-// its call, with no role, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
+// its call, with no claim, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.

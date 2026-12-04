@@ -66,8 +66,7 @@ type roleForReader struct {
 // merge alone, the places that stand after every step, and gives a task at no act, as at
 // admitted, its role's first place (record's rolePlace), or answers RoleFor's role for every phase
 // but step to the readers this list holds (record's roleAt, and record.RunningOf, read through
-// record.Issue.RunningAt), or never
-// reads admitted at all because a check before it refuses that
+// record.Issue.RunningAt), or never reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
