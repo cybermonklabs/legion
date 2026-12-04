@@ -109,7 +109,7 @@ func twoTasksAtReview() []planTask {
 // once, in a notice that names task a, and nothing of b. With the hook a deployment runs that
 // names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
 // implementer and the reviewer of a and no one else, each prompt naming task a: a has no tester,
-// and b's reviewer, whose start came last on the reviewer's phases row, is no agent of a.
+// and b's reviewer, whose step's entry came last among the reviewer's phases rows, is no agent of a.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read
 // and written for the plan's first task whatever the task, which raises a's rounds to 4 with b's
@@ -141,14 +141,15 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	}
 
 	// a's fourth return, then its fifth, between whose review and request for changes b's
-	// implementer hands b to its reviewer, so the reviewer's phases row names b's agent when a's
-	// fifth return fires the hook.
+	// implementer hands b to its reviewer, so the reviewer's row now, the one with the highest
+	// entry, runs b's step when a's fifth return fires the hook: a hook that read the claim the
+	// role's row now names (record.WorkerClaim) would read b's step's row.
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.StepTask != "b" {
-		t.Fatalf("the reviewer's phases row runs a step of task %q before a's fifth return, want b's: the case's premise", row.StepTask)
+	if row := roleRowNow(t, pool, root.Key, claim.RoleReviewer); row.StepTask != "b" {
+		t.Fatalf("the reviewer's row now runs a step of task %q before a's fifth return, want b's: the case's premise", row.StepTask)
 	}
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 
