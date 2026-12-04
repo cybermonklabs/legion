@@ -33,13 +33,20 @@ func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 // socket opens.
 func sendSyncStep1(t *testing.T, connection *gws.Conn, artifactID string) {
 	t.Helper()
-	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(0) // Hocuspocus sync message.
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeSyncStep1(crdt.New())...)); err != nil {
+	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(artifactID, ygsync.EncodeSyncStep1(crdt.New()))); err != nil {
 		t.Fatalf("ask the room for the document: %v", err)
 	}
+}
+
+// hocuspocusSyncMessage is the Hocuspocus sync message carrying syncMessage for artifactID's
+// document: the document's name, the Hocuspocus sync type, then syncMessage, as a page's provider
+// sends it.
+func hocuspocusSyncMessage(artifactID string, syncMessage []byte) []byte {
+	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarString(artifactID)
+		encoder.WriteVarUint(hocuspocusSync)
+	})
+	return append(frame, syncMessage...)
 }
 
 // paragraphMarkdown is a document of paragraphs paragraphs, each of 161 characters whose every

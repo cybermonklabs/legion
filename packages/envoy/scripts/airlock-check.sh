@@ -767,8 +767,8 @@ check_k1() {
 
 	# The negative control: the same two runs for names no profile has a proxy block for. A
 	# plain stored value no profile names is served by its own name, so the control adds one to
-	# the stack's memory store. A github-app secret no profile names is refused
-	# (github-app-no-profile), and a broker reads its profiles only at boot, so the github-app
+	# the stack's memory store. An uppercase github-app secret no profile names is refused
+	# (github-app-by-name), and a broker reads its profiles only at boot, so the github-app
 	# half is the stack's own AIRLOCK_PLAIN_GITHUB: a profile of the stack's github-app secret
 	# with no proxy block, whose value, the JSON object of installations, is released to the
 	# command.
