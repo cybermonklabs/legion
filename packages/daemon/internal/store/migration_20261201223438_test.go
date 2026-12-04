@@ -42,10 +42,10 @@ const (
 // from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347, so not the sixth, 20261203035000_task_held,
-// or the seventh, 20261203085337_phase_step_key, whose own ways back would run before theirs. It
-// is then exactly the store the release before migrated, every migration below this one, which is
-// the store that release boots on.
+// The store holds no migration above 20261203030347, so not the sixth,
+// 20261203085337_phase_step_key, or the seventh, 20261204000100_task_held, whose own ways back
+// would run before theirs. It is then exactly the store the release before migrated, every
+// migration below this one, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -164,8 +164,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
-// migration above 20261203030347, so not 20261203035000_task_held or
-// 20261203085337_phase_step_key, whose own ways back would run before theirs. So the release
+// migration above 20261203030347, so not 20261203085337_phase_step_key or
+// 20261204000100_task_held, whose own ways back would run before theirs. So the release
 // before done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
