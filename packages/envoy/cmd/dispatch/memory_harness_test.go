@@ -31,7 +31,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -882,16 +882,21 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 }
 
 // waitForRequestLine waits until the server's output past offset holds the access log line of a
-// request whose line carries every one of fields, and fails the test if the server exits first.
-// The shared wait (testwait.Until) is its one bound, and a give-up prints the last 4,000 bytes the
-// server wrote past offset.
+// request whose line carries every one of fields, each a `key=value` pair of one of the line's JSON
+// members, read as text (accesslogtest.Field), and fails the test if the server exits first. The
+// server writes the line off the request's goroutine once the handler has returned
+// (accesslog.Lines), which can be after the client read the answer, so the wait reads the output
+// again until it comes. The shared wait (testwait.Until) is its one bound, and a give-up prints the
+// last 4,000 bytes the server wrote past offset.
 func (p *memoryServer) waitForRequestLine(t *testing.T, offset int, fields ...string) {
 	t.Helper()
-	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
 	testwait.Until(t, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool) {
 		logged := p.outputFrom(offset)
-		for line := range strings.Lines(logged) {
-			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
+		for _, line := range accesslogtest.Lines(logged) {
+			if !slices.ContainsFunc(fields, func(field string) bool {
+				key, value, _ := strings.Cut(field, "=")
+				return accesslogtest.Field(line, key) != value
+			}) {
 				return line, true
 			}
 		}

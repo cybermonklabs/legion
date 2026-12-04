@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -2960,9 +2961,11 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 // authenticates with a value after the first is logged once per address and User-Agent, with the
 // load balancer's address and never a token.
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
-	// The server's request goroutines write the log while the test reads it.
+	// The server's request goroutines write the log while the test reads it: the default logger's
+	// lines, and the access line (accesslog.SetOutput), which the check for a token reads too.
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	t.Cleanup(accesslog.SetOutput(&logged))
 	previousTokenLines := func() []map[string]any {
 		t.Helper()
 		var lines []map[string]any

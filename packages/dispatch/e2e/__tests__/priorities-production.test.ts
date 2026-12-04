@@ -8,7 +8,8 @@
  *  its clock: `curl`, which answers Dispatch's /healthz from the row's own table and records each
  *  URL; `gh`, which answers GitHub's compare with the row's status and records its arguments;
  *  `gcloud`, which answers the `logging read` of the fleet's announcement with the row's entries
- *  and the read of the access log with the row's lines, and records its arguments; and
+ *  and the read of the access log with the entries Logging makes of the row's lines, each of them
+ *  text or JSON as the server wrote it, and records its arguments; and
  *  `date`, which answers `date -u +%s` with the row's own now and records its arguments. Each is a
  *  bash function the script's bash imports from its environment (`standInFunctions`), so the
  *  script runs unchanged and calls each by the name it calls the program by. So every time a row
@@ -36,6 +37,9 @@ import {
   dispatchPackage,
   dispatchUrl,
   distinct,
+  type Encoding,
+  encoded,
+  encodings,
   fleetCompare,
   fleetSha,
   gcloudCalls,
@@ -71,7 +75,8 @@ interface Production {
   readonly compare?: string;
   /** Whether this look must test no commit: `curl` and `gh` then record the call and fail. */
   readonly testsNoCommit?: boolean;
-  /** The text `gcloud logging read` answers the read of the access log, a line each. */
+  /** The lines the server wrote that `gcloud logging read` answers the read of the access log
+   *  with, as the entries Logging makes of them (`standInFunctions`). */
   readonly log?: readonly string[];
   /** Whether that read fails, as a refused read does. */
   readonly logRefused?: boolean;
@@ -164,7 +169,7 @@ function reads(run: Look): number {
 }
 
 /** One access log line (`requestLine`) for a read of the priorities that took `elapsed` ms and
- *  sent `bytes`. */
+ *  sent `bytes`, in `encoding`, text unless given. */
 function accessLine(
   elapsed: number,
   bytes: number,
@@ -172,50 +177,67 @@ function accessLine(
     status = 200,
     method = "GET",
     route = "/api/v1/priorities",
-    agent = '"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"',
-  }: { status?: number; method?: string; route?: string; agent?: string } = {}
+    agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)",
+    encoding = "text",
+  }: { status?: number; method?: string; route?: string; agent?: string; encoding?: Encoding } = {}
 ): string {
-  return requestLine({
-    method,
-    route,
-    path: "/api/v1/priorities",
-    callerKind: "user",
-    caller: "someone@example.com",
-    agent,
-    status,
-    elapsed,
-    bytes,
-  });
+  return requestLine(
+    {
+      method,
+      route,
+      path: "/api/v1/priorities",
+      callerKind: "user",
+      caller: "someone@example.com",
+      agent,
+      status,
+      elapsed,
+      bytes,
+    },
+    encoding
+  );
 }
 
 /** The bytes of a full read and of a summary, as production's lines carry them. */
 const fullBytes = 25550;
 const summaryBytes = 151;
 
-/** A line of the full read, and of the summary, for each time of `elapsed`. */
-function fullLines(elapsed: readonly number[], bytes = fullBytes): string[] {
-  return elapsed.map((ms) => accessLine(ms, bytes));
+/** A line of the full read, and of the summary, for each time of `elapsed`, in `encoding`. */
+function fullLines(
+  elapsed: readonly number[],
+  bytes = fullBytes,
+  encoding: Encoding = "text"
+): string[] {
+  return elapsed.map((ms) => accessLine(ms, bytes, { encoding }));
 }
-function summaryLines(elapsed: readonly number[], bytes = summaryBytes): string[] {
-  return elapsed.map((ms) => accessLine(ms, bytes));
+function summaryLines(
+  elapsed: readonly number[],
+  bytes = summaryBytes,
+  encoding: Encoding = "text"
+): string[] {
+  return elapsed.map((ms) => accessLine(ms, bytes, { encoding }));
 }
 
-/** Lines the gcloud filter may hand back that are no GET of the route answered 200. Each took
- *  9 s, so counting any of them in either form changes a verdict. The first four are lines of the
- *  route, which the count of the route's lines holds; the rest are not. */
-const otherLines = [
-  accessLine(9000, 400, { method: "POST", status: 201 }),
-  accessLine(9000, 120, { status: 500 }),
-  accessLine(9000, fullBytes, { status: 304 }),
-  accessLine(9000, summaryBytes, {
-    status: 500,
-    agent: '"probe status=200 elapsed_ms=5 bytes=151 x"',
-  }),
-  accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}" }),
-  accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}/relations" }),
-  'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" route=/api/v1/priorities',
-  "",
-];
+/** Lines the gcloud filter may hand back that are no GET of the route answered 200, the access
+ *  log's in `encoding`. Each took 9 s, so counting any of them in either form changes a verdict.
+ *  The first four are lines of the route, which the count of the route's lines holds; the rest
+ *  are not. */
+function otherLinesIn(encoding: Encoding): string[] {
+  return [
+    accessLine(9000, 400, { method: "POST", status: 201, encoding }),
+    accessLine(9000, 120, { status: 500, encoding }),
+    accessLine(9000, fullBytes, { status: 304, encoding }),
+    accessLine(9000, summaryBytes, {
+      status: 500,
+      agent: "probe status=200 elapsed_ms=5 bytes=151 x",
+      encoding,
+    }),
+    accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}", encoding }),
+    accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}/relations", encoding }),
+    'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" route=/api/v1/priorities',
+    "",
+  ];
+}
+const otherLines = otherLinesIn("text");
 
 /** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
@@ -231,7 +253,7 @@ function verdict(run: Look): string[] {
 /** The `gcloud` arguments of a look at the three hours from `start` to `end`. */
 function logRead(start: string, end: string): string[] {
   return accessLogRead(
-    'textPayload:"route=/api/v1/priorities "',
+    '(textPayload:"route=/api/v1/priorities " OR jsonPayload.route="/api/v1/priorities")',
     `timestamp>="${start}"`,
     `timestamp<"${end}"`
   );
@@ -534,48 +556,50 @@ test(
   rowLimit("short")
 );
 
-test(
-  "three hours whose two forms are fast print the two lines the check greps for and exit 0; 2,047 bytes is the summary and 2,048 the full read",
-  async () => {
-    const log = [
-      ...otherLines,
-      ...fullLines(distinct.slice(0, 1), 2048),
-      ...fullLines(distinct.slice(1, 199)),
-      ...fullLines(distinct.slice(199), 90614),
-      ...summaryLines(distinct.slice(0, 199)),
-      ...summaryLines(distinct.slice(199), 2047),
-    ];
-    const run = await look("fast", { log }, settled);
-    expect(
-      {
-        code: run.code,
-        grepped: passingLines.map(
-          (line) => run.lines.filter((printed) => line.test(printed)).length
-        ),
-        lines: run.lines,
-        urls: run.urls,
-        compares: run.gh,
-        logReads: run.gcloud,
-      },
-      said(run)
-    ).toEqual({
-      code: 0,
-      grepped: [1, 1],
-      lines: [
-        carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 404 lines of route /api/v1/priorities, 400 of them GET answered 200",
-        "the full read: p90 180 ms over 200 reads, at most 200 ms",
-        "the full read: smallest 2048 bytes, largest 90614 bytes",
-        "the summary: p90 180 ms over 200 reads, at most 200 ms",
-        "the summary: smallest 151 bytes, largest 2047 bytes",
-      ],
-      urls: [`${dispatchUrl}/healthz`],
-      compares: [fleetCompare],
-      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
-    });
-  },
-  rowLimit("short")
-);
+for (const [label, encoding] of encodings) {
+  test(
+    `three hours whose two forms are fast print the two lines the check greps for and exit 0; 2,047 bytes is the summary and 2,048 the full read: ${label}`,
+    async () => {
+      const log = encoded(encoding, (lines) => [
+        ...otherLinesIn(lines),
+        ...fullLines(distinct.slice(0, 1), 2048, lines),
+        ...fullLines(distinct.slice(1, 199), fullBytes, lines),
+        ...fullLines(distinct.slice(199), 90614, lines),
+        ...summaryLines(distinct.slice(0, 199), summaryBytes, lines),
+        ...summaryLines(distinct.slice(199), 2047, lines),
+      ]);
+      const run = await look(`fast-${encoding}`, { log }, settled);
+      expect(
+        {
+          code: run.code,
+          grepped: passingLines.map(
+            (line) => run.lines.filter((printed) => line.test(printed)).length
+          ),
+          lines: run.lines,
+          urls: run.urls,
+          compares: run.gh,
+          logReads: run.gcloud,
+        },
+        said(run)
+      ).toEqual({
+        code: 0,
+        grepped: [1, 1],
+        lines: [
+          carriesLine,
+          "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 404 lines of route /api/v1/priorities, 400 of them GET answered 200",
+          "the full read: p90 180 ms over 200 reads, at most 200 ms",
+          "the full read: smallest 2048 bytes, largest 90614 bytes",
+          "the summary: p90 180 ms over 200 reads, at most 200 ms",
+          "the summary: smallest 151 bytes, largest 2047 bytes",
+        ],
+        urls: [`${dispatchUrl}/healthz`],
+        compares: [fleetCompare],
+        logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over",
@@ -734,26 +758,51 @@ test(
   rowLimit("short")
 );
 
-test(
-  "a line of the route without its status, elapsed_ms and bytes cannot be measured, and is named by its time",
-  async () => {
-    const torn =
-      'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user';
-    const run = await look(
-      "torn-line",
-      { log: [...fullLines(times(200, 50)), torn, ...summaryLines(times(200, 50))] },
-      settled
-    );
-    expect(
-      {
-        code: run.code,
-        reason: run.stderr.includes(
-          "the line of /api/v1/priorities at 2026-11-25T09:15:00.000Z holds no status, elapsed_ms and bytes"
-        ),
-        verdict: verdict(run),
-      },
-      said(run)
-    ).toEqual({ code: 2, reason: true, verdict: [] });
-  },
-  rowLimit("short")
-);
+for (const [encoding, torn, at] of [
+  [
+    "text",
+    'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user',
+    "2026-11-25T09:15:00.000Z",
+  ],
+  [
+    "json",
+    JSON.stringify({
+      time: "2026-11-25T09:15:00.25Z",
+      severity: "INFO",
+      message: "dispatch: request",
+      method: "GET",
+      route: "/api/v1/priorities",
+      path: "/api/v1/priorities",
+      caller_kind: "user",
+    }),
+    "2026-11-25T09:15:00.25Z",
+  ],
+] as const) {
+  test(
+    `a line of the route without its status, elapsed_ms and bytes cannot be measured, and is named by its time: a ${encoding} line`,
+    async () => {
+      const run = await look(
+        `torn-line-${encoding}`,
+        {
+          log: [
+            ...fullLines(times(200, 50), fullBytes, encoding),
+            torn,
+            ...summaryLines(times(200, 50), summaryBytes, encoding),
+          ],
+        },
+        settled
+      );
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes(
+            `the line of /api/v1/priorities at ${at} holds no status, elapsed_ms and bytes`
+          ),
+          verdict: verdict(run),
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true, verdict: [] });
+    },
+    rowLimit("short")
+  );
+}

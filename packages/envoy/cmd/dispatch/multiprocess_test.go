@@ -8121,8 +8121,9 @@ const misconfiguredRun = int64(38041790209)
 // page judges every deploy run on each read, on whichever process the read reached. The settings
 // name a production job no job of the seeded run holds; the Delivery page is read on A, then on B,
 // and the two processes' logs hold exactly one warning for that run between them. Each process's
-// access line for its read is written after the read's warning, so once both are in, a warning
-// either process wrote is in too.
+// access line for its read is written after the read's warning (the access writer writes it once
+// the read's handler has returned, which can be after the answer, so the row waits for it), so
+// once both are in, a warning either process wrote is in too.
 func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -8148,7 +8149,8 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	pair.start(t, nil)
 
 	const timeline = "/api/v1/delivery/timeline?from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
-	read := []string{`msg="dispatch: request"`, "route=/api/v1/delivery/timeline", "status=200"}
+	// The access line is one JSON object (logging.NewCloudHandler), its status a number.
+	read := []string{`"message":"dispatch: request"`, `"route":"/api/v1/delivery/timeline"`, `"status":200,`}
 	pair.a.call(t, http.MethodGet, timeline, "", http.StatusOK)
 	pair.a.waitForLog(t, 10*time.Second, read...)
 	pair.b.call(t, http.MethodGet, timeline, "", http.StatusOK)

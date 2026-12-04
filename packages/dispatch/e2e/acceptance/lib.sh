@@ -299,10 +299,42 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, into $work/log (container_log).
+# access_log TERM...: the entries of Dispatch's access log in production's container logs that each
+# TERM of a Logging filter matches as well, as `gcloud logging read` prints them in JSON, into
+# $work/log (container_log). An entry holds the line in either form, since a lookback window can
+# hold both and a rollback writes text again: the JSON object the server writes, which Logging
+# keeps as the entry's jsonPayload, or the text line of slog's text handler, its textPayload. So a
+# TERM names a member in both forms too.
 access_log() {
-  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+  container_log --format=json \
+    '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
+}
+
+# access_lines: the jq program that reads the entries of $work/log (access_log) as the access log's
+# lines, each the object of its members by name: a JSON line's own members, a number kept a number,
+# and each `key=value` field of a text line, its value text, read whole where slog quoted it (a
+# value that holds a space, a quote or an equals sign), so a field a quoted user agent seems to
+# hold is never one of the line's. An entry that is no line of `dispatch: request` is left out.
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+readonly access_lines='
+  def text_members:
+    [match("(?:^| )([^ =]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g")
+      | .captures[1].string as $value
+      | {key: .captures[0].string, value: (if $value | startswith("\"") then ($value | try fromjson catch $value) else $value end)}]
+    | from_entries;
+  .[]?
+  | if (.jsonPayload | type) == "object" then .jsonPayload | select(.message == "dispatch: request")
+    elif (.textPayload | type) == "string" then .textPayload | text_members | select(.msg == "dispatch: request")
+    else empty end'
+
+# access_fields MEMBER...: for each access log line of $work/log (access_lines), its MEMBERs in that
+# order, each as text, empty for a member the line lacks, separated by the unit separator (0x1f)
+# and one line each, into $work/fields. A log jq cannot read ends the look, which cannot measure.
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+access_fields() {
+  jq -r "$access_lines"' | [$ARGS.positional[] as $name | .[$name] // "" | tostring] | join("\u001f")' \
+    "$work/log" --args "$@" >"$work/fields" 2>"$work/jq" ||
+    cannot_measure "the log read holds no entries jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
 }
 
 # announcement: the server's newest announcement of a build in production's container logs over

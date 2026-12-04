@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -19,27 +20,43 @@ type logBuffer = logtest.Buffer
 // routeLines are the access-log lines logged holds for route, in order.
 func routeLines(logged *logBuffer, route string) []string {
 	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " route="+route+" ") {
+	for _, line := range accesslogtest.Lines(logged.String()) {
+		if accesslogtest.Field(line, "route") == route {
 			lines = append(lines, line)
 		}
 	}
 	return lines
 }
 
+// captureAccessLog sends the default logger's lines to a buffer for the test's lifetime, through a
+// text handler, the one cmd/dispatch installs, and the access line, one JSON object, to the same
+// buffer (accesslog.SetOutput).
 func captureAccessLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
+}
+
+// carries fails t for each want, a `key=value` pair, that the access-log line line does not hold:
+// its member key, read as text (accesslogtest.Field), is value.
+func carries(t *testing.T, line string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		key, value, _ := strings.Cut(w, "=")
+		if got := accesslogtest.Field(line, key); got != value {
+			t.Errorf("access-log line %q has %s = %q, want %q", line, key, got, value)
+		}
+	}
 }
 
 // A request for an API path no route answers writes its line too, so a client calling a route
 // that does not exist, or a route with a method it does not serve, shows among the callers, with
 // the Host it was sent to as it wrote it.
 func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
+	// Not parallel: it replaces the process's default logger and the access line's output
+	// (logtest.SetDefault and accesslog.SetOutput, through captureAccessLog).
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/does-not-exist"},
 		{http.MethodPost, "/auth/whoami"},
@@ -56,11 +73,7 @@ func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("an unknown API path wrote %d access-log lines", len(lines))
 			}
-			for _, want := range []string{`method=` + request.method, `path=` + request.path, `host=A.Example.Test:8443 `, `status=404`, `caller_kind=anonymous`} {
-				if !strings.Contains(lines[0], want) {
-					t.Errorf("access-log line %q does not carry %q", lines[0], want)
-				}
-			}
+			carries(t, lines[0], `method=`+request.method, `path=`+request.path, `host=A.Example.Test:8443`, `status=404`, `caller_kind=anonymous`)
 		})
 	}
 }
@@ -68,8 +81,8 @@ func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 // A route's line names the Host the request was sent to, its case and its port as the client
 // wrote them, beside the caller.
 func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
+	// Not parallel: it replaces the process's default logger and the access line's output
+	// (logtest.SetDefault and accesslog.SetOutput, through captureAccessLog).
 	handler, _ := newTestRouter(t)
 	logged := captureAccessLog(t)
 	request := httptest.NewRequest(http.MethodGet, "http://B.Example.Test:8443/auth/whoami", nil)
@@ -83,19 +96,15 @@ func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one whoami wrote %d access-log lines", len(lines))
 	}
-	for _, want := range []string{`host=B.Example.Test:8443 `, `caller_kind=user`, `caller=sami@d.example`, `status=200`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `host=B.Example.Test:8443`, `caller_kind=user`, `caller=sami@d.example`, `status=200`)
 }
 
 // A sign-in that succeeds names the person it signed in on its callback's line, the Host of the
 // address the sign-in came back to and the browser's user agent; no other line of the sign-in
 // names the person.
 func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
+	// Not parallel: it replaces the process's default logger and the access line's output
+	// (logtest.SetDefault and accesslog.SetOutput, through captureAccessLog).
 	rig := newSignInRig(t, "")
 	logged := captureAccessLog(t)
 	rig.issuer.SignInAs(personClaims("other-group", rigGroup))
@@ -113,11 +122,7 @@ func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one callback wrote %d access-log lines", len(lines))
 	}
-	for _, want := range []string{`caller_kind=user`, `caller=` + rigEmail, `host=dispatch.test `, `user_agent=sign-in-browser/1.0`, `status=302`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `caller_kind=user`, `caller=`+rigEmail, `host=dispatch.test`, `user_agent=sign-in-browser/1.0`, `status=302`)
 	named := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
 		if strings.Contains(line, rigEmail) {
@@ -134,8 +139,8 @@ func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
 // any route reads it, and writes one line: the refused route, its Host, and the connection's own
 // address, never the entry the header names.
 func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
+	// Not parallel: it replaces the process's default logger and the access line's output
+	// (logtest.SetDefault and accesslog.SetOutput, through captureAccessLog).
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
@@ -157,11 +162,7 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the refused request wrote %d refused lines:\n%s", len(lines), logged.String())
 	}
-	for _, want := range []string{`path=/auth/whoami `, `host=B.Example.Test:8443 `, `address=127.0.0.1 `, `caller_kind=anonymous`, `status=400`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `path=/auth/whoami`, `host=B.Example.Test:8443`, `address=127.0.0.1`, `caller_kind=anonymous`, `status=400`)
 	if strings.Contains(lines[0], "198.51.100.8") {
 		t.Errorf("the refused request's line %q names the entry its X-Forwarded-For wrote", lines[0])
 	}

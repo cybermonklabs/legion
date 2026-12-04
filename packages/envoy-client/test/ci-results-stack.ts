@@ -128,9 +128,9 @@ export const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-/** The message of the line Dispatch writes for each request it served (cmd/dispatch's README,
- *  "Access log"). */
-const ACCESS_LINE = 'msg="dispatch: request"';
+/** The message of the line Dispatch writes for each request it served, one JSON object
+ *  (cmd/dispatch's README, "Access log"): the record's `message`. */
+const ACCESS_MESSAGE = "dispatch: request";
 
 /** The probe spec: one statement and its two program checks, each of another job. */
 const PROBE_SPEC = `---
@@ -225,8 +225,8 @@ export interface LogMark {
 export interface LogLines {
   /** Each broker's new lines, each the JSON record it logged, in broker order. */
   readonly brokers: readonly (readonly Record<string, unknown>[])[];
-  /** Dispatch's new access-log lines, one per request it served, as it wrote them. */
-  readonly access: readonly string[];
+  /** Dispatch's new access-log lines, one per request it served, each the JSON record it wrote. */
+  readonly access: readonly Record<string, unknown>[];
 }
 
 /** The broker's introspection of a token, as far as a reader of this stack reads it: whether it
@@ -755,8 +755,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: linesAfter(dispatchLog, mark.dispatch).filter((line) =>
-            line.includes(ACCESS_LINE)
+          access: records(linesAfter(dispatchLog, mark.dispatch).join("\n")).filter(
+            (record) => record.message === ACCESS_MESSAGE
           ),
         };
       },

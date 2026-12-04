@@ -569,11 +569,7 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 			if len(lines) != 1 {
 				t.Fatalf("the approve wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
-			for _, want := range test.want {
-				if !strings.Contains(lines[0], want) {
-					t.Fatalf("access line %q does not carry %q", lines[0], want)
-				}
-			}
+			carries(t, lines[0], test.want...)
 		})
 	}
 }

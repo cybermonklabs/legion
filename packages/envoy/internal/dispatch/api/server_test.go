@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -75,11 +77,17 @@ const apiTestParallelism = 8
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
 // test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
-// test binary that the walks of the list of terms share (removeCountedWalkBuild).
+// test binary that the walks of the list of terms share (removeCountedWalkBuild). The access line
+// goes to io.Discard unless a test installs an output of its own (accesslog.SetOutput). The
+// benchmarks that discard the default logger to keep the line out of what they time
+// (question_map_bench_test.go, write_bound_bench_test.go) also run as copies in trees of earlier
+// commits, where the line went through the default logger, so they cannot call SetOutput; this
+// keeps the line out of their time at this head too.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	accesslog.SetOutput(io.Discard)
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
 	os.Exit(code)

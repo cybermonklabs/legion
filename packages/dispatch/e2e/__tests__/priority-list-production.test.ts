@@ -7,8 +7,9 @@
  *  which answers Dispatch's /healthz, priorities and issue reads from the row's own table and
  *  records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the row's
  *  status and records its arguments; `gcloud`, which answers the `logging read` of the fleet's
- *  announcement with the row's entries and each other one with the row's lines, the probe id its
- *  filter names put in each, and records its arguments; and `sleep`, which records its argument
+ *  announcement with the row's entries and each other one with the entries Logging makes of the
+ *  row's lines, each text or JSON as the server wrote it, the probe id its filter names put in
+ *  each, and records its arguments; and `sleep`, which records its argument
  *  and returns at once. Each is a bash function the script's bash imports from its environment, so
  *  the script runs unchanged, calls each by the name it calls the program by, and starts no
  *  process for a request (`standIns` says why). So the script's 30 s pauses between reads of the
@@ -30,7 +31,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
   accessLogRead,
-  announcedMsgEscaped,
+  announcedMsg,
   announcementAnswer,
   announcementEntry,
   announcementRead,
@@ -39,6 +40,9 @@ import {
   dispatchPackage,
   dispatchUrl,
   distinct,
+  type Encoding,
+  encoded,
+  encodings,
   entryTime,
   fleetCompare,
   fleetSha,
@@ -102,7 +106,8 @@ interface Production {
   readonly noIssue?: boolean;
   /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The text `gcloud logging read` answers, a line each, `@PROBE@` standing for the probe id. */
+  /** The lines the server wrote, each text or JSON, that `gcloud logging read` answers as the
+   *  entries Logging makes of them (`standInFunctions`), `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
   /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
@@ -229,7 +234,8 @@ function clock(): { from: number; to: () => number } {
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
-/** One access log line (`requestLine`) for a read of `form` by the probe `probe`. */
+/** One access log line (`requestLine`) for a read of `form` by the probe `probe`, in `encoding`,
+ *  text unless given. */
 function accessLine(
   form: Form,
   elapsed: number,
@@ -238,35 +244,42 @@ function accessLine(
     method = "GET",
     route = "/api/v1/issues",
     probe = "@PROBE@",
-  }: { status?: number; method?: string; route?: string; probe?: string } = {}
+    encoding = "text",
+  }: { status?: number; method?: string; route?: string; probe?: string; encoding?: Encoding } = {}
 ): string {
-  return requestLine({
-    method,
-    route,
-    path: "/api/v1/issues",
-    callerKind: "shared-token",
-    caller: '""',
-    agent: `priority-list-production/${probe}/${form}`,
-    status,
-    elapsed,
-    bytes: 48211,
-  });
+  return requestLine(
+    {
+      method,
+      route,
+      path: "/api/v1/issues",
+      callerKind: "shared-token",
+      caller: "",
+      agent: `priority-list-production/${probe}/${form}`,
+      status,
+      elapsed,
+      bytes: 48211,
+    },
+    encoding
+  );
 }
 
-/** The lines of `form`, one for each time of `elapsed`. */
-function formLines(form: Form, elapsed: readonly number[]): string[] {
-  return elapsed.map((ms) => accessLine(form, ms));
+/** The lines of `form`, one for each time of `elapsed`, in `encoding`. */
+function formLines(form: Form, elapsed: readonly number[], encoding: Encoding = "text"): string[] {
+  return elapsed.map((ms) => accessLine(form, ms, { encoding }));
 }
 
 /** A log in which every read of the three forms took the times of `distinct`, interleaved. */
 const fastLog = distinct.flatMap((ms) => forms.map((form) => accessLine(form, ms)));
 
-/** Lines the gcloud filter may hand back that are no read of the probe's list. Each is over
- *  200 ms and answered 500, so counting any of them changes a verdict. */
+/** Lines the gcloud filter may hand back that are no read of the probe's list, the access log's in
+ *  each encoding. Each is over 200 ms and answered 500, so counting any of them changes a
+ *  verdict. */
 const otherLines = [
-  accessLine("page", 9000, { status: 500, route: "/api/v1/issues/{key}" }),
-  accessLine("open", 9000, { status: 500, method: "POST" }),
-  accessLine("whole", 9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
+  ...(["text", "json"] as const).flatMap((encoding) => [
+    accessLine("page", 9000, { status: 500, route: "/api/v1/issues/{key}", encoding }),
+    accessLine("open", 9000, { status: 500, method: "POST", encoding }),
+    accessLine("whole", 9000, { status: 500, probe: `${fleetSha}/fedcba9876543210`, encoding }),
+  ]),
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priority-list-production/@PROBE@/page',
   "",
 ];
@@ -529,8 +542,8 @@ const silentAnnouncements: readonly (readonly [string, (at: number) => string[]]
         route: "/api/v1/issues",
         path: "/api/v1/issues",
         callerKind: "shared-token",
-        caller: '""',
-        agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
+        caller: "",
+        agent: `probe ${announcedMsg} commit=${fleetSha} seq=31`,
         status: 200,
         elapsed: 12,
         bytes: 48211,
@@ -675,7 +688,7 @@ test(
       logReads: [
         announcementRead,
         accessLogRead(
-          `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
+          `(textPayload:"user_agent=priority-list-production/${probe.id}/" OR jsonPayload.user_agent:"priority-list-production/${probe.id}/")`,
           `timestamp>="${probe.at}"`,
           `timestamp<="${stamp(at + 7200)}"`
         ),
@@ -740,34 +753,36 @@ test(
   rowLimit("short")
 );
 
-test(
-  "the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over",
-  async () => {
-    const run = await look(
-      directories(),
-      "p90-rank",
-      {
-        sendsNothing: true,
-        log: [
-          ...formLines("page", [...times(10, 120), ...times(20, 450), ...times(170, 120)]),
-          ...formLines("open", [...times(21, 450), ...times(179, 120)]),
-          ...formLines("whole", times(200, 100)),
+for (const [label, encoding] of encodings) {
+  test(
+    `the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over: ${label}`,
+    async () => {
+      const run = await look(
+        directories(),
+        `p90-rank-${encoding}`,
+        {
+          sendsNothing: true,
+          log: encoded(encoding, (lines) => [
+            ...formLines("page", [...times(10, 120), ...times(20, 450), ...times(170, 120)], lines),
+            ...formLines("open", [...times(21, 450), ...times(179, 120)], lines),
+            ...formLines("whole", times(200, 100), lines),
+          ]),
+        },
+        replaying(900)
+      );
+      expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
+        code: 1,
+        verdict: [
+          "the page of 50: p90 120 ms over 200 reads, at most 200 ms",
+          "the open list: p90 450 ms over 200 reads, over 200 ms",
+          "the whole list: p90 100 ms over 200 reads, at most 200 ms",
         ],
-      },
-      replaying(900)
-    );
-    expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
-      code: 1,
-      verdict: [
-        "the page of 50: p90 120 ms over 200 reads, at most 200 ms",
-        "the open list: p90 450 ms over 200 reads, over 200 ms",
-        "the whole list: p90 100 ms over 200 reads, at most 200 ms",
-      ],
-      requests: [],
-    });
-  },
-  rowLimit("short")
-);
+        requests: [],
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a probe stopped by 21 slow reads whose server lines hold 21 over 200 ms fails that form",
@@ -901,34 +916,36 @@ test(
   rowLimit("short", "short")
 );
 
-test(
-  "a line whose status is not 200 fails its form",
-  async () => {
-    const log = [
-      ...formLines("page", distinct),
-      ...formLines("open", distinct),
-      ...formLines("whole", distinct.slice(1)),
-      accessLine("whole", 200, { status: 503 }),
-    ];
-    const run = await look(
-      directories(),
-      "status-503",
-      { sendsNothing: true, log },
-      replaying(900)
-    );
-    expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
-      code: 1,
-      verdict: [
-        "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
-        "the open list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: 1 of its lines answered a status other than 200 (503)",
-      ],
-      requests: [],
-    });
-  },
-  rowLimit("short")
-);
+for (const [label, encoding] of encodings) {
+  test(
+    `a line whose status is not 200 fails its form: ${label}`,
+    async () => {
+      const log = encoded(encoding, (lines) => [
+        ...formLines("page", distinct, lines),
+        ...formLines("open", distinct, lines),
+        ...formLines("whole", distinct.slice(1), lines),
+        accessLine("whole", 200, { status: 503, encoding: lines }),
+      ]);
+      const run = await look(
+        directories(),
+        `status-503-${encoding}`,
+        { sendsNothing: true, log },
+        replaying(900)
+      );
+      expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
+        code: 1,
+        verdict: [
+          "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
+          "the open list: p90 180 ms over 200 reads, at most 200 ms",
+          "the whole list: p90 180 ms over 200 reads, at most 200 ms",
+          "the whole list: 1 of its lines answered a status other than 200 (503)",
+        ],
+        requests: [],
+      });
+    },
+    rowLimit("short")
+  );
+}
 
 for (const [label, compare, inputs] of [
   ["a commit that does not carry the merge", "behind", {}],

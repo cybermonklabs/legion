@@ -38,11 +38,13 @@ import (
 type logBuffer = logtest.Buffer
 
 // captureLog sends the default logger's lines to a buffer for the test's lifetime, as the
-// deployment's own logger writes them: a text handler, the one cmd/dispatch installs.
+// deployment's own logger writes them: a text handler, the one cmd/dispatch installs; and the
+// access line, one JSON object, to the same buffer (accesslog.SetOutput). Both are process-wide.
 func captureLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -50,6 +52,18 @@ func captureLog(t *testing.T) *logBuffer {
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
 	return accesslogtest.Lines(logged.String())
+}
+
+// carries fails t for each want, a `key=value` pair, that the access-log line line does not hold:
+// its member key, read as text (accesslogtest.Field), is value.
+func carries(t *testing.T, line string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		key, value, _ := strings.Cut(w, "=")
+		if got := accesslogtest.Field(line, key); got != value {
+			t.Errorf("access-log line %q has %s = %q, want %q", line, key, got, value)
+		}
+	}
 }
 
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
@@ -69,20 +83,11 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	for _, want := range []string{
-		`level=INFO`,
-		`method=GET`,
-		`route=/api/v1/issues`,
-		`path=/api/v1/issues`,
-		`host=B.Example.Test:8443 `,
-		`caller_kind=user`,
-		`caller=alice`,
-		`status=200`,
-		`elapsed_ms=`,
-		`bytes=`,
-	} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
+	carries(t, lines[0], `severity=INFO`, `method=GET`, `route=/api/v1/issues`, `path=/api/v1/issues`, `host=B.Example.Test:8443`,
+		`caller_kind=user`, `caller=alice`, `status=200`)
+	for _, key := range []string{"elapsed_ms", "bytes"} {
+		if accesslogtest.Field(lines[0], key) == "" {
+			t.Errorf("access-log line %q carries no %s", lines[0], key)
 		}
 	}
 }
@@ -116,11 +121,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	line := lines[0]
-	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
-		if !strings.Contains(line, want) {
-			t.Errorf("access-log line %q does not carry %q", line, want)
-		}
-	}
+	carries(t, line, `method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`)
 	for _, forbidden := range []string{"agent-token", "Bearer", "Authorization", "An issue a session created"} {
 		if strings.Contains(line, forbidden) {
 			t.Fatalf("access-log line %q carries %q, which no line may hold", line, forbidden)
@@ -146,11 +147,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `caller_kind=anonymous`, `host=old.example.test`, `status=401`)
 	if strings.Contains(lines[0], "not-a-token") {
 		t.Fatalf("access-log line %q carries the refused bearer", lines[0])
 	}
@@ -198,11 +195,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one socket wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	for _, want := range []string{`caller_kind=session`, `caller=session-0123456789abcdef`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
-		}
-	}
+	carries(t, lines[0], `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
 // A list read with a routed issue reads the listener's session list, and its line says how long
@@ -293,8 +286,8 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 	if len(lines) != 1 {
 		t.Fatalf("GET %s?%s wrote %d request lines, want one:\n%s", path, query.Encode(), len(lines), strings.Join(lines, "\n"))
 	}
-	key, found := horizontest.Field(lines[0], "search_key")
-	if !found {
+	key = accesslogtest.Field(lines[0], "search_key")
+	if key == "" {
 		t.Fatalf("the request line of GET %s?%s names no search_key: %s", path, query.Encode(), lines[0])
 	}
 	if !searchKeyShape.MatchString(key) {
@@ -385,7 +378,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
-			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
+			if got := accesslogtest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
 			}
 			requireNoQueryOnTheLine(t, line, shape.query)
@@ -403,10 +396,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
 		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
-		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+		if shape := accesslogtest.Field(line, "search_shape"); shape != "meaning-every" {
 			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
 		}
-		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
+		if fallback := accesslogtest.Field(line, "search_fallback"); fallback != "keyword" {
 			t.Errorf("the request line did not record the keyword fallback: %s", line)
 		}
 		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
@@ -431,8 +424,8 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
 		}
-		key, found := horizontest.Field(lines[0], "search_key")
-		if !found || key == "" {
+		key := accesslogtest.Field(lines[0], "search_key")
+		if key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
 		}
 		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
@@ -457,11 +450,11 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
 		}
-		if fallback, _ := horizontest.Field(lines[0], "search_fallback"); fallback != searchFallbackKeyword {
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != searchFallbackKeyword {
 			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchFallbackKeyword, lines[0])
 		}
-		key, found := horizontest.Field(lines[0], "search_key")
-		if !found || key == "" {
+		key := accesslogtest.Field(lines[0], "search_key")
+		if key == "" {
 			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
 		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
@@ -599,7 +592,7 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
-			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
+			if got := accesslogtest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
 			}
 			requireNoQueryOnTheLine(t, line, shape.query)
@@ -826,7 +819,10 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
 				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
 			}
-			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
+			var members map[string]json.RawMessage
+			_ = json.Unmarshal([]byte(line), &members)
+			_, found := members["cut"]
+			if got := accesslogtest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
 				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
 			}
 		})

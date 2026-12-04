@@ -626,10 +626,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		}
 		rec.observer.observe(rec.method, route, observed, end.Sub(rec.start))
 	}
-	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
-	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
-	// them.
+	// The four timings come right after bytes and before every member a line may leave out, on
+	// every line. Every reader takes a member by its name, the production looks of
+	// packages/dispatch/e2e/acceptance among them, so none reads this order.
 	attrs := make([]slog.Attr, 0, 23)
 	attrs = append(attrs,
 		slog.String("method", Clip(r.Method)),

@@ -853,7 +853,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
 `;
       const send = async (
         withPlaceholder: boolean
-      ): Promise<{ answer: unknown; access: string[] }> => {
+      ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
         const mark = running().logMark();
         const ran = await exec(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
@@ -864,9 +864,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           () =>
             running()
               .linesSince(mark)
-              .access.filter(
-                (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-              ),
+              .access.filter((record) => record.method === "POST" && record.path === resultsPath),
           (lines) => lines.length > 0,
           withPlaceholder ? 10_000 : 2_000
         );
@@ -877,7 +875,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((line) => / address=(\S+)/.exec(line)?.[1] ?? line),
+        addresses: stored.access.map((record) => record.address),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,

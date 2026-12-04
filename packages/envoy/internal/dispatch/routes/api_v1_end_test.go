@@ -2,11 +2,11 @@ package routes
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -196,10 +196,11 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 // After the end, the 410 is where an operator sees who still calls /api/v1, so it writes the
 // access-log line: its method, path, status and User-Agent, under the route
 // that would have served it, or unmatched for a path no route answers and for a method its route
-// does not serve, as the no-route answer's line names them.
+// does not serve, as the no-route answer's line names them. Each is a member of the line's JSON
+// object, the status a number.
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
+	// Not parallel: it replaces the process's default logger and the access line's output
+	// (logtest.SetDefault and accesslog.SetOutput, through captureAccessLog).
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
 	for _, request := range []struct{ method, path, route string }{
@@ -220,10 +221,18 @@ func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("%s %s after the end wrote %d access-log lines under route %s, want one; the log holds %q", request.method, request.path, len(lines), request.route, logged.String())
 		}
-		for _, want := range []string{"method=" + request.method, "path=" + request.path, "status=410", "user_agent=legacy-client/1.0"} {
-			if !strings.Contains(lines[0], want) {
-				t.Errorf("%s %s after the end: access-log line %q does not carry %q", request.method, request.path, lines[0], want)
-			}
+		var line struct {
+			Method    string `json:"method"`
+			Path      string `json:"path"`
+			Status    int    `json:"status"`
+			UserAgent string `json:"user_agent"`
+		}
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("%s %s after the end: access-log line %q does not read as its members, the status a number: %v", request.method, request.path, lines[0], err)
+		}
+		if line.Method != request.method || line.Path != request.path || line.Status != http.StatusGone || line.UserAgent != "legacy-client/1.0" {
+			t.Errorf("%s %s after the end: access-log line %q names method %q, path %q, status %d and user_agent %q, want %s, %s, 410 and legacy-client/1.0",
+				request.method, request.path, lines[0], line.Method, line.Path, line.Status, line.UserAgent, request.method, request.path)
 		}
 	}
 }

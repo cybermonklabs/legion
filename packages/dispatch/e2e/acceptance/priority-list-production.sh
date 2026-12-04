@@ -249,37 +249,34 @@ for form in "${forms[@]}"; do
   fi
 done
 
-# Fourth: the probe's lines in the container logs, from PROBE_AT to two hours after it.
+# Fourth: the probe's lines in the container logs, from PROBE_AT to two hours after it, in either
+# form the server wrote them (the JSON line, or the text line of a build before it).
 printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
 readonly log_terms=(
-  "textPayload:\"user_agent=$agent_prefix/$probe_id/\""
+  "(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
   "timestamp>=\"$probe_at\""
   "$log_until"
 )
-readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|whole) "
-readonly status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
+readonly agent_pattern="^$agent_prefix/$probe_id/(page|open|whole)\$"
 
-# read_log: the probe's lines the log holds now. For each form it sets `held` (its lines), `over`
-# (those over 200 ms), `failed_status` (those whose status is not 200), `statuses` (those
-# statuses) and `values` (each line's elapsed_ms, one a line).
+# read_log: the probe's lines the log holds now, each member read by its name (access_fields). For
+# each form it sets `held` (its lines), `over` (those over 200 ms), `failed_status` (those whose
+# status is not 200), `statuses` (those statuses) and `values` (each line's elapsed_ms, one a line).
 declare -A held=() over=() failed_status=() statuses=() values=()
 read_log() {
-  local line form status elapsed
-  local -a lines
+  local form at method route agent status elapsed
   access_log "${log_terms[@]}"
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *' route=/api/v1/issues '* && "$line" =~ $agent_field ]] || continue
+  access_fields time method route user_agent status elapsed_ms
+  while IFS=$'\x1f' read -r at method route agent status elapsed; do
+    [[ "$method" == GET && "$route" == /api/v1/issues && "$agent" =~ $agent_pattern ]] || continue
     form="${BASH_REMATCH[1]}"
-    [[ "$line" =~ $status_field ]] || cannot_measure "a line of probe $probe_id holds no status:$line"
-    status=$((10#${BASH_REMATCH[1]}))
-    [[ "$line" =~ $elapsed_field ]] || cannot_measure "a line of probe $probe_id holds no elapsed_ms:$line"
-    elapsed=$((10#${BASH_REMATCH[1]}))
+    [[ "$status" =~ ^[0-9]+$ ]] || cannot_measure "the line of probe $probe_id at ${at:-unknown} holds no status"
+    status=$((10#$status))
+    [[ "$elapsed" =~ ^[0-9]+$ ]] || cannot_measure "the line of probe $probe_id at ${at:-unknown} holds no elapsed_ms"
+    elapsed=$((10#$elapsed))
     values[$form]+="$elapsed"$'\n'
     held[$form]=$((held[$form] + 1))
     ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
@@ -287,7 +284,7 @@ read_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done
+  done <"$work/fields"
 }
 
 # complete: whether the log holds as many lines of each form as the probe sent.
