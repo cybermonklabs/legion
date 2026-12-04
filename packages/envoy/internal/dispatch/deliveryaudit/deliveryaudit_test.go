@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -921,9 +920,8 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 'kept' as earlier;\ncreate table delivery_audit_wrote (id int);\n", nil, &out)
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "25006" {
-		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE 25006 (read_only_sql_transaction)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE %s (read_only_sql_transaction)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 	if out.String() != "earlier\nkept\n" {
 		t.Errorf("the runner wrote %q, want the result of the statement before the write", out.String())
@@ -944,9 +942,8 @@ func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
-		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE 22012", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE %s", err, pgerrcode.DivisionByZero)
 	}
 	if out.String() != "a\n1\n" {
 		t.Errorf("the runner wrote %q, want %q (only the first statement's result)", out.String(), "a\n1\n")

@@ -715,10 +715,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	unknown, _, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("make an unknown token: %v", err)
-	}
+	unknown, _ := newAgentToken()
 
 	rows := []struct {
 		method, path string

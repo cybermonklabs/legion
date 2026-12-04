@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -147,11 +146,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		insert = `insert into agent_read_tokens ` + agentTokenInsert
 	}
 
-	plaintext, hash, err := newAgentToken()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	plaintext, hash := newAgentToken()
 	prefix := plaintext[len("dsp_") : len("dsp_")+agentTokenPrefixLength]
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -457,13 +452,12 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	}, nil
 }
 
-func newAgentToken() (string, [sha256.Size]byte, error) {
-	var randomBytes [32]byte
-	if _, err := rand.Read(randomBytes[:]); err != nil {
-		return "", [sha256.Size]byte{}, fmt.Errorf("generate agent token: %w", err)
-	}
-	plaintext := "dsp_" + base64.RawURLEncoding.EncodeToString(randomBytes[:])
-	return plaintext, sha256.Sum256([]byte(plaintext)), nil
+func newAgentToken() (string, [sha256.Size]byte) {
+	// 32 bytes are 256 bits, and dsp_ with the 43 characters they encode to is the form every
+	// reader holds: the prefix slice of createAgentTokenFrom, the redaction patterns and the
+	// agent_read_tokens migration.
+	plaintext := auth.RandomToken("dsp_", 32)
+	return plaintext, sha256.Sum256([]byte(plaintext))
 }
 
 // rowScanner is the one method a pgx.Row and a pgx.Rows share, so one scan function reads a row

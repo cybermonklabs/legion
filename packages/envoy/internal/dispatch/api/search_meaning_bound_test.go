@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -325,7 +326,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
 			result.Degraded, result.Results, issue.Key)
 	}
-	if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+	if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
 		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }
@@ -413,8 +414,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
 	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
-		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want no 503 "+
-			"SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String())
+		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
+			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
 	}
 }
 

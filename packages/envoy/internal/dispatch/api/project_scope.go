@@ -94,13 +94,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // brokerCredentialActor is the caller an access token the secrets broker issued decided, and
@@ -367,11 +368,7 @@ func scanProjectKey(row pgx.Row) (string, bool, error) {
 // resolver reads its one column itself, so what reaches this is Postgres's own answer and never
 // a refusal some loader already wrote a status onto.
 func unaddressed(err error) bool {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true
-	}
-	var malformed *pgconn.PgError
-	return errors.As(err, &malformed) && malformed.Code == "22P02"
+	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
 // withinProjectScope runs the project check in front of one mutating route's handler. The row's

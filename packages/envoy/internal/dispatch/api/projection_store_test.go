@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -1240,9 +1241,8 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 		insert into comments (issue_key, author, body, node_kind, node_address)
 		values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)
 	`, run.issue, graphstore.KindComment)
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "23503" {
-		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's 23503", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's %s", err, pgerrcode.ForeignKeyViolation)
 	}
 	if _, err := tx.Exec(ctx, `select 1`); err == nil {
 		t.Error("the transaction read on after the refusal, so the check did not run inside the statement")

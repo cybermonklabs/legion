@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -408,15 +407,14 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 
 	applied := 0
 	for _, a := range attempts {
-		var pgErr *pgconn.PgError
-		switch {
+		switch state := ReadSQLState(a.err); {
 		case a.err == nil:
 			applied++
 			t.Logf("%s applied beside both writes", a.name)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "55P03":
-			t.Errorf("%s gave up on its lock wait (55P03) beside the two writes: %v", a.name, a.err)
-		case errors.As(a.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the two writes: %v", a.name, a.err)
+		case state.Is(pgerrcode.LockNotAvailable):
+			t.Errorf("%s gave up on its lock wait (%s) beside the two writes: %v", a.name, pgerrcode.LockNotAvailable, a.err)
+		case state.Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the two writes: %v", a.name, pgerrcode.DeadlockDetected, a.err)
 		default:
 			t.Errorf("apply %s beside the two writes: %v", a.name, a.err)
 		}
@@ -431,10 +429,9 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 		{"the priority write's event and commit", priority},
 		{"the issue write's tuple and commit", issueTuple},
 	} {
-		var pgErr *pgconn.PgError
 		switch {
-		case errors.As(w.err, &pgErr) && pgErr.Code == "40P01":
-			t.Errorf("%s deadlocked (40P01) with the migrations: %v", w.name, w.err)
+		case ReadSQLState(w.err).Is(pgerrcode.DeadlockDetected):
+			t.Errorf("%s deadlocked (%s) with the migrations: %v", w.name, pgerrcode.DeadlockDetected, w.err)
 		case w.err != nil:
 			t.Errorf("%s: %v", w.name, w.err)
 		}

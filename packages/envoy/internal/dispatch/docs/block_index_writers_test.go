@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -296,8 +296,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 	}
 	tryTheOwedRow := func(probe pgx.Tx, document string) (bool, error) {
 		_, err := probe.Exec(ctx, `select 1 from document_block_versions where artifact_id = $1 for no key update nowait`, document)
-		var refused *pgconn.PgError
-		if errors.As(err, &refused) && refused.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, nil
 		}
 		return err == nil, err

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -2173,9 +2174,13 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 	rig.settled()
 
 	refusal := rig.awaitLogRecords(refusedLine, 1)
+	var sqlstate string
+	if len(refusal) == 1 {
+		sqlstate, _ = refusal[0]["sqlstate"].(string)
+	}
 	if len(refusal) != 1 || refusal[0]["level"] != "WARN" || refusal[0]["project"] != "INFRA" || refusal[0]["firstSeq"] != float64(11) ||
-		refusal[0]["seq"] != float64(11) || refusal[0]["sqlstate"] != "22P02" || refusal[0]["error"] == "" {
-		t.Errorf("the refusal's lines = %v, want one WARN naming INFRA, the sequences 11, SQLSTATE 22P02 and its message", refusal)
+		refusal[0]["seq"] != float64(11) || !store.SQLStateOf(sqlstate).Is(pgerrcode.InvalidTextRepresentation) || refusal[0]["error"] == "" {
+		t.Errorf("the refusal's lines = %v, want one WARN naming INFRA, the sequences 11, SQLSTATE %s and its message", refusal, pgerrcode.InvalidTextRepresentation)
 	}
 	for _, line := range rig.logRecords("legion intake: a database step failed; trying it again") {
 		if line["project"] == "INFRA" {

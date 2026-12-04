@@ -52,9 +52,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1109,8 +1109,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)

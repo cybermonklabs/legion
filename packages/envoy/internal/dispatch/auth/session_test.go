@@ -245,14 +245,8 @@ func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 }
 
 func TestNewSigningKeyIsFreshEachCall(t *testing.T) {
-	first, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("first key: %v", err)
-	}
-	second, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("second key: %v", err)
-	}
+	first := NewSigningKey()
+	second := NewSigningKey()
 	if first == second {
 		t.Fatalf("two calls returned the same key %q", first)
 	}

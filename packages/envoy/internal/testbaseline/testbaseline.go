@@ -41,3 +41,16 @@ func Commit(t testing.TB) string {
 	}
 	return commit
 }
+
+// Git runs git in dir and returns its stdout with surrounding whitespace removed.
+// If git fails, Git fails the test.
+func Git(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out))
+}

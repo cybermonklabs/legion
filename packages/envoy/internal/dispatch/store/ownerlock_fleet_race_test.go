@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -11,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // The owner lock beside an earlier build, raced (ownerlock_fleet_test.go): the writers of either
@@ -44,13 +43,12 @@ func raceShapes(t *testing.T, s *Store, owners fleetOwners, a, b writerShape, ro
 				_, err := raceWriter(ctx, t, s, shape, subset, touch)
 				mu.Lock()
 				defer mu.Unlock()
-				var pgErr *pgconn.PgError
 				switch {
 				case err == nil:
 					for _, owner := range touch {
 						committed[owner]++
 					}
-				case errors.As(err, &pgErr) && pgErr.Code == "40P01":
+				case ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
 					tally.deadlocks++
 				default:
 					tally.otherFailures++
@@ -92,8 +90,8 @@ func TestTheOwnerLockModesRaceEachOtherAndTheEarlierBuildsWriter(t *testing.T) {
 	for _, pair := range pairs {
 		t.Run(fmt.Sprintf("%s against %s", pair.a, pair.b), func(t *testing.T) {
 			tally := raceShapes(t, s, owners, pair.a, pair.b, raceRounds)
-			t.Logf("%d rounds of %s against %s: %d deadlocks (40P01), %d other failures, %d increments lost",
-				tally.rounds, pair.a, pair.b, tally.deadlocks, tally.otherFailures, tally.lost)
+			t.Logf("%d rounds of %s against %s: %d deadlocks (%s), %d other failures, %d increments lost",
+				tally.rounds, pair.a, pair.b, tally.deadlocks, pgerrcode.DeadlockDetected, tally.otherFailures, tally.lost)
 			switch {
 			case pair.safe && (tally.deadlocks > 0 || tally.otherFailures > 0 || tally.lost != 0):
 				t.Errorf("%s against %s: %d deadlocks, %d other failures, %d increments lost; want none of each",

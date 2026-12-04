@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -38,9 +37,8 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		return err
 	}
 	// The control: before the migration the table refuses a role the deployment defines.
-	var refusal *pgconn.PgError
-	if err := insert("checker", "ses-c"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (23514)", err)
+	if err := insert("checker", "ses-c"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (%s)", err, pgerrcode.CheckViolation)
 	}
 
 	migrateThrough(t, store, anyRoleHoldersVersion)
@@ -58,8 +56,8 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-			t.Errorf("after the migration the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		if err := insert(role, "ses-x"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("after the migration the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}
 	var validated bool

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	neturl "net/url"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -159,7 +159,7 @@ func TestCensusRefusesACensusThatWrites(t *testing.T) {
 	for name, tc := range map[string]struct{ census, urlSuffix, wantCode string }{
 		"a write in a CTE": {
 			census:   "with w as (insert into things (id, kind) values (9, 'x') returning id) select count(*) from w",
-			wantCode: "SQLSTATE 25006",
+			wantCode: pgerrcode.ReadOnlySQLTransaction,
 		},
 		// Without the pin, under the simple protocol pgx sends this as one Query message: `commit`
 		// ends the read-only transaction and the insert lands. With the pin Postgres refuses the
@@ -167,7 +167,7 @@ func TestCensusRefusesACensusThatWrites(t *testing.T) {
 		"several statements over the simple protocol": {
 			census:    "select 0; commit; insert into things (id, kind) values (9, 'x'); select 0",
 			urlSuffix: "&default_query_exec_mode=simple_protocol",
-			wantCode:  "SQLSTATE 42601",
+			wantCode:  pgerrcode.SyntaxError,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -179,8 +179,8 @@ func TestCensusRefusesACensusThatWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("census: %v", err)
 			}
-			if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], tc.wantCode) || !strings.Contains(got[0], "0002_things_kind_check.census.sql") {
-				t.Errorf("refusals = %v, want one naming %s and the census file", got, tc.wantCode)
+			if got := refusals(report); len(got) != 1 || !TextNamesSQLState(got[0], tc.wantCode) || !strings.Contains(got[0], "0002_things_kind_check.census.sql") {
+				t.Errorf("refusals = %v, want one naming SQLSTATE %s and the census file", got, tc.wantCode)
 			}
 			if got := countThings(t, store); got != 1 {
 				t.Errorf("things has %d rows, want the 1 that was there: the census wrote", got)
@@ -519,12 +519,14 @@ func TestCensusNeverPrintsRowContentWhenACensusFails(t *testing.T) {
 		t.Fatalf("census: %v", err)
 	}
 	out := reportText(report)
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "SQLSTATE 22P02") || !strings.Contains(got[0], "0002_things_kind_check.census.sql") {
-		t.Errorf("refusals = %v, want one naming SQLSTATE 22P02 and the census file", got)
-	}
 	if strings.Contains(out, sentinel) || strings.Contains(out, "SENTINEL") {
 		t.Fatalf("the report printed a row's value:\n%s", out)
 	}
+	got := refusals(report)
+	if len(got) != 1 || !TextNamesSQLState(got[0], pgerrcode.InvalidTextRepresentation) || !strings.Contains(got[0], "0002_things_kind_check.census.sql") {
+		t.Fatalf("refusals = %v, want one naming SQLSTATE %s and the census file", got, pgerrcode.InvalidTextRepresentation)
+	}
+	t.Logf("census refusal: %s", got[0])
 }
 
 // A census that names a column the database lacks refuses, and since that error points into the
@@ -536,9 +538,12 @@ func TestCensusRefusesACensusNamingAMissingColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], `SQLSTATE 42703: column "colour" does not exist`) {
-		t.Errorf("refusals = %v, want one naming 42703 and the column, whose message points into the census", got)
+	got := refusals(report)
+	want := "SQLSTATE " + pgerrcode.UndefinedColumn + `: column "colour" does not exist`
+	if len(got) != 1 || !TextNamesSQLState(got[0], pgerrcode.UndefinedColumn) || !strings.Contains(got[0], want) {
+		t.Fatalf("refusals = %v, want one naming %s and the column, whose message points into the census", got, pgerrcode.UndefinedColumn)
 	}
+	t.Logf("census refusal: %s", got[0])
 }
 
 // A census that answers anything but one integer in one row is a defect and refuses.
@@ -553,7 +558,7 @@ func TestCensusRefusesAMalformedCensus(t *testing.T) {
 		"null":      {"select null::integer", "answered NULL, not an integer"},
 		"two rows":  {"select 0 union all select 0", "more than one row"},
 		// Class 42 is the one class whose message is printed: it quotes the census's own text.
-		"syntax": {"select count(*) frm things", `SQLSTATE 42601: syntax error at or near "things"`},
+		"syntax": {"select count(*) frm things", "SQLSTATE " + pgerrcode.SyntaxError + `: syntax error at or near "things"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, url := migratedToOne(t)
@@ -585,8 +590,8 @@ func TestCensusRefusesACensusNamingWhatOnlyAnEarlierPendingMigrationCreates(t *t
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "0003_others_id_check.up.sql") || !strings.Contains(got[0], "SQLSTATE 42P01") || !strings.Contains(got[0], "a release carrying that migration without this one deploys first") {
-		t.Errorf("refusals = %v, want one for 0003 naming 42P01 and the release that must deploy first", got)
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "0003_others_id_check.up.sql") || !TextNamesSQLState(got[0], pgerrcode.UndefinedTable) || !strings.Contains(got[0], "a release carrying that migration without this one deploys first") {
+		t.Errorf("refusals = %v, want one for 0003 naming %s and the release that must deploy first", got, pgerrcode.UndefinedTable)
 	}
 	out := reportText(report)
 	if report.SchemaVersion != 1 || len(report.Pending) != 2 || !strings.Contains(out, "touches others: not in the database yet") {
@@ -668,8 +673,8 @@ func TestCensusRefusesAMissingColumnBehindAnEarlierPendingMigration(t *testing.T
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "0003_things_kind_check.up.sql") || !strings.Contains(got[0], "SQLSTATE 42703") {
-		t.Errorf("refusals = %v, want one for 0003 naming 42703", got)
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "0003_things_kind_check.up.sql") || !TextNamesSQLState(got[0], pgerrcode.UndefinedColumn) {
+		t.Errorf("refusals = %v, want one for 0003 naming %s", got, pgerrcode.UndefinedColumn)
 	}
 }
 
@@ -712,9 +717,9 @@ func TestCensusTakesEveryVersionTheRunnerHasNotRecordedAsPending(t *testing.T) {
 func TestCensusNeverPrintsARowValueAnInputFunctionQuotes(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ census, code string }{
-		"regclass": {"select count(*) from things where kind::regclass is not null", "SQLSTATE 42P01"},
-		"regtype":  {"select count(*) from things where kind::regtype is not null", "SQLSTATE 42704"},
-		"regproc":  {"select count(*) from things where kind::regproc is not null", "SQLSTATE 42883"},
+		"regclass": {"select count(*) from things where kind::regclass is not null", pgerrcode.UndefinedTable},
+		"regtype":  {"select count(*) from things where kind::regtype is not null", pgerrcode.UndefinedObject},
+		"regproc":  {"select count(*) from things where kind::regproc is not null", pgerrcode.UndefinedFunction},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -730,8 +735,8 @@ func TestCensusNeverPrintsARowValueAnInputFunctionQuotes(t *testing.T) {
 			if strings.Contains(strings.ToLower(out), "sentinel") {
 				t.Fatalf("the report printed a row's value:\n%s", out)
 			}
-			if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], tc.code) || strings.Contains(got[0], "pending migration") {
-				t.Errorf("refusals = %v, want one naming %s and no pending migration", got, tc.code)
+			if got := refusals(report); len(got) != 1 || !TextNamesSQLState(got[0], tc.code) || strings.Contains(got[0], "pending migration") {
+				t.Errorf("refusals = %v, want one naming SQLSTATE %s and no pending migration", got, tc.code)
 			}
 		})
 	}
@@ -778,9 +783,8 @@ func TestCensusRefusesALockHolderWhoseAgeItCannotSee(t *testing.T) {
 	if rollbackErr := probe.Rollback(ctx); rollbackErr != nil {
 		t.Fatalf("roll back the grant of pg_read_all_stats the server was asked about: %v", rollbackErr)
 	}
-	var pgErr *pgconn.PgError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "42501":
+	case ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege):
 		testdb.SkipOutsideCI(t, "the test server's login cannot grant pg_read_all_stats, which the census's role needs to read the age of another role's transaction (the login must be a superuser or hold pg_read_all_stats with ADMIN): %v", err)
 	case err != nil:
 		t.Fatalf("grant pg_read_all_stats to the census's role, in a transaction rolled back: %v", err)
@@ -1704,8 +1708,9 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read things within the 1s statement timeout (SQLSTATE 57014)") || !strings.Contains(got[0], pid) {
-		t.Errorf("refusals = %v, want one naming the table, 57014 and %s", got, pid)
+	const want = "could not read things within the 1s statement timeout (SQLSTATE " + pgerrcode.QueryCanceled + ")"
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], want) || !strings.Contains(got[0], pid) {
+		t.Errorf("refusals = %v, want one naming the table, %s and %s", got, pgerrcode.QueryCanceled, pid)
 	}
 	out := reportText(report)
 	if !strings.Contains(out, "touches things: not read, its read outlasted the 1s statement timeout;") || !strings.HasSuffix(out, "census: REFUSED (1 reason)\n") {
@@ -2049,8 +2054,9 @@ func TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout(t *testing.T
 	if err != nil {
 		t.Fatalf("census: %v (after %s)", err, time.Since(started).Round(time.Millisecond))
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read things within 5s (SQLSTATE 55P03)") || !strings.Contains(got[0], "pid "+strconv.FormatUint(uint64(pid), 10)) {
-		t.Errorf("refusals = %v, want one naming the table, 55P03 and pid %d", got, pid)
+	const want = "could not read things within 5s (SQLSTATE " + pgerrcode.LockNotAvailable + ")"
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], want) || !strings.Contains(got[0], "pid "+strconv.FormatUint(uint64(pid), 10)) {
+		t.Errorf("refusals = %v, want one naming the table, %s and pid %d", got, pgerrcode.LockNotAvailable, pid)
 	}
 	out := reportText(report)
 	if !strings.Contains(out, "touches things: not read, its lock was not granted within 5s") || !strings.Contains(out, "census: transactions open longer than 1m0s, or of an age the census cannot see: none") {
@@ -2120,8 +2126,9 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read ask_followers within 5s (SQLSTATE 55P03)") || !strings.Contains(got[0], exclusive) {
-		t.Errorf("refusals = %v, want one naming ask_followers, 55P03 and %s", got, exclusive)
+	const want = "could not read ask_followers within 5s (SQLSTATE " + pgerrcode.LockNotAvailable + ")"
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], want) || !strings.Contains(got[0], exclusive) {
+		t.Errorf("refusals = %v, want one naming ask_followers, %s and %s", got, pgerrcode.LockNotAvailable, exclusive)
 	}
 }
 

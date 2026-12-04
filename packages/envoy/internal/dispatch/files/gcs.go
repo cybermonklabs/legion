@@ -1,11 +1,8 @@
 package files
 
 import (
-	"bytes"
 	"context"
 	"crypto/md5"
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -13,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
-	storage "google.golang.org/api/storage/v1"
+	"google.golang.org/api/option/internaloption"
+	htransport "google.golang.org/api/transport/http"
 )
 
 // GCS is a Store over one Google Cloud Storage bucket, through the JSON API. It needs exactly two
@@ -23,8 +22,7 @@ import (
 // and roles/storage.objectViewer cover them), and never overwrites or deletes an object: every
 // write carries a create-only precondition, and no call it makes deletes.
 type GCS struct {
-	objects *storage.ObjectsService
-	bucket  string
+	bucket *storage.BucketHandle
 }
 
 var _ Store = (*GCS)(nil)
@@ -34,20 +32,35 @@ var _ Store = (*GCS)(nil)
 var healthProbeSHA = strings.Repeat("0", 64)
 
 // NewGCS stores files in bucket with Application Default Credentials: on GKE, the pod's Workload
-// Identity principal; elsewhere GOOGLE_APPLICATION_CREDENTIALS or a gcloud login, which the client
-// library finds for itself. Credentials are found here and a token is fetched on the first
-// request, so construction makes no call. opts are passed to the client after Dispatch's own and
-// exist for the tests, which point it at a loopback bucket (filestest.ServeGCS); a deployment
-// passes none.
+// Identity principal; elsewhere GOOGLE_APPLICATION_CREDENTIALS or a gcloud login. Dispatch finds
+// the credentials here and the client fetches a token on the first request. opts let tests point
+// the HTTP client at a loopback bucket (filestest.ServeGCS); a deployment passes none.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
 	if err := validGCSBucket(bucket); err != nil {
 		return nil, err
 	}
-	service, err := storage.NewService(ctx, append([]option.ClientOption{option.WithScopes(storage.DevstorageReadWriteScope)}, opts...)...)
+	// Set up the authenticated transport with the JSON API's endpoints and Dispatch's scope.
+	// The storage client must use that transport and endpoint, even when an emulator is set.
+	transportOptions := make([]option.ClientOption, 0, len(opts)+5)
+	transportOptions = append(transportOptions, option.WithScopes(storage.ScopeReadWrite))
+	transportOptions = append(transportOptions, opts...)
+	transportOptions = append(transportOptions,
+		internaloption.WithDefaultEndpoint("https://storage.googleapis.com/storage/v1/"),
+		internaloption.WithDefaultEndpointTemplate("https://storage.UNIVERSE_DOMAIN/storage/v1/"),
+		internaloption.WithDefaultMTLSEndpoint("https://storage.mtls.googleapis.com/storage/v1/"),
+		internaloption.EnableNewAuthLibrary(),
+	)
+	hc, endpoint, err := htransport.NewClient(ctx, transportOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("open the Google Cloud Storage client for the file store: %w", err)
 	}
-	return &GCS{objects: service.Objects, bucket: bucket}, nil
+	// JSON reads preserve the 404 body that distinguishes a missing bucket from a missing object.
+	client, err := storage.NewClient(ctx, option.WithHTTPClient(hc), option.WithEndpoint(endpoint),
+		option.WithoutAuthentication(), storage.WithJSONReads(), storage.WithDisabledClientMetrics())
+	if err != nil {
+		return nil, fmt.Errorf("open the Google Cloud Storage client for the file store: %w", err)
+	}
+	return &GCS{bucket: client.Bucket(bucket)}, nil
 }
 
 // Put writes body under its hash unless the bucket already holds it, within WriteTimeout. It reads
@@ -65,30 +78,24 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
 	defer cancel()
-	key := Key(sha)
-	switch _, err := s.objects.Get(s.bucket, key).Fields("name").Context(ctx).Do(); {
+	object := s.bucket.Object(Key(sha))
+	switch _, err := object.Attrs(ctx); {
 	case err == nil:
 		return nil
 	case !isGCSNotFound(err):
-		return fmt.Errorf("read file %s's metadata: %w", sha, err)
+		return fmt.Errorf("read file %s's metadata: %w", sha, gcsObjectError(err))
 	}
 	md5Sum := md5.Sum(body)
-	crc := make([]byte, 4)
-	binary.BigEndian.PutUint32(crc, crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
-	object := &storage.Object{
-		Name:        key,
-		ContentType: mediaType(mime),
-		Crc32c:      base64.StdEncoding.EncodeToString(crc),
-		Md5Hash:     base64.StdEncoding.EncodeToString(md5Sum[:]),
-	}
-	// ChunkSize(0) sends the object and its metadata in one multipart request, the upload whose
-	// metadata hashes GCS verifies; a resumable upload would split the body across requests.
-	_, err := s.objects.Insert(s.bucket, object).
-		Media(bytes.NewReader(body), googleapi.ChunkSize(0)).
-		IfGenerationMatch(0).
-		Fields("name").
-		Context(ctx).
-		Do()
+	writer := object.If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
+	// Zero sends the body and its metadata in one multipart request, rather than a resumable upload.
+	writer.ChunkSize = 0
+	writer.ContentType = mediaType(mime)
+	writer.SendCRC32C = true
+	writer.CRC32C = crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
+	writer.MD5 = md5Sum[:]
+	// Writes are asynchronous; Close reports the result of the upload.
+	_, _ = writer.Write(body)
+	err := writer.Close()
 	if err == nil || gcsStatus(err) == http.StatusPreconditionFailed {
 		return nil
 	}
@@ -101,28 +108,29 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(OpenTimeout, cancel)
-	response, err := s.objects.Get(s.bucket, Key(sha)).Context(ctx).Download()
+	// VerifyingReader checks the SHA-256 from the key; the SDK need not also check CRC32C.
+	reader, err := s.bucket.Object(Key(sha)).NewReader(ctx, storage.WithDisableReaderChecksum())
 	timer.Stop()
 	if err != nil {
 		cancel()
 		if isGCSNotFound(err) {
 			return nil, fmt.Errorf("get file %s: %w", sha, ErrNotFound)
 		}
-		return nil, fmt.Errorf("get file %s: %w", sha, err)
+		return nil, fmt.Errorf("get file %s: %w", sha, gcsObjectError(err))
 	}
-	size := response.ContentLength
+	size := reader.Attrs.Size
 	if size < 0 {
-		_ = response.Body.Close()
+		_ = reader.Close()
 		cancel()
 		return nil, fmt.Errorf("get file %s: no content length", sha)
 	}
 	if size > MaxObjectSize {
-		_ = response.Body.Close()
+		_ = reader.Close()
 		cancel()
 		return nil, fmt.Errorf("get file %s: %d bytes, limit %d", sha, size, MaxObjectSize)
 	}
 	return &Object{
-		Body: NewVerifyingReader(&cancelOnClose{ReadCloser: response.Body, cancel: cancel}, sha, size),
+		Body: NewVerifyingReader(&cancelOnClose{ReadCloser: reader, cancel: cancel}, sha, size),
 		Size: size,
 	}, nil
 }
@@ -135,11 +143,11 @@ func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 func (s *GCS) Healthy(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
-	_, err := s.objects.Get(s.bucket, Key(healthProbeSHA)).Fields("name").Context(ctx).Do()
+	_, err := s.bucket.Object(Key(healthProbeSHA)).Attrs(ctx)
 	if err == nil || isGCSNotFound(err) {
 		return nil
 	}
-	return fmt.Errorf("read an object's metadata in bucket %s: %w", s.bucket, err)
+	return fmt.Errorf("read an object's metadata in bucket %s: %w", s.bucket.BucketName(), gcsObjectError(err))
 }
 
 // gcsStatus is the HTTP status of a GCS error, or 0 for an error that carries none.
@@ -149,6 +157,16 @@ func gcsStatus(err error) int {
 		return apiErr.Code
 	}
 	return 0
+}
+
+// The JSON client wraps all 404s in ErrObjectNotExist. Keep the original error and text when
+// passing a 404 through as a store failure.
+func gcsObjectError(err error) error {
+	var apiErr *googleapi.Error
+	if errors.Is(err, storage.ErrObjectNotExist) && errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
+		return apiErr
+	}
+	return err
 }
 
 // isGCSNotFound reports whether err is GCS saying the object is absent. GCS answers a missing

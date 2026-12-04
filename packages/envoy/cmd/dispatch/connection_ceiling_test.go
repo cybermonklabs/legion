@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,7 +82,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 		"connections (store.ConnectionsPerProcess=%d each), against a Postgres that allows %d with %d of "+
 		"them reserved for superusers. The server must allow at least %d for this start, and %d for the "+
 		"whole suite (testlimits.ServerConnections + the reserve). A smaller one does not fail here but "+
-		"later, as 53300 refusals inside a room, a lease or a socket.\n"+
+		"later, as "+pgerrcode.TooManyConnections+" refusals inside a room, a lease or a socket.\n"+
 		"To fix it:\n"+
 		"- In CI, raise max_connections in .github/scripts/postgres-service-settings.sh and in every "+
 		"Postgres service's command: line under .github/workflows (check-workflow-files.sh names each "+
@@ -94,11 +95,6 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 	return release
 }
 
-// tooManyConnections is how a Dispatch process's output carries a connection Postgres refused
-// because the server had no slot left for it: pgx ends the error with its SQLSTATE,
-// too_many_connections.
-const tooManyConnections = "(SQLSTATE 53300)"
-
 // connectionRefusalCause is the reason a Dispatch process that exited before it was healthy gives
 // when refused, a line of its output, says Postgres turned it away for too many clients. It quotes
 // the line and reads, through databaseURL, the server's max_connections and the client backends
@@ -106,7 +102,7 @@ const tooManyConnections = "(SQLSTATE 53300)"
 // process has exited, so the count holds none of its connections once Postgres has ended their
 // backends.
 func connectionRefusalCause(refused, databaseURL string) string {
-	reason := "Postgres refused it a connection for too many clients (SQLSTATE 53300):\n" + refused + "\n"
+	reason := "Postgres refused it a connection for too many clients (SQLSTATE " + pgerrcode.TooManyConnections + "):\n" + refused + "\n"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var allowed, open int

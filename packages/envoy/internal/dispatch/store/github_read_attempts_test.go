@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -110,9 +109,9 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, `insert into github_read_attempts (read, at, succeeded, cause) values ($1, now(), $2, $3)`,
 				tc.read, tc.succeeded, tc.cause)
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != tc.constraint {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming %s", err, tc.constraint)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != tc.constraint {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming %s", err, pgerrcode.CheckViolation, tc.constraint)
 			}
 		})
 	}

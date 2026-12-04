@@ -20,21 +20,17 @@ import (
 // (defaultAssignee). A string → its canonical email, which must name a person who has signed in
 // (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var login string
-	if err := json.Unmarshal(raw, &login); err != nil {
-		return nil, true, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
-	}
-	canonical, err := s.allowedLogin(ctx, login)
-	if err != nil {
-		return nil, true, err
-	}
-	return &canonical, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var login string
+		if err := json.Unmarshal(raw, &login); err != nil {
+			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
+		}
+		canonical, err := s.allowedLogin(ctx, login)
+		if err != nil {
+			return nil, err
+		}
+		return &canonical, nil
+	})
 }
 
 // allowedLogin canonicalises login and checks that it names a person who has signed in.

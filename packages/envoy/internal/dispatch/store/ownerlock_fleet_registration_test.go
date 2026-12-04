@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -79,11 +78,11 @@ func TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testi
 	if !ended {
 		err = testwait.Receive(t, registration.name+" to be refused at its bound on the gate", registered)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Where, "owner_lock_legacy_registration") {
-		t.Fatalf("%s behind a transaction holding the gate past the bound ended with %v, want 55P03 lock_not_available inside owner_lock_legacy_registration", registration.name, err)
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Where, "owner_lock_legacy_registration") {
+		t.Fatalf("%s behind a transaction holding the gate past the bound ended with %v, want %s lock_not_available inside owner_lock_legacy_registration", registration.name, err, pgerrcode.LockNotAvailable)
 	}
-	t.Logf("%s was refused: %s (%s)", registration.name, pgErr.Message, pgErr.Where)
+	t.Logf("%s was refused: %s (%s)", registration.name, state.PgError().Message, state.PgError().Where)
 	if gate, granted := gateLock(t, s, holder.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
 		t.Fatalf("when %s was refused the transaction it waited for holds the gate as %q (granted %t), want it still held shared: only the function's bound can have refused it", registration.name, gate, granted)
 	}
