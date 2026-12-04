@@ -3,6 +3,8 @@ package legion
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // fenceRig is a database with the projects FENCEA and FENCEB, neither fenced, and fence_writes,
@@ -171,6 +174,42 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 				t.Errorf("the row stored %v, want %v", stored, want)
 			}
 		})
+	}
+}
+
+// A transaction of FENCEA's daemon's write at epoch 2 that writes at REPEATABLE READ, while the fence
+// stands at 3, is refused at its step for its level (ErrFenceIsolation), and the line that logs the
+// refusal names the project, the write's epoch, the fence and the level: the API logs nothing of
+// that refusal itself.
+func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	database := fenceRig(t)
+	mustRaise(t, database, "FENCEA", 3)
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, nil))
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `insert into fence_writes (n) values (1)`); err != nil {
+		t.Fatalf("the transaction's statement: %v", err)
+	}
+	if err := tx.Commit(ctx); !errors.Is(err, ErrFenceIsolation) {
+		t.Fatalf("the commit answered %v, want ErrFenceIsolation", err)
+	}
+	line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {
+		return strings.Contains(fmt.Sprint(line["msg"]), "isolation level the fence does not check")
+	})
+	if !found {
+		t.Fatalf("no line logs the refusal of the transaction's level; the log:\n%s", logged.String())
+	}
+	want := map[string]any{"level": "ERROR", "project": "FENCEA", "epoch": float64(2), "fence": float64(3), "isolation": "repeatable read"}
+	for field, value := range want {
+		if line[field] != value {
+			t.Errorf("the refusal's line holds %s=%v, want %v (the line: %v)", field, line[field], value, line)
+		}
 	}
 }
 

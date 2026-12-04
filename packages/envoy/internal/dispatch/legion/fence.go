@@ -188,8 +188,8 @@ const (
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
-//     project and the level: the API answers it 500 and logs nothing of it, since a handler's
-//     error can carry a caller's words;
+//     project, the write's epoch, the fence and the level: the API answers it 500 and logs nothing
+//     of it, since a handler's error can carry a caller's words;
 //   - below the fence it is refused (*StaleEpochError), counted OutcomeStaleEpoch and handed to
 //     count with that refusal, whose project, epoch and fence the API's refusal line names;
 //   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,
@@ -232,7 +232,7 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		case !gated:
 			counted(OutcomeIsolation, nil)
 			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
-				"project", project, "level", isolation)
+				"project", project, "epoch", epoch, "fence", fence, "isolation", isolation)
 			return &FenceIsolationError{Project: project, Level: isolation}
 		case fence > epoch:
 			stale := &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}

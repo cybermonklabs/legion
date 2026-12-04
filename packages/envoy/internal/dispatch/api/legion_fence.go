@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -38,7 +39,8 @@ import (
 const (
 	// legionFenceChecksMetric counts each check by check and outcome: check="request" once for
 	// each daemon write the first check judges (passed, unfenced, stale_epoch, epoch_not_raised,
-	// epoch_input) and once for each write that is no daemon's and carries the header (ignored);
+	// epoch_input) and once for each write that is known to be no daemon's and carries the header
+	// (ignored), a write whose broker-issued token did not resolve counting nothing;
 	// check="transaction" once for each transaction of a daemon write that wrote (passed,
 	// stale_epoch, isolation). A read and the raise rows count nothing.
 	legionFenceChecksMetric = "envoy_dispatch_legion_fence_checks_total"
@@ -90,7 +92,7 @@ func registerLegionFenceMetrics(registry *metrics.Registry) (checks, raises *met
 		return nil, nil
 	}
 	checks = registry.NewCounter(legionFenceChecksMetric,
-		"Checks of the Legion fence, by check: request, once for each Legion daemon's write the first check judges and each other write that carries Legion-Epoch (ignored); transaction, once for each transaction of a daemon's write that wrote. By outcome: passed, unfenced (no Legion-Epoch while the fence is 0), stale_epoch, epoch_not_raised, epoch_input, isolation (a transaction that wrote at another level than read committed) and ignored.")
+		"Checks of the Legion fence, by check: request, once for each Legion daemon's write the first check judges and each other write that carries Legion-Epoch and whose caller is known to be no daemon (ignored); transaction, once for each transaction of a daemon's write that wrote. By outcome: passed, unfenced (no Legion-Epoch while the fence is 0), stale_epoch, epoch_not_raised, epoch_input, isolation (a transaction that wrote at another level than read committed) and ignored.")
 	raises = registry.NewCounter(legionFenceRaisesMetric,
 		"Raises of a project's Legion fence, PUT /projects/{key}/legion/fence, by outcome: raised, unchanged (at or below the fence), busy (FENCE_BUSY), not_checked (FENCE_NOT_CHECKED), refused (FENCE_WRITER) and input (FENCE_INPUT).")
 	return checks, raises
@@ -148,16 +150,20 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 }
 
 // legionDaemonProject is the project P whose Legion daemon r's credential proves the session of,
-// legion-daemon:<P>, and whether it proves one. Only a broker-issued token proves a
-// session (credentialProvesSession), and decideBrokerToken has decided it before any layer reads
-// it, so this resolves nothing of its own: a request that presents no such token answers false
-// at once, the bearer of a daemon's token file among them.
-func (s *server) legionDaemonProject(r *http.Request) (string, bool) {
+// legion-daemon:<P>, whether it proves one, and whether that is known. Only a broker-issued token
+// proves a session (credentialProvesSession), and decideBrokerToken has decided it before any
+// layer reads it, so this resolves nothing of its own: a request that presents no such token is
+// known at once to be no daemon's, the bearer of a daemon's token file among them, and one whose
+// broker-issued token did not resolve (a token the broker does not hold live, a broker that did
+// not answer) is not known to be a daemon's or another caller's.
+func (s *server) legionDaemonProject(r *http.Request) (project string, daemon, known bool) {
 	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved {
-		return "", false
+		_, presented := ciphertoken.Presented(r)
+		return "", false, !presented
 	}
-	return daemonSessionProject(actor)
+	project, daemon = daemonSessionProject(actor)
+	return project, daemon, true
 }
 
 // daemonSessionProject is the project P whose Legion daemon's session, legion-daemon:<P>, actor's
@@ -178,7 +184,9 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // a refusal has no effect at all, no key claimed, no body read or spooled, no handler run.
 //
 // A write whose credential proves no daemon's session (legionDaemonProject) is passed on as it
-// came, its Legion-Epoch unread, and counted ignored where it carries one. A daemon write of P is
+// came, its Legion-Epoch unread, and counted ignored where it carries one and its caller is known:
+// one whose broker-issued token did not resolve counts nothing, and the layer that resolves its
+// caller refuses it further in. A daemon write of P is
 // judged on P's fence, read in one statement, and its Legion-Epoch (parseLegionEpoch):
 // malformed, sent twice or naming another project is 400 EPOCH_INPUT; none while the fence is 0
 // is unfenced and passes; none above 0 is 409 STALE_EPOCH; an epoch below the fence 409
@@ -212,9 +220,9 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		project, daemon := s.legionDaemonProject(r)
+		project, daemon, known := s.legionDaemonProject(r)
 		if !daemon {
-			if len(r.Header.Values(contracts.LegionEpochHeader)) > 0 {
+			if known && len(r.Header.Values(contracts.LegionEpochHeader)) > 0 {
 				s.countFenceCheck(fenceCheckRequest, checkOutcomeIgnored)
 			}
 			handler(w, r)

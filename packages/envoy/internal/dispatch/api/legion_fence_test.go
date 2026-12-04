@@ -1352,6 +1352,32 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 	}
 }
 
+// TestAWriteWhoseBrokerTokenDidNotResolveCountsNoCheck: a write that carries Legion-Epoch on a
+// broker-issued token the broker holds no live answer for is not known to be a daemon's or another
+// caller's, so the fence's first check counts nothing of it, and the layer that resolves its
+// caller refuses it 401. A person's write that carries the header, known to be no daemon's, is
+// counted ignored and stored.
+func TestAWriteWhoseBrokerTokenDidNotResolveCountsNoCheck(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	path := "/api/v1/issues/" + rig.issues[fenceTestProject]
+	body := map[string]any{"status": "in_progress"}
+
+	checks := rig.checkCounts(t)
+	unresolved := rig.caller.presenting(t, http.MethodPatch, path, "a-token-the-broker-holds-no-live-answer-for", body)
+	unresolved.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
+	if response := rig.serve(unresolved); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the write whose broker token did not resolve answered %d %s, want 401", response.Code, response.Body.String())
+	}
+	rig.requireChecksCounted(t, "the write whose broker token did not resolve", checks, map[string]int64{})
+
+	checks = rig.checkCounts(t)
+	person := withPerson(brokerRequest(t, http.MethodPatch, path, body, "", ""), brokerTestPerson)
+	person.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
+	wantStatus(t, "the person's write that carries the header", rig.serve(person), http.StatusOK)
+	rig.requireChecksCounted(t, "the person's write that carries the header", checks, map[string]int64{"request/ignored": 1})
+}
+
 // TestARaiseBetweenTwoTransactionsKeepsTheFirst: a close of an issue whose
 // spec owes a settlement (an ask block; the settle delay is an hour, so only the close settles it),
 // sent by FENCEA's daemon at FENCEA/2, settles the spec in a transaction of its own
