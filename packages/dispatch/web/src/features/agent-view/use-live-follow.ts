@@ -27,6 +27,7 @@ import type { LivePlace } from "./live-views";
 /** assistant-ui's own tolerance: a sub-pixel remainder is still the end of the transcript. */
 const END_TOLERANCE_PX = 1;
 const TURN_ID_ATTRIBUTE = "data-message-id";
+const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
 /** How far below the viewport's top edge the probe below walks, and in what steps, while it
  *  lands on nothing a turn owns. */
@@ -75,9 +76,10 @@ function rememberTurn(element: HTMLElement): LivePlace | null {
   // place outright would send the reader to the live end at the next rebuild.
   const turn = found ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
   const id = turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
-  return turn === null || id === null
-    ? null
-    : { id, top: turn.getBoundingClientRect().top - rect.top };
+  if (turn === null || id === null) return null;
+  const top = turn.getBoundingClientRect().top - rect.top;
+  const dispatchTurn = turn.getAttribute(DISPATCH_TURN_ATTRIBUTE);
+  return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
 }
 
 function renderedIds(element: HTMLElement): readonly string[] {
@@ -115,6 +117,7 @@ export function useLiveFollow({
   onPlace,
   ownSendCount,
   replayCount,
+  storedPending = false,
   viewport,
 }: {
   /** Every turn in the transcript, in the order it is rendered, by the key the DOM carries in
@@ -143,6 +146,8 @@ export function useLiveFollow({
   ownSendCount: number;
   /** Bumped once per rebuild of the whole transcript from the session's replay. */
   replayCount: number;
+  /** A waking Send may need the first Dispatch read even after the live replay has arrived. */
+  storedPending?: boolean;
   /** The scroller itself, not a ref holding it: the view renders it inside an error boundary,
    *  which replaces the node when a reset clears the error it held, and every listener below
    *  binds to the node it is given rather than to the first one there was. */
@@ -161,6 +166,7 @@ export function useLiveFollow({
   // times a frame buys nothing. `null` until the first build, which no transcript array equals.
   const seenIds = useRef<readonly string[] | null>(null);
   const remembered = useRef<LivePlace | null>(initialPlace);
+  const restoringDispatch = useRef(initialPlace?.dispatchTurn !== undefined);
   const previousSends = useRef(ownSendCount);
   const previousReplays = useRef(replayCount);
   // Whether the view is in front, as the listeners below read it: they outlive the render they
@@ -213,6 +219,7 @@ export function useLiveFollow({
 
   /** Follow from here: every turn on screen is a turn the reader has seen. */
   const follow = useCallback(() => {
+    restoringDispatch.current = false;
     following.current = true;
     remember(null);
     takeAsSeen();
@@ -281,11 +288,12 @@ export function useLiveFollow({
   const settleRebuild = useCallback(
     (element: HTMLElement) => {
       const place = remembered.current;
-      if (awaitingTurns(element, place)) {
+      if (!restoringDispatch.current && awaitingTurns(element, place)) {
         // The view is still waking: keep the place and settle it in the commit the turns are
         // drawn in, which is the one below.
         return;
       }
+      restoringDispatch.current = false;
       if (place !== null && seenIds.current === null) {
         // The turns of a woken view, drawn after it mounted: what it woke to is what the reader
         // was left with rather than news, as `restorePlace` takes it when the turns are already
@@ -296,9 +304,17 @@ export function useLiveFollow({
       }
       // Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
       // promises it is a valid CSS string.
-      const turn = [...element.querySelectorAll<HTMLElement>(TURN_SELECTOR)].find(
-        (candidate) => candidate.getAttribute(TURN_ID_ATTRIBUTE) === place?.id
-      );
+      let turn: HTMLElement | undefined;
+      let fallback: HTMLElement | undefined;
+      for (const candidate of element.querySelectorAll<HTMLElement>(TURN_SELECTOR)) {
+        const id = candidate.getAttribute(TURN_ID_ATTRIBUTE);
+        if (id === place?.id) {
+          turn = candidate;
+          break;
+        }
+        if (id === place?.dispatchTurn) fallback = candidate;
+      }
+      turn ??= fallback;
       if (place === null || turn === undefined) {
         jumpToEnd();
         return;
@@ -345,6 +361,9 @@ export function useLiveFollow({
     const place = remembered.current;
     if (following.current) {
       jumpToEnd();
+    } else if (restoringDispatch.current) {
+      // The content effect below restores once the stored read has had a chance to arrive.
+      return;
     } else if (seenIds.current === null && place !== null) {
       // The first commit of a view that woke holding a place, where nothing has been seen yet.
       // A view the shell mounts before its session has answered its subscription draws no turn
@@ -364,7 +383,7 @@ export function useLiveFollow({
   // whose turns have not landed yet waits here for them - measured in Chromium, compensating
   // against the DOM still on screen moves the reader by nothing and leaves their place to the
   // browser. The watcher runs only between a rebuild and its turns, never while one streams.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = viewport;
     if (element === null) {
       return;
@@ -373,6 +392,7 @@ export function useLiveFollow({
       if (!pendingRebuild.current || showsIds(element, armedIds.current)) {
         return;
       }
+      if (restoringDispatch.current && !showsIds(element, ids.current)) return;
       pendingRebuild.current = false;
       watcher.disconnect();
       settleRebuild(element);
@@ -392,7 +412,7 @@ export function useLiveFollow({
     const onScroll = () => {
       // Nothing the reader did: a view that is not in front is being laid out over the page,
       // and the clamp that follows arrives here as a scroll of its own (`front`).
-      if (!inFront.current) {
+      if (!inFront.current || restoringDispatch.current) {
         return;
       }
       // A scroll of a viewport with no turn in it says nothing about where a waking reader is,
@@ -457,7 +477,7 @@ export function useLiveFollow({
       countUnseen();
       return;
     }
-    if (cameToFront) {
+    if (cameToFront && !restoringDispatch.current) {
       // Back in front, in the box it has now: the reader is put on the turn this view holds
       // for them, or at the live end if they were following it.
       const place = remembered.current;
@@ -473,8 +493,19 @@ export function useLiveFollow({
       jumpToEnd();
       return;
     }
-    const follows = observe(element);
-    if (rebuilt) {
+    const restoring = restoringDispatch.current;
+    const place = remembered.current;
+    if (
+      restoring &&
+      storedPending &&
+      place?.dispatchTurn !== undefined &&
+      !contentIds.includes(place.id) &&
+      !contentIds.includes(place.dispatchTurn)
+    ) {
+      return;
+    }
+    const follows = !restoring && observe(element);
+    if (restoring || rebuilt) {
       if (contentIds.length === 0) {
         // A rebuild carrying no turn at all: the transcript the reader's place was in is gone,
         // and no later commit will draw it, so the view follows the empty conversation rather
@@ -493,6 +524,7 @@ export function useLiveFollow({
       armedIds.current = renderedIds(element);
       rebuildWatcher.current?.observe(element, { childList: true, subtree: true });
     }
+    if (restoring) return;
     if (follows) {
       jumpToEnd();
       return;
@@ -510,6 +542,7 @@ export function useLiveFollow({
     replayCount,
     restorePlace,
     settleRebuild,
+    storedPending,
     viewport,
   ]);
 

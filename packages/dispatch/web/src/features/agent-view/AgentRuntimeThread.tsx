@@ -12,7 +12,7 @@ import {
   isShellCommandReport,
   SHELL_COMMAND_REPORT_SEPARATOR,
 } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -49,6 +49,44 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
  *  message over carries as its `turn` mark: one key for both, spelt here alone. */
 function dispatchId(messageId: string): string {
   return `dispatch:${messageId}`;
+}
+
+interface TranscriptTail {
+  readonly id: string;
+  readonly at: number;
+}
+
+const messageTime = (message: KeyedMessage): number => message.createdAt?.getTime() ?? 0;
+const messageKey = ({ id, metadata }: KeyedMessage): string =>
+  metadata?.custom === undefined ? id : turnKey(metadata.custom, id);
+
+// A Send goes just after the transcript's tail at the press, possibly beside other queued
+// Sends at the same spot. The displayed predecessor wins even when later rows share its
+// millisecond. When a replay drops that predecessor, its timestamp still locates the slot.
+function afterTail(
+  timeline: readonly KeyedMessage[],
+  indices: ReadonlyMap<string, number>,
+  tail: TranscriptTail | undefined
+): number {
+  if (tail === undefined) return 0;
+  const anchor = indices.get(tail.id);
+  if (anchor !== undefined) return anchor + 1;
+  let start = 0;
+  let end = timeline.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    const row = timeline[mid];
+    if (row !== undefined && messageTime(row) <= tail.at) start = mid + 1;
+    else end = mid;
+  }
+  return start;
+}
+
+interface Transcript {
+  readonly messages: readonly KeyedMessage[];
+  readonly tail: TranscriptTail | undefined;
+  readonly indices?: ReadonlyMap<string, number>;
+  readonly positions: ReadonlyMap<string, TranscriptTail | undefined>;
 }
 
 /**
@@ -102,6 +140,7 @@ export function AgentRuntimeThread({
   sendDisabled,
   sessionId,
   stored,
+  storedPending,
   viewer,
 }: {
   /** The slash commands the composer completes, or undefined to offer none. */
@@ -135,6 +174,8 @@ export function AgentRuntimeThread({
   sendDisabled: boolean;
   sessionId: string;
   stored: readonly AgentConversationRead[];
+  /** Whether the first stored read is still out (not a refresh of an existing answer). */
+  storedPending: boolean;
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
@@ -142,15 +183,15 @@ export function AgentRuntimeThread({
   const storedRows = useMemo(() => storedMessages(stored), [stored]);
   const stream = useMemo(() => toThreadMessages(conversation), [conversation]);
   const turns = useMemo(() => dispatchTurns(conversation), [conversation]);
-  const { buffered, byMessage, posted, slots } = useSendRows(
+  const { byMessage, posted, slots, storedById, tagged } = useSendRows(
     sends.pending,
     storedRows,
-    stream,
     turns,
     sessionId,
     viewer
   );
-  const messages = useMemo(() => {
+  const previous = useRef<Transcript | null>(null);
+  const transcript = useMemo((): Transcript => {
     const messagesOfReads = posted.length === 0 ? storedRows : [...storedRows, ...posted];
     const local = new Map<string, KeyedMessage>();
     // A person's direct message the session took as its own user turn is in the stream too,
@@ -164,11 +205,7 @@ export function AgentRuntimeThread({
     // stored copy (`takesOverStored`). A `!` line's report also reaches Dispatch as this
     // session's reply to that message, which is the same text once more: the turn the stream
     // took over is the one the reader gets, and that reply is drawn nowhere (`reported`).
-    const byID = new Map(
-      messagesOfReads
-        .filter((message) => message.author.kind === "user")
-        .map((message) => [message.id, message])
-    );
+    const places = previous.current?.positions;
     function place(message: KeyedMessage, storedId: string, timeline: KeyedMessage[]): void {
       const slot = byMessage.get(storedId);
       if (slot === undefined) {
@@ -176,9 +213,15 @@ export function AgentRuntimeThread({
       } else {
         local.set(slot.id, {
           ...message,
-          createdAt: slot.createdAt,
           id: slot.id,
-          metadata: { custom: { ...message.metadata?.custom, heldSend: slot.held, turn: slot.id } },
+          metadata: {
+            custom: {
+              ...message.metadata?.custom,
+              dispatchTurn: dispatchId(storedId),
+              heldSend: slot.held,
+              turn: slot.id,
+            },
+          },
         });
       }
     }
@@ -189,10 +232,14 @@ export function AgentRuntimeThread({
     const reported = new Set<string>();
     const streamed: KeyedMessage[] = [];
     for (const message of stream) {
-      if (buffered.has(message.id)) continue;
+      if (tagged.get(message.id) !== undefined) continue;
       const turn = turns.get(message.id);
-      const source = turn === undefined ? undefined : byID.get(turn.dispatchMessageId);
-      if (turn === undefined || source === undefined) {
+      const source =
+        turn === undefined
+          ? undefined
+          : (storedById.get(turn.dispatchMessageId) ??
+            byMessage.get(turn.dispatchMessageId)?.posted);
+      if (turn === undefined || source?.author.kind !== "user") {
         streamed.push(message);
         continue;
       }
@@ -290,23 +337,83 @@ export function AgentRuntimeThread({
         dispatch
       );
     }
-    // A local row occupies that same ordered slot with or without an authoritative copy.
-    // Build these in press order, apart from the streamed and stored timelines.
-    const sends = Array.from(
-      slots.values(),
-      (slot): KeyedMessage =>
-        local.get(slot.id) ?? {
-          content: [{ text: slot.body, type: "text" }],
-          createdAt: slot.createdAt,
-          id: slot.id,
-          metadata: dispatchMetadata({ heldSend: slot.held }),
-          role: "user",
+    const priorIndices = previous.current?.indices;
+    let anchorTimes: Set<number> | undefined;
+    const timeline = [...streamed, ...dispatch].sort((left, right) => {
+      const at = messageTime(left);
+      const byTime = at - messageTime(right);
+      if (byTime !== 0 || priorIndices === undefined || slots.size === 0) return byTime;
+      if (anchorTimes === undefined) {
+        anchorTimes = new Set();
+        for (const position of places?.values() ?? []) {
+          if (position !== undefined) anchorTimes.add(position.at);
         }
-    );
-    return [...streamed, ...dispatch, ...sends].sort(
-      (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
-    );
-  }, [buffered, byMessage, posted, sessionId, slots, storedRows, stream, turns, viewer]);
+      }
+      if (!anchorTimes.has(at)) return 0;
+      // New turns in a Send's anchor millisecond stay after the turns it could
+      // already see, regardless of how the host spells their IDs.
+      const leftIndex = priorIndices.get(messageKey(left)) ?? Infinity;
+      const rightIndex = priorIndices.get(messageKey(right)) ?? Infinity;
+      return leftIndex === rightIndex ? 0 : leftIndex - rightIndex;
+    });
+    const last = timeline.at(-1);
+    const tail = last === undefined ? undefined : { at: messageTime(last), id: messageKey(last) };
+    const positions = new Map<string, TranscriptTail | undefined>();
+    if (slots.size === 0) return { messages: timeline, positions, tail };
+
+    const queued = new Map<string, KeyedMessage>();
+    for (const slot of slots.values()) {
+      const message = local.get(slot.id);
+      const body = slot.held?.draft.draft.body ?? slot.body;
+      if (message !== undefined) {
+        queued.set(slot.id, message);
+      } else if (body !== undefined) {
+        queued.set(slot.id, {
+          content: [{ text: body, type: "text" }],
+          id: slot.id,
+          metadata: dispatchMetadata({
+            dispatchTurn: slot.messageId === undefined ? undefined : dispatchId(slot.messageId),
+            heldSend: slot.held,
+          }),
+          role: "user",
+        });
+      }
+    }
+    const indices = new Map<string, number>();
+    for (const [index, message] of timeline.entries()) indices.set(messageKey(message), index);
+    const inserts = new Map<number, KeyedMessage[]>();
+    function insert(id: string, message: KeyedMessage, position: TranscriptTail | undefined): void {
+      positions.set(id, position);
+      const index = afterTail(timeline, indices, position);
+      const existing = inserts.get(index);
+      if (existing === undefined) inserts.set(index, [message]);
+      else existing.push(message);
+    }
+    // Keep press order beside one predecessor even when the write store removes a Send and
+    // its row starts reading from the POST or GET instead.
+    for (const [id, position] of places ?? []) {
+      const message = queued.get(id);
+      if (message === undefined) continue;
+      insert(id, message, position);
+      queued.delete(id);
+    }
+    const pressTail = previous.current === null ? tail : previous.current.tail;
+    for (const [id, message] of queued) insert(id, message, pressTail);
+
+    const messages: KeyedMessage[] = [];
+    for (const [index, message] of timeline.entries()) {
+      const here = inserts.get(index);
+      if (here !== undefined) messages.push(...here);
+      messages.push(message);
+    }
+    const end = inserts.get(timeline.length);
+    if (end !== undefined) messages.push(...end);
+    return { indices, messages, positions, tail };
+  }, [byMessage, posted, sessionId, slots, storedById, storedRows, stream, tagged, turns, viewer]);
+  useLayoutEffect(() => {
+    previous.current = transcript;
+  }, [transcript]);
+  const { messages } = transcript;
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
@@ -365,16 +472,28 @@ export function AgentRuntimeThread({
   // would buy nothing.
   const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
   const onPlace = useCallback(
-    (place: LivePlace | null) => views.setPlace(sessionId, place),
-    [sessionId, views]
+    (place: LivePlace | null) => {
+      const id = place?.id.startsWith("send:")
+        ? slots.get(place.id.slice("send:".length))?.messageId
+        : undefined;
+      const dispatchTurn = id === undefined ? undefined : dispatchId(id);
+      views.setPlace(
+        sessionId,
+        place === null || dispatchTurn === undefined ? place : { ...place, dispatchTurn }
+      );
+    },
+    [sessionId, slots, views]
   );
+
+  // The stored ID can arrive after this row became the reader's anchor (including while the
+  // view lingers behind another). Save it without needing a scroll or changing the row's key.
+  useLayoutEffect(() => {
+    onPlace(views.place(sessionId));
+  }, [onPlace, sessionId, views]);
 
   // What `useLiveFollow` reads the transcript from, in render order; `AgentThread` renders the
   // same key into each turn's `data-message-id`, so the hook can find the turn a reader was on.
-  const contentIds = useMemo(
-    () => messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id)),
-    [messages]
-  );
+  const contentIds = useMemo(() => messages.map(messageKey), [messages]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -395,6 +514,7 @@ export function AgentRuntimeThread({
         resetKey={resetKey}
         sends={sends}
         sessionId={sessionId}
+        storedPending={storedPending}
       />
     </AssistantRuntimeProvider>
   );

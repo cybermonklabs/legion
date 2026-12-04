@@ -206,6 +206,9 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  const dispatchTurn = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
+  );
   const held = useAuiState(
     (state) => state.message.metadata.custom.heldSend as HeldSend | undefined
   );
@@ -228,6 +231,7 @@ function UserMessage(): ReactNode {
   return (
     <div
       className="mt-4 flex flex-col items-end gap-1"
+      data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
       data-testid={held === undefined ? "agent-message-user" : "agent-send-held"}
       {...(held === undefined ? {} : ROW_MARKER)}
@@ -615,6 +619,7 @@ export function AgentThread({
   resetKey,
   sends,
   sessionId,
+  storedPending,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -655,6 +660,7 @@ export function AgentThread({
   sends: SessionSends;
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
+  storedPending?: boolean;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -667,6 +673,7 @@ export function AgentThread({
     onPlace,
     ownSendCount,
     replayCount,
+    storedPending,
     viewport,
   });
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot

@@ -4,18 +4,26 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type HeldSend, useHeldSendOutcomes } from "../conversation/held-sends";
 import { isViewer } from "../refs/actor";
 import type { DispatchTurn } from "./conversation";
-import type { KeyedMessage } from "./dispatch-marks";
 
-interface Landing {
-  readonly held: HeldSend;
-  readonly answer: MessageWithTrees | null;
+// Match the recent root window in listAgentMessages. Unread conversations in the GET are
+// independent of this cap on local acknowledgements.
+const RECENT_SENDS = 50;
+
+type Landing = { readonly ordinal: number } & (
+  | { readonly answer: MessageWithTrees }
+  | { readonly answer: null; readonly body: string }
+);
+
+interface Landings {
+  readonly count: number;
+  readonly recent: ReadonlyMap<string, Landing>;
 }
 
 interface SendSlot {
   readonly id: string;
-  readonly createdAt: Date;
+  readonly body?: string;
   readonly held?: HeldSend;
-  readonly body: string;
+  readonly posted?: MessageWithTrees;
   readonly messageId?: string;
 }
 
@@ -24,13 +32,12 @@ interface SendSlot {
 export function useSendRows(
   pending: readonly HeldSend[],
   stored: readonly AgentConversationMessage[],
-  streamed: readonly KeyedMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   sessionId: string,
   viewer: string | undefined
-): ReconciledRows {
+) {
   const previous = useRef<ReconciledRows | null>(null);
-  const [landings, setLandings] = useState<ReadonlyMap<string, Landing>>(() => new Map());
+  const [landings, setLandings] = useState<Landings>(() => ({ count: 0, recent: new Map() }));
   useHeldSendOutcomes((outcome) => {
     const { send: held } = outcome;
     const { edit, kind, owner, sendKey } = held.request;
@@ -45,93 +52,106 @@ export function useSendRows(
     // Only the direct-message POST answers this send; the store passes null when Dispatch
     // confirmed the write but could not replay its answer.
     const answer = (outcome.answer ?? null) as MessageWithTrees | null;
-    setLandings((before) => new Map(before).set(sendKey, { answer, held }));
+    const acknowledgement = answer === null ? { answer, body: held.draft.draft.body } : { answer };
+    setLandings(({ count, recent }) => {
+      const ordinal = count + 1;
+      const next = new Map(recent);
+      for (const [key, landing] of next) {
+        if (ordinal - landing.ordinal < RECENT_SENDS) break;
+        next.delete(key);
+      }
+      next.delete(sendKey);
+      next.set(sendKey, { ...acknowledgement, ordinal });
+      return { count: ordinal, recent: next };
+    });
   });
+  const storedById = useMemo(() => {
+    const index = new Map<string, AgentConversationMessage>();
+    for (const message of stored) index.set(message.id, message);
+    return index;
+  }, [stored]);
+  let needsKey = pending.some(
+    (send) =>
+      send.status !== "refused" &&
+      previous.current?.slots.get(send.request.sendKey)?.messageId === undefined
+  );
+  if (!needsKey) {
+    for (const [key, { answer }] of landings.recent) {
+      if (answer === null && previous.current?.slots.get(key)?.messageId === undefined) {
+        needsKey = true;
+        break;
+      }
+    }
+  }
+  const storedByKey = useMemo(() => {
+    if (!needsKey) return undefined;
+    const index = new Map<string, string | null>();
+    for (const message of stored) {
+      const key = message.send_request_key;
+      if (key == null || !isViewer(message.author, viewer)) continue;
+      // HTTP keys expire; even if a caller reuses one, two stored messages are two rows.
+      index.set(key, index.has(key) ? null : message.id);
+    }
+    return index;
+  }, [needsKey, stored, viewer]);
   const rows = useMemo(
-    () => reconcile(previous.current, pending, landings, stored, streamed, turns, viewer),
-    [landings, pending, stored, streamed, turns, viewer]
+    () => reconcile(previous.current, pending, landings.recent, storedById, storedByKey, turns),
+    [landings.recent, pending, storedById, storedByKey, turns]
   );
   useLayoutEffect(() => {
     previous.current = rows;
     if (rows.readLandings.size !== 0) {
-      setLandings((before) => {
-        const next = new Map(before);
-        for (const key of rows.readLandings) next.delete(key);
-        return next;
+      setLandings(({ count, recent }) => {
+        const next = new Map(recent);
+        for (const key of rows.readLandings) {
+          if (next.get(key) === landings.recent.get(key)) next.delete(key);
+        }
+        return { count, recent: next };
       });
     }
-  }, [rows]);
-  return rows;
+  }, [landings.recent, rows]);
+  return { ...rows, storedById };
 }
 
 function reconcile(
   previous: ReconciledRows | null,
   pending: readonly HeldSend[],
   landings: ReadonlyMap<string, Landing>,
-  stored: readonly AgentConversationMessage[],
-  streamed: readonly KeyedMessage[],
-  turns: ReadonlyMap<string, DispatchTurn>,
-  viewer: string | undefined
+  stored: ReadonlyMap<string, AgentConversationMessage>,
+  byKey: ReadonlyMap<string, string | null> | undefined,
+  turns: ReadonlyMap<string, DispatchTurn>
 ): ReconciledRows {
-  const storedIds = new Set(stored.map((message) => message.id));
-  const byKey = new Map<string, string | null>();
-  if (pending.length !== 0 || landings.size !== 0) {
-    for (const message of stored) {
-      const key = message.send_request_key;
-      if (key == null || !isViewer(message.author, viewer)) continue;
-      // HTTP keys expire; even if a caller reuses one, two stored messages are two rows.
-      byKey.set(key, byKey.has(key) ? null : message.id);
-    }
-  }
-
   const slots = new Map<string, SendSlot>();
   const byMessage = new Map<string, SendSlot>();
   const posted: MessageWithTrees[] = [];
   const readLandings = new Set<string>();
   const unbound = new Set<string>();
-  let tail: number | undefined;
 
-  function afterTail(pressedAt: number): Date {
-    if (tail === undefined) {
-      tail = 0;
-      for (const message of stored) tail = Math.max(tail, Date.parse(message.created_at));
-      for (const message of streamed) tail = Math.max(tail, message.createdAt?.getTime() ?? 0);
-      for (const slot of slots.values()) tail = Math.max(tail, slot.createdAt.getTime());
-    }
-    tail = Math.max(tail + 1, pressedAt);
-    return new Date(tail);
-  }
-
-  function place(key: string, send: HeldSend, landing: Landing | undefined): void {
+  function place(key: string, held: HeldSend | undefined, landing: Landing | undefined): void {
     const before = previous?.slots.get(key);
-    const held = landing === undefined ? send : undefined;
-    const matching = held?.status !== "refused" ? (before?.messageId ?? byKey.get(key)) : undefined;
+    const matching =
+      held?.status !== "refused" ? (before?.messageId ?? byKey?.get(key)) : undefined;
     const candidate = landing?.answer?.id ?? matching ?? undefined;
     const messageId = candidate !== undefined && !byMessage.has(candidate) ? candidate : undefined;
-    const createdAt = before?.createdAt ?? afterTail(send.pressedAt);
-    if (tail !== undefined) tail = Math.max(tail, createdAt.getTime());
+    const read = messageId !== undefined && stored.has(messageId);
+    if (landing !== undefined && (read || (messageId === undefined && landing.answer !== null))) {
+      readLandings.add(key);
+    }
+    if (messageId === undefined && landing?.answer != null) return;
+
     const slot: SendSlot = {
-      body: send.draft.draft.body,
-      createdAt,
+      body: landing?.answer === null && !read ? landing.body : undefined,
       held,
       id: `send:${key}`,
       messageId,
+      posted: !read ? (landing?.answer ?? undefined) : undefined,
     };
     slots.set(key, slot);
     if (messageId !== undefined) {
       byMessage.set(messageId, slot);
-      if (landing !== undefined) {
-        if (storedIds.has(messageId)) readLandings.add(key);
-        else if (landing.answer !== null) posted.push(landing.answer);
-      }
-    } else if (
-      landing === undefined &&
-      (send.status === "sending" || (send.status === "late" && !send.stopping))
-    ) {
+      if (slot.posted !== undefined) posted.push(slot.posted);
+    } else if (held?.status === "sending" || (held?.status === "late" && !held.stopping)) {
       unbound.add(key);
-    } else if (landing?.answer != null) {
-      readLandings.add(key);
-      slots.delete(key);
     }
   }
 
@@ -143,19 +163,20 @@ function reconcile(
       slot.held !== undefined ||
       landings.has(key) ||
       messageId === undefined ||
-      !storedIds.has(messageId)
+      !stored.has(messageId)
     )
       continue;
-    slots.set(key, slot);
-    byMessage.set(messageId, slot);
+    const alias =
+      slot.body === undefined && slot.posted === undefined ? slot : { id: slot.id, messageId };
+    slots.set(key, alias);
+    byMessage.set(messageId, alias);
   }
   for (const send of pending) {
     const key = send.request.sendKey;
     if (!landings.has(key)) place(key, send, undefined);
   }
-  for (const [key, landing] of landings) place(key, landing.held, landing);
+  for (const [key, landing] of landings) place(key, undefined, landing);
 
-  const buffered = new Set<string>();
   const tagged = new Map<string, string | undefined>();
   const firstUnbound = unbound.values().next().value;
   for (const [streamedId, turn] of turns) {
@@ -168,20 +189,18 @@ function reconcile(
     if (
       waitFor !== undefined &&
       unbound.has(waitFor) &&
-      !storedIds.has(turn.dispatchMessageId) &&
+      !stored.has(turn.dispatchMessageId) &&
       !byMessage.has(turn.dispatchMessageId)
     ) {
       tagged.set(streamedId, waitFor);
-      buffered.add(streamedId);
     } else {
       tagged.set(streamedId, undefined);
     }
   }
-  return { buffered, byMessage, posted, readLandings, slots, tagged };
+  return { byMessage, posted, readLandings, slots, tagged };
 }
 
 interface ReconciledRows {
-  readonly buffered: ReadonlySet<string>;
   readonly byMessage: ReadonlyMap<string, SendSlot>;
   readonly posted: readonly MessageWithTrees[];
   readonly readLandings: ReadonlySet<string>;

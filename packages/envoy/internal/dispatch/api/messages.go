@@ -58,7 +58,7 @@ type messageRead struct {
 // agentConversationMessage is a stored message with its optional correlation for its author.
 type agentConversationMessage struct {
 	shapedMessage
-	SendRequestKey *string `json:"send_request_key,omitempty" doc:"The request key of the viewer's own direct Send."`
+	SendRequestKey *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
 }
 
 type agentConversationRead struct {
@@ -1070,27 +1070,32 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 	return reads[0], nil
 }
 
-// hydrateMessageThreads is each root as a thread: its own deliveries, every message transitively
-// replying to it, and the block each of those messages answers, read for who. Each side table is
-// read once over every root, never once per root, so a list of threads costs the same three
-// queries one does. trees is whether the caller asked for the display trees (wantsDisplayTrees).
-//
-// Every read of a message passes here, so this is where a message's trees are taken from the
-// table and what the table did not hold is stored back (displayTreeReader).
-func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
+// hydrateMessageThreadRows reads each side table once for all roots: the roots' deliveries,
+// the replies at every depth, and the blocks those messages answer, as visible to who.
+func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
 	rootIDs := make([]string, len(roots))
 	for index, root := range roots {
 		rootIDs[index] = root.ID
 	}
 	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, rootIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, roots, replies); err != nil {
+		return nil, nil, err
+	}
+	return deliveries, replies, nil
+}
+
+// hydrateMessageThreads shapes the batch in one display-tree reader, which fetches the trees
+// and stores back any that were missing.
+func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	if err != nil {
 		return nil, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
@@ -1241,7 +1246,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
+	result, err := readAgentConversations(s, r.Context(), actor, agentConversationRootsCTE+`,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
@@ -1249,7 +1254,11 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r),
+		func(row *agentConversationRead, unread bool) (*agentConversationMessage, *[]agentConversationMessage) {
+			row.Unread = unread
+			return &row.Message, &row.Replies
+		})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1257,18 +1266,18 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// readAgentConversations runs query, a read of agentConversationRootsCTE's roots selecting
-// messageColumns and then unread, and answers each root it selects as a thread (its deliveries
-// and every reply) as who may see it, carrying its own unread verdict, in the order the query
-// selects them.
-func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
+// readAgentConversations reads roots and their unread verdicts in query order. Both versions
+// hydrate the same threads and shape each message directly into the route's response slice.
+func readAgentConversations[T any](s *server, ctx context.Context, who model.Actor, query string, args []any, trees bool,
+	fields func(*T, bool) (*agentConversationMessage, *[]agentConversationMessage),
+) ([]T, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	roots := []model.Message{}
-	unread := map[string]bool{}
+	var unread []bool
 	for rows.Next() {
 		var holdsUnread bool
 		message, err := scanMessage(rows, &holdsUnread)
@@ -1276,38 +1285,40 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 			return nil, err
 		}
 		roots = append(roots, message)
-		unread[message.ID] = holdsUnread
+		unread = append(unread, holdsUnread)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
-	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]agentConversationRead, len(reads))
-	for index, read := range reads {
-		replies := make([]agentConversationMessage, len(read.Replies))
-		for i, reply := range read.Replies {
-			replies[i] = agentConversationMessageFor(reply, who)
-		}
-		result[index] = agentConversationRead{
-			Message: agentConversationMessageFor(read.Message, who),
-			Replies: replies,
-			Unread:  unread[read.Message.ID],
+	reader := s.readDisplayTrees(ctx, trees)
+	result := make([]T, len(roots))
+	for index, root := range roots {
+		message, threadReplies := fields(&result[index], unread[index])
+		root.Deliveries = deliveries[root.ID]
+		message.shapeFor(root, who, reader)
+		chain := replies[root.ID]
+		// The agent conversation routes answer [] even when there are no replies.
+		*threadReplies = make([]agentConversationMessage, len(chain))
+		for i, reply := range chain {
+			(*threadReplies)[i].shapeFor(reply, who, reader)
 		}
 	}
+	reader.resolve()
 	return result, nil
 }
 
 // Only the author's browser reads the correlation. It never reaches events or delivery.
-func agentConversationMessageFor(message shapedMessage, who model.Actor) agentConversationMessage {
-	result := agentConversationMessage{shapedMessage: message}
+func (result *agentConversationMessage) shapeFor(message model.Message, who model.Actor, reader *displayTreeReader) {
+	result.shapedMessage.Message = message
 	if who.Act == nil && message.Author.Kind == "user" && message.Author.ID == who.ID {
-		result.SendRequestKey = message.Message.SendRequestKey
+		result.SendRequestKey = message.SendRequestKey
 	}
-	return result
+	result.shapedMessage.shape(reader)
 }
 
 func (s *server) loadMessage(ctx context.Context, q queryer, issueKey, id string) (model.Message, error) {

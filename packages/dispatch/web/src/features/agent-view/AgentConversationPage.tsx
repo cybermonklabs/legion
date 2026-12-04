@@ -532,6 +532,7 @@ export function AgentConversationPage({
           sendDisabled={switchPending}
           sessionId={sessionId}
           stored={stored.data ?? []}
+          storedPending={stored.isPending}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

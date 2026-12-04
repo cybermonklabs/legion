@@ -40,6 +40,8 @@ interface Props {
   /** The turns the DOM actually holds, where they lag the ids the way assistant-ui's runtime
    *  does; `null` renders `contentIds` itself. */
   renderedIds: string[] | null;
+  /** Whether the first Dispatch read still has not answered. */
+  storedPending: boolean;
   /** Changing it remounts the viewport element, as the view's error boundary does when a reset
    *  replaces the node under the mounted hook. */
   viewportKey: string;
@@ -120,6 +122,7 @@ function Harness({
   places,
   renderedIds,
   replayCount,
+  storedPending,
   viewportKey,
 }: Props & {
   control: { current: LiveFollowControl | null };
@@ -151,6 +154,7 @@ function Harness({
     ),
     ownSendCount,
     replayCount,
+    storedPending,
     viewport,
   });
   return (
@@ -191,7 +195,8 @@ interface LiveFollowHarness {
 
 function startHarness(
   contentIds: string[],
-  initialPlace: LivePlace | null = null
+  initialPlace: LivePlace | null = null,
+  storedPending = false
 ): LiveFollowHarness {
   const geometry: Geometry = { extraHeight: 0, scrollTop: 0 };
   const control: { current: LiveFollowControl | null } = { current: null };
@@ -207,6 +212,7 @@ function startHarness(
     places,
     renderedIds: null,
     replayCount: 0,
+    storedPending,
     viewportKey: "first",
   };
   const view = render(<Harness {...props} control={control} geometry={geometry} />);
@@ -680,6 +686,59 @@ test("a view that wakes before its turns arrive still lands on the turn it was l
     expect(live.count()).toBe(1);
   } finally {
     realClock();
+    live.stop();
+  }
+});
+
+test("a waking Send anchor waits for its stored row even after the live replay", async () => {
+  jest.useFakeTimers();
+  const place = { dispatchTurn: "dispatch:m1", id: "send:k1", top: -10 };
+  const live = startHarness([], place, true);
+
+  try {
+    live.update({ contentIds: [...SIX], replayCount: 1 });
+    live.scroll({ scrollTop: 300 });
+    expect(live.atEnd()).toBe(false);
+    expect(live.reported()).toEqual([]);
+
+    const stored = ["a", "b", "dispatch:m1", "d", "e", "f"];
+    live.update({ contentIds: stored, renderedIds: [...SIX], storedPending: false });
+    await live.updateRendered(stored);
+    expect(live.position()).toBe(210);
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(0);
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
+test("a Send anchor prefers its still-mounted turn to the stored fallback", () => {
+  const live = startHarness(["a", "dispatch:m1", "send:k1", "d", "e", "f"], {
+    dispatchTurn: "dispatch:m1",
+    id: "send:k1",
+    top: -10,
+  });
+  try {
+    expect(live.position()).toBe(210);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("an answered Dispatch read with neither Send anchor restores the live end", () => {
+  const live = startHarness(
+    [...SIX],
+    { dispatchTurn: "dispatch:m1", id: "send:k1", top: -10 },
+    true
+  );
+  try {
+    expect(live.atEnd()).toBe(false);
+    live.update({ storedPending: false });
+    expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
+  } finally {
     live.stop();
   }
 });

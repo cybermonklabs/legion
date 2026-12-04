@@ -23418,6 +23418,7 @@
             ]
           },
           "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
             "type": "string"
           },
           "target": {
@@ -23576,6 +23577,7 @@
             ]
           },
           "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
             "type": "string"
           },
           "target": {

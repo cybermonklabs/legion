@@ -139,18 +139,25 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	}
 }
 
-func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
-	t.Parallel()
+// holdFirstAgentDelivery lets a test act after the first Send commits but before delivery answers.
+func holdFirstAgentDelivery(t *testing.T) (*httptest.Server, *broadcastListener, <-chan struct{}, func()) {
+	t.Helper()
 	sending := make(chan struct{})
 	release, releaseSend := heldUntilReleased(t)
 	var held atomic.Bool
-	listener, _ := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+	listener, sends := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && held.CompareAndSwap(false, true) {
 			close(sending)
 			<-release
 		}
 		return false
 	})
+	return listener, sends, sending, releaseSend
+}
+
+func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
+	t.Parallel()
+	listener, _, sending, releaseSend := holdFirstAgentDelivery(t)
 	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	const path = "/api/v1/agents/s1/messages"
 	input := map[string]any{"body": "Same words", "delivery": "aside"}
@@ -418,16 +425,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 // its answer, and the page's retry under the key is answered the message, sending nothing again.
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
-	sending := make(chan struct{})
-	release, releaseSend := heldUntilReleased(t)
-	var held atomic.Bool
-	listener, sends := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && held.CompareAndSwap(false, true) {
-			close(sending)
-			<-release
-		}
-		return false
-	})
+	listener, sends, sending, releaseSend := holdFirstAgentDelivery(t)
 	// The server's clock is held, so the listener client's window on the held send never ends: the
 	// send answers only once the test releases it, after the page has given up.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())

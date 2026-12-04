@@ -1,4 +1,8 @@
+import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { expect, type Page, test } from "@playwright/test";
+
+import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
 
 function input(name: string): string {
@@ -33,12 +37,14 @@ async function observeSend(page: Page, text: string) {
       | {
           row: HTMLElement;
           paragraph: HTMLElement;
-          predecessor: Element | null;
+          text: Node;
+          neighbors: ReadonlyMap<HTMLElement, boolean>;
           focus: Element | null;
           bottomGap: number;
           scrollTop: number;
         }
       | undefined;
+    let originalTextRemoved = false;
     const bottomGap = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
     const remember = (records: MutationRecord[]) => {
       for (const record of records) {
@@ -47,6 +53,7 @@ async function observeSend(page: Page, text: string) {
         }
         for (const node of record.removedNodes) {
           for (const text of textElements(node)) removed.add(text);
+          if (original !== undefined && node.contains(original.text)) originalTextRemoved = true;
         }
       }
     };
@@ -54,52 +61,69 @@ async function observeSend(page: Page, text: string) {
     observer.observe(viewport, { childList: true, subtree: true });
     return {
       capture() {
-        const row = rows().find(
+        const visible = rows();
+        const row = visible.find(
           (candidate) =>
             !previous.has(candidate) &&
             candidate.dataset.testid === "agent-send-held" &&
             textElements(candidate).length === 1
         );
         const paragraph = row === undefined ? undefined : textElements(row)[0];
-        if (row === undefined || paragraph === undefined) {
+        const text = paragraph?.firstChild;
+        if (row === undefined || paragraph === undefined || text?.nodeType !== Node.TEXT_NODE) {
           throw new Error("Did not see this Send's pending row and text");
         }
         original = {
           row,
           paragraph,
-          predecessor: row.previousElementSibling,
+          text,
+          neighbors: new Map(
+            visible
+              .filter((candidate) => candidate !== row)
+              .map((candidate) => [
+                candidate,
+                Boolean(candidate.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING),
+              ])
+          ),
           focus: document.activeElement,
           bottomGap: bottomGap(),
           scrollTop: viewport.scrollTop,
         };
       },
-      finish(shouldBeHeld: boolean) {
+      check(shouldBeHeld: boolean) {
         remember(observer.takeRecords());
-        observer.disconnect();
         if (original === undefined) throw new Error("Capture the pending row before measuring it");
-        const { row, paragraph, predecessor, focus, scrollTop } = original;
-        const matches = rows().filter(
+        const { row, paragraph, text, neighbors, focus, scrollTop } = original;
+        const current = rows();
+        const matches = current.filter(
           (candidate) => !previous.has(candidate) && textElements(candidate).length === 1
         );
+        const survivors = new Set(current);
         return {
           attached: row.isConnected,
           duplicateRows: matches.filter((candidate) => candidate !== row).length,
           focusUnchanged: focus === document.activeElement,
           stateUnchanged: (row.dataset.testid === "agent-send-held") === shouldBeHeld,
-          originalText: textElements(row)[0] === paragraph,
+          originalText: textElements(row)[0] === paragraph && paragraph.firstChild === text,
           paints: [...added].filter((node) => {
             const owner = node.closest<HTMLElement>("[data-message-id]");
             return owner === null || !previous.has(owner);
           }).length,
-          removed: removed.has(paragraph),
-          placeUnchanged:
-            predecessor === null ||
-            Boolean(predecessor.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING),
+          removed: originalTextRemoved || removed.has(paragraph),
+          placeUnchanged: [...neighbors].every(
+            ([candidate, wasBefore]) =>
+              !survivors.has(candidate) ||
+              Boolean(candidate.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) ===
+                wasBefore
+          ),
           stillFollowing:
             original.bottomGap <= 2
               ? bottomGap() <= 2
               : Math.abs(viewport.scrollTop - scrollTop) <= 2,
         };
+      },
+      stop() {
+        observer.disconnect();
       },
     };
   }, text);
@@ -127,6 +151,24 @@ test("a live Send keeps its original row and text from the press to the stored m
   page,
 }) => {
   test.setTimeout(180_000);
+  // The host timestamps these turns, not the browser. Keep timers advancing normally, but
+  // move the browser's clock ahead so it cannot provide a sensible sort key for a Send.
+  await page.clock.install({ time: Date.now() + 60 * 60_000 });
+  const tagged = new Set<string>();
+  page.on("websocket", (socket) => {
+    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload)) as {
+        type?: string;
+        event?: string;
+        data?: AgentStreamFrame;
+      };
+      if (frame.type !== "agent" || frame.event !== "frame" || frame.data?.kind !== "message")
+        return;
+      const id = frame.data.message.dispatchMessageId;
+      if (id !== undefined) tagged.add(id);
+    });
+  });
   for (const [label, session] of [
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
@@ -139,10 +181,12 @@ test("a live Send keeps its original row and text from the press to the stored m
     for (let n = 0; n < 10; n++) {
       const { promise: released, resolve: release } = Promise.withResolvers<void>();
       const { promise: answering, resolve: answer } = Promise.withResolvers<void>();
+      const { promise: postKey, resolve: identified } = Promise.withResolvers<string | null>();
       const matcher = `**${path}`;
       const body = `Reply only OK. Send row check ${n === 9 ? 8 : n}.`;
       await page.route(matcher, async (route) => {
         if (route.request().method() !== "POST") return route.fallback();
+        identified(await route.request().headerValue(IDEMPOTENCY_KEY_HEADER));
         await released;
         if (n !== 1) return route.continue();
         const response = await route.fetch();
@@ -155,7 +199,21 @@ test("a live Send keeps its original row and text from the press to the stored m
         await press(page, body);
         await expect(held.getByText(body, { exact: true })).toBeVisible();
         await probe.evaluate((watch) => watch.capture());
-        // On the second Send, the browser reads the stored message before it sees the POST answer.
+        const key = await postKey;
+        expect(key, "the intercepted POST names this press").toBeTruthy();
+        // Oh My Pi tags its normal Send; Claude Code need not tag its host-created turn.
+        const checkTag = n === 0 && label === "Oh My Pi";
+        const posted = checkTag
+          ? page.waitForResponse(
+              async (response) =>
+                new URL(response.url()).pathname === path &&
+                response.request().method() === "POST" &&
+                response.ok() &&
+                (await response.request().headerValue(IDEMPOTENCY_KEY_HEADER)) === key
+            )
+          : undefined;
+        // For the second Send, keep its POST answer on the wire until the page has drawn the
+        // exact GET record under the pending row, even if the stack has an earlier equal body.
         const readBeforeAnswer =
           n === 1
             ? page.waitForResponse(async (response) => {
@@ -165,21 +223,52 @@ test("a live Send keeps its original row and text from the press to the stored m
                   !response.ok()
                 )
                   return false;
-                const reads: { message: { body: string } }[] = await response.json();
-                return reads.some((read) => read.message.body === body);
+                const reads: AgentConversationRead[] = await response.json();
+                return reads.some(({ message }) => message.send_request_key === key);
               })
             : undefined;
         release();
-        await readBeforeAnswer;
-        answer();
+        if (readBeforeAnswer !== undefined) {
+          const reads: AgentConversationRead[] = await (await readBeforeAnswer).json();
+          const id = reads.find(({ message }) => message.send_request_key === key)?.message.id;
+          if (id === undefined) throw new Error("The matched conversation read has no stored ID");
+          await expect(held.filter({ hasText: body })).toHaveAttribute(
+            "data-dispatch-turn",
+            `dispatch:${id}`
+          );
+          answer();
+        }
         await expect(stored.getByText(body, { exact: true })).toHaveCount(before + 1);
         await expect(held.getByText(body, { exact: true })).toHaveCount(0);
-        const observed = await probe.evaluate((watch) => watch.finish(false));
-        expect(observed, `${label} Send ${n + 1}`).toEqual(unchanged);
+        expect(
+          await probe.evaluate((watch) => watch.check(false)),
+          `${label} Send ${n + 1}`
+        ).toEqual(unchanged);
+        if (posted !== undefined) {
+          const { id } = (await (await posted).json()) as { id: string };
+          await expect
+            .poll(() => tagged.has(id), {
+              message: `the live frame names ${id}`,
+              timeout: SEND_DEADLINE_MS,
+            })
+            .toBe(true);
+          // The socket event is network evidence. Give the page's message handler and
+          // assistant-ui's later DOM commit a paint before inspecting the same nodes again.
+          await page.evaluate(() => {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            return promise;
+          });
+          expect(
+            await probe.evaluate((watch) => watch.check(false)),
+            `${label} tagged turn`
+          ).toEqual(unchanged);
+        }
       } finally {
         release();
         answer();
         await page.unroute(matcher);
+        await probe.evaluate((watch) => watch.stop());
         await probe.dispose();
       }
     }
@@ -201,14 +290,14 @@ test("a live Send keeps its original row and text from the press to the stored m
   );
   await expect(held.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(held.getByRole("button", { name: "Discard" })).toBeVisible();
-  expect(await refused.evaluate((watch) => watch.finish(true))).toEqual(unchanged);
+  expect(await refused.evaluate((watch) => watch.check(true))).toEqual(unchanged);
+  await refused.evaluate((watch) => watch.stop());
   await refused.dispose();
   await held.getByRole("button", { name: "Discard" }).click();
   await expect(held).toHaveCount(0);
   await page.unroute(matcher);
 
   const failedText = "Failed transport Send row check.";
-  await page.clock.install();
   await page.route(matcher, (route) =>
     route.request().method() === "POST" ? route.abort("failed") : route.fallback()
   );
@@ -216,9 +305,10 @@ test("a live Send keeps its original row and text from the press to the stored m
   await press(page, failedText);
   await expect(held.getByText(failedText, { exact: true })).toBeVisible();
   await failed.evaluate((watch) => watch.capture());
-  await page.clock.fastForward(31_000);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
   await expect(held.getByRole("status")).toContainText("Still sending");
-  expect(await failed.evaluate((watch) => watch.finish(true))).toEqual(unchanged);
+  expect(await failed.evaluate((watch) => watch.check(true))).toEqual(unchanged);
+  await failed.evaluate((watch) => watch.stop());
   await failed.dispose();
   await held.getByRole("button", { name: "Stop trying" }).click();
   await expect(held.getByRole("button", { name: "Retry" })).toBeVisible();
