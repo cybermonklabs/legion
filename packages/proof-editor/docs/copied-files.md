@@ -98,6 +98,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
+33. The insert menu, the table menu, the table repair and the pending picture.
+    `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
+
 34. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
     In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.

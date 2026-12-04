@@ -79,6 +79,7 @@ import { libraryRemarkNestedLinksPlugin } from './nested-links';
 import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
 import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
 import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
+import { relaxTableContentCheck, tableRepairPlugin } from './table-repair';
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
 import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
 
@@ -717,6 +718,7 @@ async function theConstruction(
     .use(referencePickerPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(tableRepairPlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -776,6 +778,7 @@ async function theConstruction(
   // Before the shared document renders: an ask or a decision two collaborators left off its
   // content rule must not be deleted from it (see ./ask-content.ts).
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },

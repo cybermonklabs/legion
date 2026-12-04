@@ -1,15 +1,24 @@
 import { expect, test } from "bun:test";
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import type { Node } from "@milkdown/kit/prose/model";
+import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin, sharedUndoKeyDown } from "../src/shared-undo";
+import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, withMarksEditor } from "./marks-editor";
 import { BLOCKS, everyBlockText, paragraph, paragraphs } from "./progressive-build-fixture";
+import {
+  documentTable,
+  placeInCell,
+  TABLE_ACTIONS,
+  TABLE_DOCUMENT,
+  tableContext,
+} from "./table-actions";
 import { endOfParagraph, type Room, withTwoEditors } from "./two-editors";
 
 const DOCUMENT = "Alpha\n\nBravo";
@@ -89,6 +98,109 @@ test("U1: shared Undo and Redo change only the reader's own typing", async () =>
       }
     },
     { ...SHARED, observerAccess: "read" }
+  );
+});
+
+function expectDocument({ alice, bob, aliceDoc, bobDoc, server }: Room, expected: Node): void {
+  for (const view of [alice, bob]) expect(view.state.doc.toJSON()).toEqual(expected.toJSON());
+  for (const doc of [aliceDoc, bobDoc, server]) {
+    expect(expected.type.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).eq(expected)).toBe(true);
+  }
+}
+
+function withPeerWord(doc: Node): Node {
+  return EditorState.create({ doc }).tr.insertText("W", 1, 1).doc;
+}
+
+for (const action of TABLE_ACTIONS) {
+  test(`U2: ${action.name} undoes and redoes as one step after the peer's edit`, async () => {
+    await withTwoEditors(
+      action.markdown,
+      (room) => {
+        const { alice, sync } = room;
+        action.prepare?.(alice);
+        sync();
+        action.place(alice);
+        const before = alice.state.doc;
+        expect(managerOf(alice).undoStack).toHaveLength(0);
+        expect(action.run(alice)).toBe(true);
+        const after = alice.state.doc;
+        expect(after.eq(before)).toBe(false);
+        expect(managerOf(alice).undoStack).toHaveLength(1);
+        sync();
+        peerWord(room, 0);
+        expectDocument(room, withPeerWord(after));
+        expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, withPeerWord(before));
+        expect(press(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, withPeerWord(after));
+      },
+      SHARED
+    );
+  });
+}
+
+for (const item of ["delete-row", "delete-column"] as const) {
+  test(`U3: undoing ${item} after the peer's edit restores the text and both marks`, async () => {
+    await withTwoEditors(
+      TABLE_DOCUMENT,
+      (room) => {
+        const { alice, bob, sync } = room;
+        placeInCell(alice, 1, 0);
+        const before = alice.state.doc;
+        expect(runTableAction(alice, tableContext(alice), item)).toBe(true);
+        expect(documentTable(alice.state.doc).textContent).not.toContain("A1 Q1");
+        sync();
+        peerWord(room, 0);
+        expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, withPeerWord(before));
+        for (const view of [alice, bob]) {
+          const restored = documentTable(view.state.doc).child(1).child(0);
+          expect(restored.textContent).toBe("A1 Q1");
+          expect(
+            restored
+              .child(0)
+              .children.flatMap((inline) =>
+                inline.marks.map((mark) => [mark.type.name, mark.attrs.id])
+              )
+          ).toEqual([
+            ["proofComment", "comment-a1"],
+            ["dispatchAsk", "ask-a1"],
+          ]);
+        }
+      },
+      SHARED
+    );
+  });
+}
+
+test("U6: two table actions and immediate typing undo in three separate steps", async () => {
+  await withTwoEditors(
+    TABLE_DOCUMENT,
+    (room) => {
+      const { alice, sync } = room;
+      const before = alice.state.doc;
+      const actions = TABLE_ACTIONS.filter(
+        ({ name }) => name === "add-row-below" || name === "add-column-right"
+      );
+      const then = [before];
+      for (const action of actions) {
+        action.place(alice);
+        expect(action.run(alice)).toBe(true);
+        then.push(alice.state.doc);
+      }
+      alice.dispatch(alice.state.tr.insertText("X"));
+      expect(managerOf(alice).undoStack).toHaveLength(3);
+      for (const expected of then.reverse()) {
+        expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+        sync();
+        expectDocument(room, expected);
+      }
+    },
+    SHARED
   );
 });
 
