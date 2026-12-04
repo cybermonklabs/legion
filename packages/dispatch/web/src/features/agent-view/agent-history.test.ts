@@ -216,7 +216,7 @@ test("a later replay repairs an empty replay's gap without moving an earlier pag
     newer: { id: "t7" },
     older: { id: "t4" },
   });
-  expect(repaired.history.replayEarlier).toBeUndefined();
+  expect(repaired.history.replayEarlier).toBe(split.history.replayEarlier);
 
   const closed = acceptHistoryReplay(
     repaired,
@@ -344,9 +344,199 @@ test("a gap no-answer can resubscribe on retry without borrowing its cursor for 
     true,
     undefined
   );
-  expect(replayed.history.replayEarlier).toBeUndefined();
+  expect(replayed.history.replayEarlier).toBe(split.history.replayEarlier);
   expect(replayed.history.gaps[0]).toMatchObject({ before: "fresh bridge", error: false });
   expect(replayed.history.top).toBe(split.history.top);
+});
+
+test("an empty replay restarts an expired inline walk without moving a working one", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(4)], "before t4", 2, true, undefined);
+  const first = split.history.gaps[0];
+  if (first?.kind !== "gap") throw new Error("expected the first gap");
+  const partial = acceptHistoryPage(
+    split,
+    { cursor: first, kind: "gap" },
+    [turn(3)],
+    "before t3",
+    2
+  );
+  const working = partial.history.gaps[0];
+  const later = acceptHistoryReplay(partial, [turn(7)], "before t7", 3, true, undefined);
+  const second = later.history.gaps[1];
+  if (second?.kind !== "gap") throw new Error("expected the second gap");
+  const failure = rejectHistoryPage(later.history, { cursor: second, kind: "gap" }, true, 3);
+  const retry = failure.history.gaps[1];
+  if (retry?.kind !== "gap") throw new Error("expected a retryable gap");
+  const expired = rejectHistoryPage(failure.history, { cursor: retry, kind: "gap" }, true, 3);
+  expect(expired.resubscribe).toBe(true);
+
+  const replayed = acceptHistoryReplay(
+    { ...later, history: expired.history },
+    [],
+    "restored tail",
+    4,
+    true,
+    undefined
+  );
+  expect(replayed.history.top).toBe(initial.history.top);
+  expect(replayed.history.gaps[0]).toBe(working);
+  const restored = replayed.history.gaps[1];
+  if (restored?.kind !== "gap") throw new Error("expected a restored gap");
+  expect(restored).toMatchObject({ before: "restored tail", error: false, newer: { id: "t7" } });
+
+  const duplicate = acceptHistoryPage(
+    replayed,
+    { cursor: restored, kind: "gap" },
+    [turn(7)],
+    "before t7 on the restarted host",
+    4
+  );
+  expect(duplicate.conversation.messages).toBe(replayed.conversation.messages);
+  const next = duplicate.history.gaps[1];
+  if (next?.kind !== "gap") throw new Error("expected a gap after the duplicate-only page");
+  expect(next).toMatchObject({
+    before: "before t7 on the restarted host",
+    error: true,
+    newer: { id: "t7" },
+  });
+  const filled = acceptHistoryPage(
+    duplicate,
+    { cursor: next, kind: "gap" },
+    [turn(4), turn(5), turn(6)],
+    "before t4 on the restarted host",
+    4
+  );
+  const live = applyFrame(filled.conversation, turn(8));
+  expect(live.messages.map(({ id }) => id)).toEqual(["t1", "t3", "t4", "t5", "t6", "t7", "t8"]);
+  expect(anchorPendingGap(filled.history, live).gaps).toEqual([working]);
+});
+
+test.each([
+  { earlier: null, name: "at the start" },
+  { earlier: "before t1", name: "with a new cursor" },
+])("the first nonempty replay $name replaces a provisional top", ({ earlier }) => {
+  const vacant = acceptHistoryReplay(empty, [], "tail", 1, true, undefined);
+  const { top } = vacant.history;
+  if (top.kind !== "page") throw new Error("expected a provisional top");
+  const failure = rejectHistoryPage(vacant.history, { cursor: top, kind: "top" }, true, 1);
+  expect(failure.history.top).toMatchObject({ before: "tail", kind: "error" });
+  for (const history of [vacant.history, failure.history]) {
+    const filled = acceptHistoryReplay(
+      { ...vacant, history },
+      [turn(1), turn(2)],
+      earlier,
+      2,
+      true,
+      undefined
+    );
+    expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2"]);
+    expect(filled.history.gaps).toEqual([]);
+    expect(filled.history.top).toEqual(
+      earlier === null ? { kind: "start" } : { before: earlier, kind: "page", replay: 2 }
+    );
+  }
+});
+
+test("a replay reaching the first turn retires an established top", () => {
+  const initial = acceptHistoryReplay(empty, [turn(3), turn(4)], "before t3", 1, true, undefined);
+  const full = acceptHistoryReplay(
+    initial,
+    [turn(1), turn(2), turn(3), turn(4)],
+    null,
+    2,
+    true,
+    undefined
+  );
+  expect(full.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
+  expect(full.history.top).toEqual({ kind: "start" });
+});
+
+test.each([
+  { earlier: undefined, name: "at the start" },
+  { earlier: "new before t3", name: "with more pages" },
+])("a duplicate-only top page $name shows an error rather than progress", ({ earlier }) => {
+  const initial = acceptHistoryReplay(
+    empty,
+    [turn(3), turn(4)],
+    "old before t3",
+    1,
+    true,
+    undefined
+  );
+  const restored = acceptHistoryReplay(initial, [], "restored tail", 2, true, undefined);
+  const { top } = restored.history;
+  if (top.kind !== "page") throw new Error("expected the original top");
+  expect(top.before).toBe("old before t3");
+  const failed = rejectHistoryPage(restored.history, { cursor: top, kind: "top" }, true, 2).history;
+  const retry = failed.top;
+  if (retry.kind !== "error") throw new Error("expected a retryable top");
+  expect(retry.before).toBe("restored tail");
+
+  const duplicates = acceptHistoryPage(
+    { ...restored, history: failed },
+    { cursor: retry, kind: "top" },
+    [turn(3), turn(4)],
+    earlier,
+    2
+  );
+  expect(duplicates.conversation.messages).toBe(restored.conversation.messages);
+  const next = duplicates.history.top;
+  if (next.kind !== "error")
+    throw new Error("expected a visible error after a duplicate-only page");
+  expect(next.before).toBe(earlier ?? "restored tail");
+  const live = applyFrame(duplicates.conversation, turn(5));
+  expect(anchorPendingGap(duplicates.history, live).gaps).toEqual([]);
+
+  if (earlier !== undefined) {
+    const filled = acceptHistoryPage(
+      duplicates,
+      { cursor: next, kind: "top" },
+      [turn(1), turn(2)],
+      undefined,
+      2
+    );
+    expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
+    expect(filled.history.top).toEqual({ kind: "start" });
+  }
+});
+
+test("a repeated empty replay does not rewind a walk that has started recovering the tail", () => {
+  const initial = acceptHistoryReplay(
+    empty,
+    [turn(3), turn(4)],
+    "old before t3",
+    1,
+    true,
+    undefined
+  );
+  const restored = acceptHistoryReplay(initial, [], "restored tail", 2, true, undefined);
+  const { top } = restored.history;
+  if (top.kind !== "page") throw new Error("expected the original top");
+  const failed = rejectHistoryPage(restored.history, { cursor: top, kind: "top" }, true, 2).history;
+  const retry = failed.top;
+  if (retry.kind !== "error") throw new Error("expected a retryable top");
+  const partial = acceptHistoryPage(
+    { ...restored, history: failed },
+    { cursor: retry, kind: "top" },
+    [turn(5), turn(6)],
+    "before t5",
+    2
+  );
+  const repeated = acceptHistoryReplay(partial, [], "restored tail", 3, true, undefined);
+  const next = repeated.history.top;
+  if (next.kind !== "page") throw new Error("expected the next top page");
+  expect(next.before).toBe("before t5");
+  const filled = acceptHistoryPage(
+    repeated,
+    { cursor: next, kind: "top" },
+    [turn(1), turn(2), turn(3), turn(4)],
+    undefined,
+    3
+  );
+  const live = applyFrame(filled.conversation, turn(7));
+  expect(live.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
+  expect(anchorPendingGap(filled.history, live).gaps).toEqual([]);
 });
 
 test("the top distinguishes unsupported, probing, retrying, loading and the start", () => {

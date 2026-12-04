@@ -29,9 +29,11 @@ interface PendingGap {
   readonly before: string | undefined;
   /** An update of a retained turn is not the first turn after the gap. */
   readonly keptIds: ReadonlySet<string>;
+  readonly replayBefore: string | undefined;
 }
 
-type UnpagedTop = "unknown" | "unsupported" | "refreshing";
+type UnpagedTop = "unknown" | "unsupported";
+type EarlierCursor = string | null | undefined;
 
 interface TopCursor {
   readonly before: string;
@@ -39,13 +41,16 @@ interface TopCursor {
 }
 
 type TopPage = TopCursor & { readonly kind: "page" };
-type PageableTop = TopPage | (TopCursor & { readonly kind: "error" });
+type PageableTop =
+  | TopPage
+  | (TopCursor & { readonly kind: "error"; readonly awaitingReplay?: true });
 
-type HistoryTop =
+type SettledTop =
   | { readonly kind: UnpagedTop | "start" }
   | { readonly kind: "probe"; readonly previous: UnpagedTop }
-  | { readonly kind: "loading"; readonly page: TopPage }
   | PageableTop;
+
+type HistoryTop = SettledTop | { readonly kind: "loading"; readonly page: TopPage };
 
 export interface AgentHistory {
   /** The turns held when a replay was requested, or undefined when not waiting for one. */
@@ -55,8 +60,8 @@ export interface AgentHistory {
   readonly pages: number;
   /** An empty replay can leave a gap before the next new streamed turn. */
   readonly pendingGap: PendingGap | undefined;
-  /** The latest replay's top cursor, which can replace a cursor the host has stopped answering. */
-  readonly replayEarlier: string | null | undefined;
+  /** A replay's replacement for an expired top cursor. It does not move a working top or gap. */
+  readonly replayEarlier: { readonly before: string | null; readonly replay: number } | undefined;
   readonly top: HistoryTop;
 }
 
@@ -77,8 +82,14 @@ export const EMPTY_HISTORY: AgentHistory = {
 
 export function pauseHistory({ conversation, history }: HistoryTranscript): AgentHistory {
   const { top } = history;
+  // The initial responder can come without a replay. Snapshot turns received since that
+  // empty boundary on the next pause, without moving a boundary that already held turns.
+  const beforeReplay =
+    history.beforeReplay === undefined || history.beforeReplay.length === 0
+      ? conversation.messages
+      : history.beforeReplay;
   if (
-    history.beforeReplay !== undefined &&
+    history.beforeReplay === beforeReplay &&
     top.kind !== "loading" &&
     top.kind !== "probe" &&
     history.loadingGap === undefined
@@ -87,19 +98,19 @@ export function pauseHistory({ conversation, history }: HistoryTranscript): Agen
   }
   return {
     ...history,
-    beforeReplay: history.beforeReplay ?? conversation.messages,
+    beforeReplay,
     loadingGap: undefined,
     top: top.kind === "loading" ? top.page : top.kind === "probe" ? { kind: top.previous } : top,
   };
 }
 
-interface ReplayCoverage {
+interface MessageCoverage {
   readonly first: AgentStreamMessage;
   readonly last: AgentStreamMessage;
   readonly ids: ReadonlySet<string>;
 }
 
-function messageCoverage(frames: readonly unknown[]): ReplayCoverage | undefined {
+function messageCoverage(frames: readonly unknown[]): MessageCoverage | undefined {
   let first: AgentStreamMessage | undefined;
   let last: AgentStreamMessage | undefined;
   const ids = new Set<string>();
@@ -116,19 +127,20 @@ function messageCoverage(frames: readonly unknown[]): ReplayCoverage | undefined
 function gapBetween(
   older: AgentStreamMessage,
   newer: AgentStreamMessage,
-  before: string | null | undefined
+  before: EarlierCursor,
+  replayBefore = before
 ): HistoryGap {
   return typeof before === "string"
-    ? { before, error: false, kind: "gap", newer, older, replayBefore: before }
+    ? { before, error: false, kind: "gap", newer, older, replayBefore: replayBefore ?? before }
     : { kind: "unavailable", newer, older };
 }
 
 /** The replay can give a retained turn a different position. Its ID still proves overlap. */
-function reachesOlder(coverage: ReplayCoverage, older: AgentStreamMessage): boolean {
+function reachesOlder(coverage: MessageCoverage, older: AgentStreamMessage): boolean {
   return coverage.ids.has(older.id) || compareMessages(coverage.first, older) <= 0;
 }
 
-function reachesNewer(coverage: ReplayCoverage, newer: AgentStreamMessage): boolean {
+function reachesNewer(coverage: MessageCoverage, newer: AgentStreamMessage): boolean {
   return coverage.ids.has(newer.id) || compareMessages(coverage.last, newer) >= 0;
 }
 
@@ -139,7 +151,7 @@ export function anchorPendingGap(
 ): AgentHistory {
   const { pendingGap } = history;
   if (pendingGap === undefined) return history;
-  const { before, keptIds, older } = pendingGap;
+  const { before, keptIds, older, replayBefore } = pendingGap;
   const newer = messages.find(
     (message) =>
       !keptIds.has(message.id) &&
@@ -149,51 +161,67 @@ export function anchorPendingGap(
   if (newer === undefined) return history;
   return {
     ...history,
-    gaps: [...history.gaps, gapBetween(older, newer, before)],
+    gaps: [...history.gaps, gapBetween(older, newer, before, replayBefore)],
     pendingGap: undefined,
   };
 }
 
 function gapAfterReplay(
   gap: HistoryGap,
-  coverage: ReplayCoverage,
-  before: string | null | undefined
+  coverage: MessageCoverage | undefined,
+  before: EarlierCursor
 ): HistoryGap | undefined {
-  const { first, ids } = coverage;
   const { older, newer } = gap;
-  if (!reachesNewer(coverage, newer)) return gap;
-  const startsAfter = !ids.has(newer.id) && compareMessages(first, newer) > 0;
-  if (!startsAfter && reachesOlder(coverage, older)) return undefined;
-  if (gap.kind === "unavailable") {
-    return startsAfter ? gap : gapBetween(older, first, before);
+  if (coverage !== undefined && !reachesNewer(coverage, newer)) return gap;
+  const first =
+    coverage !== undefined &&
+    (coverage.ids.has(newer.id) || compareMessages(coverage.first, newer) <= 0)
+      ? coverage.first
+      : undefined;
+  if (first !== undefined && coverage !== undefined && reachesOlder(coverage, older)) {
+    return undefined;
   }
-  // A fresh cursor can restart a failed walk even if the new tail starts after the gap.
-  // Neither a cursorless replay nor the same replay overwrites a cursor further back.
-  return typeof before === "string" && before !== gap.replayBefore && (!startsAfter || gap.error)
-    ? { ...gap, before, error: false, newer: startsAfter ? newer : first, replayBefore: before }
-    : gap;
+  if (gap.kind === "unavailable") {
+    return first === undefined ? gap : gapBetween(older, first, before);
+  }
+  // A fresh cursor can restart a failed walk even if the replay has no turns near the gap.
+  if (
+    typeof before !== "string" ||
+    before === gap.replayBefore ||
+    before === gap.before ||
+    (first === undefined && !gap.error)
+  ) {
+    return gap;
+  }
+  return { ...gap, before, error: false, newer: first ?? newer, replayBefore: before };
+}
+
+function topAt(kind: PageableTop["kind"], before: string | null, replay: number): SettledTop {
+  return before === null ? { kind: "start" } : { before, kind, replay };
 }
 
 function topAfterReplay(
-  top: HistoryTop,
-  earlier: AgentHistory["replayEarlier"],
+  top: SettledTop,
+  earlier: EarlierCursor,
+  keptTurns: boolean,
   shouldProbe: boolean,
   replay: number
-): HistoryTop {
-  if (top.kind === "loading") return top.page;
-  if (top.kind === "page" || top.kind === "error" || top.kind === "start") return top;
-  const previous = top.kind === "probe" ? top.previous : top.kind;
-  if (earlier === null) return { kind: "start" };
-  if (typeof earlier === "string") {
-    return { before: earlier, kind: previous === "refreshing" ? "error" : "page", replay };
+): SettledTop {
+  if (top.kind === "page" || top.kind === "error") {
+    if (keptTurns || earlier === undefined) return top;
+  } else if (top.kind === "start" && keptTurns) {
+    return top;
   }
+  if (earlier !== undefined) return topAt("page", earlier, replay);
+  const previous =
+    top.kind === "probe" ? top.previous : top.kind === "unsupported" ? "unsupported" : "unknown";
   return shouldProbe ? { kind: "probe", previous } : { kind: previous };
 }
 
 export function acceptHistoryReplay(
   previous: HistoryTranscript,
   frames: readonly unknown[],
-  earlier: AgentHistory["replayEarlier"],
+  earlier: EarlierCursor,
   replay: number,
   responding: boolean | undefined,
   boundary: number | undefined
@@ -202,15 +230,15 @@ export function acceptHistoryReplay(
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)
       : EMPTY_HISTORY;
-  const kept = history.beforeReplay ?? previous.conversation.messages;
+  const kept =
+    boundary === undefined ? (history.beforeReplay ?? previous.conversation.messages) : [];
   let { gaps, pendingGap } = history;
   // A cursorless first subscription is not a rebuild. Explicit start is not a truncated tail.
   const rebuilt = history.beforeReplay !== undefined || replay > 1;
   const older =
-    pendingGap?.older ??
-    (boundary === undefined && (rebuilt || typeof earlier === "string") ? kept.at(-1) : undefined);
+    pendingGap?.older ?? (rebuilt || typeof earlier === "string" ? kept.at(-1) : undefined);
   const coverage = older !== undefined || gaps.length > 0 ? messageCoverage(frames) : undefined;
-  if (coverage !== undefined && gaps.length > 0) {
+  if (gaps.length > 0 && (coverage !== undefined || typeof earlier === "string")) {
     gaps = gaps.flatMap((gap) => gapAfterReplay(gap, coverage, earlier) ?? []);
   }
   let inline = false;
@@ -229,22 +257,67 @@ export function acceptHistoryReplay(
       if (gaps.at(-1)?.older.id === older.id) {
         pendingGap = undefined;
       } else if (coverage !== undefined) {
-        gaps = [...gaps, gapBetween(older, coverage.first, earlier ?? pendingGap?.before)];
+        gaps = [
+          ...gaps,
+          gapBetween(
+            older,
+            coverage.first,
+            earlier ?? pendingGap?.before,
+            earlier ?? pendingGap?.replayBefore
+          ),
+        ];
         pendingGap = undefined;
       } else if (pendingGap === undefined) {
-        pendingGap = { before: earlier, keptIds: new Set(kept.map(({ id }) => id)), older };
-      } else if (typeof earlier === "string" && earlier !== pendingGap.before) {
-        pendingGap = { ...pendingGap, before: earlier };
+        pendingGap = {
+          before: earlier,
+          keptIds: new Set(kept.map(({ id }) => id)),
+          older,
+          replayBefore: earlier,
+        };
+      } else if (
+        typeof earlier === "string" &&
+        pendingGap.before === pendingGap.replayBefore &&
+        earlier !== pendingGap.before
+      ) {
+        pendingGap = { ...pendingGap, before: earlier, replayBefore: earlier };
       }
     }
   }
-  // An inline cursor cannot replace the cursor at the top of the transcript.
-  const replayEarlier =
+  const topEarlier =
     inline || gaps.some((gap) => gap.kind === "gap" && gap.replayBefore === earlier)
       ? undefined
       : earlier;
-  // Start in an empty view does not prove that a later tail starts there.
-  const top = kept.length === 0 && history.top.kind === "start" ? EMPTY_HISTORY.top : history.top;
+  // An empty replay's tail cursor can recover a dead top or gap. It does not describe the
+  // boundary of either until a page is read, so leave a working top and inline walk in place.
+  const replacement = coverage === undefined && typeof earlier === "string" ? earlier : topEarlier;
+  const replayEarlier =
+    replacement === undefined ? history.replayEarlier : { before: replacement, replay };
+  const firstHeld = kept[0];
+  let top = history.top.kind === "loading" ? history.top.page : history.top;
+  if (
+    topEarlier === null &&
+    firstHeld !== undefined &&
+    coverage !== undefined &&
+    reachesOlder(coverage, firstHeld)
+  ) {
+    top = { kind: "start" };
+  } else if (
+    firstHeld !== undefined &&
+    top.kind === "error" &&
+    top.awaitingReplay &&
+    replacement !== undefined &&
+    replacement !== top.before
+  ) {
+    top = topAt("error", replacement, replay);
+  } else {
+    top = topAfterReplay(
+      top,
+      topEarlier,
+      firstHeld !== undefined,
+      responding !== false && earlier === undefined,
+      replay
+    );
+  }
   return {
     conversation: mergeReplay(
       boundary === undefined
@@ -260,12 +333,7 @@ export function acceptHistoryReplay(
         loadingGap: undefined,
         pendingGap,
         replayEarlier,
-        top: topAfterReplay(
-          top,
-          replayEarlier,
-          responding !== false && earlier === undefined,
-          replay
-        ),
+        top,
       },
       previous.conversation
     ),
@@ -294,61 +362,100 @@ export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): 
         ...history,
         top: {
           kind: "loading",
-          page: read.cursor.kind === "error" ? { ...read.cursor, kind: "page" } : read.cursor,
+          page:
+            read.cursor.kind === "error"
+              ? { before: read.cursor.before, kind: "page", replay: read.cursor.replay }
+              : read.cursor,
         },
       }
     : { ...history, loadingGap: read.cursor };
 }
 
-function fillGap(
+function fillGaps(
   gaps: readonly HistoryGap[],
-  gap: PageableGap,
-  frames: readonly unknown[],
-  earlier: string | null | undefined
+  read: HistoryPageRead,
+  coverage: MessageCoverage | undefined,
+  next: string | undefined,
+  addedTurns: boolean
 ): readonly HistoryGap[] {
-  const coverage = messageCoverage(frames);
-  const first = coverage?.first;
-  const reached = coverage !== undefined && reachesOlder(coverage, gap.older);
-  const more = typeof earlier === "string" && earlier !== gap.before;
-  return gaps.flatMap((candidate) => {
-    if (candidate !== gap) return [candidate];
-    if (reached) return [];
+  return gaps.flatMap((gap) => {
+    const requested = gap.kind === "gap" && read.kind === "gap" && gap === read.cursor;
+    const reached =
+      coverage !== undefined &&
+      (requested ||
+        (gap.kind === "gap" && gap.before === read.cursor.before) ||
+        reachesNewer(coverage, gap.newer)) &&
+      reachesOlder(coverage, gap.older);
+    if (!requested) return reached ? [] : [gap];
+    if (reached && addedTurns) return [];
+    const first = coverage?.first;
     return [
       {
         ...gap,
-        before: more ? earlier : gap.before,
-        error: !more,
-        newer: first !== undefined && compareMessages(first, gap.newer) <= 0 ? first : gap.newer,
+        before: next ?? gap.before,
+        error: next === undefined || !addedTurns,
+        newer:
+          addedTurns && first !== undefined && compareMessages(first, gap.newer) <= 0
+            ? first
+            : gap.newer,
       },
     ];
   });
+}
+
+function pendingAfterPage(
+  pending: PendingGap | undefined,
+  before: string,
+  coverage: MessageCoverage | undefined,
+  next: string | undefined
+): PendingGap | undefined {
+  // A read from this tail (or its next page) covers the pending interval only when it
+  // reaches back to a retained turn. An unrelated older page cannot prove that.
+  if (pending === undefined || pending.before !== before) return pending;
+  if (coverage !== undefined && reachesOlder(coverage, pending.older)) return undefined;
+  return next === undefined ? pending : { ...pending, before: next };
 }
 
 export function acceptHistoryPage(
   { conversation, history }: HistoryTranscript,
   read: HistoryPageRead,
   frames: readonly unknown[],
-  earlier: string | null | undefined,
+  earlier: EarlierCursor,
   replay: number
 ): HistoryTranscript {
-  const pages = history.pages + 1;
   const merged = mergeHistory(conversation, frames);
-  if (read.kind === "gap") {
-    return {
-      conversation: merged,
-      history: {
-        ...history,
-        gaps: fillGap(history.gaps, read.cursor, frames, earlier),
-        loadingGap: undefined,
-        pages,
-      },
-    };
+  const addedTurns = merged.messages !== conversation.messages;
+  const { before } = read.cursor;
+  const next = typeof earlier === "string" && earlier !== before ? earlier : undefined;
+  const { gaps, pendingGap } = history;
+  const coverage =
+    gaps.length > 0 || pendingGap?.before === before ? messageCoverage(frames) : undefined;
+  const firstHeld = conversation.messages[0];
+  let { top } = history;
+  if (read.kind === "top") {
+    top = addedTurns
+      ? topAt("page", earlier ?? null, replay)
+      : topAt("error", next ?? before, replay);
+  } else if (
+    addedTurns &&
+    top.kind === "unknown" &&
+    firstHeld !== undefined &&
+    coverage !== undefined &&
+    reachesOlder(coverage, firstHeld)
+  ) {
+    // A gap page can establish the top if no replay ever gave us one.
+    top = topAt("page", earlier ?? null, replay);
   }
-  const top: HistoryTop =
-    typeof earlier === "string" ? { before: earlier, kind: "page", replay } : { kind: "start" };
   return {
     conversation: merged,
-    history: { ...history, pages, top },
+    history: {
+      ...history,
+      gaps: gaps.length === 0 ? gaps : fillGaps(gaps, read, coverage, next, addedTurns),
+      loadingGap: undefined,
+      pages: history.pages + 1,
+      pendingGap: pendingAfterPage(pendingGap, before, coverage, next),
+      top,
+    },
   };
 }
 
@@ -369,20 +476,19 @@ export function rejectHistoryPage(
     };
   }
   const { before, replay: cursorReplay } = read.cursor;
+  const replacement = history.replayEarlier;
   const fresh =
-    noAnswer && replay > cursorReplay && history.replayEarlier !== before
-      ? history.replayEarlier
-      : undefined;
-  const resubscribe =
     noAnswer &&
-    fresh === undefined &&
-    history.gaps.length === 0 &&
-    history.pendingGap === undefined;
-  const top: HistoryTop =
-    fresh === null
-      ? { kind: "start" }
-      : resubscribe
-        ? { kind: "refreshing" }
-        : { before: fresh ?? before, kind: "error", replay };
+    replacement !== undefined &&
+    replacement.replay > cursorReplay &&
+    replacement.before !== before
+      ? replacement.before
+      : undefined;
+  const awaitingReplay = noAnswer && fresh === undefined;
+  const resubscribe =
+    awaitingReplay && history.gaps.length === 0 && history.pendingGap === undefined;
+  const top: HistoryTop = awaitingReplay
+    ? { awaitingReplay: true, before, kind: "error", replay }
+    : topAt("error", fresh === undefined ? before : fresh, replay);
   return { history: { ...history, top }, resubscribe };
 }

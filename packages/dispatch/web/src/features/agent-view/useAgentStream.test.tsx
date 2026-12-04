@@ -324,8 +324,7 @@ test("an expired history cursor falls back to the newer replay on the next press
     act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
     const second = sockets.latest();
     act(() => second.open());
-    // The new replay overlaps the retained tail, so this cursor is for the top.
-    replay(second, PLANNER, { earlier: "new host", frames: [turn("live", 3, 2)] });
+    replay(second, PLANNER, { earlier: "new host" });
     await act(() => pressEarlier(result.current));
     expect(read.mock.calls.map((call) => call[1])).toEqual([
       "old host",
@@ -345,6 +344,131 @@ test("an expired history cursor falls back to the newer replay on the next press
       "live",
     ]);
     expect(result.current.history.control).toBeUndefined();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test.each(["press first", "replay first"])(
+  "an empty Claude Code restart replay preserves a retryable top (%s)",
+  async (order) => {
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockRejectedValueOnce(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }))
+      .mockResolvedValueOnce({
+        frames: Array.from({ length: 10 }, (_, index) => turn(`t${index + 1}`, index + 1, 1)),
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+      });
+    try {
+      const { result } = renderStream(PLANNER);
+      const first = sockets.latest();
+      act(() => first.open());
+      responder(first, PLANNER, true);
+      replay(first, PLANNER, {
+        earlier: "old before t11",
+        frames: Array.from({ length: 30 }, (_, index) =>
+          turn(`t${index + 11}`, index + 11, index + 11)
+        ),
+      });
+
+      let socket = first;
+      if (order === "replay first") {
+        act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+        socket = sockets.latest();
+        act(() => socket.open());
+        responder(socket, PLANNER, true);
+        replay(socket, PLANNER, { earlier: "restarted tail" });
+      }
+      await act(() => pressEarlier(result.current));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["old before t11"]);
+      expect(result.current.history.control).toMatchObject({ error: true, kind: "page" });
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+        Array.from({ length: 30 }, (_, index) => `t${index + 11}`)
+      );
+
+      if (order === "press first") {
+        responder(socket, PLANNER, true);
+        expect(result.current.history.control).toMatchObject({ disabled: true, kind: "page" });
+        replay(socket, PLANNER, { earlier: "restarted tail" });
+      }
+      await act(() => pressEarlier(result.current));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["old before t11", "restarted tail"]);
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+        Array.from({ length: 40 }, (_, index) => `t${index + 1}`)
+      );
+      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+
+      liveFrame(socket, PLANNER, turn("t41", 41, 41));
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+        Array.from({ length: 41 }, (_, index) => `t${index + 1}`)
+      );
+      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test("a turn received before the missing first replay stays on the older side of a gap", async () => {
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockResolvedValueOnce({
+      earlier: "before t3",
+      frames: [turn("t3", 3, 1), turn("t4", 4, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    })
+    .mockResolvedValueOnce({
+      frames: [turn("t1", 1, 1), turn("t2", 2, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    responder(first, PLANNER, true);
+    liveFrame(first, PLANNER, turn("t3", 3, 3));
+    expect(result.current.replays).toBe(0);
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, {
+      earlier: "before t5",
+      frames: [turn("t5", 5, 5), turn("t6", 6, 6)],
+    });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t5", "t6"]);
+    expect(result.current.history.control).toBeUndefined();
+    expect(result.current.history.gaps).toMatchObject([{ beforeMessageId: "t5", kind: "gap" }]);
+
+    await act(() => {
+      const gap = result.current.history.gaps[0];
+      if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+      return gap.load();
+    });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+    ]);
+    expect(result.current.history.gaps).toEqual([]);
+
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["before t5", "before t3"]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+    ]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
   } finally {
     read.mockRestore();
   }
