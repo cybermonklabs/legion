@@ -399,7 +399,7 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // `admission.held` still names the held word beside it. Else, an issue whose word this table
 // serves under `blocked` reads that sentence rather than the sentence of the links or children
 // that hold it: closing those would not free it while that word stands, so `why` and
-// `admission.held` name one cause. The words served there are the six the ladder reads before
+// `admission.held` name one cause. Those served there are the words the ladder reads before
 // dispatch_blocker (record.HeldBefore), and a test holds the two lists equal. Else — the word is
 // dispatch_blocker, children_first or a later one, or the issue has no held row — it reads
 // blockedReason, whose own text names the links and children.
@@ -412,13 +412,13 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // verifying, which whyStates answers `waiting` before it reads a held word (closeWaitReason). The
 // state word is `unlisted` and not `held`, because `held` is a phase of the workflow, whose issues
 // the daemon has started: one held from a phase that keeps a slot stands in `admission.active`, or
-// in `admission.waiting` while it waits on another issue (blockers.waitsOf). at_work and
-// close_waits have their entries all the same, since the table serves under `unlisted` every word
-// but dispatch_blocker and children_first: the issues that read at_work stand in accepting, retro
-// or merging and are not held (record.HeldAtWork), one whose work runs in a tree that runs is
+// in `admission.waiting` while it waits on another issue (blockers.waitsOf). So the table holds an
+// entry, served under `unlisted`, for every word but those three, close_waits among them: an
+// issue that carried one of the three under `unlisted` would read the fallback, and none does.
+// at_work's entry is served to few issues: the issues that read at_work stand in accepting, retro
+// or merging and are not held (record.HeldAtWork), and one whose work runs in a tree that runs is
 // served no answer at all (atWorkInSlotlessPhase), so that entry is served only to a member in
-// accepting, retro or merging of a tree that runs nothing, and close_waits's entry is served to
-// none, since an issue in verifying reads `waiting` first.
+// accepting, retro or merging of a tree that runs nothing.
 //
 // The fallback is unclassified's sentence, the ladder's own last word, which says that no rule
 // of the held list names what the issue waits for. An unlisted issue whose word the table lacks,
@@ -472,10 +472,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
 			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
-	}},
-	record.HeldCloseWaits: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
-		return "Its pull request merged and its close waits, in a phase no role works that keeps no admission slot, " +
-			"and the waiting line does not carry it."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

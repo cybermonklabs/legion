@@ -1723,9 +1723,10 @@ type SuperviseRequest struct {
 // issue's branch, legion/<KEY>, Base, the branch it merged into, both fetched before the working
 // copy moves to the bookmark, and MergedHead, the final head the issue's last pull request merged,
 // which the start subtracts so that pull request's commits are not read as work the workspace alone
-// holds (runtime.StartAt). MergedHead is optional in the record: a row an earlier release wrote
-// carries none and decodes with it empty, and the start's caller then reads the head from GitHub
-// (the daemon's supervise).
+// holds (runtime.StartAt). MergedHead is optional in the record: a start written while the issue's
+// merge snapshot named no head carries none (workflow's nextChangeStartAt copies Merge.Head), and
+// the start's caller then takes the head the snapshot names at its attempt, else reads it from
+// GitHub (the daemon's startMergedHead).
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
@@ -2377,9 +2378,16 @@ type BranchFrom struct {
 
 // IssueBranchOf builds an issue's branch row: the row of the issue's generation, with From set
 // from its merge snapshot where that generation is a next change (Issue.NextChange is the
-// generation) and a merge stands, and nil for any other generation. Task 6 routes the branch's
-// construction sites through it; until then admit and the engine build IssueBranch directly, with
-// no From.
+// generation) and a merge stands, and nil for any other generation. The engine builds the row of
+// every first phase here (workflow's gateOpened), so the first phase of a next change queues a
+// row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
+// tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
+// re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
+// readmit), and a root on a next change kept its opened design gate, which says it ran
+// (QueuedRoot). A member past admitted that a re-admitted tree's first run brings back (admit's
+// startMidPhaseMembers) keeps its own generation, so it can stand on a next change: that change's
+// first phase queued its row with From already, and the later row, with none, moves no branch
+// GitHub has (the daemon's issueBranch).
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
 	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.Merge.Merged() {

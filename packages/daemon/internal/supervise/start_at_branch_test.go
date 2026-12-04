@@ -35,6 +35,24 @@ func startRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused start-at-branch: %s: %w", testToken, reason, runtime.ErrStartAtRefused)
 }
 
+// markUnavailableLine is the message a failed send is logged under where its error is classed
+// runtime.OutcomeBranchStartMarkUnavailable (sendOutcome, table.go's refused): the daemon's store
+// could not read or write the issue's mark of its start at the branch. A send failed by the
+// transport (runtime.OutcomeTransportLost) is charged nothing and sent again as this one is, so
+// the line is what tells the two apart.
+const markUnavailableLine = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; " +
+	"the prompt was never sent and the delivery waits"
+
+// wantMarkUnavailable fails the test unless the send h made failed once, logged at warning level
+// under markUnavailableLine with the store's own error (errBoom) in the line.
+func (h *harness) wantMarkUnavailable() {
+	h.t.Helper()
+	if lines := h.logs.lines("level=WARN", `msg="`+markUnavailableLine+`"`, errBoom.Error()); len(lines) != 1 {
+		h.t.Fatalf("logged %v, want one warning that the store could not read or write the mark, carrying %q; the warnings logged:\n%s",
+			lines, errBoom, strings.Join(h.logs.lines("level=WARN"), "\n"))
+	}
+}
+
 // restoredOwedStart is a daemon restarted over a ready claim that holds a task of a next change,
 // written before the generation's start at the branch ran, whose start of the working copy at the
 // branch no earlier daemon answered (Delivery.StartAt, Started nil). It carries no news. The
@@ -364,7 +382,8 @@ func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
 // begins the task's turn before the mark stands. The start's answer is kept all the same, since the
 // working copy moved, so the task's next send moves nothing again, writes the mark again before
 // its own prompt, and still begins with what moved. Nothing is charged: the far side refused
-// nothing.
+// nothing. The failed send is logged as the store's failure (markUnavailableLine), not as the
+// transport's loss, which is charged nothing either.
 func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 	failing := true
 	var reads int
@@ -391,6 +410,7 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 	h.wantCalls("AdoptWorkingCopy", 0)
 	h.wantPrompts(0)
 	h.wantBudgets(Budgets{})
+	h.wantMarkUnavailable()
 	if kept := h.pending().StartAt.Started; kept == nil || *kept != movedTo {
 		t.Fatalf("the delivery keeps the start as %+v after the mark failed, want the shim's answer %+v", kept, movedTo)
 	}
@@ -417,7 +437,8 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 // of the generation started the working copy at the branch, and a worker may have worked in it
 // since, so the send starts nothing, writes no mark, and its task goes without the sentences of a
 // start it did not make. A mark that cannot be read starts nothing and sends nothing either: a start
-// made blind could move that worker's work.
+// made blind could move that worker's work. That failed send is logged as the store's failure
+// (markUnavailableLine), not as the transport's loss.
 func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 	t.Run("the mark stands at the task's generation", func(t *testing.T) {
 		var asked []Delivery
@@ -462,6 +483,7 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 		h.wantCalls("AdoptWorkingCopy", 0)
 		h.wantPrompts(0)
 		h.wantBudgets(Budgets{})
+		h.wantMarkUnavailable()
 		if kept := h.pending().StartAt; kept.Started != nil {
 			t.Fatalf("the delivery keeps the start as %+v, want it still owed", kept)
 		}

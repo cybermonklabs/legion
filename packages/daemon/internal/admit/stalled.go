@@ -481,7 +481,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
 // is a merged issue whose close waits in verifying, for its checks, its production check, a defect
 // or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits, dispatch://INFRA-5580 D1). R5's
+// (close_waits). R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
 // of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
 // line's own membership, an entry holding no slot (record.LineEntry.Holds), and

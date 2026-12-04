@@ -539,10 +539,10 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 // merge: the check it has stands, recorded or open, and no second check is opened over it, no
 // second bound row queued, no look started, and the second done frees the pod, since the check of
 // its merge has closed (checkOfMerge, for openCheck and for podFree). That holds for a recorded
-// check that main opened, with its OpenedGeneration and no Generation, and for one an older binary
-// opened and closed before this release, which the boot gave no generation, since it gives one to
-// an open check alone: both of its fields stay 0, and the merge alone decides it. A rerun's merge,
-// of another pull request, still replaces a check (openCheck;
+// check that the release before this one opened, with its OpenedGeneration and no Generation, and
+// for one an older binary opened and closed before this release, which the boot gave no
+// generation, since it gives one to an open check alone: both of its fields stay 0, and the merge
+// alone decides it. A rerun's merge, of another pull request, still replaces a check (openCheck;
 // TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
 func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	t.Parallel()
@@ -554,7 +554,7 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 		opened, generation uint64
 	}{
 		{name: "a check this release opened and recorded", opened: 7, generation: 7},
-		{name: "a recorded check main opened, with no generation of this release", left: "generation = 0", opened: 7},
+		{name: "a recorded check the release before this one opened, with no generation of this release", left: "generation = 0", opened: 7},
 		{name: "a recorded check an older binary opened and closed before this release",
 			left: "opened_generation = null, look_id = null, look_id_look = null, look_id_opened_at = null, generation = 0"},
 	} {

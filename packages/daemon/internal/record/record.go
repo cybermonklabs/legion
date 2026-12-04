@@ -2306,7 +2306,11 @@ func LetsImplementationMove(pr *PullRequest) bool {
 
 // IssueMerged reports whether pr records the issue's own merge: merged, and not into another
 // issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
-// request recorded is no merge. Every reader that asks whether the issue's work merged asks it.
+// request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
+// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
+// their own fields: the merge evidence over a MergeEvidencePullRequest's State and
+// MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
+// columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
