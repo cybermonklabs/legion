@@ -58,8 +58,9 @@ export function CopyButton({
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
   // press follows the focus meanwhile (`followFocus`). `copyText`'s fallback, which runs where
   // the clipboard is missing or refuses, puts the focus in a temporary text box
-  // (`COPY_FALLBACK_ATTRIBUTE`) and removes it, which leaves the focus on the document
-  // (`focusOnDocument`). That loss is the copy's own, so the focus goes back where `followFocus`
+  // (`COPY_FALLBACK_ATTRIBUTE`) and gives it back to the element that had it once the box goes,
+  // or leaves it on the document (`focusOnDocument`) where that was the body or an element that
+  // had left the page. That move is the copy's own, so the focus then goes where `followFocus`
   // says: right after `copy` returns, where the fallback ran at once, and once `status` leaves
   // `idle`, where it ran after the clipboard refused. A press clears `status` first, so a copy
   // that lands "Copied" while the last one still shows it changes `status` too. The copy is no
@@ -194,10 +195,16 @@ export function CopyButton({
 
 /** Where the focus has gone since a copy was pressed, and what stops the record. */
 interface FocusTrail {
-  /** Where the focus goes back to from `copyText`'s fallback box, as `followFocus` says. */
+  /** `copyText`'s fallback box, once it has taken the focus since the press, else null. */
+  readonly box: HTMLElement | null;
+  /** Where the focus goes back to from that box, as `followFocus` says. */
   readonly from: HTMLElement | null;
   /** The element the focus last landed on, or null where it has landed on none since the press. */
   readonly last: HTMLElement | null;
+  /** The element the box took the focus from, which the fallback gives it back to as the box
+   *  goes (`copyText`), or null where the focus was on the body or on an element that had left
+   *  the page. */
+  readonly taken: HTMLElement | null;
   readonly stop: () => void;
 }
 
@@ -216,16 +223,20 @@ interface FocusTrail {
  *  took away the control the reader moved to, or their click on plain text that nothing above
  *  takes a focus for, left it there, and it stays there. */
 function followFocus(button: HTMLElement): FocusTrail {
+  let box: HTMLElement | null = null;
   let from: HTMLElement | null = null;
   let last: HTMLElement | null = null;
+  let taken: HTMLElement | null = null;
   let moved = false;
   const record = (event: FocusEvent) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     last = target;
     if (!target.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
-    const taken = event.relatedTarget;
-    const held = taken instanceof HTMLElement && taken.isConnected ? taken : null;
+    const named = event.relatedTarget;
+    const held = named instanceof HTMLElement && named.isConnected ? named : null;
+    box = target;
+    taken = held;
     from = !moved && (held === null || held.contains(button)) ? button : held;
   };
   document.addEventListener("focusin", record);
@@ -238,11 +249,17 @@ function followFocus(button: HTMLElement): FocusTrail {
     }
   );
   return {
+    get box() {
+      return box;
+    },
     get from() {
       return from;
     },
     get last() {
       return last;
+    },
+    get taken() {
+      return taken;
     },
     stop: () => {
       document.removeEventListener("focusin", record);
@@ -251,10 +268,15 @@ function followFocus(button: HTMLElement): FocusTrail {
   };
 }
 
-/** Gives a focus on the document back to `from` (`FocusTrail`) once `copyText`'s fallback box has
- *  taken it and left the page. */
+/** Gives the focus back to `from` (`FocusTrail`) once `copyText`'s fallback box has taken it and
+ *  left the page, where nothing has taken it since but the fallback's own give-back: the focus is
+ *  on the document, or on the element the box took it from (`taken`), where the fallback put it
+ *  back. That element is `from` itself, but where Safari's pointer press had left the focus on an
+ *  element that holds the button, whose focus the press put there too. */
 function returnFocus(trail: FocusTrail): void {
-  const { from, last } = trail;
-  if (last === null || last.isConnected || !last.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
-  if (from?.isConnected && focusOnDocument()) from.focus();
+  const { box, from, last, taken } = trail;
+  if (box === null || box.isConnected || from === null || !from.isConnected) return;
+  if (last !== box && (taken === null || last !== taken)) return;
+  const active = document.activeElement;
+  if (active !== from && (focusOnDocument() || active === taken)) from.focus();
 }

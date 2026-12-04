@@ -1,8 +1,9 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
@@ -26,7 +27,8 @@ import {
 import { reviewReadKeys } from "../doc/review-reads";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import type { AskPress } from "./ask-writes";
+import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
@@ -193,9 +195,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * document's header chip reads that key at those versions, it shows the refusal and opens
  * Request changes with Dispatch's reason. Otherwise the request's own alert shows the refusal.
  *
- * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
- * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
- * column while the answer is out or refused, so the column shows the refusal.
+ * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`, the Inbox's answer
+ * writes): the row leaves the Inbox as it goes and comes back if Dispatch refuses it, and the
+ * Inbox holds the ask under the column while the answer is out or refused, so the column shows
+ * the refusal.
  */
 export function ApprovalRequestReview({
   artifact,
@@ -215,9 +218,10 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const approveButton = useRef<HTMLButtonElement>(null);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
-  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
+  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
     label: (press) => `Approval of ${press.names}`,
     method: "POST",
     write: (press, bounds) =>
@@ -244,7 +248,7 @@ export function ApprovalRequestReview({
     },
   });
   const refusal =
-    approve.isError && !isSpecFormRefusal(approve.error)
+    approve.error !== null && !isSpecFormRefusal(approve.error)
       ? approve.error
       : chipShowsFormRefusal
         ? undefined
@@ -269,23 +273,24 @@ export function ApprovalRequestReview({
       </ul>
       {awaitsReview(documents) ? (
         <button
-          // While the answer is out a press does nothing, and the button keeps the focus: a
-          // `disabled` button drops it to the page.
-          aria-disabled={approve.isPending || undefined}
+          // While the answer is out Approve is held (`heldPress`): `aria-disabled`, a press of it
+          // doing nothing, so the button keeps the focus, where a `disabled` button drops it to
+          // the page.
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
-          onClick={(event) => {
-            if (approve.isPending) return;
-            const button = event.currentTarget;
+          ref={approveButton}
+          {...heldPress(approve.isPending, () =>
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);
+              // The surface pressed is Approve itself.
+              const button = approveButton.current;
               approve.mutate({
                 ask,
-                at: pressOn(refusalSurface, versions, (node) => button.contains(node)),
+                at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
-            });
-          }}
+            })
+          )}
           type="button"
         >
           {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
