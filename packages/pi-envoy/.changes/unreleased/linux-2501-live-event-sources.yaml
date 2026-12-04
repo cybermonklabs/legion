@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-  The Dispatch live view shows the words and sources of Oh My Pi background results, notices,
-  and context. A long row opens to its text. An incoming IRC message names the agent that sent it.
+  The Dispatch live view shows the words of Oh My Pi background results, notices, and context.
+  Events with known Oh My Pi or Legion sources name the feature that sent them. An incoming IRC
+  message names the agent that sent it.
   Replay restores events from the retained transcript without sending raw metadata or image data.
   The view keeps journal order when display timestamps disagree. Switching to a different branch
   replaces the live and replayed conversation with the selected branch.

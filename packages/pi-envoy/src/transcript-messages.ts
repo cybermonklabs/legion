@@ -136,8 +136,50 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi session persistence error";
     case "skill-prompt":
       return "Oh My Pi skill prompt";
+    case "advisor":
+      return "Oh My Pi advisor";
+    case "autoresearch-resume":
+      return "Oh My Pi autoresearch";
+    case "chillax-notice":
+      return "Oh My Pi chillax keyword";
+    case "gemini-tool-call-reminder":
+      return "Oh My Pi Gemini stream guard";
+    case "goal-continuation":
+    case "goal-mode-context":
+      return "Oh My Pi goal mode";
+    case "image-attachment":
+      return "Oh My Pi image attachment notice";
+    case "live-delegation":
+      return "Oh My Pi live voice delegation";
+    case "memory-recall":
+    case "memory-recall-changes":
+      return "Oh My Pi memory";
+    case "model-fallback-notice":
+      return "Oh My Pi turn recovery";
+    case "orchestrate-notice":
+      return "Oh My Pi orchestrate keyword";
+    case "resolve-reminder":
+      return "Oh My Pi preview resolution";
+    case "session-transfer":
+      return "Oh My Pi session transfer";
+    case "settings-notice":
+      return "Oh My Pi settings notice";
+    case "thinking-loop-redirect":
+      return "Oh My Pi thinking-loop redirect";
+    case "todo-error-reminder":
+      return "Oh My Pi todo error reminder";
+    case "ttsr-injection":
+      return "Oh My Pi time-traveling stream rules";
+    case "workflow-notice":
+      return "Oh My Pi workflowz keyword";
+    case "xdev-mount-notice":
+      return "Oh My Pi xdev mount notice";
     case "legion-phase-reminder":
       return "Legion phase reminder";
+    case "legion-cyber-policy-retry":
+      return "Legion cyber policy retry";
+    case "legion-stall-restart":
+      return "Legion stall restart";
     default:
       return "Oh My Pi plug-in or hook context";
   }
