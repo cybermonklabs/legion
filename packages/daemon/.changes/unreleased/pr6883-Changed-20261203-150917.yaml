@@ -2,4 +2,4 @@ kind: Changed
 body: 'The worker image''s test Postgres (`legion-testpg`) allows 1007 connections, down from 1015, because a Dispatch server now opens up to 123 connections: the retired embeddings project-key fill''s lease left its lease pool.'
 time: 2026-12-03T15:09:17Z
 custom:
-    Issue: INFRA-7373
+    Issue: pr6883

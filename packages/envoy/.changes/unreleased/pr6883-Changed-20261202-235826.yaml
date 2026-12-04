@@ -12,4 +12,4 @@ body: |-
   123 connections to Postgres, and envoy-infra's `dispatchConnectionsPerPod` is 123.
 time: 2026-12-02T23:58:26Z
 custom:
-    Issue: INFRA-7373
+    Issue: pr6883
