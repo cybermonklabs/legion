@@ -179,7 +179,12 @@ def tag_sets(module: Path, goos: str, goarch: str) -> list:
         raise SystemExit(f"go_build_tags.py: {module} holds no .go file")
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
     every = sorted(set().union(*own.values()))
-    dirs = sorted({path.parent for path in files})
+    # covered is consulted only for the files in own that carry tags (the loop below), so list just
+    # the directories that hold a tagged file: go list -find reads each directory on its own, so
+    # those files get the same answer as listing every directory of the module would. A module
+    # with no tagged file lists every directory still, so a go command runs as the table imports
+    # this, as before, and covered, which nothing then consults, is the same.
+    dirs = sorted({path.parent for path, tags in own.items() if tags}) or sorted({path.parent for path in files})
     sets = [every]
     covered = compiled(module, goos, goarch, every, dirs)
     for path, tags in own.items():
