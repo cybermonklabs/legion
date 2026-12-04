@@ -626,22 +626,32 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const issues, build = 80000, "legion-envoy-running"
-	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
-		insert into issues (key, project_key, number, title, status, rank, created_by)
-		select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'
-		from generate_series(1, 80000) as n;
-		insert into issue_facts (project_key, issue_key, opened_at, written_build)
-		select 'PL', 'PL-' || n, now() - make_interval(hours => n), 'legion-envoy-running' from generate_series(1, 80000) as n;
-		insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
-		select 'PL-' || n, 'PL', now() - make_interval(hours => n), 'architect', 'out_of_tree', 'legion-envoy-running'
-		from generate_series(1, 80000) as n;
-		analyze issues;
-		analyze issue_facts;
-		analyze issue_filings;
-	`); err != nil {
-		t.Fatalf("seed the project's issues, rows and filings: %v", err)
+	// The seed's parts and each deletion log their elapsed time, so a CI run shows what the test's
+	// time goes to.
+	seeded := time.Now()
+	var parts []string
+	for _, part := range []struct{ name, statement string }{
+		{"the project and its issues", `
+			insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
+			insert into issues (key, project_key, number, title, status, rank, created_by)
+			select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'
+			from generate_series(1, 80000) as n`},
+		{"the rows", `
+			insert into issue_facts (project_key, issue_key, opened_at, written_build)
+			select 'PL', 'PL-' || n, now() - make_interval(hours => n), 'legion-envoy-running' from generate_series(1, 80000) as n`},
+		{"the filings", `
+			insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
+			select 'PL-' || n, 'PL', now() - make_interval(hours => n), 'architect', 'out_of_tree', 'legion-envoy-running'
+			from generate_series(1, 80000) as n`},
+		{"the analyze", `analyze issues; analyze issue_facts; analyze issue_filings`},
+	} {
+		started := time.Now()
+		if _, err := pool.Exec(ctx, part.statement); err != nil {
+			t.Fatalf("seed the project's issues, rows and filings (%s): %v", part.name, err)
+		}
+		parts = append(parts, fmt.Sprintf("%s %s", part.name, time.Since(started).Round(time.Millisecond)))
 	}
+	t.Logf("the seed took %s: %s", time.Since(seeded).Round(time.Millisecond), strings.Join(parts, ", "))
 	keys := make([]string, issues)
 	for n := range keys {
 		keys[n] = fmt.Sprintf("PL-%d", n+1)
@@ -657,17 +667,23 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 		t.Fatalf("begin the deletions: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	started := time.Now()
 	stated, err := deleteStaleRows(ctx, tx, ProjectWrite{Project: "PL", Stated: keys}, computed)
 	if err != nil {
 		t.Fatalf("deleteStaleRows: %v", err)
 	}
+	t.Logf("deleteStaleRows took %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	whole, err := deleteStaleProjectRows(ctx, tx, ProjectWrite{Project: "PL", Whole: true}, computed)
 	if err != nil {
 		t.Fatalf("deleteStaleProjectRows: %v", err)
 	}
+	t.Logf("deleteStaleProjectRows took %s", time.Since(started).Round(time.Millisecond))
+	started = time.Now()
 	if err := deleteStaleFilings(ctx, tx, FilingsWrite{Project: "PL", Filings: filings, Whole: true}); err != nil {
 		t.Fatalf("deleteStaleFilings: %v", err)
 	}
+	t.Logf("deleteStaleFilings took %s", time.Since(started).Round(time.Millisecond))
 	var left int
 	if err := tx.QueryRow(ctx, `select count(*) from issue_filings where project_key = 'PL'`).Scan(&left); err != nil {
 		t.Fatalf("count the filings left: %v", err)
