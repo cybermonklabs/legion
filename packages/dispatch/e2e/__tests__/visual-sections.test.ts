@@ -12,6 +12,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { SHARED_CONTROL_HOLDERS } from "../../web/src/__tests__/shared-control-holders";
 import { phoneShotRoutes, reviewRoutes, shotRoutes } from "../review-routes";
 import {
   coveredIn,
@@ -392,6 +393,35 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "unshotParts entries are invalid");
   });
 
+  // V9
+  test("names a listed section for each `shot` entry of the classification", () => {
+    const shotEntries = Object.entries(SHARED_CONTROL_HOLDERS).filter(
+      (entry): entry is [string, Extract<(typeof entry)[1], { kind: "shot" }>] =>
+        entry[1].kind === "shot"
+    );
+    requireNonEmpty(shotEntries.length, "shot entries in SHARED_CONTROL_HOLDERS");
+
+    const problems: string[] = [];
+    for (const [key, entry] of shotEntries) {
+      const slash = entry.section.indexOf("/");
+      if (slash <= 0 || slash === entry.section.length - 1) {
+        problems.push(`${key}: section "${entry.section}" must be "<route>/<id>"`);
+        continue;
+      }
+      const route = entry.section.slice(0, slash);
+      const id = entry.section.slice(slash + 1);
+      const sections = shotSections[route];
+      if (sections === undefined) {
+        problems.push(`${key}: route "${route}" in "${entry.section}" is not in shotSections`);
+        continue;
+      }
+      if (!sections.some((section) => section.id === id)) {
+        problems.push(`${key}: section "${id}" is not listed under shotSections["${route}"]`);
+      }
+    }
+
+    failIfAny(problems, "shot entries in shared-control-holders.ts name unlisted sections");
+  });
   // V10
   test("keeps each scan-only page unshot with its reason", () => {
     requireNonEmpty(SCAN_ONLY_ROUTES.length, "required scan-only routes");
