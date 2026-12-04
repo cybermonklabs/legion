@@ -468,6 +468,8 @@ const parallelProjects = [
   // `document-way-back`'s row of the title form's Cancel and Save and `issue-page-h`'s of the
   // blocked-by editor's, each form closing under the press, the blocked-by row at 1440 px, where
   // the walk leaves the focus on the body, and at 390 px, where it focuses Details' sheet;
+  // `issue`'s row of Save route, the route editor closing under Save, whose walk focuses the
+  // page's main element, which holds the header's Details;
   // `issue-page-p`'s row of Copy issue key whose clipboard refuses, whose fallback box takes the
   // focus from the element the walk focused; `keyboard-agents`' row of the composer's Send, whose
   // walk focuses the row, and its row of Send pressed while the composer's send is out, which the
