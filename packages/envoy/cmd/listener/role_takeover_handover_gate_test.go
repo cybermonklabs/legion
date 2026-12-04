@@ -1221,16 +1221,17 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 // time, and one stored longer before the claim and never read would otherwise never reach the
 // claimant. The claim's own
 // handover is held (gateClaimDrainHeld), and the sweep's first pass finds no floor and leaves the
-// read of the consumer to its next. In the case the claim's time is two hours after the unread
-// message was stored, and the claimant receives it; it fails where the pass starts an hour before
-// the claim. The control is the same claim made at once, which both starts reach.
+// read of the consumer to its next. In the case the claim's time is four hours after the unread
+// message was stored, and the claimant receives it; it fails where the pass starts
+// maxRoleKeepWindow (three hours) before the claim. The control is the same claim made at once,
+// which both starts reach.
 func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		later time.Duration
 	}{
-		{name: "case: the claim comes two hours after the unread message", later: 2 * time.Hour},
+		{name: "case: the claim comes four hours after the unread message", later: 4 * time.Hour},
 		{name: "control: the claim comes at once"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

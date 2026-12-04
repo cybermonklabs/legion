@@ -511,8 +511,9 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // It is well inside the stream's age limit, so no record that is not finished ages out of the
 // stream for as long as some listener runs a pass of it at least every 72 hours less this, however
 // long the record lives (a handover record's life is the stream's retention); and short enough that
-// the hour a record copies from once that holder loses the role starts at most this much and one
-// sweep interval (roleWakeInterval) before the hour before it lost it. So a record nothing moves
+// the window a record copies from once that holder loses the role (each frame's keep window before
+// it lost it) starts at most this much and one sweep interval (roleWakeInterval) before that
+// window. So a record nothing moves
 // costs one write each time this has passed, whatever the number of listeners whose sweeps run its
 // passes, and no write in the sweeps between.
 const takeoverRecordRefresh = 15 * time.Minute
