@@ -182,7 +182,9 @@ globalThis.fetch = async (url, options) => {
   );
   expect(run.status).toBe(0);
   expect(run.stderr).toBe("");
-  expect(run.stdout).toContain("Read 65 page(s), IDs 1 through 64002. The scan exhausted the journal");
+  expect(run.stdout).toContain(
+    "Read 65 page(s), IDs 1 through 64002. The scan exhausted the journal"
+  );
   expect(run.stdout).toContain(`The scanned timestamps span ${sentAt} to ${latest}.`);
   expect(timingRow(run.stdout, "Message delivery", DATABASE_PART, "Configured login")).toContain(
     `| ${stamp(window.from)} to ${stamp(window.to)} | 1 | — | — | — |`
