@@ -506,14 +506,14 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
+				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
 					published = append(published, repos)
 					return nil
 				}}
 			left, err := backfillRepositories(ctx, repositoryBackfill{
-				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
 			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)

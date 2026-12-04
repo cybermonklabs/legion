@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -485,23 +486,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "prompts")
 	}
+	// Under a pane user the gate logs its own refusal and the boot goes on (prepareTmux), so a
+	// refusal here is that of a gate that reads the daemon's own Oh My Pi profile.
 	if plan.gate != nil {
 		if err := plan.gate(ctx); err != nil {
 			if ctx.Err() != nil {
 				log.Info("legion daemon stopped before its plugin gate passed", "project", cfg.Project)
 				return nil
 			}
-			if !paneUserNamed(cfg) {
-				return err
-			}
-			// Under a pane user the gate reads that user's Oh My Pi profile, which every pane
-			// loads and can write, and a pane cannot stop a boot: the gate made one attempt under
-			// a deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and
-			// each launch runs the gate again before its pane starts, failing with the same reason
-			// until the profile is put right (prepareTmux's launchGate). The refusal is the
-			// helper's, cut where the act read it (PaneAct), with the bytes it cut named.
-			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
-				"error", err.Error())
+			return err
 		}
 	}
 	// The credential every Dispatch call of the daemon's presents: the bearer dispatch_token_file
@@ -647,7 +640,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -788,11 +781,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st.Close()
 			return err
 		}
-		if err := reconfigureCloneCredential(boot, cfg, plan.tools, plan.paneActs, log); err != nil {
+		// The fix-up runs under a deadline of its own (cloneCredentialFixUpBound), on ctx's values
+		// but not its cancellation, as the boot's budget is: under a pane user a pane can stop its
+		// helper or hold git on a clone it owns, which costs the boot that deadline and no more.
+		// The boot's budget for the steps after it, openSupervision first, is made once it
+		// returns, so none of them shares what the fix-up spent.
+		if err := reconfigureCloneCredential(context.WithoutCancel(ctx), cfg, plan.tools, plan.paneActs, log); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
 		}
+		var cancelAfterFixUp context.CancelFunc
+		boot, cancelAfterFixUp = bootBudget(ctx)
+		defer cancelAfterFixUp()
 		if workflow != nil {
 			log.Info("legion workflow boot stage", "stage", "launcher")
 		}
@@ -1983,7 +1984,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
 		// Under a pane user every run of the gate, the boot's as each launch's, makes one attempt
 		// of the load probe under a deadline of its own (verifyBeforeLaunch): the profile it
-		// reads is one a pane writes, so the boot logs a refusal and goes on (run), and a pane
+		// reads is one a pane writes, so the boot logs a refusal and goes on (below), and a pane
 		// whose probe hangs, or that stops the gate's helper, holds the boot no longer than that
 		// one attempt. With no pane user the boot's gate waits a transient failure out
 		// (bootprobe.Daemon) and its refusal stops the boot.
@@ -2000,15 +2001,24 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			return verify(ctx)
 		}
 		if reads.pane != nil {
-			// Under a pane user the boot goes on past a gate that refuses (run), so each launch
+			// Under a pane user the boot goes on past a gate that refuses (below), so each launch
 			// runs the whole gate again as that user before its pane starts: the overlays' check,
 			// each of its runs under the run op's own bound, then the one attempt of the load
 			// probe. Launches that ask while a run is in flight share the next run (sharedGate),
 			// so the boot that relaunches every claim does not run the gate once per claim at once.
 			// A launch whose pane would not load Legion's plugins fails with the gate's reason,
 			// and one after the profile is put right starts, with no restart.
-			launches := &sharedGate{gate: p.gate}
+			//
+			// Where the boot's probe of the pane user ended before it answered (readTmux), the
+			// launch first runs that probe again, and is refused with its reason until a run of it
+			// answers with no fault (launchProbe), so no pane starts on a setup no probe has proven.
+			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
 			p.launchGate = func(ctx context.Context) error {
+				if unproven != nil {
+					if err := unproven.beforeLaunch(ctx); err != nil {
+						return err
+					}
+				}
 				if err := launches.run(ctx); err != nil {
 					return fmt.Errorf("the boot gate, run again as the pane user before this launch, refused it: %w", err)
 				}
@@ -2025,6 +2035,25 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		}
 		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 	}
+	if reads.pane != nil && p.gate != nil {
+		// Under a pane user the gate reads that user's Oh My Pi profile, which every pane loads
+		// and can write, and a pane cannot stop a boot: the gate made one attempt under a
+		// deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and each
+		// launch runs the gate again before its pane starts, failing with the same reason until
+		// the profile is put right (launchGate, which runs the gate as it was built above). The
+		// refusal is the helper's, cut where the act read it (PaneAct), with the bytes it cut
+		// named. A gate that a stop of the boot ended answers that end, which run reads.
+		gate := p.gate
+		p.gate = func(ctx context.Context) error {
+			err := gate(ctx)
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
+			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
+				"error", err.Error())
+			return nil
+		}
+	}
 	return nil
 }
 
@@ -2037,9 +2066,9 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 // file read and each read alone by image's Oh My Pi (capabilities.CheckOverlays), so a file a
 // pane's Oh My Pi would refuse refuses the boot, naming the key and the file, rather than every
 // launch that names it; under a pane user, whose Oh My Pi profile a pane writes, the boot logs
-// that refusal and goes on, and each launch runs this read again and fails with it (run,
-// prepareTmux's launchGate). Legion names no overlay of its own, so those lists are the whole of
-// a pane's PI_CONFIG_FILES.
+// that refusal and goes on, and each launch runs this read again and fails with it (prepareTmux's
+// gate and launchGate). Legion names no overlay of its own, so those lists are the whole of a
+// pane's PI_CONFIG_FILES.
 //
 // Each distinct file is read alone once and each distinct whole value is read once, over every
 // role and every arm (capabilities.OverlayReads, which the image probe's own read holds too).
@@ -2238,6 +2267,26 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 	return opts
 }
 
+// cloneCredentialFixUpBound is the deadline of the boot's clone credential fix-up
+// (reconfigureCloneCredential), which is the fix-up's own: run makes the boot's budget for the
+// steps after it once it returns, so no other step of the boot shares what it spent. Under a pane
+// user the fix-up is one act in that user's helper, which a pane can stop with SIGSTOP or hold on
+// a clone it owns — git blocked on a FIFO that a `.git/config` includes — and the boot goes on
+// past its failure, so this bound, and the end of a helper that does not stop after it
+// (paneuser.Switch), is what such a pane costs each boot. Two minutes, rather than the
+// configure-credential op's ten (paneuser.Bounds): the real helper fixed two clones in 1.34 s
+// through sudo, so two minutes holds well over a hundred clones, one per repository, and a clone
+// the fix-up did not reach keeps the helper it had until its repository's next provision writes
+// it again (workspace.Provision), which a boot that waited longer would buy little against. With
+// no pane user it bounds the same fix-up in the daemon's own process, whose failure stops the
+// boot. It is a variable registered with programbound, so a test that reads the fix-up's end
+// sets a short one of its own.
+var cloneCredentialFixUpBound = 2 * time.Minute
+
+func init() {
+	programbound.Register(&cloneCredentialFixUpBound)
+}
+
 // reconfigureCloneCredential brings every shared clone an earlier daemon provisioned under the state
 // directory, one per repository, to the helper every clone gets now
 // (workspace.ConfigureRepositoryCredential): a clone provisioned before each pane read GitHub from
@@ -2245,7 +2294,8 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
 // is nothing to do: provisioning writes the helper into a clone it makes, and a configuration with
-// no repository resolved no git to run.
+// no repository resolved no git to run. It runs under its own bound, cloneCredentialFixUpBound,
+// whose end names the configure-credential op and that bound (paneuser.BoundError).
 //
 // Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
 // it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
@@ -2254,10 +2304,11 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // in, and owns the helper, so nothing of the fix-up stops such a boot: an act that fails whole —
 // its helper refused, ended at its bound, or a line of its refused as untrusted — is one line
 // with the reason, which names the clones the helper said it had not configured where it said so,
-// and the boot goes on. A clone left unconfigured keeps the helper it had until its repository's
-// next provision writes it again (workspace.Provision), which fails that provision alone where git
-// still cannot. With no pane user every clone is the daemon's own, and the fix-up's error stops
-// the boot, as it always has.
+// and the boot goes on (paneUserActs.ConfigureCloneCredential). A clone left unconfigured keeps
+// the helper it had until its repository's next provision writes it again (workspace.Provision),
+// which fails that provision alone where git still cannot. With no pane user every clone is the
+// daemon's own, and the fix-up's error stops the boot, as it always has
+// (ownActs.ConfigureCloneCredential).
 //
 // The helper is the pane user's, so how many clones and entries it names, and how long each name
 // and reason is, are that user's to choose: the clones rewritten and the entries passed are each
@@ -2270,7 +2321,10 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 	if tools == nil {
 		return nil
 	}
-	err := acts.ConfigureCloneCredential(ctx, cfg.StateDir, paneuser.Entries{
+	bound := programbound.Of(&cloneCredentialFixUpBound)
+	ctx, done := context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: paneuser.OpConfigureCredential, Bound: bound})
+	defer done()
+	return acts.ConfigureCloneCredential(ctx, cfg.StateDir, paneuser.Entries{
 		Log: log, Level: slog.LevelInfo,
 		Message: "legion daemon set the shared clone's git credential helper",
 		Summary: "legion daemon set the git credential helper of more shared clones than it names with a line each, and counts the rest here",
@@ -2279,19 +2333,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		Log: log, Level: slog.LevelWarn,
 		Message: "legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
 		Summary: "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
-	})
-	if err == nil || !paneUserNamed(cfg) {
-		return err
-	}
-	log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
-		"error", err.Error())
-	return nil
-}
-
-// paneUserNamed is whether cfg names a pane user (runtime.tmux.pane_user), which is that setting's
-// alone to say, as readTmux reads it.
-func paneUserNamed(cfg config.Config) bool {
-	return cfg.Runtime.Tmux != nil && cfg.Runtime.Tmux.PaneUser != ""
+	}, log)
 }
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,

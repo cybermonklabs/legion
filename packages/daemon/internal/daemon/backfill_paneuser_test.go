@@ -55,9 +55,13 @@ func TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones(t *testing.T
 				github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
 				client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
 				var logs syncBuffer
+				acts := newPaneActs(nil, nil, "")
+				if paneUser {
+					acts = newPaneActs(paneUserOf(t, rigPaneUser, &paneUserSwitch{}), nil, "")
+				}
 
 				left, err := backfillRepositories(ctx, repositoryBackfill{
-					pool: pool, records: record.NewStore(), client: client, project: "LEGION", stateDir: state, paneUser: paneUser,
+					pool: pool, records: record.NewStore(), client: client, project: "LEGION", stateDir: state, acts: acts,
 					named: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), reads: productionRepositoryReads(),
 					log: slog.New(slog.NewTextHandler(&logs, nil)),
 				})

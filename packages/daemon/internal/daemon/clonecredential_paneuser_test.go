@@ -390,6 +390,52 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 	})
 }
 
+// neverAnswers is the pane user's helper as a pane that holds the boot's fix-up makes it: the
+// configure-credential helper never answers, as one the pane stopped with SIGSTOP, or one whose git
+// blocks on a clone the pane owns, does not, so the act waits until its context ends and then
+// answers that end, as the switch does (paneuser.Switch). Every other op answers nothing, as
+// paneUserSwitch's do.
+type neverAnswers struct{ account paneuser.Account }
+
+func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []byte) error) error {
+	if op != paneuser.OpConfigureCredential {
+		return nil
+	}
+	<-ctx.Done()
+	return fmt.Errorf("%s as the pane user %s: %w", op, h.account.Name, context.Cause(ctx))
+}
+
+// Under a pane user a pane can hold the boot's clone credential fix-up for as long as the fix-up
+// waits on its helper, and a pane outlives the daemon's restart. The fix-up waits no longer than a
+// bound of its own (cloneCredentialFixUpBound), which no other step of the boot shares: the boot
+// logs one warning that names the configure-credential op and that bound, makes its budget for
+// the steps after the fix-up once the fix-up has returned, and serves. A fix-up run on the boot's
+// own budget would spend it, and supervision, which opens on that budget, would fail the boot.
+func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.T) {
+	// Not parallel: it shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
+	previous := cloneCredentialFixUpBound
+	cloneCredentialFixUpBound = paneusertest.RowBound
+	t.Cleanup(func() { cloneCredentialFixUpBound = previous })
+	cfg := testConfig(t)
+	// A project of the deployment's own, for which boot resolves the git the fix-up runs.
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	cfg, o.paneUser = standInPaneUser(cfg, account, neverAnswers{account: account})
+	var logged syncBuffer
+
+	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
+
+	lines := loggedLines(t, logged.String(), "the boot's credential fix-up as the pane user did not finish")
+	if len(lines) != 1 {
+		t.Fatalf("the boot logged its fix-up's end in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+	}
+	why, _ := lines[0]["error"].(string)
+	if lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, paneuser.OpConfigureCredential) || !strings.Contains(why, paneusertest.RowBound.String()) {
+		t.Errorf("the boot's line of its fix-up's end is %v, want a warning whose error names the configure-credential op and the fix-up's bound of %s", lines[0], paneusertest.RowBound)
+	}
+}
+
 // oneFixUpFailure fails t unless logs holds exactly one warning, which names each of says.
 func oneFixUpFailure(t *testing.T, logs string, says ...string) {
 	t.Helper()

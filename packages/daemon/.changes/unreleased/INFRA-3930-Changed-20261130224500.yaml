@@ -74,6 +74,10 @@ body: |-
     into the pane user's sessions directory only a session this daemon's own panes kept before
     the deployment named a pane user, never a file a pane registered. A pane under a pane user
     shows no tmux place and, on Claude Code, no window title.
+    A pane runs as the pane user, so it can kill or stop the helper of the boot's probe of the sudo rule before that helper answers.
+    That proves no fault and stops no boot: the boot logs one warning naming the op and how it ended, and each launch under the pane user runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, after which no launch runs it again.
+    A refusal of the rule by sudo, which exits 1 before any process of the pane user's runs, and an answer that names a fault, another user, a dropped variable or a key that user reads, still refuse the boot, and `legion config check` refuses and warns by the same rule.
+    The boot's fix-up of the shared clones' credential helper runs under a deadline of its own, two minutes, which no other step of the boot shares, so a pane that holds the fix-up's helper costs each boot those two minutes and the helper's end, and no more.
 
     Every act the daemon makes as the pane user runs under a bound of its own: four hours for a
     workspace's or a review clone's provision or removal, `slow_command_timeout_seconds` and a

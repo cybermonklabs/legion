@@ -37,11 +37,12 @@ func boundRowState(t *testing.T) string {
 
 // Every act the daemon makes as the pane user waits on that user's helper, and each ends at its
 // op's bound whatever its caller's context: the outbox's provision, review clone, removals and
-// state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op and the
-// boot's probe of the switch. Each row holds one act to a helper the pane user stopped with
-// SIGSTOP and to one that writes a line with no end: the act answers within the bound, its error
-// names the op and the bound, and the helper is gone. The callers' contexts are the background
-// one, as the outbox's lane and the boot's are: no deadline of theirs ends the act.
+// state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op, the boot's
+// probe of the switch and each launch's run of that probe again. Each row holds one act to a
+// helper the pane user stopped with SIGSTOP and to one that writes a line with no end: the act
+// answers within the bound, its error names the op and the bound, and the helper is gone. The
+// callers' contexts are the background one, as the outbox's lane and the boot's are: no deadline
+// of theirs ends the act.
 //
 // The launch's session search and carry are the tmux runtime's rows
 // (TestTheSessionSearchAndCarryEndAtTheirBound), the capability reads' run the capabilities
@@ -104,8 +105,10 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			state := boundRowState(t)
 			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
 		}},
+		// The act itself, which the fix-up under a pane user logs the failure of and goes on past
+		// (paneUserActs.ConfigureCloneCredential, TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails).
 		{"boot brings each shared clone to the credential helper", paneuser.OpConfigureCredential, func(t *testing.T, pane *paneuser.Deployment) error {
-			return newPaneActs(pane, nil, "").ConfigureCloneCredential(ctx, boundRowState(t), paneuser.Entries{}, paneuser.Entries{})
+			return paneUserActs{pane: pane}.credentialFixUp(ctx, boundRowState(t), paneuser.Entries{}, paneuser.Entries{})
 		}},
 		{"the boot gate verifies the plugins", paneuser.OpGate, func(t *testing.T, pane *paneuser.Deployment) error {
 			gate := pluginGate{
@@ -126,6 +129,12 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			cfg := config.Config{Runtime: config.Runtime{Tmux: &config.Tmux{PiConfigFiles: []string{overlay}}}}
 			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), cfg: cfg, lookup: func(string) (string, bool) { return "", false }}
 			return probe.keys(ctx)
+		}},
+		// The probe each launch runs again where the boot's ended before it answered
+		// (launchProbe): the first of its two acts, the self-test, which a stopped helper holds.
+		{"a launch runs the boot probe again", paneuser.OpSelfTest, func(t *testing.T, pane *paneuser.Deployment) error {
+			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), readProc: os.ReadFile, groups: daemonGroups}
+			return newLaunchProbe(probe, errors.New("the boot's own run of the probe ended before it answered")).beforeLaunch(ctx)
 		}},
 	}
 	bounded := map[string]bool{}

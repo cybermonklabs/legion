@@ -209,7 +209,10 @@ func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) 
 	}
 	var logs syncBuffer
 
-	clones, err := backfillClones(stateDir, true, jsonLogger(&logs))
+	clones, err := paneUserActs{}.SharedClones(stateDir, paneuser.Entries{
+		Log: jsonLogger(&logs), Message: "the backfill passed over an entry below the shared clones",
+		Summary: "the backfill passed over more entries below the shared clones than it names",
+	})
 
 	if err != nil || len(clones) != 1 || clones[0].Clone != clone {
 		t.Fatalf("the backfill read the clones %v (%v), want %s alone: what a pane left beside it stops nothing", clones, err, clone)

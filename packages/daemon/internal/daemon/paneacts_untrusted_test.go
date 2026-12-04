@@ -67,15 +67,16 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		}
 	})
 
+	// The fix-up's own act (credentialFixUp), whose failure the boot logs and goes on past.
 	t.Run("a clone line naming a path outside the state directory's clones", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
+		acts := paneUserActs{pane: paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
 			`{"kind":"clone","text":"/etc"}`,
 			`{"kind":"done"}`,
-		}}), rig.tools, "")
+		}}), tools: rig.tools}
 		var logs syncBuffer
-		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
+		err := acts.credentialFixUp(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
 		}
@@ -87,12 +88,12 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 	t.Run("a clone line naming the clone root itself", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
+		acts := paneUserActs{pane: paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineClone, Text: workspace.CloneRoot(rig.stateDir)}),
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
-		}}), rig.tools, "")
+		}}), tools: rig.tools}
 		var logs syncBuffer
-		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
+		err := acts.credentialFixUp(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line: the root holds the clones and is none", err)
 		}

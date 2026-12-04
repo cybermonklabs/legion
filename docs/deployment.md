@@ -1570,6 +1570,8 @@ These are the steps of the boot that read such a directory, and none of them sto
 - The fix-up of every shared clone's git credential helper, which runs as the pane user (`configure-credential`), follows no symlink and takes for a clone only a directory `<owner>/<repo>` below `repos/github.com` whose `.git` is a directory and whose `<owner>/<repo>` names a repository.
   It passes over every other entry there, and every clone git cannot configure, such as an empty `.git` or a broken `.git/config`, with one line naming it and why, and configures the rest.
   A fix-up that fails whole, its helper refused or ended at its bound, is one line with the reason, which names the clones the helper said it had not reached, and the boot goes on.
+  The fix-up runs under a deadline of its own, two minutes, which no other step of the boot shares: the boot makes the budget of the steps after it, supervision's opening first, once the fix-up has returned.
+  So a pane that stops the fix-up's helper, or holds git on a clone it owns, such as through a `.git/config` that includes a FIFO, costs each boot that deadline and the end of the helper, and no more.
   A clone left unconfigured keeps the helper it had until its repository's next provision writes it again, and one that git still cannot configure fails that provision alone.
 
 - The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
@@ -1673,13 +1675,7 @@ A Claude Code claim is carried at no point: its sessions stand under the state d
 moved with neither user.
 
 Boot proves the rule works before it starts anything.
-It runs `legion worker-shim host self-test` through the switch, and refuses a run that fails
-(quoting sudo's first line of standard error), a uid that is root's, the daemon's own or not the
-pane user's, a `/proc/<pid>/stat` of that user's the daemon cannot read or a `/proc` mounted
-with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless
-the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), which
-would have supervision read every pane as gone, and a name of the pane environment that did not
-arrive.
+It runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, a `/proc/<pid>/stat` of that user's the daemon cannot read or a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), which would have supervision read every pane as gone, and a name of the pane environment that did not arrive.
 It then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
 NATS seed or service token file the file or the environment names, `operator_token_file`, the
@@ -1690,6 +1686,23 @@ Only a path the daemon has already read as a regular file is asked about, so a s
 where a path goes never reaches sudo's command line.
 The same call checks that the pane user can read each `pi_config_files`, `role_config_files` and
 experiment-arm overlay, which replaces the daemon's own read of them.
+
+A pane runs as the pane user, so it can kill or stop the probe's helper before the helper answers.
+That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer and how it ended, and goes on.
+Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, so no pane starts on a setup that no probe has proven.
+A run that answers a fault refuses its launch, naming the fault, as the boot would have refused.
+Once a run has answered with no fault, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
+Launches that ask while a run is in flight wait together for the one run that starts once it ends, as they do for the boot gate.
+`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, and prints the boot's warning where a helper of the probe ended before it answered.
+
+The daemon tells sudo's refusal from a pane's end of the helper by how the process it started ended.
+That process is sudo, whose real and saved uids are root's or the daemon's user's, so no process of the pane user's can signal it.
+sudo exits 1 where it refuses to run the helper, a rule without `NOPASSWD` or `SETENV` among the reasons, before any process of the pane user's runs.
+Otherwise it exits with the helper's own status, or, where a signal ended the helper, sends itself that signal (sudo(8), "EXIT VALUE").
+So a helper a pane killed is a sudo that died of a signal, and a helper a pane stopped runs to the probe's bound.
+A helper a pane sent `SIGQUIT`, `SIGABRT` or another signal on which the Go runtime prints its stack exits 2, and the helper catches `SIGINT` and `SIGTERM` and answers all the same.
+The helper exits 1 only where it refuses its own request, which the daemon writes on a pipe of its own.
+A pane that may trace the helper's process, where `kernel.yama.ptrace_scope` lets one process trace another of its user's, can make it exit or answer as it likes, a fault among the answers, so set `kernel.yama.ptrace_scope` to 1 or more on a host that runs panes as their own user.
 
 What no key of the daemon's protects, and what this check cannot see:
 
@@ -1731,12 +1744,14 @@ The acts, the op each sends and its bound:
 - The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
 
 - The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
+  The fix-up's own deadline, two minutes, comes first, and no other step of the boot shares it, so a fix-up its helper holds costs the boot those two minutes and the helper's end.
 
 - Each run of the boot gate's whole plugin verification, the boot's and each launch's (`gate`): `slow_command_timeout_seconds` and one minute, six minutes at the default, a deadline the daemon sets for the one attempt of the load probe that each run makes.
   It holds that load probe under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group; the boot logs a run it ends there and goes on, and a launch it ends there fails, naming that bound.
   The op's own bound, one hour, comes first only where `slow_command_timeout_seconds` is 59 minutes or more.
 
-- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`): one minute each, or `slow_command_timeout_seconds` where that is less.
+- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`), and each launch's run of both again where the boot's ended before it answered: one minute each, or `slow_command_timeout_seconds` where that is less.
+  A launch whose run of the probe one of these bounds ends fails, naming the op and that bound, and the next launch runs the probe again.
 
 - Each command of the boot's capability reads and role overlays' checks (`run`): two minutes, which holds the minute each such command is given of its own.
 

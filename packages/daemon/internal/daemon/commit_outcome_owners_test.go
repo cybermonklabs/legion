@@ -211,7 +211,7 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 				var err error
 				if kind == "fill" {
 					_, err = fillRepositories(ctx, repositoryBackfill{
-						pool: faulted, records: records, client: client, project: "LEGION", stateDir: state, named: named, reads: productionRepositoryReads(), log: log,
+						pool: faulted, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: named, reads: productionRepositoryReads(), log: log,
 					})
 				} else {
 					_, err = nameRepositories(ctx, faulted, records, "LEGION", named, ghrepo.Renames{}, productionRepositoryReads(), log)

@@ -158,7 +158,7 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	named := newRepositoryGitHubFor(t, "Zeta/Tools", "release/v7.1")
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}}}
 	if _, err := backfillRepositories(context.Background(), repositoryBackfill{
-		pool: pool, records: records, client: client, project: "LEGION", stateDir: t.TempDir(),
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{},
 		named: newDefaultBranches(roleTokens{}, nil, named, defaultBranchTTL, time.Now), reads: productionRepositoryReads(), log: quietLogger(),
 	}); err != nil {
 		t.Fatalf("backfill: %v", err)

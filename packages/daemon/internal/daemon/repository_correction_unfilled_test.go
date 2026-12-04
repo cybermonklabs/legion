@@ -127,7 +127,7 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 			}
 
 			if left, err := backfillRepositories(ctx, repositoryBackfill{
-				pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: w.reads(), log: quietLogger(),
+				pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: w.reads(), log: quietLogger(),
 			}); err != nil || left {
 				t.Fatalf("the backfill left a record = %t (%v), want every record filled", left, err)
 			}

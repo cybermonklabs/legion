@@ -66,7 +66,7 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 			w := &workflowRuntime{pool: pool, records: records, defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 			client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
 			if _, err := backfillRepositories(ctx, repositoryBackfill{
-				pool: pool, records: records, client: client, project: "LEGION", stateDir: state, named: w.defaultBranches, reads: productionRepositoryReads(), log: quietLogger(),
+				pool: pool, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: quietLogger(),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client
 	t.Helper()
 	var logs bytes.Buffer
 	left, err := backfillRepositories(context.Background(), repositoryBackfill{
-		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, named: named, renames: renames, reads: productionRepositoryReads(),
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: named, renames: renames, reads: productionRepositoryReads(),
 		log: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {
@@ -373,7 +373,7 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 	}
 	backfill := func(w *workflowRuntime, state string) error {
 		_, err := backfillRepositories(ctx, repositoryBackfill{
-			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: state, named: w.defaultBranches, renames: transferredLegion,
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: w.defaultBranches, renames: transferredLegion,
 			reads: productionRepositoryReads(), log: quietLogger(),
 		})
 		return err

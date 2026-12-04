@@ -58,7 +58,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}}
 		var logs bytes.Buffer
 		left, err := backfillRepositories(context.Background(), repositoryBackfill{
-			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: productionRepositoryReads(),
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(),
 			log: slog.New(slog.NewTextHandler(&logs, nil)),
 		})
 		if err != nil || !left {
@@ -87,7 +87,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		}}
 		var logs bytes.Buffer
 		if _, err := backfillRepositories(context.Background(), repositoryBackfill{
-			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: productionRepositoryReads(),
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(),
 			log: slog.New(slog.NewTextHandler(&logs, nil)),
 		}); err != nil {
 			t.Fatalf("backfill: %v", err)

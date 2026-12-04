@@ -13,11 +13,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -70,6 +74,98 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 	return fmt.Errorf("the probe sent the op %q", op)
 }
 
+// probedHelper is the pane user's helper as the rows of a probe a pane ends stand it in: each
+// self-test goes to the switch the row points it at (answerWith) — a stand-in helper this process
+// runs, which a pane kills or stops or sudo refuses (paneusertest.StandIn), or one that answers
+// (probeSwitch) — each can-read answers that the pane user reads none of the files it is asked
+// about, and the gate op, which each launch runs once the probe has passed, passes.
+type probedHelper struct {
+	mu        sync.Mutex
+	selfTest  paneuser.Switch
+	selfTests int
+}
+
+var _ paneuser.Switch = (*probedHelper)(nil)
+
+func (h *probedHelper) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
+	switch op {
+	case paneuser.OpSelfTest:
+		h.mu.Lock()
+		h.selfTests++
+		selfTest := h.selfTest
+		h.mu.Unlock()
+		return selfTest.Host(ctx, op, request, answer)
+	case paneuser.OpCanRead:
+		return probeSwitch{}.Host(ctx, op, request, answer)
+	case paneuser.OpGate:
+		line, err := json.Marshal(paneuser.ActLine{Kind: paneuser.LineDone})
+		if err != nil {
+			return err
+		}
+		return answer(line)
+	}
+	return fmt.Errorf("the probe's stand-in helper was sent the op %q", op)
+}
+
+// answerWith sends each self-test from now on to selfTest.
+func (h *probedHelper) answerWith(selfTest paneuser.Switch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.selfTest = selfTest
+}
+
+// sent is how many self-tests the daemon has sent.
+func (h *probedHelper) sent() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.selfTests
+}
+
+// probedStandInPaneUser is standInPaneUser whose pane user is read as readPaneUser reads it: the
+// boot's probe runs through host over the pane user's own environment (probedPaneUser), so a row
+// reads what the boot and `legion config check` make of the probe's answer or of its end.
+func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch) (config.Config, *paneUserHost) {
+	cfg, panes := standInPaneUser(cfg, account, host)
+	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
+		pane, err := paneuser.NewDeployment(account, host, sudo)
+		if err != nil {
+			return paneUserRead{}, err
+		}
+		return probedPaneUser(pane, paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: tmux.PaneUserEnvironment(environ, account),
+			lookup: lookup, readProc: os.ReadFile, groups: daemonGroups})
+	}
+	return cfg, panes
+}
+
+// probedLaunchGate is the gate each launch of a boot under a pane user runs, as prepare builds it
+// for cfg, over helper, which the boot's probe runs through first; and the self-test answer of a
+// helper that is that pane user, with every name of the pane environment the boot read arriving.
+func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account, helper paneuser.Switch) (func(context.Context) error, paneuser.SelfTestAnswer) {
+	t.Helper()
+	f := newFakeOmp(t, "yes")
+	getenv := func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return f.path
+		}
+		return os.Getenv(name)
+	}
+	cfg, panes := probedStandInPaneUser(cfg, account, helper)
+	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o.paneUser = panes
+	p, err := prepare(cfg, quietLogger(), o)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if p.launchGate == nil {
+		t.Fatal("a boot under a pane user built no gate for its launches")
+	}
+	names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(o.environment(), account)))
+	return p.launchGate, paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+}
+
+// probeWarning is what the boot's one line of a probe that ended before it answered begins with.
+const probeWarning = "legion daemon: the boot probe of the pane user ended before it answered"
+
 // A boot under `runtime.tmux.pane_user` asks that user, through the switch, who it is and which
 // of the daemon's own files it reads, and refuses the deployment on every answer that would give
 // a pane more than it may have. `legion config check` makes the same reads, so an operator meets
@@ -83,6 +179,15 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 // design; a host where none of the keys is readable, which is what the operator is asked for; and
 // a /proc mounted with `hidepid` whose `gid=` is a group of the daemon's, which is the other
 // remedy the refusal of a hiding /proc names.
+//
+// A pane runs as the pane user, so it can end or stop the probe's helper before it answers. The
+// rows after the table read the probe's own helper through a stand-in this process runs: sudo
+// refusing the rule, which exits 1 with sudo's words before any process of the pane user's runs,
+// refuses the boot and the check, naming the rule; a helper a pane killed, and one it stopped,
+// which the probe's bound ends, are one warning at the boot and in the check, and the boot goes
+// on. Each launch then runs the probe again before its pane starts, and is refused with the
+// probe's reason — its end, or the fault it answers — until a run answers with no fault, after
+// which no launch runs it again.
 func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -315,6 +420,123 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range []struct {
+		name string
+		// helper is the stand-in helper's script for the self-test, and bound the probe's own
+		// bound (slow_command_timeout_seconds) where the row needs a short one.
+		helper  string
+		bound   time.Duration
+		refuses []string
+		warns   []string
+	}{
+		{name: "sudo refuses the rule", helper: "echo 'sudo: a password is required' >&2\nexit 1\n",
+			refuses: []string{"could not run `legion worker-shim host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
+		{name: "a pane killed the helper before it answered", helper: "kill -KILL $$\n",
+			warns: []string{"the self-test of `legion worker-shim host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
+		{name: "a pane stopped the helper", helper: paneusertest.Stops(), bound: paneusertest.RowBound,
+			warns: []string{"the self-test helper had not finished when its bound of " + paneusertest.RowBound.String() + " passed", "each launch under that user runs the probe again"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig(t)
+			if tc.bound != 0 {
+				cfg.SlowCommandTimeout = tc.bound
+			}
+			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+			helper := &probedHelper{}
+			helper.answerWith(paneusertest.StandIn(t, account, tc.helper).Switch)
+			cfg, panes := probedStandInPaneUser(cfg, account, helper)
+			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o.paneUser = panes
+			var logged syncBuffer
+
+			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
+			_, warnings, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+
+			if len(tc.refuses) > 0 {
+				for what, err := range map[string]error{"the boot": booted, "legion config check": checked} {
+					if err == nil {
+						t.Errorf("%s refused nothing, want a refusal naming %q", what, tc.refuses)
+						continue
+					}
+					for _, want := range tc.refuses {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("%s = %q, want it to name %q", what, err, want)
+						}
+					}
+				}
+				return
+			}
+			if booted != nil || checked != nil {
+				t.Fatalf("the boot answered %v and legion config check %v, want both to go on past a probe that ended before it answered", booted, checked)
+			}
+			lines := loggedLines(t, logged.String(), probeWarning)
+			if len(lines) != 1 {
+				t.Fatalf("the boot logged the probe's end in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+			}
+			said, _ := lines[0]["msg"].(string)
+			if lines[0]["level"] != slog.LevelWarn.String() {
+				t.Errorf("the boot's line of the probe's end is %v, want a warning", lines[0])
+			}
+			printed := slices.DeleteFunc(slices.Clone(warnings), func(warning string) bool { return !strings.HasPrefix(warning, probeWarning) })
+			if len(printed) != 1 {
+				t.Fatalf("legion config check printed %d warnings of the probe's end (%q), want one", len(printed), warnings)
+			}
+			for _, want := range tc.warns {
+				if !strings.Contains(said, want) {
+					t.Errorf("the boot's warning %q does not name %q", said, want)
+				}
+				if !strings.Contains(printed[0], want) {
+					t.Errorf("legion config check's warning %q does not name %q", printed[0], want)
+				}
+			}
+		})
+	}
+
+	t.Run("each launch runs the probe again until a run answers with no fault", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		cfg := testConfig(t)
+		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+		helper := &probedHelper{}
+		helper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
+		launch, answered := probedLaunchGate(t, cfg, account, helper)
+
+		err := launch(ctx)
+		if err == nil || !strings.Contains(err.Error(), "ended before it answered") || !strings.Contains(err.Error(), "signal: killed") {
+			t.Fatalf("a launch while a pane still kills the probe's helper = %v, want it refused with the probe's end", err)
+		}
+		helper.answerWith(probeSwitch{self: answered})
+		if err := launch(ctx); err != nil {
+			t.Fatalf("a launch whose probe answers with no fault = %v, want it to start", err)
+		}
+		sent := helper.sent()
+		if err := launch(ctx); err != nil {
+			t.Fatalf("a launch after a probe answered with no fault = %v, want it to start", err)
+		}
+		if again := helper.sent(); again != sent {
+			t.Errorf("a launch after a probe answered with no fault sent %d more self-tests, want none: what a probe proved stands", again-sent)
+		}
+	})
+
+	t.Run("a launch whose probe answers a fault is refused naming it", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		cfg := testConfig(t)
+		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+		helper := &probedHelper{}
+		helper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
+		launch, answered := probedLaunchGate(t, cfg, account, helper)
+		answered.UID = 0
+		helper.answerWith(probeSwitch{self: answered})
+
+		for range 2 {
+			if err := launch(ctx); err == nil || !strings.Contains(err.Error(), "ran as root (uid 0)") || !strings.Contains(err.Error(), paneUserSudoRule) {
+				t.Fatalf("a launch whose probe answers that the helper ran as root = %v, want it refused naming that fault", err)
+			}
+		}
+	})
 }
 
 // A boot says, once, what the agents it launches hold of the daemon's own credentials: with no
@@ -381,7 +603,10 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 //
 // The legion it runs through sudo is LEGION_TEST_LEGION, the one binary the operator's rule
 // admits (docs/deployment.md). A legion of this row's own, under its own temporary directory,
-// is refused by that rule before the helper starts.
+// is refused by that rule before the helper starts: sudo exits 1 with its own words before any
+// process of the pane user's runs (sudo(8), "EXIT VALUE"), which the probe reads as sudo's
+// refusal of the rule and never as a helper a pane ended (paneuser.Unanswered), so the boot is
+// refused, naming the rule.
 func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	t.Parallel()
 	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
@@ -438,5 +663,20 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	}
 	if err := probe.run(t.Context()); err == nil || !strings.Contains(err.Error(), key) {
 		t.Fatalf("the probe over a key the pane user reads = %v, want a refusal naming %s", err, key)
+	}
+
+	ownLegion := filepath.Join(dir, "legion")
+	if err := execfile.Write(ownLegion, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := paneuser.NewSwitch(account, environPairs(paneEnv), sudo, ownLegion)
+	if err != nil {
+		t.Fatalf("the switch over a legion the rule does not admit: %v", err)
+	}
+	probe.host = refused
+	err = probe.run(t.Context())
+	var unanswered *unansweredProbe
+	if err == nil || errors.As(err, &unanswered) || !strings.Contains(err.Error(), paneUserSudoRule) {
+		t.Fatalf("the probe through a legion the rule does not admit = %v, want sudo's refusal, naming the rule", err)
 	}
 }

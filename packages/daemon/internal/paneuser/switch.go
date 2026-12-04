@@ -729,8 +729,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	}()
 
 	var answerErr error
+	// wentEarly is a helper that went before it read its request, its input closed so that the
+	// write failed, or in the middle of a line, its output ending with no newline. How it went —
+	// sudo refusing to run it, or a signal that ended it — is then the answer, which the failed
+	// write or what the cut line made the answer function say only follows from.
+	wentEarly := false
 	if _, err := input.Write(append(line, '\n')); err != nil {
 		answerErr = fmt.Errorf("write the %s request to the helper: %w", op, err)
+		wentEarly = true
 		closeInput()
 	}
 	if replies := repliesFrom(ctx); replies != nil && answerErr == nil {
@@ -753,6 +759,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 			answerErr = fmt.Errorf("the %s helper wrote a line of more than %d bytes, which this daemon does not read", op, lineBound)
 		case len(given) > 0 && (err == nil || errors.Is(err, io.EOF)):
 			answerErr = answer(given)
+			wentEarly = err != nil
 		}
 		if err != nil {
 			break
@@ -771,7 +778,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		// The bound, or the caller's own end where that came first, cut the op short: that is
 		// what ended it, whatever the cut then made the answer function or the read say.
 		cause = fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, context.Cause(ctx))
-	case answerErr != nil:
+	case answerErr != nil && (ended == nil || !wentEarly):
 		cause = answerErr
 	default:
 		return fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, ended)
@@ -794,6 +801,52 @@ type unendedError struct{ why error }
 
 func (e *unendedError) Error() string {
 	return "the helper did not stop, and it could not be ended: " + e.why.Error()
+}
+
+// refusedStatus is the exit status of a sudo that refused to run its command: a rule it does not
+// have, a password it requires of a call with no terminal (`-n`), an environment the rule may not
+// keep (`-E` with no SETENV), or a command it could not start (sudo(8), "EXIT VALUE"). The
+// helper exits with it too where it refuses its own request (cmd/legion's `worker-shim host`).
+const refusedStatus = 1
+
+// Unanswered is whether err, the error of a Host call, is one a process of the pane user's can
+// cause by ending or stopping the op's helper before it answered, rather than a refusal of the
+// run: the op's bound or its caller's end cut it short (context.DeadlineExceeded, a BoundError,
+// context.Canceled); the helper did not exit when told to stop and was ended (errEnded), or could
+// not be (unendedError); the process this daemon started died of a signal; or it exited with a
+// status other than refusedStatus.
+//
+// A pane runs as the pane user, so it may signal, stop or kill that user's helper at any moment,
+// and every end it can make is one of these. The process this daemon starts is sudo, which no
+// process of the pane user's may signal, since its real and saved uids are root's or the daemon's
+// user's and never the pane user's (kill(2)). Sudo answers the helper's end as its own: the
+// helper's status where it exited, and where a signal ended it, that same signal, which sudo sends
+// itself (sudo(8), "EXIT VALUE"). So a helper a pane killed, or sent SIGHUP, is a process this
+// daemon started that died of a signal; a helper a pane stopped runs to the op's bound; and one
+// it sent a signal on which the Go runtime prints its stack and ends the program (SIGQUIT,
+// SIGABRT, a SIGSEGV sent by kill and their kind) exits 2. SIGINT and SIGTERM the helper catches
+// (cmd/legion's main) and answers all the same, and every other signal stops it, as SIGSTOP
+// does, or is ignored. The helper exits 1 only where it refuses its own request, which it reads
+// from this daemon's own pipe and which no pane writes.
+//
+// What stays a refusal is sudo's refusal before any process of the pane user's runs, which no
+// pane can reach, and an answer the helper wrote that is no answer: no line at all from a run
+// that exited 0, a second line, or a line that does not decode. A pane that may trace the helper
+// (ptrace, where kernel.yama.ptrace_scope lets a process trace another of its user's) can make it
+// write or exit as it likes, as it can make it answer a fault: that is no case a read of how the
+// helper ended can tell apart, and the hardening of such a host is the operator's.
+func Unanswered(err error) bool {
+	var exit *exec.ExitError
+	var unended *unendedError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
+		errors.Is(err, errEnded), errors.As(err, &unended):
+		return true
+	case errors.As(err, &exit):
+		status, ok := exit.Sys().(syscall.WaitStatus)
+		return ok && (status.Signaled() || status.ExitStatus() != refusedStatus)
+	}
+	return false
 }
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once

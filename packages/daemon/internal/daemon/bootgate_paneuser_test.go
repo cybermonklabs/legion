@@ -70,10 +70,11 @@ func TestABootWithNoPaneUserStopsWhereItsGateRefuses(t *testing.T) {
 // Under a pane user each launch runs the boot gate again as that user before its pane starts, the
 // gate the boot built (prepare) through the helper of the gate op, which builds it again from the
 // request and runs it (theHelpersWork, VerifyBootGate), over the pane user's own Oh My Pi profile.
-// While that profile does not load pi-legion, a launch fails with the reason the boot's gate gave;
-// a launch makes one attempt and waits out no transient failure; and once the profile loads the
-// plugins again the next launch passes, with no restart and nothing of the boot's answer kept.
-// With no pane user the boot builds no such gate, since the gate's refusal stops that boot.
+// The boot's own run logs the gate's refusal as one warning and goes on. While that profile does
+// not load pi-legion, a launch fails with the reason the boot's gate gave; a launch makes one
+// attempt and waits out no transient failure; and once the profile loads the plugins again the
+// next launch passes, with no restart and nothing of the boot's answer kept. With no pane user the
+// boot builds no such gate, since the gate's refusal stops that boot.
 func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
@@ -92,20 +93,28 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
 	o.paneUser = panes
-	p, err := prepare(cfg, quietLogger(), o)
+	var logged syncBuffer
+	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	ctx := context.Background()
 
-	booted := p.gate(ctx)
-	if booted == nil || !strings.Contains(booted.Error(), "is installed but not loaded by omp") {
-		t.Fatalf("the boot's gate over a profile that does not load pi-legion = %v, want its not-loaded refusal", booted)
+	if err := p.gate(ctx); err != nil {
+		t.Fatalf("the boot's gate under a pane user answered %v, want nil: the boot goes on past its refusal", err)
+	}
+	refused := loggedLines(t, logged.String(), "the boot gate as the pane user refused")
+	if len(refused) != 1 {
+		t.Fatalf("the boot logged its gate's refusal in %d lines, want one; the log reads:\n%s", len(refused), logged.String())
+	}
+	booted, _ := refused[0]["error"].(string)
+	if !strings.Contains(booted, "is installed but not loaded by omp") {
+		t.Fatalf("the boot's gate over a profile that does not load pi-legion logged %q, want its not-loaded refusal", booted)
 	}
 	if p.launchGate == nil {
 		t.Fatal("a boot under a pane user built no gate for its launches")
 	}
-	if err := p.launchGate(ctx); err == nil || !strings.Contains(err.Error(), booted.Error()) {
+	if err := p.launchGate(ctx); err == nil || !strings.Contains(err.Error(), booted) {
 		t.Fatalf("a launch while the profile does not load pi-legion = %v, want it refused with the boot gate's reason %q", err, booted)
 	}
 	if err := p.launchGate(ctx); err == nil {
@@ -183,8 +192,8 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 // Under a pane user the boot's own run of the gate waits on that user's helper no longer than a
 // launch's run does: it makes the one attempt of the load probe a launch makes, under the same
 // bound (launchProbeBound), and not the boot's retries of a transient failure under the gate op's
-// hour. So a boot whose gate helper the pane user stopped has its gate end at that bound, naming
-// the gate op and the bound, logs that end as the gate's one warning, and serves.
+// hour. So a boot whose gate helper the pane user stopped has its gate end at that bound, logs
+// that end as the gate's one warning, naming the gate op and the bound, and serves.
 func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	// Not parallel: it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary.
 	// The gate op keeps its own hour, which the row does not reach: the one attempt's bound ends the act.
@@ -206,7 +215,8 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	cfg, panes := standInPaneUser(cfg, account, stood.Switch)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
 	o.paneUser = panes
-	p, err := prepare(cfg, quietLogger(), o)
+	var logged syncBuffer
+	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -216,18 +226,10 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	go func() { ran <- p.gate(context.Background()) }()
 	err = testwait.ReceiveWithin(t, bound+paneusertest.Past, "the boot's gate", "it waits on a helper of the pane user's past the bound of the one attempt it makes", ran)
 
-	var ended *paneuser.BoundError
-	if !errors.As(err, &ended) || ended.Op != paneuser.OpGate || ended.Bound != bound {
-		t.Fatalf("the boot's gate answered %v, want the end of the one attempt's bound of %s", err, bound)
+	if err != nil {
+		t.Fatalf("the boot's gate under a pane user answered %v, want nil: the boot goes on past the end of its one attempt", err)
 	}
 	stood.Gone(t)
-
-	booted := fakeRuntime(fake.NewRuntime(), &built{})
-	booted.gate = p.gate
-	_, booted.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
-	var logged syncBuffer
-	startDaemonLogging(t, cfg, booted, slog.New(slog.NewJSONHandler(&logged, nil)))
-
 	lines := loggedLines(t, logged.String(), "the boot gate as the pane user refused")
 	if len(lines) != 1 {
 		t.Fatalf("the boot logged the end of its gate in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
@@ -235,6 +237,11 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	if why, _ := lines[0]["error"].(string); lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, paneuser.OpGate) || !strings.Contains(why, bound.String()) {
 		t.Errorf("the boot's line of its gate's end is %v, want a warning whose error names the gate op and the bound of %s", lines[0], bound)
 	}
+
+	booted := fakeRuntime(fake.NewRuntime(), &built{})
+	booted.gate = p.gate
+	_, booted.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
+	startDaemon(t, cfg, booted)
 }
 
 // heldGates is the pane user's helper as a switch whose every gate op waits until the row

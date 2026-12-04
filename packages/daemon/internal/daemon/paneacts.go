@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,16 +45,22 @@ type reviewOrigin struct {
 }
 
 // paneActs is every act this daemon makes on a workspace of its own host: the outbox's
-// (workspaceActs) and the clone credential fix-up of each boot. It has two implementations, and
-// boot chooses one of them once (newPaneActs): ownActs, which makes each act in the daemon's own
-// process, and paneUserActs, which makes each in the pane user's own helper.
+// (workspaceActs), the clone credential fix-up of each boot and the backfill's read of the shared
+// clones. It has two implementations, and boot chooses one of them once (newPaneActs): ownActs,
+// which makes each act in the daemon's own process, and paneUserActs, which makes each in the pane
+// user's own helper. What each mode does where the clones hold what it cannot use is the
+// implementation's to decide, so no caller asks again whether there is a pane user.
 //
 // The fix-up names each clone it rewrote to wrote, and, under a pane user, each entry below the
 // shared clones it passed over without configuring it to passed, with why: each the plain logger
-// of one step's entries, which the act names within that bound itself (paneuser.StepLog).
+// of one step's entries, which the act names within that bound itself (paneuser.StepLog). With no
+// pane user its failure is its error, which stops the boot; under a pane user it is one line on
+// log, and the boot goes on. The read of the shared clones names each entry it passed over to
+// passed in the same way.
 type paneActs interface {
 	workspaceActs
-	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries) error
+	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error
+	SharedClones(stateDir string, passed paneuser.Entries) ([]workspace.Workspace, error)
 }
 
 // newPaneActs is the acts of a daemon whose panes run as the Unix user pane (paneUserActs), or of
@@ -161,11 +168,18 @@ func (a ownActs) Unprovisioned(ctx context.Context, working workspace.Workspace)
 // clone gets now (configureCloneCredentials), and names each clone it rewrote to wrote, within
 // the bound of one step's entries (paneuser.StepLog). It passes nothing over, so passed names
 // nothing: with no pane user every entry there is the daemon's own, and one it cannot configure
-// is the boot's error, as it always was.
-func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, _ paneuser.Entries) error {
+// is its error, which stops the boot, as it always did; log hears nothing of it.
+func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, _ paneuser.Entries, _ *slog.Logger) error {
 	rewrote := paneuser.NewStepLog(wrote)
 	defer rewrote.End()
 	return configureCloneCredentials(ctx, a.runner(), stateDir, func(clone string) { rewrote.Line("clone", clone) })
+}
+
+// SharedClones is every shared clone under stateDir (sharedClones). With no pane user every entry
+// there is the daemon's own, so it passes nothing over, and the first entry it cannot read is its
+// error.
+func (ownActs) SharedClones(stateDir string, _ paneuser.Entries) ([]workspace.Workspace, error) {
+	return sharedClones(stateDir)
 }
 
 // WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
@@ -297,15 +311,41 @@ func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Works
 }
 
 // ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now (ConfigurePaneUsersCloneCredentials), and names each clone it rewrote to wrote
-// and each entry it passed over to passed, within the bound PaneAct holds the fix-up's entries
-// to. The whole of it runs in the helper: the clones are the pane user's, and a clone the daemon
-// cannot enter answers no configuration key.
-func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries) error {
+// clone gets now, in the helper (credentialFixUp). The pane user writes every directory the
+// clones stand in and owns the helper, so nothing of the fix-up stops a boot: an act that fails
+// whole — its helper refused, ended at its bound, or a line of its refused as untrusted — is one
+// warning on log with the reason, and it answers nil.
+func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error {
+	if err := a.credentialFixUp(ctx, stateDir, wrote, passed); err != nil {
+		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
+			"error", err.Error())
+	}
+	return nil
+}
+
+// credentialFixUp is the configure-credential act itself, in the helper
+// (ConfigurePaneUsersCloneCredentials): it names each clone the helper rewrote to wrote and each
+// entry it passed over to passed, within the bound PaneAct holds the fix-up's entries to, and
+// answers the act's error. The whole of it runs in the helper: the clones are the pane user's,
+// and a clone the daemon cannot enter answers no configuration key.
+func (a paneUserActs) credentialFixUp(ctx context.Context, stateDir string, wrote, passed paneuser.Entries) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpConfigureCredential,
 		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
 		PaneAnswers{Wrote: wrote, Passed: passed, CloneRoot: workspace.CloneRoot(stateDir)})
 	return err
+}
+
+// SharedClones is every shared clone under stateDir as the boot's credential fix-up reads them
+// (paneUsersSharedClones), read in this process: the pane user writes `repos/github.com` and every
+// directory below it, so the clones are read with no symlink followed and only under a
+// repository's name, each other entry passed over with one line naming it and why, and no error
+// at all. How many such entries there are is a pane's to choose, so the lines are one step's
+// (paneuser.StepLog): the first paneuser.EntriesLogged named, each path and reason cut to
+// paneuser.LineKept, and the rest counted in one line.
+func (paneUserActs) SharedClones(stateDir string, passed paneuser.Entries) ([]workspace.Workspace, error) {
+	named := paneuser.NewStepLog(passed)
+	defer named.End()
+	return paneUsersSharedClones(stateDir, func(path, why string) { named.Line("path", path, "why", why) }), nil
 }
 
 // WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and

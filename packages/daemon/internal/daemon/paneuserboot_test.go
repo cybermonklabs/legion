@@ -40,8 +40,9 @@ func standInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.
 		},
 		sudo:    func(func(string) (string, bool), string, string) (string, error) { return "/usr/bin/sudo", nil },
 		inGroup: func(paneuser.Account) error { return nil },
-		deployment: func(_ config.Config, _ []string, _ func(string) (string, bool), account paneuser.Account, sudo string) (*paneuser.Deployment, error) {
-			return paneuser.NewDeployment(account, host, sudo)
+		deployment: func(_ config.Config, _ []string, _ func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
+			pane, err := paneuser.NewDeployment(account, host, sudo)
+			return paneUserRead{pane: pane}, err
 		},
 	}
 }

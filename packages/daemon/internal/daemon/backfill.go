@@ -43,9 +43,9 @@ import (
 // b.reads.attempt (backfillRead), and a record left is logged with the refresher's first wait,
 // b.reads.retry.Initial.
 //
-// It reads the shared clones under b.stateDir (backfillClones), which under a pane user
-// (b.paneUser) that user writes at every level: there nothing a pane left among them stops the
-// boot.
+// It reads the shared clones under b.stateDir through the acts boot chose (paneActs.SharedClones),
+// which under a pane user that user writes at every level: there nothing a pane left among them
+// stops the boot.
 func backfillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err error) {
 	left, err = fillRepositories(ctx, b)
 	if err != nil {
@@ -58,17 +58,17 @@ func backfillRepositories(ctx context.Context, b repositoryBackfill) (left bool,
 // repositoryBackfill is what a backfill of one project's records works from
 // (backfillRepositories, fillRepositories), each part named by its caller: the store and the
 // records it reads and writes through, the Dispatch client whose listing resolves each issue's
-// repository, the project, the state directory whose shared clones and workspaces it reads, and
-// whether a pane user writes them (backfillClones), the reads of each repository's default
-// branch and GitHub spelling (named), the renames the deployment configures, the bounds of each
-// read of GitHub and the log.
+// repository, the project, the state directory whose shared clones and workspaces it reads, the
+// acts boot chose, whose reader of the shared clones it reads them through (paneActs.SharedClones),
+// the reads of each repository's default branch and GitHub spelling (named), the renames the
+// deployment configures, the bounds of each read of GitHub and the log.
 type repositoryBackfill struct {
 	pool     *store.Pool
 	records  record.Store
 	client   dispatch.Client
 	project  string
 	stateDir string
-	paneUser bool
+	acts     paneActs
 	named    *defaultBranches
 	renames  ghrepo.Renames
 	reads    repositoryReadBounds
@@ -151,7 +151,11 @@ func fillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err
 	for _, summary := range listed {
 		resolved[summary.Key] = summary.ResolvedRepo
 	}
-	clones, err := backfillClones(b.stateDir, b.paneUser, b.log)
+	clones, err := b.acts.SharedClones(b.stateDir, paneuser.Entries{
+		Log: b.log, Level: slog.LevelWarn,
+		Message: "workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		Summary: "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+	})
 	if err != nil {
 		return true, err
 	}
@@ -201,29 +205,6 @@ func fillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err
 		return true, err
 	}
 	return left, nil
-}
-
-// backfillClones is every shared clone under stateDir as the backfill reads their names. With no
-// pane user every entry there is the daemon's own, read as it always was (sharedClones), and the
-// first it cannot read is the backfill's error, which stops the boot. Under a pane user (paneUser)
-// that user writes `repos/github.com` and every directory below it, so the clones are read as the
-// boot's credential fix-up reads them (paneUsersSharedClones): with no symlink followed and only
-// under a repository's name, each other entry passed over with one line naming it and why, and no
-// error at all. How many such entries there are is a pane's to choose, so the lines are one
-// step's (paneuser.StepLog): the first paneuser.EntriesLogged named, each path and reason cut to
-// paneuser.LineKept, and the rest counted in one line. The backfill reads nothing inside a clone,
-// so a clone git could not configure is one to it.
-func backfillClones(stateDir string, paneUser bool, log *slog.Logger) ([]workspace.Workspace, error) {
-	if !paneUser {
-		return sharedClones(stateDir)
-	}
-	passed := paneuser.NewStepLog(paneuser.Entries{
-		Log: log, Level: slog.LevelWarn,
-		Message: "workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		Summary: "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
-	})
-	defer passed.End()
-	return paneUsersSharedClones(stateDir, func(path, why string) { passed.Line("path", path, "why", why) }), nil
 }
 
 // filling is what fillRepositories writes into one record: its repository, as the shared clone or
@@ -296,7 +277,7 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 func (w *workflowRuntime) backfillLater(ctx context.Context) {
 	left, err := backfillRepositories(ctx, repositoryBackfill{
 		pool: w.pool, records: backfillRecords{Store: w.records, w: w}, client: w.dispatch, project: w.dispatchProject, stateDir: w.stateDir,
-		paneUser: w.paneUser, named: w.defaultBranches, renames: w.repositories.renames, reads: w.reads(), log: w.log,
+		acts: w.acts, named: w.defaultBranches, renames: w.repositories.renames, reads: w.reads(), log: w.log,
 	})
 	if err != nil {
 		if ctx.Err() == nil {

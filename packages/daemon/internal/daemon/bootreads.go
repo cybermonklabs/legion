@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/pgdsn"
@@ -44,7 +45,8 @@ type bootReads struct {
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
-	// (checkOperatorConfig).
+	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
+	// answered (launchProbe.warning).
 	warnings []string
 }
 
@@ -224,6 +226,13 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
+	// A boot probe of the pane user that ended before it answered is the one warning of the
+	// runtime's reads: logged here as the boot reads it, and printed by `legion config check`.
+	if r.tmux.unproven != nil {
+		warning := r.tmux.unproven.warning()
+		log.Warn(warning)
+		r.warnings = append(r.warnings, warning)
+	}
 	return r, nil
 }
 
@@ -287,6 +296,10 @@ type tmuxReads struct {
 	// sudo. Boot builds it once here and hands it to the runtime, the pane acts, the boot gate and
 	// the capability reads; nil where the deployment names no pane user.
 	pane *paneuser.Deployment
+	// unproven is the probe each launch under the pane user runs again before its pane starts,
+	// where the boot's own ended or was stopped before it answered (probedPaneUser); nil where
+	// it answered with no fault, and with no pane user.
+	unproven *launchProbe
 }
 
 // readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
@@ -328,6 +341,9 @@ type tmuxReads struct {
 // operator's sudo rule works and once to prove the daemon's own keys are unreadable and the
 // panes' overlays readable (paneUserProbe). Under a pane user that second run replaces
 // checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
+// A probe a pane ended or stopped before it answered refuses nothing: readTmux answers the probe
+// each launch then runs again (tmuxReads.unproven), and readBoot logs that end as one warning
+// (probedPaneUser).
 //
 // Whether there is a pane user is runtime.tmux.pane_user's alone: every step here that reads one,
 // the account the name rule runs with and the skip of checkRoleConfigFiles among them, reads it
@@ -397,9 +413,11 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	if paneUser != "" {
-		if r.pane, err = host.deployment(cfg, environ, lookup, account, sudo); err != nil {
+		read, err := host.deployment(cfg, environ, lookup, account, sudo)
+		if err != nil {
 			return tmuxReads{}, err
 		}
+		r.pane, r.unproven = read.pane, read.launches
 	}
 	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, r.pane, log); err != nil {
 		return tmuxReads{}, err
@@ -420,7 +438,7 @@ type paneUserHost struct {
 	account    func(name string) (paneuser.Account, error)
 	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
 	inGroup    func(account paneuser.Account) error
-	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (*paneuser.Deployment, error)
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error)
 }
 
 // thisHost is the four steps of paneUserHost as the host this daemon runs on answers them.
@@ -428,29 +446,120 @@ func thisHost() paneUserHost {
 	return paneUserHost{account: paneuser.Lookup, sudo: resolveSudo, inGroup: refuseOutsideThePaneUsersGroup, deployment: readPaneUser}
 }
 
+// paneUserRead is the pane user whole as readTmux reads it (paneUserHost.deployment): the
+// deployment, and launches, the probe each launch under that user runs again before its pane
+// starts, where the boot's own ended or was stopped before it answered (probedPaneUser); nil
+// where the boot's probe answered with no fault.
+type paneUserRead struct {
+	pane     *paneuser.Deployment
+	launches *launchProbe
+}
+
 // readPaneUser is the pane user whole as readTmux builds it for runtime.tmux.pane_user, over the
 // account and the sudo readTmux read: the switch, built over the environment that user's helpers
 // run under (tmux.PaneUserEnvironment) and this daemon's own binary, which the operator's sudo
-// rule names, and the probe run through it (paneUserProbe).
-func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (*paneuser.Deployment, error) {
+// rule names, and the probe run through it (probedPaneUser).
+func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
 	legion, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
+		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
 	}
 	paneUserEnv := tmux.PaneUserEnvironment(environ, account)
 	host, err := paneuser.NewSwitch(account, environPairs(paneUserEnv), sudo, legion)
 	if err != nil {
-		return nil, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
+		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
 	}
 	pane, err := paneuser.NewDeployment(account, host, sudo)
 	if err != nil {
-		return nil, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
+		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
 	}
-	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile, groups: daemonGroups}
-	if err := probe.run(context.Background()); err != nil {
-		return nil, err
+	return probedPaneUser(pane, paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile, groups: daemonGroups})
+}
+
+// probedPaneUser is pane once the boot's probe has run through its switch (paneUserProbe). Where
+// the probe answered with no fault it is pane alone. Where sudo refused the rule, or the probe
+// answered a fault — another user, a variable sudo dropped, a key of the daemon's that user
+// reads — it is the probe's refusal, which stops the boot and fails `legion config check`. Where
+// a helper of the probe ended or was stopped before it answered (unansweredProbe), which a pane
+// running as that user can make happen and which so proves no fault, it is pane with the probe
+// each launch runs again before its pane starts (launchProbe): the boot goes on, logging that end
+// as one warning, and no pane starts on a setup no probe has proven. Which of the two a failed
+// run is, is read from how its helper ended (paneuser.Unanswered), which says why no pane can make
+// a clean rule read as refused, nor a refused one read as ended.
+func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRead, error) {
+	err := probe.run(context.Background())
+	var unanswered *unansweredProbe
+	switch {
+	case err == nil:
+		return paneUserRead{pane: pane}, nil
+	case errors.As(err, &unanswered):
+		return paneUserRead{pane: pane, launches: newLaunchProbe(probe, err)}, nil
 	}
-	return pane, nil
+	return paneUserRead{}, err
+}
+
+// unansweredProbe is the probe's error where a helper of its ended or was stopped before it
+// answered (paneuser.Unanswered): the op's bound passed, a signal ended it, or it exited with a
+// status of its own that no refusal of sudo's is. A pane runs as the pane user and can end or
+// stop that user's helper at any moment, so such an end proves no fault of the setup.
+type unansweredProbe struct{ err error }
+
+func (e *unansweredProbe) Error() string { return e.err.Error() }
+
+func (e *unansweredProbe) Unwrap() error { return e.err }
+
+// launchProbe is the boot probe as each launch under the pane user runs it again, where the boot's
+// own ended or was stopped before it answered (probedPaneUser). A launch runs it before its pane
+// starts and is refused with its reason — an end, as at the boot, or the fault it answered, as
+// the boot would have been refused — until a run answers with no fault. From then on no launch
+// runs it again: what it proves is the operator's setup, the sudo rule, this host's /proc and the
+// modes of the daemon's own keys, none of which a pane can change.
+//
+// Launches that ask while a run is in flight wait together for the one run that starts once it
+// ends, as launches share the runs of the boot gate (sharedGate). Each run holds each of its two
+// ops to the probe's own bound (paneUserProbe.opBound), whatever launch asked, and a run nobody
+// waits on any longer ends.
+type launchProbe struct {
+	probe paneUserProbe
+	// why is how the boot's own run ended, which the boot logs as one warning and `legion config
+	// check` prints (warning).
+	why    error
+	proven atomic.Bool
+	runs   sharedGate
+}
+
+func newLaunchProbe(probe paneUserProbe, why error) *launchProbe {
+	l := &launchProbe{probe: probe, why: why}
+	l.runs.gate = func(ctx context.Context) error {
+		if l.proven.Load() {
+			return nil
+		}
+		if err := l.probe.run(ctx); err != nil {
+			return err
+		}
+		l.proven.Store(true)
+		return nil
+	}
+	return l
+}
+
+// beforeLaunch is nil once a run of the probe has answered with no fault, and otherwise the
+// refusal of the launch that asked, with the reason the run it waited on gave.
+func (l *launchProbe) beforeLaunch(ctx context.Context) error {
+	if l.proven.Load() {
+		return nil
+	}
+	if err := l.runs.run(ctx); err != nil {
+		return fmt.Errorf("no run of the boot probe of the pane user %s has answered with no fault, so each launch runs it again before its pane starts and is refused until one does: %w", l.probe.account.Name, err)
+	}
+	return nil
+}
+
+// warning is the one line the boot logs, and `legion config check` prints, of a boot probe that
+// ended or was stopped before it answered: what ended which op, and that each launch runs the
+// probe again.
+func (l *launchProbe) warning() string {
+	return "legion daemon: the boot probe of the pane user ended before it answered, which a pane can make happen and which proves no fault, so the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
 }
 
 // defaultPaneProbeBound bounds a helper run of the probe where the configuration names no
@@ -469,7 +578,8 @@ const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployme
 //
 // It runs before the daemon has written anything, so an operator learns of a rule that is not
 // there, of a key the pane user can read, and of an overlay it cannot, from `legion config
-// check` rather than from a pane that will not start.
+// check` rather than from a pane that will not start. Where a pane ended or stopped a run of it
+// before it answered, each launch runs it again before its pane starts (launchProbe).
 //
 // readProc reads a file of /proc: os.ReadFile at boot, and a test's own for the rows that stand
 // in for a kernel that hides one user's processes from another. groups answers the groups the
@@ -496,30 +606,42 @@ func daemonGroups() []int {
 }
 
 // run makes both reads, the self-test first: what the second asks about is only worth asking
-// once the daemon knows the helper is the pane user at all. Both are held to the probe's own
-// budget, and the switch holds each to its op's bound too (paneuser.Bounds), ending a helper that
-// does not stop at the first of the two to pass.
+// once the daemon knows the helper is the pane user at all.
 func (p paneUserProbe) run(ctx context.Context) error {
-	bound := p.cfg.SlowCommandTimeout
-	if bound <= 0 {
-		bound = defaultPaneProbeBound
-	}
-	ctx, done := context.WithTimeout(ctx, bound)
-	defer done()
 	if err := p.selfTest(ctx); err != nil {
 		return err
 	}
 	return p.keys(ctx)
 }
 
+// opBound is ctx ended at the probe's own bound for op, one of its two ops:
+// slow_command_timeout_seconds, or defaultPaneProbeBound where the configuration names none, with
+// a paneuser.BoundError naming op and that bound as its cause. The switch holds op to its own
+// bound too (paneuser.Bounds, a minute each), and the first of the two to pass ends the helper,
+// so each op of a run, the boot's as each launch's, waits on a helper the pane user stopped no
+// longer than that, and fails naming the op and the bound.
+func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context, context.CancelFunc) {
+	bound := p.cfg.SlowCommandTimeout
+	if bound <= 0 {
+		bound = defaultPaneProbeBound
+	}
+	return context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: op, Bound: bound})
+}
+
 // selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
 // user, a kernel that hides that user's processes from the daemon, and a pane-environment name
 // that did not survive sudo. A helper that answered no line, or more than one, is refused too. A
 // line it cannot read is cut where it is read (paneuser.HostOne): the decode's error quotes a
-// number the helper wrote whole, as long as the helper wrote it.
+// number the helper wrote whole, as long as the helper wrote it. A helper that ended or was
+// stopped before it answered (paneuser.Unanswered) proves none of these, and is an
+// unansweredProbe.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
+	ctx, done := p.opBound(ctx, paneuser.OpSelfTest)
+	defer done()
 	answer, err := paneuser.HostOne[paneuser.SelfTestAnswer](ctx, p.host, paneuser.OpSelfTest, nil)
 	switch {
+	case paneuser.Unanswered(err):
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user ended before it answered: %w", p.account.Name, err)}
 	case errors.Is(err, paneuser.ErrNoAnswer):
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
 	case errors.Is(err, paneuser.ErrSecondAnswer):
@@ -665,7 +787,8 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // write, where the implementer, the tester and the merger share one file — names that path as
 // many times as it has roles, and the answers, which are one per path, would then be fewer than
 // the paths asked about. Why an overlay could not be read is the helper's own words, which the
-// refusal quotes cut (paneuser.CutError).
+// refusal quotes cut (paneuser.CutError). A helper that ended or was stopped before it answered
+// (paneuser.Unanswered) proves nothing of either, and is an unansweredProbe.
 func (p paneUserProbe) keys(ctx context.Context) error {
 	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
 	paths := make([]string, 0, len(keys)+len(overlays))
@@ -680,6 +803,8 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	ctx, done := p.opBound(ctx, paneuser.OpCanRead)
+	defer done()
 	answers := make(map[string]paneuser.CanReadAnswer, len(paths))
 	if err := p.host.Host(ctx, paneuser.OpCanRead, paneuser.CanReadRequest{Paths: paths}, func(line []byte) error {
 		var answer paneuser.CanReadAnswer
@@ -689,6 +814,9 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		answers[answer.Path] = answer
 		return nil
 	}); err != nil {
+		if paneuser.Unanswered(err) {
+			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user ended before it answered which of this daemon's files that user reads: %w", p.account.Name, err)}
+		}
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not ask that user which of its files it reads: %w; %s", p.account.Name, err, paneUserSudoRule)
 	}
 	if len(answers) != len(paths) {
@@ -823,7 +951,10 @@ type CheckedNATS struct {
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
-// and warns of (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
+// and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
+// stopped before it answered, which refuses nothing at boot either (probedPaneUser): the check
+// reads the probe by the boot's rule, refusing where sudo refused the rule or the probe answered
+// a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
 // leaves unset from the process's own PG* environment variables, whatever environ holds, as it
