@@ -3,7 +3,7 @@ package textcheck
 // The pages that state the production check's rule outside a prompt. They
 // are read here, so an edit of one of them alone starts the text checks and not the daemon's lane
 // (dispatch://INFRA-1413).
-//ci:reads docs/site/src/content/docs/legion/concepts.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
+//ci:reads docs/site/src/content/docs/legion/concepts/the-production-check.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/walkthrough.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/using-legion.md TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerge reads it under ../../../..
 
@@ -18,19 +18,19 @@ import (
 // as not met. It also fails one that is still unobserved at the last look, whether or not
 // production carries the merge, and the last look's pending is only for an issue with no such
 // requirement. Three pages state that rule, or the part of it they are
-// about, outside a prompt: the concepts page, the walkthrough and the using-Legion page.
+// about, outside a prompt: the production-check page, the walkthrough and the using-Legion page.
 // A test that reads a page puts the page in its job's filter, so this check stays in
 // this package, as every test of it does: an edit of a page alone would otherwise start the whole
 // daemon Go lane.
 //
 // The unit is the clause, cut at `; ` as well as at full stops, never the sentence (ruleClauses):
-// matched sentence by sentence, a test of this rule passed with the concepts page's limit taken
+// matched sentence by sentence, a test of this rule passed with the production-check page's limit taken
 // out, since that page's one sentence of the three verdicts reads whether production carries the
 // merge in its opening clause. No clause states a limit the rule no longer has (bannedCheckLimits).
 // A fail clause, one that holds "unobserved", "last" and "fail", holds no "production carries the
 // merge" outside the words "whether or not production carries the merge". Each page holds one
 // fail clause with those words at least, so a page that does not state the rule fails here rather
-// than passing on nothing. The concepts page lists the three verdicts, so it also holds a fail
+// than passing on nothing. The production-check page lists the three verdicts, so it also holds a
 // clause for a requirement observed as not met. Each page is held in both its readings
 // (failRuleOfThePage), so a rule or a limit that only an HTML comment holds, which the rendered
 // page does not show, fails rather than passing.
@@ -40,7 +40,7 @@ func TestThePagesFailAnUnobservedRequirementWhetherOrNotProductionCarriesTheMerg
 		// listsVerdicts marks the page that lists the three verdicts of a look.
 		listsVerdicts bool
 	}{
-		{path: "docs/site/src/content/docs/legion/concepts.md", listsVerdicts: true},
+		{path: "docs/site/src/content/docs/legion/concepts/the-production-check.md", listsVerdicts: true},
 		{path: "docs/site/src/content/docs/legion/walkthrough.md"},
 		{path: "docs/site/src/content/docs/legion/using-legion.md"},
 	} {

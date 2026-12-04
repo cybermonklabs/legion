@@ -1,12 +1,9 @@
 # Reading admission
-
 Read this when you need to know where an issue stands in admission, what an `admission.held` word means, or which trees are live, and before you move an issue to `todo`.
 An issue's `phase` alone does not say it: read its key against the `admission` lists and the root its `tree` names.
 The `read_state` summary prints `admission.active`, `admission.waiting`, `admission.blocked` and `admission.trees` as its `active`, `waiting`, `blocked` and `trees` lines, and each entry of `admission.held` as a `held` line.
-The rules behind them: [Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label).
-
+The rules behind them: [Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label).
 ## The lists
-
 - `admission.active`: every issue holding a slot, a root or a child, at work, `held` or waiting on a person.
   The regular cap counts only holders that are not P0 (`admission.p0Holders` gives how many are P0), so `admission.active` can hold more issues than `admission.cap`.
   An issue in `accepting`, `retro` or `merging` holds none (in the default steps, the phases after the review), and a step after `accepting` whose phase keeps a slot waits for one again.
@@ -46,14 +43,11 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Re-admit nothing.
 
 Holding no slot is no fault by itself.
-
 ## `admission.held`: what nothing starts
-
 Every issue the record holds in the workflow that is in neither `admission.active` nor `admission.waiting`, with one word for why nothing of it runs and `heldBy`, the issues that hold it.
 The `tick` wake carries it as `held`, and a held issue's record (`read_state` with `issue`) gives its word's sentence in `why`.
 Each waits for what ends it, in the table's last column.
 Name them in the day's report and take nothing for them.
-
 | Word | Meaning | What ends it |
 |---|---|---|
 | `tree_closed` | Its tree's root is `done`, or still lingering after it left the workflow, or waiting in the line, its design gate open, for the promotion that opens its tree again | An architect's `release_children` of the live tree its Dispatch parent reaches, where that release is accepted, the end of the root's linger, a `todo` on the root, or the root's promotion from the waiting line |
@@ -69,12 +63,9 @@ Name them in the day's report and take nothing for them.
 | `task_stopped` | A task is stopped and no step of it runs | A later `register_plan` version that changes the task, a root's `todo`, or a child's restart (`backlog`, then `rerun_child`) starts its first step, and an issue whose experiment's group runs the project's default steps takes no later version |
 | `at_work` | In `accepting`, `retro` or `merging`, not `held`, on no slot | Its own sign-off, retro and merge |
 | `unclassified` | None of the above | Nothing of yours: name it with its `phase` and `status` |
-
 ## Free slots
-
 A slot is one issue the daemon started, a root or a child.
 Free slots are `admission.cap`, less the holders of `admission.active` that are not P0 (its length less `admission.p0Holders`), less each issue of `admission.waiting` that is not P0 and is in neither `admission.active` nor `admission.blocked`.
-
 ## Your moves to `todo`
 
 Every move to `todo` you make is one of these:

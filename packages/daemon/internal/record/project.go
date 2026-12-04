@@ -1285,8 +1285,8 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // one again, by the rule beside this (blockers.waitsOf, admit's releaseSlotsForWaits), save the
 // roots that rule names as keepers. That rule reads this one first, so an issue in accepting,
 // retro, merging or awaiting_children waits on nothing there
-// (blockers.waitsOf). The rule whole is "Admission and the `legion` label" in
-// docs/site/src/content/docs/legion/concepts.md.
+// (blockers.waitsOf). The rule whole is "Admission and the legion label" in
+// docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md.
 //
 // The cap bounds the work in progress, and an issue in accepting, retro or merging writes no more
 // of the change there: accepting, retro and merging run on no slot at all, so their starts are
@@ -1353,8 +1353,8 @@ func InSlotlessPhase(issue Issue) bool {
 // with a root that does not linger after its close — and the issue keeps a slot where it stands
 // (KeepsSlot). An issue holds its admission slot while it stands in a phase that keeps one
 // (PhaseKeepsSlot), from the moment the daemon starts it until it is done or until it leaves
-// the workflow, except while it waits on another issue there (docs/site/src/content/docs/legion/concepts.md,
-// "Admission and the `legion` label"), so the cap counts the
+// the workflow, except while it waits on another issue there (docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md,
+// "Admission and the legion label"), so the cap counts the
 // issues the daemon has started whose change is still to write, rather than the ones a worker of
 // them is running this second. Nothing of a tree that has left the workflow works until its
 // re-admission runs it again, which is why the tree's own terms are here.

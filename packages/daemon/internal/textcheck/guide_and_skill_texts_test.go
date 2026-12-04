@@ -52,7 +52,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 			},
 		},
 		{
-			path: "docs/site/src/content/docs/legion/concepts.md",
+			path: "docs/site/src/content/docs/legion/concepts/several-repositories.md",
 			want: []string{
 				"The role's whole bundle reaches every repository its App reaches, whichever owner holds it",
 				"and a worker in an issue pod sees only the owners both role Apps are installed on",

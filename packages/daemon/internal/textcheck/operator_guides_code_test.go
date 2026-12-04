@@ -35,11 +35,12 @@ import (
 //     and the issue's next pod carries them (runtime's DriftGhOwner, DriftRoleOverlays).
 func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 	const (
-		runningLegion = "docs/site/src/content/docs/legion/running-legion.md"
-		concepts      = "docs/site/src/content/docs/legion/concepts.md"
-		usingLegion   = "docs/site/src/content/docs/legion/using-legion.md"
-		kubernetes    = "docs/kubernetes.md"
-		routeReadme   = "deploy/kubernetes/operator-route/README.md"
+		runningLegion           = "docs/site/src/content/docs/legion/running-legion.md"
+		controllerConcepts      = "docs/site/src/content/docs/legion/concepts/the-controller.md"
+		productionCheckConcepts = "docs/site/src/content/docs/legion/concepts/the-production-check.md"
+		usingLegion             = "docs/site/src/content/docs/legion/using-legion.md"
+		kubernetes              = "docs/kubernetes.md"
+		routeReadme             = "deploy/kubernetes/operator-route/README.md"
 	)
 	type text struct {
 		path       string
@@ -53,7 +54,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			name: "the daemon launches the controller under tmux too",
 			texts: []text{
 				{
-					path: concepts,
+					path: controllerConcepts,
 					want: []string{"Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the cluster or a pane under tmux."},
 					gone: []string{"Under `controller: daemon` (Kubernetes only)"},
 				},
@@ -158,7 +159,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 			name: "a merged child's pod goes and comes back with its production check's looks",
 			texts: []text{
 				{
-					path: concepts,
+					path: productionCheckConcepts,
 					want: []string{"Where the close is the child's merge and a production check opens, the pod and its disk go when each look of the check ends, the next look's wake makes them again, and the check's close takes them for good; a retro after the close holds the pod until it ends."},
 					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends."},
 				},

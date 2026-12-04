@@ -1785,7 +1785,7 @@ const DaemonAPIFirstFloor = 293
 // not done, or an open child its own first phase waits for (record.LineWaitingOnIssue). It
 // stands in the returned part with `since` the moment its row was taken
 // (record.Issue.ReleasedForWaitAt) and `holdsSlot` false (the rule: admit.releaseSlotsForWaits,
-// and `docs/site/src/content/docs/legion/concepts.md`, "Admission and the `legion` label"). Such
+// and `docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md`, "Admission and the legion label"). Such
 // an issue stands in `admission.waiting` and, where what it waits on is a Dispatch blocker or an
 // open child, in `admission.blocked`, and so in no row of 98's `admission.held`, which names no
 // issue `active` or `waiting` names. An issue past its review holds no slot on 111's rule, so it

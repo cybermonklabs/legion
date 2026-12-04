@@ -4,7 +4,7 @@ package textcheck
 //ci:reads packages/daemon/internal/workflow/waiting_line_words_extract.txt readExtract reads it as ../workflow/waiting_line_words_extract.txt
 //ci:reads packages/daemon/cmd/legion/awaiting_summary_extract.txt readExtract reads it as ../../cmd/legion/awaiting_summary_extract.txt
 //ci:reads packages/daemon/cmd/legion/waiting_line_block_extract.txt readExtract reads it as ../../cmd/legion/waiting_line_block_extract.txt
-//ci:reads docs/site/src/content/docs/legion/concepts.md shippedText reads it under ../../../..
+//ci:reads docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md shippedText reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/running-legion.md shippedText reads it under ../../../..
 //ci:reads docs/site/src/content/docs/legion/troubleshooting.md shippedText reads it under ../../../..
 //ci:reads packages/contracts/src/legion-api.ts shippedText reads it under ../../../..
@@ -133,7 +133,7 @@ var waitingLineBandTexts = []string{
 	runningLegionGuide,
 	"docs/site/src/content/docs/legion/troubleshooting.md",
 	"packages/contracts/src/legion-api.ts",
-	"docs/site/src/content/docs/legion/concepts.md",
+	"docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md",
 }
 
 // quotedText is one section of a committed copy: the repository-relative path it was taken from

@@ -494,7 +494,7 @@ Dispatch read them, delete the files, then install every App from
   the daemon has started rather than the pods, since an issue keeps its pod where it holds no slot —
   through `accepting`, `retro` and `merging`, which hold none, on to its own close — and an issue
   waiting in a phase that keeps a slot keeps both, unless it waits on another issue, when it keeps only its pod
-  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)),
+  ([Admission and the `legion` label](/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label)),
   and an issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
 - **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
@@ -583,7 +583,7 @@ What each part is for:
   `controller_session_max_age_hours`, when the relaunch starts a fresh session.
 - **`projects.<KEY>.production_check`** (optional) decides whether a merge that closes one of the
   project's issues opens a
-  [production check](/legion/legion/concepts/#the-production-check), and which role works it. It
+  [production check](/legion/legion/concepts/the-production-check/#the-production-check), and which role works it. It
   takes `off` or `tester`, and a project that names no key gets `tester`:
 
   ```yaml
@@ -915,7 +915,7 @@ What each part is for:
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
-  ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the
+  ([what it writes](/legion/legion/concepts/review-signalling/#review-signalling)). Each refusal at load names the
   hook by its place in the list and the key at fault, as `hooks[0].every`. The daemon reads every
   `prompt_file` at boot, so an edited file reaches the workers at the next start of the daemon and
   the daemon does not come up while one of them is missing, unreadable or blank. A file that names
@@ -1741,7 +1741,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `admission` line counts every issue that holds a slot, a root or a child, beside the cap.
   An issue takes a slot when the daemon starts it and gives it back as the admission rule says
-  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+  ([Admission and the `legion` label](/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label)).
   A tree of four issues holding a slot holds four of them, and `live trees` counts the trees that
   run whether or not any issue of theirs holds a slot.
   The regular cap counts only holders that are not P0: a P0 issue needs no free regular slot and
@@ -2027,7 +2027,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
   issue that gave its slot back to wait on another issue,
-  [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)); `priority`, the
+  [Admission and the `legion` label](/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label)); `priority`, the
   priority that placed the issue in the line (the priority Dispatch resolves for it, 0 for P0 to
   3 for P3, or null for an issue that waits after P3; with an older Dispatch release that sends
   no `resolved_priority`, its own priority or its Legion root's for line order alone); `partPlace` and

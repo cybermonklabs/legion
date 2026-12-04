@@ -313,8 +313,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // record.Issue.ReleasedForWaitAt), and the two branches still hold for it: the wait stops none of
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
-// slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md.
+// slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the legion
+// label" in docs/site/src/content/docs/legion/concepts/admission-and-the-legion-label.md.
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil

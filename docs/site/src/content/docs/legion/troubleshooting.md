@@ -399,7 +399,7 @@ Check, in order:
    waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
    names it `awaiting_children`, and it goes on by itself once no child under it is open
-   ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+   ([Concepts](/legion/legion/concepts/trees-and-the-architect/#trees-and-the-architect)).
 
    Each waiting issue's own `waitingLine` says where it stands and why: `priority`, the priority
    that placed it (the priority Dispatch resolves for it, 0 for P0 to 3 for P3, or null for one
@@ -465,7 +465,7 @@ person closed the question), `turn` (a session handed it back to the agent's tur
 approval on a deployment that gates no step, or when the last gated step was taken out of
 `gates.design` while the root waited on it. The root is in `admission.active` throughout, since an
 issue in `awaiting_person` keeps its admission slot
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
+([Admission and the `legion` label](/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label));
 once it is answered it stands in `admission.waiting` too,
 within its priority, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
 takes no further slot, so it happens however full the cap is, whether or not the design gate has
@@ -513,7 +513,7 @@ Dispatch shows the request on the architect's turn (a reply or a newer version s
 when the architect has nothing handed to the person.
 It keeps its slot there,
 unless its gate has opened once and it waits on another issue
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+([Admission and the `legion` label](/legion/legion/concepts/admission-and-the-legion-label/#admission-and-the-legion-label)).
 A root waiting on its gate at a daemon's deploy
 is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
 spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
@@ -1916,7 +1916,7 @@ These arrive as messages on the Dispatch issue:
 - **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
   rows)
-  ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
+  ([what counts a round](/legion/legion/concepts/review-signalling/#review-signalling)): only a review that requests
   changes raises the count, and one made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
   message's second number names. A request for changes at a head that only conflicts with its base
@@ -2114,7 +2114,7 @@ a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothi
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
+([Concepts](/legion/legion/concepts/review-signalling/#review-signalling)). A merge forward after the reviewer's
 approval asks no new review. A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:

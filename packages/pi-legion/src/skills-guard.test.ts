@@ -84,7 +84,7 @@ test("the guides say only a review that requests changes counts a round", () => 
     return duties.filter((duty) => !duty.test(text)).map((duty) => `${relative} lacks ${duty}`);
   };
   expect([
-    ...guide("concepts.md", [
+    ...guide("concepts/review-signalling.md", [
       /Only a review that requests changes counts a round: a tester's fail and a move back by a worker or the architect count none\./,
       /A request for changes made while the daemon's request to merge the base forward onto the current head is open and not withdrawn is a conflict round/,
       /A move made while the daemon's request to merge the base forward onto the current head is open and not withdrawn raises no pair/,
