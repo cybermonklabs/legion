@@ -98,7 +98,7 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // The statement names each table by its schema, so the store's binding at a cut does not read a
 // shadow in its place (Bind). It reads each comment's events through events_comment_state.
 var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.comments c
-	` + anchorsAroundTheCut("c", commentStateList) + `
+	` + anchorsAroundTheCut("c", commentStateEvents) + `
 	where c.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and not coalesce((s.anchor->>'orphaned')::boolean, false)
 		and case
@@ -128,41 +128,40 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // statement and AskAnchorBlocksNotGivenStatement read the events of the boundary that
 // CommentAnchorsOrphanedNotGivenStatement reads (anchorsAroundTheCut), each through the partial
 // index of its item's state types, and name each table by its schema (Bind).
-var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateList)
+var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
+
+// commentStateEvents is the read of the state events of the comment whose id the expression id
+// gives (postEvents), for the anchors of a comment at a cut.
+func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
 // anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
-// events name it by its id in their payload), through the partial index of its state types
-// (types, an sqlList):
+// events name it by its id in their payload), through the partial index of its state types:
 //   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
 //   - n, the type and the anchor of its first state event after the cut, null where none is.
 //
-// Each reads the item's state events by its id in a subquery that OFFSET 0 keeps its own, and
-// tests the time, orders and limits outside it (postEvents says why). The subquery also tests
-// created_at > '-infinity', which every event passes: it proves to the planner the predicate of
-// events_ask_state, which holds created_at is not null (AskUnchangedAfter), and a range of the
-// whole log is no cheaper read through events_created_at than the item's own index.
-func anchorsAroundTheCut(item, types string) string {
-	events := `select e.id, e.type, e.created_at, e.payload from public.events e
-			where e.payload->>'id' = ` + item + `.id::text and e.type in ` + types + ` and e.created_at > '-infinity'
-			offset 0`
+// Each reads the item's state events through events, the read of its own index given the item's
+// id (commentStateEvents or askEvents), and tests the time, orders and limits outside it
+// (ownEvents says why).
+func anchorsAroundTheCut(item string, events func(id string) string) string {
+	own := events(item + ".id")
 	return `cross join lateral (
-		select r.payload->'anchor' as anchor from (` + events + `) r
+		select r.payload->'anchor' as anchor from (` + own + `) r
 		where r.created_at <= $2::timestamptz
 		order by r.id desc limit 1
 	) s
 	left join lateral (
-		select r.type, r.payload->'anchor' as anchor from (` + events + `) r
+		select r.type, r.payload->'anchor' as anchor from (` + own + `) r
 		where r.created_at > $2::timestamptz
 		order by r.id limit 1
 	) n on true`
 }
 
 // anchorBlocksNotGiven is the statement of CommentAnchorBlocksNotGivenStatement over the items of
-// table (comments or asks), whose state events are the types of the list types.
-func anchorBlocksNotGiven(table, types string) string {
+// table (comments or asks), whose state events events reads (anchorsAroundTheCut).
+func anchorBlocksNotGiven(table string, events func(id string) string) string {
 	return `select x.id::text from public.` + table + ` x
-	` + anchorsAroundTheCut("x", types) + `
+	` + anchorsAroundTheCut("x", events) + `
 	where x.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and nullif(s.anchor->>'block_id', '') is null
 		and nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '') is not null`

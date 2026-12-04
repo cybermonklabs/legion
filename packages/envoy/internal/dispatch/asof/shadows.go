@@ -148,7 +148,7 @@ const postHistoryBegan = `(select m.applied_at from public.schema_migrations m w
 // the post's own index serves the read. The time post_body_history began is a subquery's value,
 // which the planner prices as a range of a fixed share of the log, so a comparison with it beside
 // the post's id can read as the cheaper scan through events_created_at, every event between the
-// history's start and the cut for each post, as a comparison with the cut can (postEvents). The
+// history's start and the cut for each post, as a comparison with the cut can (ownEvents). The
 // transaction of each such event wrote one history row, and the rows of a post in edited_at, id
 // order are the rows of those events in their order. An edit's transaction begins before it takes
 // the post's lock, so a row's edited_at does not pair it with its event: two edits can overlap,
@@ -158,34 +158,48 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
 }
 
-// postEvents is the select of the id, the type, the created_at and the payload of each event of
-// the post whose id the uuid expression id gives, of the types that the SQL list types holds (its
-// state types, or some of them), read from public.events by the post's id in their payload, in a
-// subquery that OFFSET 0 keeps its own. A read of one post's events by its id whose where clause
-// tests their time, or that orders or limits them, reads them through it and does that outside
-// it, so the subquery names nothing but what the post's own index serves: events_comment_state or
-// events_message_state, keyed by the post's id, whose predicate the types imply. Two other
-// indexes can serve a read that names more:
+// ownEvents is the select of the id, the type, the created_at and the payload of each event of
+// the types that the SQL list types holds whose payload names, under key, the item whose id the
+// expression id gives (id for a comment's, a message's or an ask's own events, ask_id for the
+// follows of an ask), read from public.events in a subquery that OFFSET 0 keeps its own. A read
+// of one item's events by that id whose where clause tests their time, or that orders or limits
+// them, reads them through it and does that outside it, so the subquery names nothing but what
+// the item's own index serves, keyed by the id, whose predicate the types imply:
+// events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
+// index's predicate also holds created_at is not null (events_ask_state), dated is true and the
+// subquery tests created_at > '-infinity', which every event passes: only a comparison of
+// created_at proves that predicate to the planner (AskUnchangedAfter), and a range of the whole
+// log is no cheaper read through events_created_at than the item's own index. Two other indexes
+// can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the
 //     post's id and expecting the limit to stop the scan early; for a post with no edit after the
 //     cut, that read walks the whole index. So a read of a post's edits names its state types
 //     here and tests the edit and delete types outside (rewriteAfterCut).
-//   - events_created_at holds every event by its time. PostgreSQL keeps no statistics of
-//     payload->>'id' (commentsShadow), so it takes a post to have hundreds of state events, and a
-//     comparison of created_at with the cut beside the post's id can read as the cheaper scan
-//     through that index, every event on one side of the cut for each post: near the start of
-//     the log, where few events are before the cut, a test of the events at the cut, and near
+//   - events_created_at holds every event by its time. PostgreSQL keeps no statistics of an
+//     expression of the payload (commentsShadow), so it takes an item to have hundreds of events,
+//     and a comparison of created_at with the cut beside the item's id can read as the cheaper
+//     scan through that index, every event on one side of the cut for each item: near the start
+//     of the log, where few events are before the cut, a test of the events at the cut, and near
 //     its end, where few are after it, a test of the events after it.
 //
-// The post's own index holds created_at, and a scan of it reads each event's row for its type or
+// The item's own index holds created_at, and a scan of it reads each event's row for its type or
 // its payload anyway, so the tests outside the subquery read the rows a test inside it would.
-func postEvents(id, types string) string {
+func ownEvents(key, id, types string, dated bool) string {
+	proof := ""
+	if dated {
+		proof = " and e.created_at > '-infinity'"
+	}
 	return `select e.id, e.type, e.created_at, e.payload from public.events e
-			where e.payload->>'id' = ` + id + `::text and e.type in ` + types + `
+			where e.payload->>'` + key + `' = ` + id + `::text and e.type in ` + types + proof + `
 			offset 0`
 }
+
+// postEvents is ownEvents of the comment or the message whose id the expression id gives, by the
+// id in their payload, of the types that the SQL list types holds (its state types, or some of
+// them), through events_comment_state or events_message_state.
+func postEvents(id, types string) string { return ownEvents("id", id, types, false) }
 
 // rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
 // (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) of the post whose
