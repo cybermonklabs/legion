@@ -417,7 +417,9 @@ test("RepoControl's pattern, as a browser compiles it, takes exactly the rows th
 // Inside `NoTooltips`, the issue page's Details (`IssueMargin.tsx`), the control is the box
 // (`RepositoryBox`), which reads what is typed by the server's own rule before it writes, as the
 // list does: each row of the shared table, typed into the box and given with Enter, is refused at
-// the box with what was typed still in it and nothing sent, or written as typed, trimmed.
+// the box with what was typed still in it and nothing sent, or written as typed, trimmed. The
+// empty row is the box of an issue that holds its own repository, emptied and given with Enter,
+// which sends the clear, `{ repo: null }`, and refuses nothing.
 test.each(rowsAsTyped)(
   "inside NoTooltips the repository box reads $value by the server's rule",
   async (row) => {
@@ -434,28 +436,42 @@ test.each(rowsAsTyped)(
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const user = userEvent.setup();
+    // The repository the issue holds as its own: the empty row's issue holds acme/gadgets, which
+    // the emptied box clears, and every other row's issue inherits CORE's default, acme/widgets.
+    const own = row.repository === "clear" ? "acme/gadgets" : null;
     const view = render(
       <QueryClientProvider client={queryClient}>
         <NoTooltips>
-          <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/widgets" />
+          <RepoControl
+            issueKey="CORE-1"
+            project="CORE"
+            repo={own}
+            resolvedRepo={own ?? "acme/widgets"}
+          />
         </NoTooltips>
       </QueryClientProvider>
     );
     try {
       const box = screen.getByLabelText(REPOSITORY) as HTMLInputElement;
+      if (row.repository === "clear") {
+        // An emptied box of an issue that holds its own repository sends the clear,
+        // `{ repo: null }`, which no rule refuses: nothing is said at the box.
+        await user.clear(box);
+        await user.keyboard("{Enter}");
+        await waitFor(() =>
+          expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+        return;
+      }
       await user.click(box);
-      if (row.value !== "") await user.paste(row.value);
+      await user.paste(row.value);
       await user.keyboard("{Enter}");
       if (row.repository === null) {
         expect(await screen.findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
         expect(box.value).toBe(row.value);
         expect(box).toHaveAttribute("aria-invalid", "true");
-        expect(patchIssue).not.toHaveBeenCalled();
-        return;
-      }
-      if (row.repository === "clear") {
-        // An emptied box gives back the inherited repository the issue already has: nothing is sent.
-        expect(screen.queryByRole("alert")).toBeNull();
         expect(patchIssue).not.toHaveBeenCalled();
         return;
       }
