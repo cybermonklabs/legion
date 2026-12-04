@@ -1,6 +1,7 @@
 import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useId, useState } from "react";
-import { checkboxAccent, surfaceMutedHoverBg, textMutedOnSurface } from "../theme/classes";
+import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
+import { textMutedOnSurface } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger } from "./PanelTrigger";
 

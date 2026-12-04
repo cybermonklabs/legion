@@ -2,7 +2,7 @@ import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-q
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
-import { boardMoveMutationKey, readIssueList } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQueryKey, readIssueList } from "../../api/queries";
 import type {
   Issue,
   IssueSummary,
@@ -19,7 +19,6 @@ import {
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { BoardChange, MovePlan } from "./board-model";
-import { projectIssuesQueryKey } from "./issue-filters";
 
 /** The issue as a move leaves it on the page until the server answers: its new status, its new
  *  priority and a rank between its new neighbours, where the move writes each. A lane's priority

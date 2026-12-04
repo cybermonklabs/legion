@@ -93,6 +93,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -2997,7 +2998,14 @@ describe("board keymap with pointer focus on a scroll box", () => {
     board(keyboardIssues(), "?layout=board");
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const region = await boardRegion();

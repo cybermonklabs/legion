@@ -16,9 +16,10 @@ import {
 import { newSendKey } from "../../lib/send-key";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
+import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { buildItems, type Item, queuedInOrder, startNextWrites } from "./issues-table-model";
-import { stepsByWriteKey, type TableAction, useTableRecovery } from "./issues-table-recovery";
+import { stepsByWriteKey, useTableRecovery } from "./issues-table-recovery";
 
 /** One step of an action: the issue it writes, its change, and the write key it was given. */
 interface Patch {

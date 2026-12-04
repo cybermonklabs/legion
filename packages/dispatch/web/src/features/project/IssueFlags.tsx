@@ -4,12 +4,8 @@ import { AGENT_LIST_REFILLING } from "../../api/client";
 import { Chip } from "../../components/Chip";
 import type { ControlSize } from "../../components/control-names";
 import type { FilterChip } from "../../components/filter-chips";
-import {
-  borderDefault,
-  focusVisibleRing,
-  surfaceMutedHoverBg,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
+import { surfaceMutedHoverBg } from "../../theme/classes";
+import { borderDefault, focusVisibleRing, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssueFilters } from "./issue-filters";
 
 /** The flag chips both issue views share: Needs you and Unread, each toggling the URL-backed

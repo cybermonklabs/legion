@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { card } from "../theme/classes";
+import { card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 
 const TOOLTIP_CLASS = `max-w-72 rounded-lg border p-2 text-xs font-normal shadow-lg ${card}`;

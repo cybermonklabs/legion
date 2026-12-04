@@ -25,15 +25,6 @@ export interface IssueFiltersState {
   readonly setUnread: (next: boolean) => void;
 }
 
-/** The one query key prefix of a project's issue listings. `api/queries.ts` builds every listing
- *  of the project under it: the plain list under the prefix alone, and the open listing the
- *  Issues tab reads (`open`), its done reads and Open's count each under a suffix of its own. A
- *  Board move cancels the array listings under it that hold the moved card, and reads every
- *  listing under it again (`board-moves.ts`). */
-export function projectIssuesQueryKey(project: string): readonly unknown[] {
-  return ["issues", "project", project];
-}
-
 /** The project page's own parameters, under the names they have always had. A module-level
  *  constant: `useAddressFields` memoizes what it reads on this object's identity, so a spec
  *  built in a render would hand every render new arrays. */

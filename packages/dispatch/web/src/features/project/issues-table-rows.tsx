@@ -2,15 +2,14 @@ import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
 import { heldPress } from "../../components/held-press";
+import { issueStatusScale, selectedCardBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
-  issueStatusScale,
-  selectedCardBg,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { statusLabel } from "./board-model";
 import { countStatuses, statusSegments } from "./issues-table-bar";
 import type { Item } from "./issues-table-model";

@@ -30,15 +30,12 @@ import { type LayoutColumns, useTableLayout } from "./table-layout";
 // fails on what it draws, the classes of every element, which are the same where the size is not
 // read.
 
-/** A row that is not an issue. */
 interface Deploy {
   id: string;
   region: string;
   service: string;
 }
 
-/** A column of free text, whose filter is a text box, and a column of values, whose filter is
- *  a list of them. */
 const COLUMNS: ColumnDef<Deploy>[] = [
   { accessorFn: (row) => row.id, enableColumnFilter: false, header: "Deploy", id: "deploy" },
   {
@@ -88,7 +85,6 @@ const COUNTS: ReadonlyMap<string, number> = new Map([
   ["us", 1],
 ]);
 
-/** The one table every control here is drawn over, paged two rows at a time. */
 function useDeploys(): DataTableModel<Deploy> {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);

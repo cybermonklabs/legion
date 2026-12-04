@@ -1,14 +1,8 @@
 import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
 import { ALL_CLOSED, rangeDays, rangeValue } from "../lib/closed-window";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedHoverBg,
-  tableFilterActive,
-  textMutedOnCanvas,
-  textSecondaryOnCanvas,
-} from "../theme/classes";
+import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
+import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL } from "./control-names";
 import { PanelTrigger } from "./PanelTrigger";
 

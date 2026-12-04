@@ -1,15 +1,14 @@
 import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
+import { activeTabIndicatorBorder, activeTabIndicatorText } from "../theme/classes";
 import {
-  activeTabIndicatorBorder,
-  activeTabIndicatorText,
   borderDefault,
   borderTransparent,
   focusVisibleRing,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {

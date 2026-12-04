@@ -12,13 +12,13 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { IssueTableActions } from "./issues-table-actions";
 import type { OwnNarrowings } from "./issues-table-chips";

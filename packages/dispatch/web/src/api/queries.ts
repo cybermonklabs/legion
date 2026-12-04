@@ -1,4 +1,4 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
@@ -11,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import { projectIssuesQueryKey } from "../features/project/issue-filters";
 import {
   type ItemsWindow,
   LEGION_WORK_TIME,
@@ -161,6 +160,17 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+  });
+
+/** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
+ *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
+ *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a
+ *  view that observes the same read takes the key from here and cannot drift from it; such a
+ *  view, like the tree, adds how it is kept fresh (`EVENT_FRESH`). */
+export const issueAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key],
+    queryFn: () => api.listIssueAsks(key, "all"),
   });
 
 /** Each version of each phase handoff of one issue, without its body
@@ -390,6 +400,15 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,
 ];
+
+/** The one query key prefix of a project's issue listings. This module builds every listing of
+ *  the project under it: the plain list under the prefix alone, and the open listing the Issues
+ *  tab reads (`open`), its done reads and Open's count each under a suffix of its own. A Board
+ *  move cancels the array listings under it that hold the moved card, and reads every listing
+ *  under it again (`board-moves.ts`). */
+export function projectIssuesQueryKey(project: string): readonly unknown[] {
+  return ["issues", "project", project];
+}
 
 /**
  * A listing's structural sharing, by issue key rather than by place. TanStack's own

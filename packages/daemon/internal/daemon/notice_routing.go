@@ -312,26 +312,18 @@ func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }
 
-// claimEnded is whether a claim in state will not hold its role again: this daemon does not
-// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
-// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
-// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
-// not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
-// it (`legion claims resume`), and the controller's any suspension but the operator's
-// (supervise.Claim.HeldAgainst) — and so does the workflow's
-// next start of its role for a claim the workflow suspended, which for a child's own architect is
-// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
-func claimEnded(state supervise.ClaimState) bool {
-	return state == "" || state == supervise.StateFailed || state == supervise.StateRetired
-}
-
 // supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
 // "", when it does not supervise it. It is the machine's View, which never waits on a decision in
 // flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods.
+// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
+// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
+// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
+// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
+// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
+// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
+// write.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
-	machine, ok := r.supervisor.Machine(token)
+	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
 	}
@@ -357,7 +349,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
 		return "its tree lingers or has closed"
 	}
-	if claimEnded(state) {
+	if record.ClaimEnded(state) {
 		return "its claim has failed, retired, or is not supervised"
 	}
 	return ""

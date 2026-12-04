@@ -14,7 +14,7 @@ import {
   useAddressUpdate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textPrimaryOnCanvas } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import type { AdvancesListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
 import { ListingTable } from "../project/ListingTable";
@@ -280,9 +280,6 @@ export function PrioritiesPage(): ReactNode {
   );
   return (
     <section>
-      {/* One strip at `md` and above, as the project page draws its header: the heading, and
-          the tabs beside it. Narrower, the tabs take a line of their own, and scroll sideways
-          inside it where they are wider than the window. */}
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
         <h1 className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           Priorities

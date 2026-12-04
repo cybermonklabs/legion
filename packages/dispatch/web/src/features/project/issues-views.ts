@@ -309,9 +309,9 @@ export type ActiveView =
   | { readonly kind: "saved"; readonly name: string };
 
 /** Where a built-in view keeps its layout in this browser. Open keeps the project's table key
- *  (`tableKey`, `tableStorageKey` in `issues-table-model.ts`), so the layout stored before the
- *  views is Open's with no write; Done keeps its own beside it, `<tableKey>:view=done`. A saved
- *  view keeps none: its columns and layout are in its query. */
+ *  (`tableKey`, `tableStorageKey` in `issues-table-action-storage.ts`), so the layout stored
+ *  before the views is Open's with no write; Done keeps its own beside it,
+ *  `<tableKey>:view=done`. A saved view keeps none: its columns and layout are in its query. */
 export function viewLayoutKey(tableKey: string, view: BuiltInViewId): string {
   return view === OPEN.id ? tableKey : `${tableKey}:view=${view}`;
 }

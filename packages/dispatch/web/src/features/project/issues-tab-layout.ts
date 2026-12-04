@@ -8,11 +8,11 @@ import {
 } from "../../components/table-layout";
 import { type TableAddress, useAddressUpdate } from "../../lib/page-address";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { ROW_ACTIONS_WIDTH } from "./issues-table-columns";
 import {
   fitViewWidths,
   isBoardFedColumn,
-  tableStorageKey,
   type View,
   viewLayoutColumns,
 } from "./issues-table-model";

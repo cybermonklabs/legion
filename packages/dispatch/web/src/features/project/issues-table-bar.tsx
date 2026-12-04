@@ -1,12 +1,6 @@
 import type { ReactNode } from "react";
-import {
-  focusVisibleRing,
-  issueStatusScale,
-  surfaceMutedBg,
-  surfaceMutedHoverBg,
-  tableFilterActive,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
+import { issueStatusScale, surfaceMutedHoverBg, tableFilterActive } from "../../theme/classes";
+import { focusVisibleRing, surfaceMutedBg, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 
 /** One segment of the bar: a status with listed rows, and how many. */

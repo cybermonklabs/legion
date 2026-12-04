@@ -9,16 +9,14 @@ import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
 import {
-  dangerText,
   surfaceMutedStrongBg,
   textMutedOnCanvas,
-  textPrimaryOnCanvas,
   textSecondaryHoverToPrimary,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
-import { BlockedOnYou } from "../inbox/BlockedOnYou";
-import { buildProjectPath, parseProjectPath } from "../refs/routes";
+import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
+import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

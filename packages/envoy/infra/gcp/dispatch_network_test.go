@@ -377,3 +377,23 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 		{connectionType, "example-dispatch-services"}:    stepDelete,
 	})
 }
+
+// TestDispatchRouterNatAllocatesPortsOnDemand reads the RouterNat's registered inputs and fails
+// unless they hold every value of want: an unset endpoint-independent mapping reads nil, so it
+// fails as an enabled one does.
+func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	nat := m.Named(t, routerNatType, "example-dispatch")
+	want := map[string]any{
+		"minPortsPerVm":                    1024.0,
+		"maxPortsPerVm":                    65536.0,
+		"enableDynamicPortAllocation":      true,
+		"enableEndpointIndependentMapping": false,
+	}
+	got := map[string]any{}
+	for key := range want {
+		got[key] = normalizedProperty(nat.Inputs[resource.PropertyKey(key)])
+	}
+	require.Equal(t, want, got, "the Cloud NAT sets 1,024 ports per VM at least, dynamic port allocation up to 65,536 and endpoint-independent mapping off")
+}

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// DeployedEventType is the event RecordDeployedEvents appends on a pull request's issue.
 const DeployedEventType = "issue.deployed"
 
 // DeployedEventActor writes every issue.deployed: a system actor, since no person or session caused

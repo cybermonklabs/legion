@@ -1,10 +1,5 @@
-import {
-  type ClaimHolderLiveness,
-  type ClaimHolding,
-  claimHolds,
-  claimTakeableAt,
-  claimTakeableNow,
-} from "@legion/contracts";
+import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
+import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
@@ -18,9 +13,10 @@ import {
 import { Tooltip, useTooltip } from "../../components/Tooltip";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { focusVisibleRing, pageInkText } from "../../theme/classes";
-import { AgentName, noBreakBeforeMiddleDot, useAgentText } from "../refs/AgentName";
+import { focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { AgentName, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
+import { noBreakBeforeMiddleDot } from "../refs/SessionName";
 import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
 
 /**

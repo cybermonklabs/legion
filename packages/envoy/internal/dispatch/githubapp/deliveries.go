@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -640,17 +641,18 @@ func (e *shownError) Error() string { return e.text }
 
 func (e *shownError) Unwrap() error { return e.err }
 
-// Timeout is what the first error in err's chain that has a Timeout method answers, and false
-// where no error in the chain has one. So a cut error answers net.Error's Timeout as err does. A
-// url.Error whose Err is a cut error also answers it: url.Error's Timeout asks only its Err, by a
-// type assertion, and does not read the chain.
+// Timeout is whether any error in err's chain has a Timeout method that answers true
+// (nettimeout.InChain), in either shape net/http gives a read that timed out. So a cut error
+// answers net.Error's Timeout even where a *url.Error sits above a read-loop-wrapped timeout, and
+// a url.Error whose Err is a cut error also answers it (url.Error's Timeout asks only its Err, by
+// a type assertion, and does not read the chain).
 func (e *shownError) Timeout() bool {
-	var timeout interface{ Timeout() bool }
-	return errors.As(e.err, &timeout) && timeout.Timeout()
+	return nettimeout.InChain(e.err)
 }
 
 // Temporary is what the first error in err's chain that has a Temporary method answers, and false
-// where no error in the chain has one, for the same reason as Timeout.
+// where no error in the chain has one, so a url.Error whose Err is a cut error still answers
+// Temporary.
 func (e *shownError) Temporary() bool {
 	var temporary interface{ Temporary() bool }
 	return errors.As(e.err, &temporary) && temporary.Temporary()
@@ -718,34 +720,37 @@ const nextLinkMaxBytes = 2048
 // nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
 // that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
 func nextLink(header, base string) (string, error) {
-	for _, part := range strings.Split(header, ",") {
-		segments := strings.Split(part, ";")
-		if len(segments) < 2 {
-			continue
-		}
-		isNext := false
-		for _, param := range segments[1:] {
-			if strings.TrimSpace(param) == `rel="next"` {
-				isNext = true
+	return pageLink(header, base, "next")
+}
+
+func pageLink(header, base, relation string) (string, error) {
+	rel := `rel="` + relation + `"`
+	for part := range strings.SplitSeq(header, ",") {
+		link, params, _ := strings.Cut(part, ";")
+		matches := false
+		for param := range strings.SplitSeq(params, ";") {
+			if strings.TrimSpace(param) == rel {
+				matches = true
+				break
 			}
 		}
-		if !isNext {
+		if !matches {
 			continue
 		}
-		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(segments[0]), "<"), ">")
+		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link), "<"), ">")
 		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("next page link %q is longer than %d bytes", ShownBody(target), nextLinkMaxBytes)
+			return "", fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
 		}
 		parsed, err := url.Parse(target)
 		if err != nil {
-			return "", fmt.Errorf("parse next page link %q: %w", ShownBody(target), ShownErr(err))
+			return "", fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
 		}
 		origin, err := url.Parse(base)
 		if err != nil {
 			return "", fmt.Errorf("parse API base %q: %w", base, err)
 		}
 		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("next page link %q leaves the API origin %s", ShownBody(target), base)
+			return "", fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
 		}
 		return target, nil
 	}

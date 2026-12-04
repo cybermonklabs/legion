@@ -33,6 +33,7 @@ import { type BoardToggles, IssuesTabBoard } from "./issues-tab-board";
 import { type HeldDoneRead, useHeldDone, useTabCounts } from "./issues-tab-counts";
 import { useTabTableLayout } from "./issues-tab-layout";
 import { useTabReads } from "./issues-tab-reads";
+import { tableStorageKey } from "./issues-table-action-storage";
 import {
   ISSUES_NOT_LOADED,
   type IssueTableActions,
@@ -41,7 +42,7 @@ import {
 import { countStatuses, IssueStatusBar } from "./issues-table-bar";
 import { type OwnNarrowings, ownNarrowings } from "./issues-table-chips";
 import { IssueTableFrame, ListingNotices, ReadStates } from "./issues-table-frame";
-import { readUrl, tableStorageKey, type View, writeUrl } from "./issues-table-model";
+import { readUrl, type View, writeUrl } from "./issues-table-model";
 import { useIssueTable, useIssueTableReads } from "./issues-table-state";
 import {
   type ActiveView,
@@ -244,6 +245,8 @@ export function IssuesTable({ project }: { project: string }): ReactNode {
   );
   useKeymap("project", [
     {
+      // Swaps the view under the reader for the other one, as a tab switch does.
+      effect: "moves the reader",
       id: "toggle-view",
       keys: "v",
       label: "Toggle Table / Board",

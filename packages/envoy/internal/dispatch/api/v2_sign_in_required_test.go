@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// GET /api/v2/me answers sign_in_required as GET /api/v1/whoami does (#4873), from the one
+// GET /api/v2/me answers sign_in_required as GET /api/v1/whoami does, from the one
 // decision writeNeedsASignedInPerson refuses a write on (signInRequired): true for a machine's
 // broker token that names a service and no person, whose /api/v2 write is refused 403
 // SIGN_IN_REQUIRED, and false for an account entry's token naming no person, whose /api/v2 write

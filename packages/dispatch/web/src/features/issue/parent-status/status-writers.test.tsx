@@ -33,7 +33,7 @@ import type {
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { issueStatuses } from "../../project/board-model";
 import { IssuesTable } from "../../project/IssuesTable";
-import { parseIssuePath } from "../../refs/routes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
@@ -72,6 +72,7 @@ const issue: IssueDetails = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],

@@ -4,17 +4,15 @@ import { toolbarHeight } from "../../components/control-names";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { ViewPanel } from "../../components/ViewPanel";
+import { surfaceMutedHoverBg, surfaceMutedStrongBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
   surfaceBg,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
-  surfaceMutedStrongBg,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import type { ActiveView, BuiltInView, SavedView, ViewLayout, ViewNameCheck } from "./issues-views";
 

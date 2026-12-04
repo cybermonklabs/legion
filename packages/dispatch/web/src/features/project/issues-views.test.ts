@@ -11,14 +11,8 @@ import { inWindow, rangeValue, readWindow } from "../../lib/closed-window";
 import { copyAddress, type TableAddressGrammar, useTableAddress } from "../../lib/page-address";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { openIssueStatuses } from "./board-model";
-import {
-  readSelection,
-  readUrl,
-  selectIssues,
-  tableStorageKey,
-  type View,
-  writeUrl,
-} from "./issues-table-model";
+import { tableStorageKey } from "./issues-table-action-storage";
+import { readSelection, readUrl, selectIssues, type View, writeUrl } from "./issues-table-model";
 import {
   type ActiveView,
   BUILT_IN_VIEWS,

@@ -26,6 +26,7 @@ import {
   seedLegionMetricsCorpus,
   startFakeLegionDaemon,
 } from "./legion-seed";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type WebSocketRoute } from "./test";
 
@@ -82,7 +83,7 @@ export interface LiveRules {
  *  Legion board subscription. A frame of another kind passes as it came, unless `block` holds
  *  the socket. */
 export async function routeLive(page: Page, rules: LiveRules): Promise<void> {
-  await page.routeWebSocket(/\/ws\/live$/u, (route: WebSocketRoute) => {
+  await page.routeWebSocket(isLiveSocketUrl, (route: WebSocketRoute) => {
     const server = route.connectToServer();
     const boards = new Set<string>();
     const answered = new Set<string>();

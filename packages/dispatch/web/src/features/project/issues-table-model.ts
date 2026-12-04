@@ -125,10 +125,6 @@ export const ISSUE_ROW_ATTRIBUTE = "data-issue-row";
 export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
 export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
 
-/** The one key the List keeps a project's table under in the browser: the reader's layout, and
- *  the record of an action a reload interrupted. */
-export const tableStorageKey = (project: string) => `dispatch.project-table.${project}`;
-
 export const AGES = ["Today", "This week", "This month", "Older"] as const;
 export const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 export const PAGE_SIZES = [25, 50, 100, 250, ALL_ROWS];
@@ -147,13 +143,6 @@ export const UNCLAIMED_FACET = "Nobody or lapsed";
 /** The Claimed by value of an issue no one has claimed, and the heading its group reads under.
  *  Which issues carry it is read off the issues alone: the agent registry never changes it. */
 export const NOBODY_FACET = "Nobody";
-
-/** How many of Finish's retries are in flight at once: the refused writes of an interrupted
- *  action, sent again (`useTableRecovery`'s `settle`). A selection is as large as the project, and
- *  "Select all N matching" is two clicks away, so Finish sends a bounded stream rather than every
- *  retry at once. Each write is still independent in the store. Start next itself sends one
- *  write at a time. */
-export const WRITES_IN_FLIGHT = 8;
 
 /** How a column filters, and everything a filter of its kind needs: a column that filters by
  *  picking values cannot exist without the values a row files under, nor one that filters by

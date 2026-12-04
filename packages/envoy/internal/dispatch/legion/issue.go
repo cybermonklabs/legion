@@ -19,12 +19,28 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
 // state the board's cards show a role for.
 const claimWorking = "working"
+
+// Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
+// copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two are
+// separate constants in separate Go modules that have to be changed together, not one shared
+// value. The label also selects the issues whose spec and Verification writers are checked
+// (api/spec_writer.go), and, with DISPATCH_LEGION_STATUS_SCOPE on, the issues whose status a
+// credential needs the person scope or the legion-status scope to write (api/legion_status_scope.go).
+// The close of stale pull requests reads it to find the Legion tree above an issue (prclose).
+const Label = "legion"
+
+// LabelSQL is the match of one label, named label in the statement that splices it, with Label in
+// any ASCII case: lower(label) in the "C" collation, which folds only A-Z and so agrees with
+// strings.EqualFold for this label. Every SQL answer to "Legion runs" reads this one match (api's
+// walk up a chain and its labelled issues of a moved subtree, and prclose's Legion ancestor), so no
+// answer folds the case another way.
+const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
 // Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
@@ -104,20 +120,20 @@ func (s *IssueState) Working() []string {
 	return working
 }
 
-// Roles is every claim of the issue with its state: the roles legionagents.Roles names first, in
+// Roles is every claim of the issue with its state: the roles legionclaim.Roles names first, in
 // that order, which is the order of the default steps and the one an issue's agents are listed in,
 // then every other role by name, so a role a later daemon adds is shown after the ones Dispatch
 // knows rather than dropped. It is never nil.
 func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
-	for _, role := range legionagents.Roles {
+	for _, role := range legionclaim.Roles {
 		if state, held := s.claims[role]; held {
 			roles = append(roles, RoleClaim{Role: role, State: state})
 		}
 	}
 	known := len(roles)
 	for role, state := range s.claims {
-		if !slices.Contains(legionagents.Roles, role) {
+		if !slices.Contains(legionclaim.Roles, role) {
 			roles = append(roles, RoleClaim{Role: role, State: state})
 		}
 	}

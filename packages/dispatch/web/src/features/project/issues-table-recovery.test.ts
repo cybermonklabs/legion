@@ -4,13 +4,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { settle } from "../../__tests__/fake-clock";
 import { readLayout, readStore } from "../../components/table-storage";
-import { ISSUE_TABLE_COLUMNS, tableStorageKey } from "./issues-table-model";
-import {
-  type Begun,
-  readTableAction,
-  type TableAction,
-  useTableRecovery,
-} from "./issues-table-recovery";
+import { readTableAction, type TableAction, tableStorageKey } from "./issues-table-action-storage";
+import { ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { type Begun, useTableRecovery } from "./issues-table-recovery";
 
 const LAYOUT = { sizing: { title: 360 }, order: ["status", "key"], visibility: { labels: false } };
 

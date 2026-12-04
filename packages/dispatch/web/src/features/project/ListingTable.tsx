@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { FilterChip } from "../../components/filter-chips";
 import { useTableLayout } from "../../components/table-layout";
 import { useAddressUpdate } from "../../lib/page-address";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import { LISTING_OWN } from "./issues-table-chips";
 import {
@@ -19,13 +20,7 @@ import {
   useAdvancesTableItems,
 } from "./issues-table-data";
 import { IssueTableFrame, ListingNotices, ReadStates } from "./issues-table-frame";
-import {
-  defaultView,
-  narrowsNothing,
-  readUrl,
-  tableStorageKey,
-  writeUrl,
-} from "./issues-table-model";
+import { defaultView, narrowsNothing, readUrl, writeUrl } from "./issues-table-model";
 import { IssueTableStatus } from "./issues-table-page";
 import { picksOf, useIssueTable, useIssueTableReads } from "./issues-table-state";
 import { useTableView } from "./issues-table-view";

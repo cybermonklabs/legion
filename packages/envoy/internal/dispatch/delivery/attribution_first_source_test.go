@@ -53,8 +53,6 @@ type firstSourcePull struct {
 	updated             string
 }
 
-// firstSourceUpdated is the updated_at of a firstSourcePull that names none, and the merge time
-// of every merged one; firstSourceMerged is the same moment as a time.
 const firstSourceUpdated = "2026-11-28T12:57:00Z"
 
 var firstSourceMerged = func() time.Time {
@@ -80,20 +78,14 @@ func creditedTo(issue *string) string {
 	return *issue
 }
 
-// firstSourceHead is the head commit GitHub answers for pull request number of acme/gadgets
-// (serveFirstSourcePull).
 func firstSourceHead(number int) string {
 	return "402840284028402840284028402840284028" + strconv.Itoa(1000+number)
 }
 
-// firstSourceURL is the URL of pull request number of acme/gadgets.
 func firstSourceURL(number int) string {
 	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
 }
 
-// firstSourcePullJSON is pull as GitHub writes pull request number of acme/gadgets, headed in
-// acme/gadgets itself at firstSourceHead: the answer of its read, and the pull_request of a
-// webhook (firstSourceEnvelope). A merged pull request is closed and merged, with its merge time.
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
@@ -337,8 +329,6 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: own, from: sourceTitleBody,
 		},
 		{
-			// The shape of a production pull request rules 1 to 8 credited to an issue only its
-			// merge commit mentions: they passed the declared issue over for its repository.
 			name:   "the first source names only an issue of another repository, so nobody is credited and the walk stops",
 			number: 302,
 			pull: firstSourcePull{

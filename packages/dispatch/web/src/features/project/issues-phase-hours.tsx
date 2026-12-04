@@ -1,16 +1,18 @@
 import { type ReactNode, useRef } from "react";
 import { Tooltip, useTooltip } from "../../components/Tooltip";
 import {
-  borderDefault,
-  focusVisibleRing,
   legionPhaseFill,
-  surfaceMutedBg,
   surfaceMutedHoverBg,
   surfaceMutedStrongBg,
   textMutedOnCanvas,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useUserPreference } from "../shell/userPreference";
 import { type LegionFacts, OTHER_PHASE, WORK_PHASES, workPhaseTitle } from "./issues-legion";
 

@@ -1,65 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
-import { readStore, writeStore } from "../../components/table-storage";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
 import { PAGE_LOCKS } from "../shell/sign-in-channel";
 import { useWrites } from "../writes/write-store";
-import { tableStorageKey, WRITES_IN_FLIGHT } from "./issues-table-model";
-
-/** The kinds an earlier build recorded for its epic tools, which are gone. A stored record of
- *  one is dropped when it is read, and the layout stored beside it stays. */
-const REMOVED_KINDS: readonly string[] = ["newEpic", "merge"];
-export interface TableAction {
-  id: string;
-  /** The one action a reload can interrupt. Every record is written with it, so a record kept
-   *  by this build or an earlier one reads back as a Start next (`readTableAction`). */
-  kind: "startNext";
-  project: string;
-  keys: readonly string[];
-  /** The id of the tab that began the action (`thisTab`). A record of an earlier build has
-   *  none, and is another tab's to every tab. */
-  tab?: string;
-  /** When the action was begun, or last taken up to finish it (`resume`), as epoch milliseconds.
-   *  A record older than `ACTION_LIFETIME_MS` is a tab somebody closed a day ago, not work this
-   *  reader left half-done. */
-  startedAt?: number;
-  writes: Record<string, string>;
-}
-/** How long a stored action is still the reader's to finish: a day. Past that the banner goes
- *  and a new action may begin, because the writes it named have long since landed or been
- *  discarded in Pending changes. */
-export const ACTION_LIFETIME_MS = 24 * 60 * 60 * 1000;
-
-/** The action record a reload interrupted, kept beside the reader's layout under the project's
- *  one storage key, and read back only where every field is the kind it was written as. */
-export function readTableAction(project: string): TableAction | undefined {
-  const action = readStore(tableStorageKey(project)).action as TableAction | undefined;
-  if (REMOVED_KINDS.includes(String(action?.kind))) {
-    writeTableAction(project, undefined);
-    return undefined;
-  }
-  if (
-    action?.project === project &&
-    typeof action.id === "string" &&
-    action.kind === "startNext" &&
-    Array.isArray(action.keys) &&
-    action.keys.every((key: unknown) => typeof key === "string") &&
-    action.writes &&
-    typeof action.writes === "object" &&
-    !Array.isArray(action.writes) &&
-    Object.values(action.writes).every((key) => typeof key === "string") &&
-    (action.tab === undefined || typeof action.tab === "string") &&
-    (action.startedAt === undefined ||
-      (typeof action.startedAt === "number" && Date.now() - action.startedAt < ACTION_LIFETIME_MS))
-  )
-    return action;
-  return undefined;
-}
-
-export function writeTableAction(project: string, action: TableAction | undefined): void {
-  writeStore(tableStorageKey(project), { action });
-}
+import {
+  readTableAction,
+  type TableAction,
+  tableStorageKey,
+  writeTableAction,
+} from "./issues-table-action-storage";
+import { WRITES_IN_FLIGHT } from "./issues-table-limits";
 
 /** The step each of `writes` was sent for, by its write key. */
 export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
