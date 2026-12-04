@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,18 +44,40 @@ type issueMapTooLarge struct {
 	Limit int    `json:"limit"`
 }
 
+type issueMapRows struct {
+	nodes   []issueMapNode
+	links   []issueMapLink
+	outside map[string]issueMapOutsideIssue
+}
+
 func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
+	rows, err := s.readIssueMap(ctx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(rows.nodes) > s.issueMapWalkLimit {
+		code, status := refusalPair(r, apicode.MapTooLarge)
+		WriteJSON(w, status, issueMapTooLarge{Code: code,
+			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.issueMapWalkLimit),
+			Found: len(rows.nodes), Limit: s.issueMapWalkLimit})
+		return
+	}
+	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
+}
+
+// Materialize the reads before returning so layout and response writes hold no connection.
+func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
 	// must not leave a card in its old lane with the priority or links of its new tree.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return issueMapRows{}, err
 	}
 	defer tx.Rollback(ctx)
 	nodes := []issueMapNode{}
@@ -93,19 +116,10 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		return rows.Err()
 	})
 	if err := tx.SendBatch(ctx, first).Close(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return issueMapRows{}, err
 	}
-	if len(nodes) > s.issueMapWalkLimit {
-		code, status := refusalPair(r, apicode.MapTooLarge)
-		WriteJSON(w, status, issueMapTooLarge{Code: code,
-			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(nodes), s.issueMapWalkLimit),
-			Found: len(nodes), Limit: s.issueMapWalkLimit})
-		return
-	}
-	if len(drawn) == 0 || len(drawn) > issueMapCardBound {
-		WriteJSON(w, http.StatusOK, layoutIssueMap(key, nodes, nil, nil))
-		return
+	if len(nodes) > s.issueMapWalkLimit || len(drawn) == 0 || len(drawn) > issueMapCardBound {
+		return issueMapRows{nodes: nodes}, nil
 	}
 
 	var links []issueMapLink
@@ -143,8 +157,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		return rows.Err()
 	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return issueMapRows{}, err
 	}
 	outside := map[string]issueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {
@@ -154,22 +167,19 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err := tx.Query(ctx, `select key, title, status from issues where key = any($1::text[])`, keys)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return issueMapRows{}, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var issue issueMapOutsideIssue
 			if err := rows.Scan(&issue.Key, &issue.Title, &issue.Status); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return issueMapRows{}, err
 			}
 			outside[issue.Key] = issue
 		}
 		if err := rows.Err(); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return issueMapRows{}, err
 		}
 	}
-	WriteJSON(w, http.StatusOK, layoutIssueMap(key, nodes, links, outside))
+	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
 }

@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type issueMapFixture struct {
@@ -121,6 +123,120 @@ func issueMapCards(answer issueMapResponse) map[string]issueMapCard {
 		}
 	}
 	return cards
+}
+
+type mapBlockedResponseWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release <-chan struct{}
+}
+
+func (w *mapBlockedResponseWriter) Write(body []byte) (int, error) {
+	select {
+	case w.writing <- struct{}{}:
+	default:
+	}
+	<-w.release
+	return w.ResponseRecorder.Write(body)
+}
+
+type mapReadTransactionKey struct{}
+type mapReadTransactionState struct{ began, ended bool }
+type mapReadTransactionTracer struct{}
+
+func (mapReadTransactionTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+// Only this request's transaction counts; background work can borrow the same pool meanwhile.
+func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	state, ok := ctx.Value(mapReadTransactionKey{}).(*mapReadTransactionState)
+	if !ok {
+		return
+	}
+	switch conn.PgConn().TxStatus() {
+	case 'T', 'E':
+		state.began = true
+	case 'I':
+		if state.began {
+			state.ended = true
+		}
+	}
+}
+
+// Deferring the read transaction until the handler returns holds the only request connection
+// while a slow reader blocks the response, even though every database read has finished.
+func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, test := range []struct {
+			name      string
+			cards     int
+			walkLimit int
+			missing   bool
+			status    int
+		}{
+			{name: "map", cards: 1, status: http.StatusOK},
+			{name: "empty", status: http.StatusOK},
+			{name: "card bound", cards: 201, status: http.StatusOK},
+			{name: "walk bound", cards: 3, walkLimit: 2, status: http.StatusUnprocessableEntity},
+			{name: "missing", missing: true, status: http.StatusNotFound},
+		} {
+			t.Run(version+"/"+test.name, func(t *testing.T) {
+				database := storetest.SingleConnection(t, storetest.Open(t))
+				f := newIssueMapFixtureWithOptions(t, testServerOptions{
+					store: database, tracer: mapReadTransactionTracer{}, issueMapWalkLimit: test.walkLimit,
+				})
+				if size := f.database.Pool.Config().MaxConns; size != 1 {
+					t.Fatalf("the request pool has %d connections, want 1", size)
+				}
+				root := f.create(t, "R", "", "")
+				seedIssueMapCards(t, f, root, test.cards)
+				if test.cards == 1 {
+					f.keys["child"] = "MAP-1000"
+					f.create(t, "X", "", "")
+					f.patch(t, "R", map[string]any{"priority": 1})
+					f.waitOn(t, "child", "X")
+				}
+				key := root
+				if test.missing {
+					key = "MAP-999"
+				}
+				release := make(chan struct{})
+				response := &mapBlockedResponseWriter{
+					ResponseRecorder: httptest.NewRecorder(),
+					writing:          make(chan struct{}, 1),
+					release:          release,
+				}
+				request := newDispatchRequest(t, http.MethodGet, version+"/issues/"+key+"/map", nil, "alice")
+				state := &mapReadTransactionState{}
+				request = request.WithContext(context.WithValue(request.Context(), mapReadTransactionKey{}, state))
+				finished := make(chan struct{})
+				go func() {
+					defer close(finished)
+					f.handler.ServeHTTP(response, request)
+				}()
+				defer func() {
+					close(release)
+					testwait.Receive(t, "the blocked map response to finish", finished)
+				}()
+				testwait.Receive(t, "the map response to start writing", response.writing)
+				if response.Code != test.status {
+					t.Fatalf("map response status = %d, want %d", response.Code, test.status)
+				}
+				if !state.began || !state.ended {
+					t.Fatalf("map read transaction at the blocked write: began=%t ended=%t, want both true", state.began, state.ended)
+				}
+				other := newDispatchRequest(t, http.MethodGet, version+"/issues/"+root, nil, "alice")
+				other = other.WithContext(testwait.Context(t))
+				answer := httptest.NewRecorder()
+				f.handler.ServeHTTP(answer, other)
+				if answer.Code != http.StatusOK {
+					t.Fatalf("another request while the map write is blocked: %d %s", answer.Code, answer.Body.String())
+				}
+			})
+		}
+	}
 }
 
 // Missing the recursive descendants or lifting only drawn endpoints loses B2 -> C1.
