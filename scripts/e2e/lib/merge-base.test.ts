@@ -21,8 +21,13 @@ function capture(name: string) {
 /** Calls merge_base_sha the way the hosted driver does. */
 function mergeBase(status: string, body: string) {
   const run = Bun.spawnSync([
-    "bash", "-c", 'set -euo pipefail; . "$1"; merge_base_sha "$2" "$3"',
-    "bash", lib, status, body,
+    "bash",
+    "-c",
+    'set -euo pipefail; . "$1"; merge_base_sha "$2" "$3"',
+    "bash",
+    lib,
+    status,
+    body,
   ]);
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
 }
@@ -32,7 +37,11 @@ test("prints the merge base from the pushed head's compare", () => {
   const { file, status, body } = capture("pushed-head");
   const answer: Compare = JSON.parse(body);
   expect(status).toBe("200");
-  expect(mergeBase(status, file)).toEqual({ code: 0, out: `${answer.merge_base_commit.sha}\n`, err: "" });
+  expect(mergeBase(status, file)).toEqual({
+    code: 0,
+    out: `${answer.merge_base_commit.sha}\n`,
+    err: "",
+  });
 });
 
 /** S-2: the unknown commit's actual error appears on stderr, with no SHA. */
@@ -71,12 +80,19 @@ test("reports a non-200 status before parsing the SHA", () => {
   const { file, body } = capture("pushed-head");
   for (const status of ["201", "403", "429", "500"]) {
     expect(mergeBase(status, file)).toEqual({
-      code: 1, out: "", err: `GitHub compare HTTP ${status}: ${body.slice(0, 500).trimEnd()}\n`,
+      code: 1,
+      out: "",
+      err: `GitHub compare HTTP ${status}: ${body.slice(0, 500).trimEnd()}\n`,
     });
   }
-  const noJQ = Bun.spawnSync(
-    ["bash", "-c", 'jq() { echo "unexpected JSON parse" >&2; }; . "$1"; merge_base_sha 429 "$2"', "bash", lib, file]
-  );
+  const noJQ = Bun.spawnSync([
+    "bash",
+    "-c",
+    'jq() { echo "unexpected JSON parse" >&2; }; . "$1"; merge_base_sha 429 "$2"',
+    "bash",
+    lib,
+    file,
+  ]);
   expect(noJQ.exitCode).toBe(1);
   expect(noJQ.stderr.toString()).not.toContain("unexpected JSON parse");
 });
