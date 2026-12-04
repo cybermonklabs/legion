@@ -421,17 +421,22 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // tasks) it is the worker of the step of role of one of its tasks (stepWorker on the copy of issue
 // read for that task: the agent the plan names for that step, else the claim of the role's phases
 // row), in task id order, since the role's one phases row names the claim of the last completion
-// on it, which can be another task's agent. For a plan of one task, a run with no plan rows and an
-// issue whose key names no claim it is the claim of the worker on the role's step as the role's
-// phases row names it (workers, stepWorkers.of).
+// on it, which can be another task's agent. For a plan of one task, a run with no plan rows, an
+// issue whose key names no claim and a role no task of the plan has a step of - the merger, which
+// works the merge of the task that merges, and the implementer of its retro where no task has an
+// implementer step - it is the claim of the worker on the role's step as the role's phases row
+// names it (workers, stepWorkers.of), as stepWorker reads a task with no step of role.
 func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) (bool, error) {
-	if !claimsByTask(stored) || !recordsSteps(issue) {
+	stepOf := func(task record.PlanTask) bool {
+		return slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role })
+	}
+	if !claimsByTask(stored) || !recordsSteps(issue) || !slices.ContainsFunc(stored.Tasks, stepOf) {
 		worker, err := workers.of(role)
 		return err == nil && worker == token, err
 	}
 	for _, task := range stored.Tasks {
-		if !slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role }) {
+		if !stepOf(task) {
 			continue
 		}
 		of := issue
