@@ -30,7 +30,7 @@
  * A page drawn from one wave asks for everything at once; a page drawn from five asks four
  * questions whose answers it already had the means to ask for.
  *
- * What the row drives. Fourteen cold landings, each named in `PAGES` and seeded in
+ * What the row drives. Fifteen cold landings, each named in `PAGES` and seeded in
  * `e2e/landing-reads-seed.ts`:
  *
  * - an issue page, the board, the inbox opened on an open question written as a decision block of
@@ -49,9 +49,10 @@
  *   whose answered ask's answer cites an issue (`ConversationTab`);
  * - for a reader whose stored issue-page choice is `outline`, the new issue page, the issue page
  *   of an issue of its own that holds a plan, a Verification document with a result, a decisions
- *   document and Dashboard items that cite references (`OutlineIssue`), and the issue page of
- *   another opened on its children rather than at its own address, whose plan's task cites an
- *   issue by its dashboard URL (`OutlineTab`).
+ *   document and Dashboard items that cite references (`OutlineIssue`), the same page with
+ *   Dashboard's chunk held until after the landing has answered, and the issue page of another
+ *   opened on its children rather than at its own address, whose plan's task cites an issue by
+ *   its dashboard URL (`OutlineTab`).
  *
  * Each landing is a browser context of its own, so no query cache, no HTTP cache and no warmed
  * chunk of an earlier landing can answer a read this one should have sent. Each landing is
@@ -322,8 +323,8 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
   }
 }
 
-// SLOW(>=2s): fourteen cold landings, each in a context of its own - a fresh Chromium context, the
-// cold parse of the dashboard bundle it cannot cache, and the landing's own reads, fourteen times
+// SLOW(>=2s): fifteen cold landings, each in a context of its own - a fresh Chromium context, the
+// cold parse of the dashboard bundle it cannot cache, and the landing's own reads, fifteen times
 // over. The cost is the measurement: a warm context would answer reads from its query cache and
 // count waves that a person opening the page never pays.
 // No `@pr` tag: the pull-request lane's real-stack budget is full. It runs on the full lane at the

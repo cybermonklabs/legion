@@ -71,6 +71,7 @@ export const PAGES = [
   "inbox",
   "document page",
   "issue page of an outline reader",
+  "issue page of an outline reader with Dashboard's chunk held",
   "inbox opened on a comment thread",
   "inbox opened on an issue message thread",
   "inbox opened on an agent's direct reply",
@@ -125,7 +126,7 @@ export interface Landing {
   readonly routeChunk?: RegExp;
   /** Prepares the landing's own context before its navigation: the landing of a reader who
    *  turned the new issue page on stores that choice here (`withIssuePage`), since each landing
-   *  is a context of its own. */
+   *  is a context of its own, and a landing that holds a chunk holds it here. */
   readonly prepare?: (context: BrowserContext) => Promise<void>;
   /** Who the landing is signed in as, alice where it names nobody. Each Inbox opened on a thread
    *  has a reader of its own, since the Inbox opens on its reader's top row and each reader has
@@ -1032,6 +1033,14 @@ const ISSUE_PAGE_CHUNK = /\/assets\/IssuePage-[^/]+\.js$/u;
 /** The document page's route chunk (`web/src/app.tsx`). */
 const DOCUMENT_PAGE_CHUNK = /\/assets\/DocumentPage-[^/]+\.js$/u;
 
+/** Dashboard's chunk, the one chunk today's page and the new page both load Dashboard from,
+ *  named after the module they import (`web/src/features/dashboard/DashboardTab.tsx`). */
+const DASHBOARD_CHUNK = "**/assets/DashboardTab-*.js";
+
+/** How long Dashboard's chunk is held after the page asks for it, as
+ *  `e2e/landing-reads-held-engine.e2e.ts` holds the Markdown engine's. */
+const DASHBOARD_HOLD_MS = 400;
+
 /** Whether `read` is the landing read that carries `page`'s own data: the landing of `page`
  *  (`?page=`, `e2e/landing.ts`), answered 200.
  *
@@ -1118,6 +1127,34 @@ export function landingsOf(world: World): Landing[] {
     ownData: inboxData,
     reader: shape.reader,
   });
+  // The outline reader's issue, for a reader whose stored choice is the new issue page: the new
+  // page draws there, and opens on Dashboard. Its own content is Dashboard's items, each drawn
+  // with the name of what it cites: the open question and the three threads that `OutlineIssue`
+  // lists, each linking the first issue by its name (`issueName`). Every reference any of them
+  // cites comes from the one names read Dashboard makes, so the window closes only once that read
+  // has answered and the threads' own reads have drawn their entries; a window that closed at the
+  // page's column (`issueRead`'s locator, `e2e/issue-page.ts`) closed before Dashboard's reads
+  // were sent at all. The item ids are `e2e/dashboard-support.ts`'s (`testIdOf`). It is held to
+  // the default issue page's bound of reads.
+  const outlineIssue: Landing = {
+    address: `/issues/${world.outline.key}`,
+    content: (page) =>
+      world.outline.items.reduce(
+        (dashboard, item) =>
+          dashboard.filter({
+            has: page
+              .getByTestId(item)
+              .locator(
+                `a[data-row-reference="dispatch://${world.issue}"][aria-label=${JSON.stringify(issueName)}]`
+              ),
+          }),
+        page.locator("[data-dashboard]")
+      ),
+    readBound: ISSUE_READ_BOUND,
+    name: "issue page of an outline reader",
+    ...outlineReader,
+    ownData: issueDataOf(world.outline.key),
+  };
   const issueData = issueDataOf(world.issue);
   return [
     {
@@ -1178,33 +1215,33 @@ export function landingsOf(world: World): Landing[] {
       routeChunk: DOCUMENT_PAGE_CHUNK,
       ownData: documentDataOf(world.document),
     },
+    outlineIssue,
     {
-      address: `/issues/${world.outline.key}`,
-      // The outline reader's issue, for a reader whose stored choice is the new issue page: the
-      // new page draws there, and opens on Dashboard. Its own content is Dashboard's items, each
-      // drawn with the name of what it cites: the open question and the three threads that
-      // `OutlineIssue` lists, each linking the first issue by its name (`issueName`). Every reference any of
-      // them cites comes from the one names read Dashboard makes, so the window closes only once
-      // that read has answered and the threads' own reads have drawn their entries; a window
-      // that closed at the page's column (`issueRead`'s locator, `e2e/issue-page.ts`) closed
-      // before Dashboard's reads were sent at all. The item ids are `e2e/dashboard-support.ts`'s
-      // (`testIdOf`). It is held to the default issue page's bound of reads.
-      content: (page) =>
-        world.outline.items.reduce(
-          (dashboard, item) =>
-            dashboard.filter({
-              has: page
-                .getByTestId(item)
-                .locator(
-                  `a[data-row-reference="dispatch://${world.issue}"][aria-label=${JSON.stringify(issueName)}]`
-                ),
-            }),
-          page.locator("[data-dashboard]")
-        ),
-      readBound: ISSUE_READ_BOUND,
-      name: "issue page of an outline reader",
-      ...outlineReader,
-      ownData: issueDataOf(world.outline.key),
+      // The outline reader's issue again, with Dashboard's chunk held `DASHBOARD_HOLD_MS` after
+      // the page asks for it, so that it arrives after the landing has answered, as it does on a
+      // slow link. R9 of dispatch://INFRA-6276/spec holds the bound of two waves there too: where
+      // a chunk the page draws with arrives after the landing's answer, a read that needs no other
+      // read's answer still goes out in the same draw as the reads beside it, so the late chunk
+      // delays a wave and adds none. The new page's slots draw around Dashboard, and a page that
+      // drew them while Dashboard's chunk was still coming sent their names read without
+      // Dashboard's reads, which went out only once the chunk arrived, after that read had
+      // answered: the handoffs, each thread's own read and Dashboard's own names read, a third
+      // wave. The landing above draws that way only where its timing falls so; held, the chunk
+      // comes after the landing's answer on every run, and the landing measures whether the page
+      // waits for Dashboard's chunk and sends Dashboard's reads beside its slots' own
+      // (`web/src/features/issue-page/IssuePage.tsx`). Its content, its own data and its bound of
+      // reads are the outline reader's landing's.
+      ...outlineIssue,
+      name: "issue page of an outline reader with Dashboard's chunk held",
+      prepare: async (context) => {
+        await context.route(DASHBOARD_CHUNK, async (route) => {
+          const held = Promise.withResolvers<void>();
+          setTimeout(held.resolve, DASHBOARD_HOLD_MS);
+          await held.promise;
+          await route.continue();
+        });
+        await withIssuePage(context, "alice");
+      },
     },
     inboxThread("inbox opened on a comment thread", world.inboxComment),
     inboxThread("inbox opened on an issue message thread", world.inboxMessage),

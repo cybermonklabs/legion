@@ -1,8 +1,8 @@
-import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
 import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { addressPreset, fragmentBlock } from "./address-preset";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -79,21 +79,6 @@ export interface IssueAddress {
   readonly version: number | undefined;
 }
 
-/** Which view each kind of route opens (R20): Dashboard's and Conversation's own addresses, each
- *  filter's, and Threads' list and records, `/threads` and `/threads/<id>`
- *  (dispatch://INFRA-5704/spec#b-r-addresses). Every route not named here is Conversation, but
- *  for the issue's own address, which opens Dashboard where it names no node and no words filter
- *  (`issueAddress`, dispatch://INFRA-5702/spec#b-r-new-page). */
-const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
-  conversation: "conversation",
-  dashboard: "dashboard",
-  decisions: "decisions",
-  plan: "plan",
-  spec: "spec",
-  threads: "threads",
-  verification: "verification",
-};
-
 /** The address of `preset` on `key`, which is the address its own control carries (R2, R20):
  *  each filter its old tab's, Conversation `/conversation` and Dashboard `/dashboard`
  *  (dispatch://INFRA-5702/spec#b-r-new-page). Every place of the page that writes an address for
@@ -160,17 +145,9 @@ export function issueAddress(
 ): IssueAddress {
   const query = new URLSearchParams(search);
   const item = itemFromSearch(search);
-  // `decodeBlockId`, not `decodeURIComponent`: a fragment holding a stray percent (`#b-50%`)
-  // throws a `URIError`, and this runs in a render, so a bare decode would put the whole page
-  // in its error boundary over one unreadable address. A fragment that reads as no block id
-  // names no block, and the address falls back to what its route names, which for a document's
-  // address is that document. The block it does name belongs to the document the route names,
-  // where it names one: a block id is unique inside its own document alone. On an ask's, a
-  // comment's or a message's own address the fragment names a part of that item - an option,
-  // the answer, a block of a comment - which the outline draws inside the item's own row, so
-  // the item's node is what the address names.
-  const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
-  const block = hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
+  // The block a `#b-` fragment names (`fragmentBlock`) belongs to the document the route names,
+  // where it names one: a block id is unique inside its own document alone.
+  const block = fragmentBlock(route, hash);
   const named: AddressTarget | undefined =
     block === undefined
       ? routeTarget(route, specSlug)
@@ -198,14 +175,9 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  // The issue's own address opens Dashboard where it names no node (`#b-`, `?ask=`, `?comment=`)
-  // and no words filter (`?q=`); one that names either opens Conversation at it, as every other
-  // route no view owns does (dispatch://INFRA-5702/spec#b-r-new-page).
-  const preset =
-    ROUTE_PRESETS[route.kind] ??
-    (route.kind === "issue" && target === undefined && filter === ""
-      ? "dashboard"
-      : "conversation");
+  // The view the address opens, by the one rule the issue page's chunk reads it by too
+  // (`address-preset.ts`).
+  const preset = addressPreset(route, search, hash);
   return {
     document: outlineItem
       ? undefined
