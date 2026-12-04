@@ -1,12 +1,13 @@
-/** The signed-in reader's empty Inbox. It reads only what the page draws, so it runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
+/** The signed-in reader's empty Inbox. It reads only what the page draws, so it runs against typed
+ *  API builders rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
  *  The anonymous reader's row stayed in `smoke.e2e.ts`: this fixture's page is signed in,
- *  because the recording answers `/auth/whoami`. */
+ *  because the fixture answers `/auth/whoami`. */
 import { expect } from "@playwright/test";
 
+import type { SmokeScene } from "./stub/answers/states/smoke";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(async () => ({ person: "alice" }));
+const test = stubbed<SmokeScene>();
 
 test("an authenticated user sees their empty inbox @pr", async ({ page, scene }, testInfo) => {
   await page.goto("/");

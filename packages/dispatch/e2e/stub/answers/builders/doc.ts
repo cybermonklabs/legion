@@ -6,13 +6,9 @@
  *  encodes the Yjs document update, and answers the page's Hocuspocus frames in the order the
  *  base recordings show (`Auth -> SyncStep1 + Authenticated`, `SyncStep1 -> SyncStep2`,
  *  `Awareness -> Awareness`, `SyncStep2 / Update -> SyncStatus`). */
-import {
-  BLOCK_ID_ATTR,
-  type BlockSchema,
-  createHeadlessProof,
-  type HeadlessProofEditor,
-  isIdentifiedBlock,
-} from "@legion/proof-editor/headless";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type * as ProofHeadless from "@legion/proof-editor/headless";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -20,8 +16,13 @@ import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirrorJSON } from "y-pros
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 
-import shippedBlockSchemaJson from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import shippedBlockSchemaJson from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with {
+  type: "json",
+};
 import { defineDocBuilder, type StubDocAnswer } from "../answer";
+
+const BLOCK_ID_ATTR = "blockId";
+const DOC_STATE_BUN_SCRIPT = fileURLToPath(new URL("./doc-state-bun.ts", import.meta.url));
 
 /** Structural sub-block node types that Proof's editor stamps with `blockId` (`block-ids.ts`) but
  *  Go's `RenderWithBlockOffsets` (`GET /api/v1/artifacts/{id}/blocks`) never lists
@@ -34,7 +35,7 @@ export const UNLISTED_BLOCK_NODE_TYPES: Readonly<Record<string, true>> = {
   table_header: true,
 };
 
-const shippedBlockSchema = shippedBlockSchemaJson as unknown as BlockSchema;
+const shippedBlockSchema = shippedBlockSchemaJson as unknown as ProofHeadless.BlockSchema;
 
 const HOCUSPOCUS_MESSAGE_SYNC = 0;
 const HOCUSPOCUS_MESSAGE_AWARENESS = 1;
@@ -49,21 +50,36 @@ const SYNC_STEP_1 = 0;
 const SYNC_STEP_2 = 1;
 const SYNC_UPDATE = 2;
 
-let headlessEnginePromise: Promise<HeadlessProofEditor> | undefined;
+type ProofHeadlessModule = typeof ProofHeadless;
+
+let headlessModulePromise: Promise<ProofHeadlessModule> | undefined;
+let headlessEnginePromise: Promise<ProofHeadless.HeadlessProofEditor> | undefined;
+function loadProofHeadless(): Promise<ProofHeadlessModule> {
+  // Node (Playwright) cannot statically load `@legion/proof-editor/headless` because its
+  // `proof-sdk` dependency ships raw `.ts` files under `node_modules` (`e2e/engine-reading.ts`).
+  headlessModulePromise ??= import("@legion/proof-editor/headless");
+  return headlessModulePromise;
+}
 
 /** Returns the process-wide headless Proof editor engine loaded with the shipped `blocks.json`. */
-export function getDocEngine(): Promise<HeadlessProofEditor> {
-  headlessEnginePromise ??= createHeadlessProof({
-    blockSchema: shippedBlockSchema,
-    readOnly: false,
-  });
+export function getDocEngine(): Promise<ProofHeadless.HeadlessProofEditor> {
+  headlessEnginePromise ??= loadProofHeadless().then(({ createHeadlessProof }) =>
+    createHeadlessProof({
+      blockSchema: shippedBlockSchema,
+      readOnly: false,
+    })
+  );
   return headlessEnginePromise;
 }
 
 /** Replaces every identified block's `blockId` in pre-order: listed blocks take the ordered ids
  *  from `GET /api/v1/artifacts/{id}/blocks`, and structural sub-blocks (`list_item`, table rows
  *  and cells) take deterministic ids. Throws if `blockIds` has too few or too many entries. */
-function applyOrderedBlockIds(doc: ProseMirrorNode, blockIds: readonly string[]): ProseMirrorNode {
+function applyOrderedBlockIds(
+  doc: ProseMirrorNode,
+  blockIds: readonly string[],
+  isIdentifiedBlock: ProofHeadlessModule["isIdentifiedBlock"]
+): ProseMirrorNode {
   let listedIndex = 0;
   let subIndex = 0;
 
@@ -120,9 +136,39 @@ export function buildDocState(answer: StubDocAnswer): Promise<BuiltDocState> {
   let pending = builtDocCache.get(key);
   if (pending === undefined) {
     pending = (async () => {
-      const engine = await getDocEngine();
+      if (!("Bun" in globalThis)) {
+        const raw = execFileSync("bun", [DOC_STATE_BUN_SCRIPT], {
+          encoding: "utf8",
+          input: JSON.stringify({
+            artifactId: answer.artifactId,
+            markdown: answer.markdown,
+            blockIds: answer.blockIds,
+            scope: answer.scope,
+          }),
+        });
+        const { updateBase64, pmJson } = JSON.parse(raw) as {
+          readonly updateBase64: string;
+          readonly pmJson: Record<string, unknown>;
+        };
+        const update = new Uint8Array(Buffer.from(updateBase64, "base64"));
+        const ydoc = new Y.Doc();
+        ydoc.clientID = 1;
+        Y.applyUpdate(ydoc, update);
+        return {
+          artifactId: answer.artifactId,
+          scope: answer.scope,
+          ydoc,
+          stateVector: Y.encodeStateVector(ydoc),
+          update: Y.encodeStateAsUpdate(ydoc),
+          pmJson,
+        };
+      }
+      const [{ isIdentifiedBlock }, engine] = await Promise.all([
+        loadProofHeadless(),
+        getDocEngine(),
+      ]);
       const parsed = engine.parseMarkdown(answer.markdown);
-      const stamped = applyOrderedBlockIds(parsed, answer.blockIds);
+      const stamped = applyOrderedBlockIds(parsed, answer.blockIds, isIdentifiedBlock);
       const ydoc = new Y.Doc();
       // Fixed clientID so generated updates and state vectors are deterministic across runs.
       ydoc.clientID = 1;

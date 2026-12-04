@@ -51,17 +51,29 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
   try {
     const page = await alice.newPage();
     const writes = await guardSharedCorpus(page, { agents: {}, documents: { [spec]: version } });
-    const markSent = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" && new URL(response.url()).pathname === readMark
-    );
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText(SEEDED_LINE);
-    // The passes: the Spec tab records its read of the version it shows, exactly the mark written
-    // above, and the server takes it; and the editor stamps the heading's id as it loads the spec,
-    // which the guard drops as derived rather than naming.
-    expect((await markSent).status()).toBeLessThan(300);
+    // The passes: the Spec tab sees its stored read version equals the version it shows and sends
+    // no mark of its own, and the editor stamps the heading's id as it loads the spec, which the
+    // guard drops as derived rather than naming. Sending the seeded read mark explicitly still
+    // passes the guard and the server takes it.
     await expect.poll(() => writes.derived).toBeGreaterThan(0);
+    const seededMark = await page.evaluate(
+      async ({ target, version: seededVersion }) => {
+        try {
+          const response = await fetch(target, {
+            body: JSON.stringify({ version: seededVersion }),
+            headers: { "Content-Type": "application/json" },
+            method: "PUT",
+          });
+          return response.status;
+        } catch {
+          return "stopped";
+        }
+      },
+      { target: readMark, version }
+    );
+    expect(seededMark).toBe(200);
     expect(writes.stopped).toEqual([]);
 
     // A planted POST, as a page that wrote as it drew would send it: stopped before it leaves the

@@ -29,11 +29,19 @@ import type {
   LiveView,
 } from "@legion/contracts/dispatch-api";
 
-import agentFixture from "../../../../../contracts/fixtures/live/agent.json";
-import eventsStartFixture from "../../../../../contracts/fixtures/live/events_start.json";
-import heartbeatFixture from "../../../../../contracts/fixtures/live/heartbeat.json";
-import legionSnapshotFixture from "../../../../../contracts/fixtures/live/legion_snapshot.json";
-import snapshotFixture from "../../../../../contracts/fixtures/live/snapshot.json";
+import agentFixture from "../../../../../contracts/fixtures/live/agent.json" with { type: "json" };
+import eventsStartFixture from "../../../../../contracts/fixtures/live/events_start.json" with {
+  type: "json",
+};
+import heartbeatFixture from "../../../../../contracts/fixtures/live/heartbeat.json" with {
+  type: "json",
+};
+import legionSnapshotFixture from "../../../../../contracts/fixtures/live/legion_snapshot.json" with {
+  type: "json",
+};
+import snapshotFixture from "../../../../../contracts/fixtures/live/snapshot.json" with {
+  type: "json",
+};
 import { defineLiveBuilder } from "../answer";
 
 export const DEFAULT_LIVE_HEARTBEAT: LiveHeartbeat = heartbeatFixture as LiveHeartbeat;

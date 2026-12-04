@@ -1,9 +1,10 @@
 /** Aggregator of every inventory entry declared under `e2e/stub/answers/inventory/` (plan D4).
  *
  *  Ids are unique across the whole inventory; later workers add each family's entries here. */
+import { smokeInventory } from "./inventory/smoke";
 import type { InventoryEntry } from "./types";
 
-export const inventory: readonly InventoryEntry[] = [];
+export const inventory: readonly InventoryEntry[] = [...smokeInventory];
 
 function buildInventoryIndex(
   entries: readonly InventoryEntry[]

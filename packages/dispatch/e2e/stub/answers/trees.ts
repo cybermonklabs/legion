@@ -5,7 +5,7 @@
  *  by hand or parsing with the browser editor. Texts that hold state ids declare placeholder
  *  tokens (`{{token}}`), which `displayText` / `displayTree` replace in both the text and every
  *  string leaf/attribute of its tree when `answer(ids)` runs. */
-import treesJson from "./trees.json";
+import treesJson from "./trees.json" with { type: "json" };
 
 export interface DisplayTreeMark {
   readonly type: string;

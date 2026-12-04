@@ -1,12 +1,13 @@
 /** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5).
  *
  *  Starts empty; later workers register each family's states here as families move off recordings. */
+import { smokeState } from "./states/smoke";
 import type { IdMap, StateDefinition } from "./types";
 
 /** Any state stored in the registry (heterogeneous over each state's own `Ids` and `Scene`). */
 export type RegisteredState = StateDefinition<IdMap, unknown>;
 
-export const states: readonly RegisteredState[] = [];
+export const states: readonly RegisteredState[] = [smokeState];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(
   states.map((state) => [state.id, state])
