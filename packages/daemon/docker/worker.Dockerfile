@@ -16,7 +16,7 @@
 # Oh My Pi's explicit extensions with discovery on, linked into no profile (a plugin both linked and
 # explicit loads twice; the pod lane's probe refuses an image whose pi-envoy does), and
 # @bopstack/pi-codegraph (installed at /opt/omp-plugins from the committed lockfile, with the
-# patch in packages/daemon/docker/omp-plugins/patches that changes only the tool's text), the
+# patch in packages/daemon/docker/omp-plugins/patches, whose scope that package.json states), the
 # one plugin linked into the isolated OMP profile `legion`, where discovery loads it — backed by
 # the CodeGraph CLI (@colbymchenry/codegraph, installed from the committed lockfile at
 # packages/daemon/docker/codegraph) at /opt/codegraph/bin; @sjawhar/claude-envoy built from this
@@ -319,8 +319,8 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # (`omp/plugins/package.json`). Each one installs from a committed lockfile
 # in the plugin-deps stage: the tool, @bopstack/pi-codegraph, from packages/daemon/docker/omp-plugins,
 # and the CLI, @colbymchenry/codegraph, from packages/daemon/docker/codegraph. Bun applies the
-# patch in packages/daemon/docker/omp-plugins/patches to the tool; it changes only the tool's
-# text. Each package.json pins its one package, and each bun.lock pins everything Bun installs
+# patch in packages/daemon/docker/omp-plugins/patches to the tool; that directory's package.json
+# states what it changes. Each package.json pins its one package, and each bun.lock pins everything Bun installs
 # beside it. As for the language servers, there is no ARG pin to keep in step with them. A CLI
 # ARG would be a second place to name the version, since the committed lockfile already names
 # it. The notices stage reads the CLI's version out of that package.json, the way
@@ -395,9 +395,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 # project of its own (no root workspace), into its own prefix, /opt/omp-plugins, which the runtime
 # stage copies whole. The tree is the lockfile's whatever the registry has published since, and a
 # package.json the lockfile does not match fails the install instead of resolving afresh; lifecycle
-# scripts stay off, as for the language servers. Bun still applies the patch in patches/: it
-# changes only the CodeGraph tool's text so no session is told to build, sync or repair the
-# index. Only the launcher's warm-up builds and updates it. This follows the workspace install
+# scripts stay off, as for the language servers. Bun still applies the patch in patches/, so no
+# session is told to build, sync or repair the index (package.json states what else the patch
+# changes). Only the launcher's warm-up builds and updates it. This follows the workspace install
 # because every frozen Bun install in this file comes after the root workspace manifests
 # (.github/scripts/check-bun-workspace-manifests.sh).
 WORKDIR /opt/omp-plugins
