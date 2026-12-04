@@ -40,6 +40,7 @@ import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
   busProjectNames,
   clockProjectNames,
+  multiprocessSpecs,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -196,7 +197,7 @@ if (missing.length > 0) {
 const unused = Object.entries(declarations)
   .filter(
     ([file, { choice }]) =>
-      choice === "real" && !file.endsWith(".multiprocess.e2e.ts") && !realFileSet.has(file)
+      choice === "real" && !multiprocessSpecs.test(file) && !realFileSet.has(file)
   )
   .map(([file]) => file);
 if (unused.length > 0) {

@@ -6,7 +6,9 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  multiprocessSpecs,
   stubProjectNames,
+  stubSpecs,
   tagged,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
@@ -65,20 +67,6 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
-// Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each
-// named `*.multiprocess.e2e.ts`. The default run ignores them, since they need both processes and
-// the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
-// runs them alone, in Chromium, since every other spec runs against one server already.
-const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
-// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
-// the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). The
-// `stub` project at the end of this file runs them and nothing else runs them: this config's own
-// `testIgnore` holds the pattern, and so does every project that names a `testIgnore` of its own,
-// since a project's overrides this one's. A moved row lives in such a file rather than carrying an
-// annotation, because a real-stack spec takes its `test` from e2e/test.ts, which resets the
-// database before every row and signs the default context in: a stubbed row left among them would
-// pay that fixture for nothing (packages/dispatch/README.md, "The stubbed layer").
-const stubSpecs = /\.stub\.e2e\.ts$/;
 // The one spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign people in
 // through the dev OIDC issuer alone: it runs only then, and every other multiprocess spec, which
 // signs in through dev sign-in, runs only without it.
