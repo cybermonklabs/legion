@@ -119,7 +119,7 @@ function AskReply({
           />
         ) : null}
         <span className="min-w-0" data-reply-byline="">
-          <AgentName actor={comment.author} inline />
+          <AgentName actor={comment.author} inline markAfterName />
           <ThreadOn owner={threadOn} />
           <span className="whitespace-nowrap" {...page?.pageChrome}>
             {" · "}

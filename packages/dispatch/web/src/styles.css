@@ -884,16 +884,23 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 /* A wide block in a Markdown body scrolls sideways inside itself, as a table does in a
    document's reading (`.dispatch-doc .milkdown table` below), so neither its row nor the page is
    ever wider than the screen. The table part covers every Markdown body - a comment, an ask, a
-   message, a node's words - and the code part a node's words. A table's own box takes no
-   overflow, so the table is drawn as a block; a code block is one already. A picture is never
+   message, a node's words - and the code part every one of them too: a code block in a card was
+   clipped at the card's edge, with no way to read what it cut and nothing saying it had cut
+   anything (step 9's review, fix 28; the design's Part 5, 21.2 rule 10). A table's own box takes
+   no overflow, so the table is drawn as a block; a code block is one already. A picture is never
    wider than the words: Tailwind's preflight, and for a Dispatch picture the rules on a node's
    words further down, hold it to their width. The rule stands before the document's table rule,
-   which sets the same three values at a higher specificity. */
+   which sets the same three values at a higher specificity.
+
+   A block that scrolls says so: its bar is drawn thin rather than hidden, and its gutter is
+   held, so a reader sees that the block carries more than its width shows. */
 .dispatch-markdown table,
-[data-node-words] .dispatch-markdown pre {
+.dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
 /* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library

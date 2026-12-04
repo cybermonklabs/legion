@@ -1324,7 +1324,10 @@ export function ProofDocument({
           {/* A link's words and its `title` hold no markup, so the question is read as its plain
               words: the reading list's `document-open-decision` (`DISPATCH_READING_SURFACES`).
               The question is an ask block of this document, so a `#id` in it names a question
-              of this document. */}
+              of this document. Inside `NoTooltips`, where no title gives back what an ellipsis
+              cut, it wraps on its word bounds (`break-words`) and never inside a word: breaking
+              anywhere put "INFRA-" over "481" and cut "It is not a real q…" mid-word (step 9's
+              review, fix 28; the design's Part 5, 21.2 rules 4 and 10). */}
           <PlainText
             markdown={openDecision.question}
             source={textSource}
@@ -1333,7 +1336,7 @@ export function ProofDocument({
           >
             {(question) => (
               <a
-                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "break-words"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();

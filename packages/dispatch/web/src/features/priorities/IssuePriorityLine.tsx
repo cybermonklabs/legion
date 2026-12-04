@@ -7,24 +7,13 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pagePaneBg,
-  secondaryButtonGroupDisabledText,
-  secondaryButtonGroupHoverBorder,
-} from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { pageFailedText, pagePaneBg } from "../../theme/classes";
+import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useSidebarRefusal } from "../issue/IssueSidebar";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -236,14 +225,15 @@ export function IssuePriorityLine({
   // A refused save stands under the header while the sidebar is folded, named by its row; a
   // stopped write is no refusal.
   useSidebarRefusal(write.error !== null && !stopped ? saveFailure : null);
-  // In a row of Details, with no priority to stand beside, the trigger says what it does, as the
-  // labels' says "Add a label", because that panel raises no tooltip that could say it instead.
-  // Its name then begins with the words it draws and ends with the joining word and the issue's
-  // key ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
-  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger is
-  // named "Edit labels". `priorityTriggerName` gives both names.
-  const addWords =
-    page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
+  // In a row of the sidebar, with no priority to stand beside, the trigger says what it does,
+  // as the labels' says "Add a label": a bare "+" says nothing, and the row raises no tooltip
+  // that could say it instead. It says it on today's page as well as on the new one (the
+  // design's 11.2, Where it sits; step 9's review, fix 29), from the one word list. Its name
+  // then begins with the words it draws and ends with the joining word and the issue's key
+  // ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
+  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger
+  // is named "Edit labels". `priorityTriggerName` gives both names.
+  const addWords = inRow && advances.length === 0 ? CONTROL_LABELS.add_priority : null;
   const triggerName = priorityTriggerName(issue.key, addWords !== null);
 
   const picker = (
@@ -296,16 +286,17 @@ export function IssuePriorityLine({
       // itself is never disabled.
       triggerClassName={
         page === null
-          ? `ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP} ${focusVisibleRing}`
+          ? // A ghost control at the design language's one control height, never an outlined
+            // 22 px square among ghost controls (21.2 rule 3; step 9's review, fix 17). With
+            // no words it is the square its mark needs; with them it takes its words' width.
+            `${dsGhostControl} group max-md:relative ${
+              addWords === null ? "w-7 justify-center px-0 max-md:w-9" : ""
+            } ${PRIORITY_TRIGGER_AFTER_CHIP}`
           : `ds-control inline-flex h-7 shrink-0 items-center rounded-full px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${pagePaneBg} ${pageMutedText} hover:text-page-ink`
       }
     >
       {page === null ? (
-        <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
-        >
-          +
-        </span>
+        <span>{addWords ?? "+"}</span>
       ) : (
         <span {...page.pageChrome}>{addWords ?? "+"}</span>
       )}

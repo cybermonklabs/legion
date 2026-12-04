@@ -15,6 +15,7 @@ import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -382,7 +383,11 @@ export function AskRecipients({
               {followers.map((follower) => (
                 <li className={sessionChipClassName} key={follower.session_id}>
                   <span title={follower.session_id}>
-                    <AgentName sessionId={follower.session_id} storedTitle={undefined} />
+                    <AgentName
+                      sessionId={follower.session_id}
+                      storedTitle={undefined}
+                      unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                    />
                   </span>
                   <button
                     className={sessionRemoveButtonClassName}
@@ -404,10 +409,24 @@ export function AskRecipients({
                 <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
                   {row.reaches ? (
                     <span title={row.id}>
-                      <AgentName sessionId={row.id} storedTitle={undefined} />
+                      <AgentName
+                        sessionId={row.id}
+                        storedTitle={undefined}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
                     </span>
                   ) : (
-                    <span title={row.id}>{row.id}</span>
+                    // A session with no title is named by the page's word, never by its id,
+                    // which names nobody (the design's Part 2, 9.2 row 4, root R22; step 9's
+                    // review, fix 25). Its id stays the tooltip, as a named one's does.
+                    <span title={row.id}>
+                      <AgentName
+                        kind="static"
+                        sessionId={row.id}
+                        storedTitle={undefined}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
+                    </span>
                   )}
                   <span className="text-xs italic">{row.via}</span>
                   {row.reachUnknown ? (

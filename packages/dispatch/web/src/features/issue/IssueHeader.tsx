@@ -25,6 +25,7 @@ import type {
 import {
   ChevronDownIcon,
   CloseIssueIcon,
+  dsGhostControl,
   dsGhostSelectBox,
   dsOverlaySelect,
 } from "../../components/design-controls";
@@ -44,15 +45,12 @@ import {
 import {
   borderDefault,
   borderTransparent,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
   dangerText,
   focusVisibleRing,
-  secondaryButtonBorder,
   secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
+  surfaceMutedBg,
   textMutedOnSurface,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useWaitingItems } from "../dashboard/useWaitingItems";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
@@ -475,13 +473,17 @@ export function IssueHeader({
     // where the header's inset holds it.
     <header className="-mx-1 mb-4 min-w-0 px-1" data-issue-header="" data-testid="issue-header">
       {isClosed ? (
+        // The closed line stands on the card's neutral surface, never on a yellow fill: yellow
+        // says an issue in progress or in review and nothing else (the design's Part 5, 21.2
+        // rule 7, and 15 "the closed line is neutral"; step 9's review, fix 32). Reopen is a
+        // ghost control, as every act of the header is (rule 3; fix 17).
         <div
-          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurface}`}
         >
           <span>This issue is closed.</span>
           <button
             aria-label="Reopen issue"
-            className={`h-7 rounded-md px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+            className={dsGhostControl}
             disabled={statusBusy}
             onClick={() => requestStatus("backlog")}
             title="Reopen into Backlog"

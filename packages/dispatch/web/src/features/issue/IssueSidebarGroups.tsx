@@ -6,14 +6,9 @@ import { apiErrorMessage } from "../../api/client";
 import { issueCollaboratorsQuery, projectsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
+import { dsGhostControl } from "../../components/design-controls";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import {
-  dsGhostHoverOnHead,
-  pageFailedText,
-  pageSegmentBg,
-  surfaceMutedStrongBg,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+import { dsGhostHoverOnHead, pageFailedText, pageSegmentBg } from "../../theme/classes";
 import {
   dangerText,
   focusVisibleRing,
@@ -203,10 +198,6 @@ function closedStoppedNote(
       })
     : undefined;
 }
-
-/** The sidebar's own quiet control: the height of every other control of the design language,
- *  in the quiet grey that darkens under the pointer. */
-const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
 
 /** What is done of a count, as both rows of "Where it sits" draw it (the design's 11.2, and
  *  Part 5's 21.2 rules 4 and 6; step 9's review, fix 12): the bar, then "N of M done". The two
@@ -707,7 +698,7 @@ export function IssueSidebarGroups({
                   2.5.3). */}
               <button
                 aria-label={`Release the claim on ${issue.key} so another agent can take the issue`}
-                className={quietButton}
+                className={dsGhostControl}
                 disabled={claim.releasing}
                 onClick={claim.release}
                 title={
@@ -831,8 +822,12 @@ export function IssueSidebarGroups({
             </p>
           ) : null}
         </SidebarRow>
+        {/* An issue with no child says "None", as its neighbours do, rather than draw a bar of
+            nothing done out of nothing (the design's 11.2, "Every group shows even when a value
+            is empty"; step 9's review, fix 29). A read that counts none and a read that carries
+            no count say the same thing to a reader. */}
         <SidebarRow label="Children">
-          {issue.progress?.children == null ? (
+          {issue.progress?.children == null || issue.progress.children.total === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
             <ProgressValue
@@ -963,6 +958,7 @@ export function IssueSidebarGroups({
             disabled={isClosed || saving}
             inRow
             issueKey={issue.key}
+            parentKey={issue.parent ?? undefined}
             project={issue.project}
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}

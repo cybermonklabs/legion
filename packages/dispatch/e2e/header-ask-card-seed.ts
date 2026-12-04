@@ -578,21 +578,44 @@ export async function seedThreeOpenQuestions(): Promise<ThreeQuestionsSeed> {
 /** The id of `seedDecisionBlock`'s block in its document. */
 const DECISION_BLOCK = "boot-image";
 
+/** The title the asking session gave itself and where it sits in tmux, which the block's "⋯"
+ *  menu copies beside its id (the design's Part 2, 9.3 row 12 and 9.4; step 9's review,
+ *  fix 26). A seed asks for them with `handles`. */
+export const BLOCK_ASK_SESSION = {
+  title: "Release planner for the boot image",
+  tmux: "dev:4.7",
+} as const;
+
 /** A decision asked in a document's ask block: the ask it opened, and where the block stands. */
 export interface DecisionBlockSeed extends OpenAskSeed {
   blockId: string;
   /** The slug of the document that holds the block, which is not the issue's spec. */
   documentSlug: string;
+  /** The id of the session that asked, which the block's "⋯" menu copies. */
+  sessionId: string;
 }
 
 /** A decision asked in an ask block, shaped as LINUX-1622's sample on the preview (R1's list,
  *  item 10): a document that is not the spec, `boot-test-envs.md`, written by the agent, holds a
- *  block with two choices, and `replies` replies stand under the ask the block opened. */
+ *  block with two choices, and `replies` replies stand under the ask the block opened. With
+ *  `handles` the asking session stamps the title it gave itself and its tmux target
+ *  (`BLOCK_ASK_SESSION`), which is what the block's head copies. */
 export async function seedDecisionBlock({
+  handles = false,
   replies = 2,
 }: {
+  handles?: boolean;
   replies?: number;
 } = {}): Promise<DecisionBlockSeed> {
+  const writer = handles
+    ? {
+        ...asker,
+        actor: {
+          ...asker.actor,
+          origin: { session_title: BLOCK_ASK_SESSION.title, tmux: BLOCK_ASK_SESSION.tmux },
+        },
+      }
+    : asker;
   const key = await project();
   const issue = await createIssue({
     project: key,
@@ -618,7 +641,7 @@ export async function seedDecisionBlock({
       ].join("\n"),
       name: "boot-test-envs.md",
     },
-    asker
+    writer
   );
   const ask = await indexedBlockAsk(issue.key, DECISION_BLOCK);
   for (let index = 0; index < replies; index += 1) {
@@ -636,6 +659,7 @@ export async function seedDecisionBlock({
     blockId: DECISION_BLOCK,
     documentSlug: document.artifact.slug,
     issueKey: issue.key,
+    sessionId: asker.actor.id,
   };
 }
 

@@ -3295,7 +3295,12 @@ test("an issue's header names the priorities it advances and links to each", asy
     await openIssueDetails(page);
     await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
     await expect(chipsLine(page)).not.toContainText("Advances");
-    await expect(page.getByRole("button", { name: "Edit priorities" })).toBeVisible();
+    // The row's control says what it does on an issue that advances none, on both pages (the
+    // design's 11.2, Where it sits; step 9's review, fix 29), so its name begins with its
+    // words and ends with the issue's key.
+    await expect(
+      page.getByRole("button", { name: `Add a priority to ${seed.clock}`, exact: true })
+    ).toBeVisible();
 
     // A priority an issue inherits says so, and the picker offers no row that would take it off:
     // that relation is the ancestor's, and a relation on a child places nothing above it. The

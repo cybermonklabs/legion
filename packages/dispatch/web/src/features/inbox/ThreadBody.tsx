@@ -158,7 +158,7 @@ function ThreadTurnView({
           />
         ) : null}
         <span className="min-w-0" data-reply-byline="">
-          <AgentName actor={turn.author} inline />
+          <AgentName actor={turn.author} inline markAfterName />
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>

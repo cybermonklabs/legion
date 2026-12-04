@@ -1,4 +1,4 @@
-import { actorActText } from "@legion/contracts/actor-label";
+import { actorActText, shortSessionId } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -66,6 +66,10 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
+    /** Whether a session's state mark follows its name instead of leading it: a byline that
+     *  already draws the agent's avatar beside the name passes it, so agent names and person
+     *  names start on the same column (`SessionName.tsx`; step 9's review, visual issue a #7). */
+    markAfterName?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -134,6 +138,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        markAfterName={props.markAfterName}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         unnamedAs={props.unnamedAs}
@@ -154,6 +159,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      markAfterName={props.markAfterName}
       stateWords={props.stateWords}
       subject={{ actor }}
       unnamedAs={props.unnamedAs}
@@ -163,13 +169,17 @@ export function AgentName(props: AgentNameProps): ReactNode {
 }
 
 /** A Conversation avatar's initials: the first letter of the first two words of an agent's
- *  name (never its attribution). */
+ *  name (never its attribution), read by code point. A title that starts with an emoji
+ *  ("🦉 ARCH: …") is a UTF-16 surrogate pair, and taking its first unit cut the pair in half,
+ *  which a browser draws as "\uFFFD" (step 9's review, visual issue a #12). An emoji names no
+ *  initial either, so a word that begins with no letter and no digit is passed over while the
+ *  name holds one that does; a name of emoji alone keeps its first two whole. */
 function agentInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
+  const words = name.split(/\s+/).filter(Boolean);
+  const lettered = words.filter((word) => /[\p{L}\p{N}]/u.test([...word][0] ?? ""));
+  return (lettered.length > 0 ? lettered : words)
     .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
+    .map((part) => [...part][0]?.toUpperCase() ?? "")
     .join("");
 }
 
@@ -183,8 +193,10 @@ export interface AgentText {
   author(actor: Actor | undefined): string;
   /** The full label: name plus ` (for <owner>)` / ` (as ns/name)`. The name is `main`'s on every
    *  surface (`resolveAgent`): inside `NoTooltips` too, a session nothing names is its short id,
-   *  not the page's word that `AgentName` draws there. */
-  label(actor: Actor): string;
+   *  not the page's word that `AgentName` draws there. A caller that draws a card hands
+   *  `unnamedAs`, the word that stands in place of a short id there, so a name taken from the
+   *  cache says what the drawn name says (`ask-body/ask-agent.tsx`; step 9's review, fix 25). */
+  label(actor: Actor, unnamedAs?: string): string;
   /** An `AgentPart` as text: a text part as is, an agent part as `label` spells it, which is the
    *  rule `AgentParts` draws it by everywhere but inside `NoTooltips`. */
   part(part: AgentPart): string;
@@ -291,7 +303,12 @@ export function useAgentText(): AgentText {
             ? ""
             : label({ actor }),
       initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
-      label: (actor: Actor) => label({ actor }),
+      label: (actor: Actor, unnamedAs?: string) => {
+        const text = label({ actor });
+        return unnamedAs !== undefined && isSessionActor(actor) && text === shortSessionId(actor.id)
+          ? unnamedAs
+          : text;
+      },
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) =>
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,

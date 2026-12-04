@@ -55,29 +55,46 @@ export function AskAvatar({
 /** An agent, as the ask body names it (`AgentNames`): `live` draws `AgentName`, `cache` names it
  *  from the registry the cache already holds. A host that hands `marks` gets the cached name
  *  inside the mark of a value (`authored`); `AgentName` marks its own inside `NoTooltips`. The
- *  ask card hands `unnamedAs`, its word for a session with no title (`AgentName`). */
+ *  ask card hands `unnamedAs`, its word for a session with no title (`AgentName`), and a byline
+ *  that draws the avatar beside the name hands `markAfterName` (`AskAvatar`). */
 export function AskAgent({
   actor,
   agentNames,
   inline,
+  markAfterName,
   marks,
   unnamedAs,
 }: {
   actor: Actor;
   agentNames: AgentNames;
   inline?: boolean;
+  /** Whether a session's state mark follows its name instead of leading it (`AgentName`): a
+   *  byline whose avatar already stands at the content edge hands it, so an agent's name and a
+   *  person's start on the same column (step 9's review, visual issue a #7). */
+  markAfterName?: boolean;
   marks?: TextMarks;
   unnamedAs?: string;
 }): ReactNode {
   return agentNames === "live" ? (
-    <AgentName actor={actor} inline={inline} unnamedAs={unnamedAs} />
+    <AgentName actor={actor} inline={inline} markAfterName={markAfterName} unnamedAs={unnamedAs} />
   ) : (
-    <CachedAgent actor={actor} marks={marks} />
+    <CachedAgent actor={actor} marks={marks} unnamedAs={unnamedAs} />
   );
 }
 
-function CachedAgent({ actor, marks }: { actor: Actor; marks: TextMarks | undefined }): ReactNode {
-  return authored(marks, useAgentText().label(actor));
+function CachedAgent({
+  actor,
+  marks,
+  unnamedAs,
+}: {
+  actor: Actor;
+  marks: TextMarks | undefined;
+  unnamedAs: string | undefined;
+}): ReactNode {
+  // A session nothing names is drawn by the card's word wherever its name comes from - the live
+  // registry or the registry the cache already holds - and never by its short address, which
+  // names nobody (the design's Part 2, 9.2 row 4, root R22; step 9's review, fix 25).
+  return authored(marks, useAgentText().label(actor, unnamedAs));
 }
 
 /** The actor sentence of a resolution (`AskResolutionLine`), as the ask body names its agent. */

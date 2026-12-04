@@ -646,7 +646,12 @@ export function ApprovalChip({
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"
-                ? pageHeaderControl
+                ? // Outlined while Approve stands beside it - the design's one secondary beside
+                  // the one primary - and ghost where it stands alone, on a document already
+                  // approved (the design's Part 5, 21.2 rule 3; step 9's review, fix 17).
+                  approve && approval.state !== "approved"
+                  ? `${pageHeaderControl} border ${pageLineBorder}`
+                  : pageHeaderControl
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
             disabled={page === null && review.isPending}

@@ -378,12 +378,15 @@ export function ReferencedByToggle({
   expanded: boolean;
   onToggle: () => void;
 }): ReactNode {
+  // The count stands in brackets after the words, as the design writes it: "Referenced by (N)"
+  // (the design's Part 2, 9.2 row 11 and 11.3; step 9's review, fix 29). A bare number after
+  // the words read as part of them.
   if (count === 0) {
     return (
       <span
         className={`-ml-2 inline-flex h-7 shrink-0 items-center px-2 text-sm ${textMutedOnSurface}`}
       >
-        Referenced by 0
+        Referenced by (0)
       </span>
     );
   }
@@ -396,7 +399,7 @@ export function ReferencedByToggle({
       onClick={onToggle}
       type="button"
     >
-      {count === undefined ? "Referenced by" : `Referenced by ${count}`}
+      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
     </button>
   );
 }

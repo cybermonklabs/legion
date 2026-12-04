@@ -33,6 +33,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -134,7 +135,12 @@ function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
     return (
       <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
         <TruncatedText title={`${agentText.label(ask.last_reply.author)} replied`}>
-          <AgentName actor={ask.last_reply.author} inline /> replied
+          <AgentName
+            actor={ask.last_reply.author}
+            inline
+            unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+          />{" "}
+          replied
         </TruncatedText>
       </span>
     );
@@ -1782,6 +1788,7 @@ export function Inbox({
           </Link>
         )}
         kind="control"
+        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
       />
     );
 

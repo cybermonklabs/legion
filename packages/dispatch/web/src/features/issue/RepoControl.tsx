@@ -22,6 +22,7 @@ import {
   pageQuietText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME, wholeValue } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
@@ -257,6 +258,7 @@ export function RepoControl({
   disabled = false,
   inRow = false,
   issueKey,
+  parentKey,
   project,
   projectsFreshness,
   repo: hostRepo,
@@ -268,6 +270,10 @@ export function RepoControl({
    *  `NoTooltips` alone. */
   inRow?: boolean;
   issueKey: string;
+  /** The key of the issue above it, where it has one: the issue the repository comes from when
+   *  the project's default does not give it (the design's 11.2, Code; step 9's review,
+   *  fix 29). Without it the line says the project gives it. */
+  parentKey?: string;
   project: string;
   /** The options of the read of the project list the suggestion comes from (`projectsQuery`), in
    *  place of the app's defaults. A host whose reads events keep fresh passes their options,
@@ -325,11 +331,20 @@ export function RepoControl({
   // Inside `NoTooltips` the clear control's description, named after the box's own so that the
   // control asks React for no id `main` does not.
   const clearDescriptionId = `${descriptionId}clear`;
+  // Where the repository comes from, in the words the design gives: the project's default, or
+  // the issue above it by its key (11.2, Code; step 9's review, fix 29). The line said
+  // "inherited or the project's default", which names neither.
+  const inheritedFrom =
+    defaultRepo !== undefined && resolvedRepo === defaultRepo
+      ? CONTROL_LABELS.repository_inherited
+      : parentKey === undefined
+        ? CONTROL_LABELS.repository_inherited
+        : `${CONTROL_LABELS.repository_from} ${parentKey}`;
   const description =
     resolvedRepo === null
       ? "No repository"
       : repo === null
-        ? `${resolvedRepo}, inherited or the project's default`
+        ? `${resolvedRepo}, ${inheritedFrom}`
         : resolvedRepo;
   // Inside `NoTooltips` the repository is the issue's value, and the words around it are the
   // page's own.
@@ -341,7 +356,7 @@ export function RepoControl({
     ) : (
       <>
         <span {...page.authorText}>{resolvedRepo}</span>
-        {repo === null ? `, ${page.CONTROL_LABELS.repository_inherited}` : null}
+        {repo === null ? `, ${inheritedFrom}` : null}
       </>
     );
   // Inside `NoTooltips` the line is the ink in a row of Details (the prototype's `.frow .fv`) and
@@ -621,7 +636,7 @@ export function RepoControl({
           description says the same thing, and nothing is said twice. */}
       {page === null || resolvedRepo === null || repo !== null ? null : (
         <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
-          {page.CONTROL_LABELS.repository_inherited}
+          {inheritedFrom}
         </span>
       )}
       {refused ? (

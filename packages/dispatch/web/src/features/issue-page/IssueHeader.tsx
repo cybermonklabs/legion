@@ -4,14 +4,14 @@ import type { IssueDetails, UserIssueState } from "../../api/types";
 import { CloseIssueIcon } from "../../components/design-controls";
 import { PinIcon } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
-import { pageFailedText, pageHeaderControl, pagePaperBg } from "../../theme/classes";
 import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  pageInkText,
-  pageMutedText,
-} from "../../theme/shell-classes";
+  pageFailedText,
+  pageHeaderControl,
+  pagePaneBg,
+  pagePaperBg,
+  pageRowBorder,
+} from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useMediaQuery } from "../shell/useDialog";
@@ -215,8 +215,11 @@ export function IssueHeader({
         ref={block}
       >
         {isClosed ? (
+          // The closed line stands on the page's own pane, never on a yellow fill: yellow says
+          // an issue in progress or in review and nothing else (the design's Part 5, 21.2
+          // rule 7, and 15 "the closed line is neutral"; step 9's review, fix 32).
           <p
-            className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+            className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${pageRowBorder} ${pagePaneBg} ${pageMutedText}`}
             {...pageChrome}
           >
             {STATE_LINES.closed}

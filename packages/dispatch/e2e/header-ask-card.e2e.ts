@@ -37,6 +37,7 @@ import {
   AGENT_TITLES,
   ANCHOR_QUOTE,
   ANSWER_NOTE,
+  BLOCK_ASK_SESSION,
   CARD_STATES,
   type CardCase,
   type CardShapes,
@@ -56,6 +57,7 @@ import {
   SETTLED_NOTE,
   SETTLED_WORDS,
   SHORT_QUESTION,
+  seedAnchoredAsk,
   seedAnswerActs,
   seedAnsweredOptions,
   seedAnsweredQuestion,
@@ -9321,5 +9323,400 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
       return close;
     });
     expect(doubled, `${named}: rules of the sidebar that stand together`).toEqual([]);
+  }
+});
+
+/** Whether `control` is drawn as a ghost: no rule of its own, and no fill but the ground it
+ *  stands on (the design's Part 5, 21.2 rule 3). An outlined or filled control answers with the
+ *  words that say which, so a failing row names what it found. */
+async function ghostFaults(control: Locator, named: string): Promise<string[]> {
+  return control.evaluate((node, name) => {
+    const clear = (colour: string) => /,\s*0\)$/.test(colour) || colour === "transparent";
+    const ground = (from: Element): string => {
+      let parent = from.parentElement;
+      while (parent !== null) {
+        const fill = getComputedStyle(parent).backgroundColor;
+        if (!clear(fill)) return fill;
+        parent = parent.parentElement;
+      }
+      return "rgba(0, 0, 0, 0)";
+    };
+    const style = getComputedStyle(node);
+    const found: string[] = [];
+    const widths = [
+      style.borderTopWidth,
+      style.borderRightWidth,
+      style.borderBottomWidth,
+      style.borderLeftWidth,
+    ].map((width) => Number.parseFloat(width));
+    if (style.borderStyle !== "none" && widths.some((width) => width > 0.5)) {
+      found.push(`${name} draws a rule of ${widths.join("/")} px`);
+    }
+    const fill = style.backgroundColor;
+    if (!clear(fill) && fill !== ground(node)) {
+      found.push(`${name} is filled ${fill} on ${ground(node)}`);
+    }
+    return found;
+  }, named);
+}
+
+// Step 9's review, fix 26, "the block ask loses the session's copy handles, and keeps `main`'s
+// blue edge, fill and MEDIUM pill": a question inside a document drew no head, so the chevron on
+// the asker's name that held Copy ID, Copy title and the tmux target was gone and no press
+// reached them - a loss against `main`, which drew that chevron - and the block still carried
+// the 4 px blue left edge, the pale blue fill and a filled blue upper-case "MEDIUM"
+// (`doc-block-ask-linux1622-*`, `doc-boot-test-envs-1440x900-whole-20.png`). The design gives
+// the "⋯" menu the copy icon's own place (Part 2, 9.3 row 12 and 9.4) and says the urgency as
+// the head's word on the card's own neutral frame (Part 5, 21.2 rules 7 and 8).
+test("row 47: the block ask's head holds the session's copy handles, and the block keeps the card's neutral frame @phone", async ({
+  page,
+}) => {
+  const copied = await recordClipboard(page);
+  const seed = await seedDecisionBlock({ handles: true, replies: 0 });
+  const block = page.locator(`[data-dispatch-ask-block="${seed.blockId}"]`).first();
+  for (const width of widths()) {
+    const named = `the block at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/artifacts/${seed.documentSlug}`);
+    await expect(block, `${named}: the block`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+
+    // (1) The head's "⋯", and one press from the asking session's three copy handles, each
+    // writing its own value: the handles a reader reaches nowhere else on this surface.
+    const more = block.locator("[data-ask-more]").first();
+    await expect(more, `${named}: the head's ⋯`).toBeVisible();
+    await more.click();
+    await expect(
+      block.locator("[data-ask-more-menu]").first(),
+      `${named}: the panel one press opens`
+    ).toBeVisible();
+    for (const [what, value] of [
+      [ASK_CARD_WORDS.copy_id_what, seed.sessionId],
+      [ASK_CARD_WORDS.copy_title_what, BLOCK_ASK_SESSION.title],
+      [ASK_CARD_WORDS.copy_tmux_what, BLOCK_ASK_SESSION.tmux],
+    ] as const) {
+      const handle = block.getByRole("button", { exact: true, name: `Copy ${what} ${value}` });
+      await expect(handle, `${named}: the menu's Copy ${what}`).toBeVisible();
+      await handle.click();
+      expect(await copied(), `${named}: what Copy ${what} wrote`).toContain(value);
+    }
+
+    // (2) No part of the block draws the 4 px blue left edge or the pale blue fill: the block's
+    // own frame draws a hairline at most, and nothing inside it draws an edge of the width the
+    // accent had. The parts a card draws rules with - a quoted passage's 2 px rule, a session's
+    // state mark - are no accent and stand under that width.
+    const frame = await block.evaluate((node) => {
+      const clear = (colour: string) => /,\s*0\)$/.test(colour) || colour === "transparent";
+      const thick: string[] = [];
+      for (const part of [node, ...node.querySelectorAll("*")]) {
+        const style = getComputedStyle(part);
+        const left = Number.parseFloat(style.borderLeftWidth);
+        if (style.borderLeftStyle !== "none" && left > (part === node ? 1 : 2)) {
+          thick.push(`${part.tagName.toLowerCase()} draws a ${left} px left edge`);
+        }
+      }
+      let behind = node.parentElement;
+      while (behind !== null && clear(getComputedStyle(behind).backgroundColor)) {
+        behind = behind.parentElement;
+      }
+      const fill = getComputedStyle(node).backgroundColor;
+      return {
+        onTheGround:
+          clear(fill) || fill === (behind === null ? "" : getComputedStyle(behind).backgroundColor),
+        thick,
+      };
+    });
+    expect(frame.thick, `${named}: left edges thicker than a hairline`).toEqual([]);
+    expect(frame.onTheGround, `${named}: the block's frame takes no tint of its own`).toBe(true);
+
+    // (3) The urgency stands as the head's word, in its own tone, with no filled upper-case
+    // pill behind it.
+    const urgency = block.locator("[data-dispatch-ask-pill]").first();
+    await expect(urgency, `${named}: the urgency's word`).toHaveText(ASK_SHARED_WORDS.urgency.med);
+    expect(
+      await urgency.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { fill: style.backgroundColor, letters: style.textTransform };
+      }),
+      `${named}: the urgency is a word, not a filled pill`
+    ).toEqual({ fill: "rgba(0, 0, 0, 0)", letters: "none" });
+  }
+});
+
+// Step 9's review, fix 17, "button styles across the card and the sidebar": Release was a filled
+// grey-blue button and Pin, Close issue and the "⋯" were outlined among ghost controls, so a
+// header of equal, competing buttons stood where the design keeps one filled primary, one
+// outlined secondary beside it and ghost everywhere else (rule 3;
+// `menu-header-more-1440x900-menu.png`, every `sidebar-*` tile). The control heights are the
+// audit's ("audit: every control's height is the design language's control height for its
+// width"); this row reads the styles alone.
+test("row 48: the header's acts and the sidebar's Release are ghost controls @phone", async ({
+  page,
+}) => {
+  const { issueKey: key } = await seedClaimedIssue();
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${key}?issue_page=new`);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    const header = page.locator('[data-testid="issue-header"]').first();
+    const found: string[] = [];
+    for (const [what, control] of [
+      ["Pin", header.getByRole("button", { name: /^(Pin|Unpin) issue$/ })],
+      ["Close issue", header.getByRole("button", { exact: true, name: "Close issue" })],
+      ["the ⋯", header.getByRole("button", { name: /^(More|Issue actions)$/ })],
+    ] as const) {
+      const act = control.first();
+      await expect(act, `${named}: ${what}`).toBeVisible();
+      found.push(...(await ghostFaults(act, what)));
+    }
+    // The sidebar's Release, which the claim's row draws; the width folds the groups away, so
+    // the fold is opened first, as rows 34, 44 and 46 do.
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+      await fold.click();
+      await nextFrames(page);
+    }
+    const release = page.locator("[data-issue-sidebar]").getByRole("button", { name: /^Release/ });
+    await expect(release.first(), `${named}: the sidebar's Release`).toBeVisible();
+    found.push(...(await ghostFaults(release.first(), "Release")));
+    expect(found, `${named}: controls the design draws ghost that are not`).toEqual([]);
+  }
+});
+
+// Step 9's review, fix 25, "a session with no title is named by its id outside the card":
+// "session:01a1dd49…" stood in Inbox rows, in a retracted record, in a Referenced by row and in
+// the Reaches list, because the card's word for a session nothing names was scoped to the framed
+// card alone (`inbox-list-390x844.png`, `menu-card-reaches-1440x900-menu.png`). The design's
+// 9.2 row 4 (root R22) names a session the same way everywhere: "A session with no title is
+// never named by its id".
+test("row 49: a session with no title is named by the page's word, never by its id @phone", async ({
+  page,
+}) => {
+  // The block's asking session gives itself no title, so every place that names it falls back
+  // to its short address unless the page's own word stands there. The Inbox narrowed to that
+  // session names it in its filter chip, which is drawn whatever the list holds.
+  const seed = await seedDecisionBlock({ replies: 2 });
+  for (const width of widths()) {
+    const named = `the Inbox at ${width} px`;
+    await at(page, width);
+    await page.goto(`/?agent=${seed.sessionId}&assignee=everyone`);
+    const chip = page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
+    await expect(chip, `${named}: the agent the list is narrowed to`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    // And no part of the page draws a session's address in place of a name.
+    const addresses = await page.evaluate(() => {
+      const found: string[] = [];
+      const parts = document.querySelectorAll<HTMLElement>("[data-inbox-row], header");
+      for (const node of parts) {
+        const words = node.innerText;
+        if (/session:[0-9a-z-]/i.test(words)) found.push(words.slice(0, 80));
+      }
+      return found;
+    });
+    expect(addresses, `${named}: what names a session by its address`).toEqual([]);
+  }
+});
+
+// Step 9's review, fix 29, "small sidebar wording": Advances drew a bare "+" on today's page
+// where the design says "Add a priority" when the issue advances none, and Children drew an
+// empty value where its neighbours say "None" (`issue-1196-today-1440x900.png`,
+// `dashboard-2947-1440x900.png`; the design's 11.2, "Every group shows even when a value is
+// empty"). The sidebar is one component, so both pages draw the same words.
+test("row 50: the sidebar says Add a priority and None where a row has no value @phone", async ({
+  page,
+}) => {
+  // An issue of its own, which advances nothing and has no child under it.
+  const { issueKey: key } = await seedOpenAsk({ replies: 0 });
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${key}?issue_page=new`],
+      ["today's page", `/issues/${key}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(
+        page.getByRole("heading", { level: 1 }).first(),
+        `${named}: the page's title`
+      ).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+        await fold.click();
+        await nextFrames(page);
+      }
+      const sidebar = page.locator("[data-issue-sidebar]").first();
+      await expect(
+        sidebar.locator("[data-sidebar-group]").first(),
+        `${named}: the sidebar's groups`
+      ).toBeVisible();
+      // Advances: the control says what it does and is named after its words and the issue.
+      const advances = sidebar.getByRole("button", {
+        exact: true,
+        name: `${CONTROL_LABELS.add_priority} ${CONTROL_LABELS.control_name_to} ${key}`,
+      });
+      await expect(advances.first(), `${named}: the Advances row's control`).toHaveText(
+        CONTROL_LABELS.add_priority
+      );
+      // Children: an issue with none says so, where the row was left blank.
+      await expect(
+        sidebarRow(sidebar, "Children"),
+        `${named}: the Children row of an issue with none`
+      ).toContainText("None");
+    }
+  }
+});
+
+// Step 9's review, fix 32, "colour outside its one job": "This issue is closed." sat on a yellow
+// fill, where yellow says an issue in progress or in review and nothing else (rule 7;
+// `dashboard-2947-1440x900.png` and its 1024 and 390 px twins; the design's 15, "the closed line
+// is neutral"). The children's bar is fix 12's row's; this row reads the banner, on both pages.
+test("row 51: a closed issue's line stands on a neutral surface, never a yellow fill @phone", async ({
+  page,
+}) => {
+  // The closed issue of the seed that makes one of each status, as row 37 reads it.
+  const seeded = await seedEachStatus();
+  const key = seeded.find((made) => made.status === "done")?.issueKey;
+  expect(key, "no closed issue was seeded").toBeDefined();
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${key}?issue_page=new`],
+      ["today's page", `/issues/${key}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(
+        page.getByRole("heading", { level: 1 }).first(),
+        `${named}: the page's title`
+      ).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const line = page
+        .locator('[data-testid="issue-header"]')
+        .getByText(STATE_LINES.closed)
+        .first();
+      await expect(line, `${named}: the closed line`).toBeVisible();
+      // Its fill is neutral: no hue of its own. A yellow fill reads as an issue in progress.
+      const fill = await line.evaluate((node) => {
+        const box = node.closest("p,div") ?? node;
+        const read = getComputedStyle(box).backgroundColor;
+        const parts = read.match(/[\d.]+/g)?.map(Number) ?? [];
+        const [red = 0, green = 0, blue = 0] = parts;
+        return { read, spread: Math.max(red, green, blue) - Math.min(red, green, blue) };
+      });
+      expect(
+        fill.spread,
+        `${named}: the closed line's fill ${fill.read} carries a hue of its own`
+      ).toBeLessThanOrEqual(12);
+    }
+  }
+});
+
+// Step 9's review, fix 3, "what the question is about stands above the byline and the
+// question": the anchored quote with its document link was the card's first child, over who
+// asked (`margin-anchored-1196-*`, `inbox-list-1440x900.png`, every `drawer-*` picture). The
+// accepted root R37 and the design's 9.2 orders 4, 5 and 6 give one order: the question, then
+// what it is about, then the options.
+test("row 52: what a question is about stands under the question and under the byline @phone", async ({
+  page,
+}) => {
+  const seed = await seedAnchoredAsk();
+  for (const width of widths()) {
+    const named = `the reading pane at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    const about = card.locator("[data-ask-about]").first();
+    await expect(about, `${named}: what the question is about`).toBeVisible();
+    for (const [what, part] of [
+      ["the byline", card.locator("[data-ask-byline]").first()],
+      ["the question", card.locator("[data-ask-body]").first()],
+    ] as const) {
+      expect(
+        await above(part, about),
+        `${named}: ${what} stands above what the question is about`
+      ).toBe(true);
+    }
+  }
+});
+
+// Step 9's review, fix 31, "a question's options are not on the 28 px indent and stair-step":
+// A, B and C started at about 480, 489 and 487 px, because the ✓ took its glyph's width and its
+// spacer took none (`ask-declined-481-threads-*`, the `decisions-2947` card tiles; the design's
+// Part 5, 21.2 rules 1 and 6). The mark's column is one width for every row, chosen or not, so
+// every option's words start on one x.
+test("row 53: a record's options start their words on one column @phone", async ({ page }) => {
+  const seed = await seedAnsweredQuestion(0);
+  for (const width of widths()) {
+    const named = `the record at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    const options = card.locator("li[data-selected]");
+    await expect(options.first(), `${named}: the record's options`).toBeVisible();
+    expect(await options.count(), `${named}: how many options the record draws`).toBe(
+      OPTIONS.length
+    );
+    const starts = await options.evaluateAll((rows) =>
+      rows.map((row) => {
+        const words = row.lastElementChild ?? row;
+        return Math.round(words.getBoundingClientRect().left);
+      })
+    );
+    expect(
+      [...new Set(starts)],
+      `${named}: the x each option's words start at, ${starts.join(", ")}`
+    ).toHaveLength(1);
+  }
+});
+
+// Step 9's review, fix 33, "the answer box omits Ctrl/⌘+Enter sends": the design's 9.2 row 10b
+// keeps that hint in today's box, and no card drew it (the `drawer-*` pictures,
+// `inbox-question-pane-*`). The key itself is `${KEYS_ROW}`'s; this row reads that the box says
+// so.
+test("row 54: the answer box says which keys send it @phone", async ({ page }) => {
+  const seed = await seedOpenAsk({ replies: 0 });
+  for (const width of widths()) {
+    const named = `the open question at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    await expect(
+      card.locator("[data-send-hint]").first(),
+      `${named}: the hint in the answer box`
+    ).toHaveText(ASK_FORM_WORDS.key_sends);
+  }
+});
+
+// Step 9's review, visual issue a #7, "the agent name sits about 12 px right of the person's
+// name because a ring mark sits between avatar and name" (rules 1, 5 and 6; seen on every tile
+// with a thread). A byline draws the author's avatar, so the state mark follows the name there
+// and both start on the column the avatar leaves.
+test("row 55: in a thread an agent's name and a person's start on one column @phone", async ({
+  page,
+}) => {
+  const seed = await seedOpenAsk({ replies: 2 });
+  for (const width of widths()) {
+    const named = `the thread at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    const bylines = card.locator("[data-reply-byline]");
+    await expect(bylines.first(), `${named}: the thread's bylines`).toBeVisible();
+    expect(await bylines.count(), `${named}: how many replies the thread draws`).toBe(2);
+    const starts = await bylines.evaluateAll((rows) =>
+      rows.map((row) => Math.round(row.getBoundingClientRect().left))
+    );
+    expect(
+      Math.abs((starts[0] ?? 0) - (starts[1] ?? 0)),
+      `${named}: the two names start at ${starts.join(" and ")} px`
+    ).toBeLessThanOrEqual(1);
   }
 });

@@ -1167,9 +1167,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
    *  that is safe (the old conversation's delivery line). */
   retry: "Retry",
-  /** Why the repository shown may not be the issue's own, said beside the control rather than
-   *  in a tooltip (R11, R21). */
-  repository_inherited: "inherited or the project's default",
+  /** Where the repository shown comes from, where it is not the issue's own, said beside the
+   *  control rather than in a tooltip (R11, R21): the project's default gives it
+   *  (`repository_inherited`), or an issue above it does, which `repository_from` names with
+   *  that issue's key (the design's 11.2, Code; step 9's review, fix 29). */
+  repository_from: "from",
+  repository_inherited: "from the project",
   /** Writes the reader's own comment back from the line that edits it. */
   save: "Save",
   /** Each editor's save, naming what it writes. */

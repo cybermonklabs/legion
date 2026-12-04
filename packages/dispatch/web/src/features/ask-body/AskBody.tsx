@@ -402,8 +402,11 @@ export function AskBody({
   // (`AskAnswerArea`), so the area draws them into this element.
   const [sendsInto, setSendsInto] = useState<HTMLDivElement | null>(null);
   const agentText = useAgentText();
-  // The card's word for a session with no title, in place of its short id (`AgentName`).
-  const unnamedAs = framed ? ASK_CARD_WORDS.unnamed_agent : undefined;
+  // The card's word for a session with no title, in place of its short id (`AgentName`). It is
+  // the word wherever a session is drawn, not the framed card's alone: "A session with no title
+  // is never named by its id … The same rule names a session everywhere" (the design's Part 2,
+  // 9.2 row 4, root R22; step 9's review, fix 25).
+  const unnamedAs = ASK_CARD_WORDS.unnamed_agent;
   // The asker as its name's tooltip: a block ask the server indexed with no pending author has
   // an empty label and reads as "asked". A session's tooltip also carries its full id, since
   // the innermost title is the one a browser shows, and an untitled session's name is the short
@@ -773,6 +776,7 @@ export function AskBody({
               actor={displayedAsk.author}
               agentNames={agentNames}
               inline
+              markAfterName
               marks={marks}
               unnamedAs={unnamedAs}
             />
@@ -1175,7 +1179,7 @@ export function AskBody({
           5 and 6; the accepted root R37; step 9's review, fix 3). The group takes the space
           over it and draws nothing, not even that space, for an ask that is about no
           document. */}
-      <div className="mt-3 empty:hidden">
+      <div className="mt-3 empty:hidden" data-ask-about="">
         <AskAnchorHeader
           ask={displayedAsk}
           inBlock={inBlock}

@@ -195,10 +195,13 @@ export interface AgentStateWords {
 const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
 function AgentStateMark({
+  after = false,
   lastSeen,
   state,
   words = STATE_WORDS,
 }: {
+  /** Whether the mark follows the name: its room is then at its left (`ml-1`), not its right. */
+  after?: boolean;
   lastSeen: number | undefined;
   state: AgentState;
   words?: AgentStateWords;
@@ -216,7 +219,9 @@ function AgentStateMark({
   return (
     <span
       aria-label={tooltips ? words.labels[state] : reading}
-      className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
+      className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]} ${
+        after ? "mr-0 ml-1" : ""
+      }`}
       role="img"
       title={tooltips ? reading : undefined}
     />
@@ -226,6 +231,7 @@ function AgentStateMark({
 export function SessionAgentName({
   className,
   inline,
+  markAfterName = false,
   stateWords,
   subject,
   unnamedAs,
@@ -233,6 +239,12 @@ export function SessionAgentName({
 }: {
   className: string | undefined;
   inline: boolean | undefined;
+  /** Whether the state mark follows the name instead of leading it: a byline that already
+   *  draws the agent's avatar (`ask-body/ask-agent.tsx`'s `AskAvatar`) puts the mark after the
+   *  name, so an agent's name starts on the same column as a person's rather than 12 px right
+   *  of it - the mark's 8 px and its 4 px of room (step 9's review, visual issue a #7; the
+   *  design's Part 5, 21.2 rule 1). */
+  markAfterName?: boolean;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   unnamedAs: string | undefined;
@@ -308,13 +320,23 @@ export function SessionAgentName({
       title={tooltips && shortId ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
-      <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      {markAfterName ? null : (
+        <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      )}
       {named}
       {fallbackMark === undefined || attribution === "" ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>
       )}
+      {markAfterName ? (
+        <AgentStateMark
+          after
+          lastSeen={registry.lastSeen(sessionId)}
+          state={state}
+          words={stateWords}
+        />
+      ) : null}
       {liveLink}
     </span>
   );

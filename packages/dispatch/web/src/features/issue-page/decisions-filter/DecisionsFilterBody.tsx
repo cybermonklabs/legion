@@ -894,7 +894,11 @@ export function DecisionsFilterBody({
               <FoldMark open={footShown} />{" "}
               <span data-decisions-count="" {...authorText}>
                 {parts.agents.length}
-              </span>{" "}
+              </span>
+              {/* The space between the count and its noun is drawn, never dropped: the foot
+                  read "3agent decisions" (step 9's review, fix 29; the design's Part 5, 21.2
+                  rule 4). `whitespace-pre` holds it however its host lays its parts out. */}
+              <span className="whitespace-pre"> </span>
               {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
             </button>
           </div>

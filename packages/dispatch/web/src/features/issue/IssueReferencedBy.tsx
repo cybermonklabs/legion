@@ -2,18 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
-import { focusVisibleRing, textMutedOnSurface } from "../../theme/shell-classes";
+import { dsGhostControl } from "../../components/design-controls";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { useRetryHandOff } from "../issue-page/details-error";
 import { useListPages } from "../issue-page/details-leaves";
 import { referencedByControlName } from "../issue-page/details-names";
 import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { referencesQuery } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
-
-/** The control, at the design language's one control height, in the quiet grey that darkens
- *  under the pointer, as the sidebar's own quiet controls are. */
-const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
 
 /**
  * What references the issue, at the foot of the page, which both issue pages draw under their
@@ -74,7 +70,7 @@ export function IssueReferencedBy({
         <button
           aria-controls={panelId}
           aria-expanded={open}
-          className={quietButton}
+          className={dsGhostControl}
           onClick={() => setOpen((shown) => !shown)}
           ref={control}
           type="button"
