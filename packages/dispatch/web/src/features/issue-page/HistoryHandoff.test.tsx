@@ -11,10 +11,11 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
+import type { DisplayTree, HandoffBodies, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HandoffBodyLoader } from "./handoff-body-loader";
 import { IssueHistory } from "./IssueHistory";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -561,6 +562,68 @@ test("H7: a failed read draws the failure line with Retry, and the phase, versio
     expect(bodies.mock.calls.at(-1)).toEqual([KEY, [LISTED.id]]);
   } finally {
     restore();
+    near.restore();
+    bodies.mockRestore();
+  }
+});
+
+// What an answer brought starts the loader's wait for the ids it left only once the browser has
+// painted it (`HandoffFields`), so a heavy commit cannot spend that wait before the band is told
+// where the entries now stand; fields that go before that paint start no wait.
+test("H13: the fields go before the paint that draws their body: the frame they asked for is cancelled, and no wait for the ids left starts", async () => {
+  const near = installIntersectionObserver();
+  const answer = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies").mockImplementation(() => answer.promise);
+  // The frames the page asks for are held, so no paint comes until the row runs them.
+  const frames = new Map<number, FrameRequestCallback>();
+  let lastFrame = 0;
+  const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    lastFrame += 1;
+    frames.set(lastFrame, callback);
+    return lastFrame;
+  });
+  const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => {
+    frames.delete(frame);
+  });
+  const drawn = spyOn(HandoffBodyLoader.prototype, "drawn");
+  let restore: (() => void) | undefined = drawHistoryWithHandoff();
+  try {
+    const entry = await handoffEntry();
+    await showHandoffs(near);
+    await waitFor(() => expect(bodies).toHaveBeenCalledWith(KEY, [LISTED.id]));
+    const before = lastFrame;
+    await act(async () => {
+      answer.resolve({
+        bodies: [{ body: JSON.stringify({ summary: "First pass" }), id: LISTED.id }],
+        left: [],
+      });
+    });
+    const toggle = within(entry).getByRole("button", { name: CONTROL_LABELS.hide_fields });
+    await waitFor(() =>
+      expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")?.tagName).toBe(
+        "DL"
+      )
+    );
+    const asked = [...frames.keys()].filter((frame) => frame > before);
+    expect(asked, "drawing the body asked for no frame, or for more than one").toHaveLength(1);
+    expect(drawn, "the wait for the ids left started before the paint").not.toHaveBeenCalled();
+
+    restore();
+    restore = undefined;
+    expect(cancelFrame, "the frame of fields that went was not cancelled").toHaveBeenCalledWith(
+      asked[0]
+    );
+    // The paint that would have come: every frame still held runs.
+    act(() => {
+      for (const callback of [...frames.values()]) callback(performance.now());
+      frames.clear();
+    });
+    expect(drawn, "fields that went before the paint started the wait").not.toHaveBeenCalled();
+  } finally {
+    restore?.();
+    drawn.mockRestore();
+    cancelFrame.mockRestore();
+    requestFrame.mockRestore();
     near.restore();
     bodies.mockRestore();
   }
