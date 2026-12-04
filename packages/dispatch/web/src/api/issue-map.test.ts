@@ -44,7 +44,6 @@ function tooLarge(): ApiError {
   return new ApiError(422, {
     code: "MAP_TOO_LARGE",
     error: "the issue tree holds more than 10000 issues",
-    found: 10_001,
     limit: 10_000,
   });
 }
@@ -59,7 +58,7 @@ test("the map read asks the issue's map route once", async () => {
 
 // The walk that reads past its bound costs the database the whole of it, and the tree is as large
 // on the next read, so the page reads a 422 once and draws what it says in the map's place.
-test("a walk past its bound carries what it found and the bound, and is not asked again", async () => {
+test("a walk past its bound carries the bound and is not asked again", async () => {
   const stub = scriptedFetch([
     () =>
       Response.json(
@@ -80,14 +79,14 @@ test("a walk past its bound carries what it found and the bound, and is not aske
   const refusal = error as ApiError;
   expect({
     code: refusal.code,
-    found: refusal.found,
     limit: refusal.limit,
     status: refusal.status,
-  }).toEqual({ code: "MAP_TOO_LARGE", found: 10_001, limit: 10_000, status: 422 });
+  }).toEqual({ code: "MAP_TOO_LARGE", limit: 10_000, status: 422 });
+  expect(refusal).not.toHaveProperty("found");
   expect(isRetryableQueryError(error)).toBe(false);
 });
 
-test("a refusal that names no count carries none", async () => {
+test("a refusal that names no bound carries none", async () => {
   const stub = scriptedFetch([
     () => Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 }),
   ]);
@@ -97,10 +96,7 @@ test("a refusal that names no count carries none", async () => {
 
   expect(error).toBeInstanceOf(ApiError);
   const refusal = error as ApiError;
-  expect({ found: refusal.found, limit: refusal.limit }).toEqual({
-    found: undefined,
-    limit: undefined,
-  });
+  expect(refusal.limit).toBeUndefined();
 });
 
 // The retry policy decides whether a failed read is sent again at once; the tab's focus and the

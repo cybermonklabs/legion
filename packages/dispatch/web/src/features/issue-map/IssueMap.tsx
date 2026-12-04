@@ -48,17 +48,17 @@ import {
 } from "./issue-map-words";
 
 /**
- * The map of one issue tree, above the list of children of its Children tab (spec R1): the
+ * The map of one issue tree, above the list of children of its Children tab: the
  * issue's children and grandchildren as cards in lanes, with an arrow from each card to each card
- * that waits on it. One request draws it (`issueMapQuery`), and an event of any issue of the tree
- * refreshes that read, so an open map follows the work with no reload (spec R10 and R11).
+ * that waits on it. One request draws it (`issueMapQuery`), and a write, claim or release of an
+ * issue of the tree refreshes that read, so an open map follows the work with no reload.
  *
  * The server fixes the lanes and the columns, so the page lays the cards out in a CSS grid and
  * routes the arrows through the free space between them (`routeArrows`): no layout library, which
  * would add a large dependency to this chunk to recompute what the answer already carries.
  *
  * Below `lg` the map draws no arrow and lists the lanes one under another, the cards of each in
- * column order (spec R9). The words on each card say the same as the arrows at every width
+ * column order. The words on each card say the same as the arrows at every width
  * (`issue-map-words.ts`), so nothing a reader needs is in the arrows alone.
  */
 
@@ -68,7 +68,7 @@ const ARROWS_QUERY = "(min-width: 64rem)";
 
 type CardState = "bright" | "dim" | "done";
 
-/** A card is bright in the statuses of work that moves (spec R4 and its decision), the app's one
+/** A card is bright in the statuses of work that moves, the app's one
  *  typed set of them (`MOVING_STATUSES`): `retro` is dim, because its work has merged. */
 function cardState(status: string): CardState {
   if (status === "done") return "done";
@@ -349,8 +349,8 @@ function cardClassName(state: CardState, marked: boolean): string {
   return `${CARD_CLASS} ${ground} ${edge}${marked ? " shadow-md" : ""}`;
 }
 
-/** One card: a link to the issue's own page, carrying everything the map says of it (spec R3),
- *  and the words of its links (spec R8). */
+/** One card: a link to the issue's own page, carrying everything the map says of it,
+ *  and the words of its links. */
 function MapCard({
   card,
   head = false,

@@ -178,7 +178,7 @@ test.each(["issue.claimed", "issue.released"] as const)(
   }
 );
 
-test("a deploy leaves every map alone, since it draws no card", () => {
+test("a deploy leaves every map alone", () => {
   const deployed = issueEvent("issue.deployed", "CORE-4", { number: 1, repo: "acme/widgets" });
 
   expect(refreshedMaps(deployed)).toEqual([]);

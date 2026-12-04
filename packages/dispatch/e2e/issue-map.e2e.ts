@@ -232,7 +232,7 @@ function mapReads(traffic: ApiRequests, issue: SeededIssue): number {
   ).length;
 }
 
-/** The seed's lanes, c-map-browser (2): A in the lane with no head, B's lane with B1 and B2, C's
+/** The seed's lanes: A in the lane with no head, B's lane with B1 and B2, C's
  *  with C1. */
 function seedLanes({ a, b, b1, b2, c, c1 }: MapSeed): string[][] {
   return [

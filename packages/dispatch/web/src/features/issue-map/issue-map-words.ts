@@ -1,5 +1,5 @@
 /**
- * What a card of the issue map says about its links, in words (spec R7 and R8). The map draws
+ * What a card of the issue map says about its links, in words. The map draws
  * arrows only from `lg` up, and an arrow is a shape no screen reader reads, so every wait and
  * every unblock is also a line of text on the card itself, at each width.
  *
@@ -13,7 +13,7 @@ import { issueStatusWord } from "../issue-page/page-words";
 /** What one card says about its links, and what it marks with itself. */
 export interface CardWords {
   /** Every other card an arrow of this card joins, in either direction: pointing at the card
-   *  marks these with it, and the arrows between them (spec R8). */
+   *  marks these with it, and the arrows between them. */
   readonly joins: ReadonlySet<string>;
   /** The lines the card draws under its facts, in order: what it waits on, what waits on it, its
    *  loop, and each issue outside the tree it waits on. */
@@ -21,7 +21,7 @@ export interface CardWords {
 }
 
 /** Every card of one lane, its head first: a head is a card like any other, drawn before the
- *  first column and carrying arrows of its own (spec R2 and R6). */
+ *  first column and carrying arrows of its own. */
 function laneCards(lane: IssueMapLane): readonly (IssueMapHead | IssueMapCard)[] {
   return [...(lane.head === null ? [] : [lane.head]), ...(lane.cards ?? [])];
 }
@@ -41,7 +41,7 @@ function add(into: Map<string, string[]>, key: string, value: string): void {
 
 /**
  * The words of every card the answer draws, by key. An arrow runs from a card to the card that
- * waits on it (spec R5), so the arrows into a card are what it waits on ("After") and the arrows
+ * waits on it, so the arrows into a card are what it waits on ("After") and the arrows
  * out of it are what waits on it ("Unblocks"). A card of a loop names the rest of its group,
  * which the server sorted; the keys of its arrows keep the order the server sent them in.
  */
@@ -77,12 +77,12 @@ export function issueMapWords(
   return words;
 }
 
-/** The line the map draws in place of a tree holding more cards than it draws (spec R12). */
+/** The line the map draws in place of a tree holding more cards than it draws. */
 export function tooManyToDrawLine(cards: number): string {
   return `${cards} issues in two levels: too many to draw.`;
 }
 
-/** The line the map draws where the walk of the tree passed its bound (spec R12). */
+/** The line the map draws where the walk of the tree passed its bound. */
 export function tooLargeToReadLine(limit: number): string {
   return `The tree holds more than ${limit} issues: too many to read.`;
 }

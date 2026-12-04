@@ -135,7 +135,6 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
-  found?: number;
   limit?: number;
 }
 
@@ -166,10 +165,8 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
-  /** How many issues a walk read before it stopped, and the bound it stopped at: what a
-   *  `422 MAP_TOO_LARGE` names of the issue tree it would not walk (`isMapTooLarge`), which the
-   *  map says in its place. Undefined on every other refusal. */
-  readonly found: number | undefined;
+  /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
+   *  which the map says in its place. Undefined on every other refusal. */
   readonly limit: number | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
@@ -184,7 +181,6 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
-    this.found = payload.found;
     this.limit = payload.limit;
   }
 }
@@ -527,8 +523,8 @@ export function isReferencesTimeout(error: unknown): boolean {
 
 // A map read whose walk of the issue tree passed the server's 10,000-issue bound (`422
 // MAP_TOO_LARGE`): the walk costs the database the whole of that bound, and the tree is as large
-// on the next read, so the refusal is read once and the map says what it found (`found`) and the
-// bound (`limit`) in its place. It gets no automatic retry (`isRetryableQueryError`), and neither
+// on the next read, so the refusal is read once and the map names the bound (`limit`) in its
+// place. It gets no automatic retry (`isRetryableQueryError`), and neither
 // the tab's focus nor the network's return sends it again (`issueMapQuery`, `api/issue-map.ts`).
 // An event of the tree reads it again, since a reparent can take the tree under the bound.
 export function isMapTooLarge(error: unknown): error is ApiError {

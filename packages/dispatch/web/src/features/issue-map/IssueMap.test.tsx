@@ -153,7 +153,7 @@ test("the map draws the seed's lanes in order, with each card in its own column"
   expect(cardOf("B1").getAttribute("data-map-column")).toBe("0");
   expect(cardOf("B2").getAttribute("data-map-column")).toBe("1");
   expect(cardOf("C1").getAttribute("data-map-column")).toBe("0");
-  // A lane's head stands before the first column and takes none (spec R6).
+  // A lane's head stands before the first column and takes none.
   expect(cardOf("B").hasAttribute("data-map-column")).toBe(false);
 });
 
@@ -357,7 +357,6 @@ test("production retries a 503 twice but never repeats the bounded map refusal",
         throw new ApiError(422, {
           code: "MAP_TOO_LARGE",
           error: "too large",
-          found: 10_001,
           limit: 10_000,
         });
       }
@@ -546,7 +545,6 @@ test("a tree too large to walk says so, and is read once", async () => {
     new ApiError(422, {
       code: "MAP_TOO_LARGE",
       error: "the issue tree holds more than 10000 issues",
-      found: 10_001,
       limit: 10_000,
     })
   );
@@ -569,7 +567,6 @@ test("a refused map reports a failed event reread and Retry recovers a valid map
       new ApiError(422, {
         code: "MAP_TOO_LARGE",
         error: "too large",
-        found: 10_001,
         limit: 10_000,
       })
     )
