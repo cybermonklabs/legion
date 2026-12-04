@@ -3,11 +3,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode, useRef, useState } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import { landingReadOf } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
-import { parseInboxSearch } from "../refs/routes";
 import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import {
   type FoldedByGrouping,
@@ -17,6 +16,7 @@ import {
 } from "./folded-groups";
 import { LATER_GROUP_KEY } from "./grouping";
 import { drawnRows, inboxBands, inboxCandidates, inboxShown } from "./inbox-list";
+import { parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { sectionOf } from "./sections";
 
@@ -85,7 +85,7 @@ function landedSelection(
     createElement(MemoryRouter, { initialEntries: [`/${entry.search}`] }, children);
   const { result, unmount } = renderHook(
     () => {
-      const route = parseInboxSearch(useLocation().search);
+      const [route] = useInboxRoute();
       const [shut, setShut] = useState(folded);
       const presented = useRef<readonly PlacedRow[]>([]);
       const listRef = useRef<HTMLElement>(null);
@@ -94,7 +94,7 @@ function landedSelection(
         { asks: entry.asks, threads: entry.threads.map((thread) => ({ kind: "thread", thread })) },
         now
       );
-      const shown = inboxShown(candidates, route, entry.viewer, () => false);
+      const shown = inboxShown(candidates, route, entry.viewer);
       const bands = inboxBands(shown, route, entry.viewer, now);
       const selection = usePaneSelection({
         bulkSnoozing: 0,

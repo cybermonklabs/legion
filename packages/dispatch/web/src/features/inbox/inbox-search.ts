@@ -8,10 +8,10 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type { InboxRow, MyReplyRow } from "../../api/types";
-import { capSearchQuery } from "../../lib/query-param";
+import { capSearchQuery } from "../../lib/page-address";
 import { searchWords } from "../agents/agent-search";
-import type { InboxRoute } from "../refs/page-routes";
 import { askIssueKey } from "./ask-name";
+import type { InboxRoute } from "./inbox-route";
 import type { InboxListRow } from "./list-row";
 
 /** The words the Inbox's search box narrows by: the address's text, cut as the box itself cuts

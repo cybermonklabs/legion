@@ -5,14 +5,16 @@
  * (`pane-selection.ts`), and the landing answers the row the Inbox opens by the same rule
  * (`inbox_pick.go` in `packages/envoy/internal/dispatch/api`), the two held to one table of
  * addresses and the rows they open (`inbox-open-row.test.ts`). Nothing here reads a clock, a
- * store or the page: the clock, the reader and the rows a live write keeps are the caller's.
+ * store or the page: the clock and the reader are the caller's, and a row a write of the reader's
+ * keeps where they saw it is the page's own (`heldRow` in `Inbox.tsx`), which no landing holds.
  */
 
 import type { InboxRow } from "../../api/types";
-import { INBOX_FILTER_FIELDS, type InboxRoute } from "../refs/page-routes";
+import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
 import { waitingOnHuman } from "./BlockedOnYou";
 import { ALL_GROUP_KEY, group, type InboxGroup, inFieldFilter, sortRows } from "./grouping";
 import { GROUP_PAGE } from "./InboxGroups";
+import type { InboxRoute } from "./inbox-route";
 import { inboxWords, matchesInboxSearch } from "./inbox-search";
 import type { InboxListRow } from "./list-row";
 import { inAssigneeFilter, sectionTitles } from "./sections";
@@ -70,13 +72,9 @@ export function inboxCandidates(
 
 /**
  * The rows the list shows, in the order it shows them. The assignee selection, the typed words
- * and the four field filters all decide what is listed, with one exception that outranks them
- * all: an ask `liveWrite` names, whose "Assign to me" or hand-on write is live, stays. Taking a
- * question under the Unassigned filter is exactly the first case - the row stops matching the
- * moment the optimistic assignment lands - and handing a question on in the reader's own list is
- * the second, since the optimistic `waiting_on_person` is read by this very filter. Unmounting
- * either control would take `Assigning…` or `Handing on…`, a refusal and its Retry off the
- * screen with it. A landing holds no such write.
+ * and the four field filters all decide what is listed. A row a write of the reader's takes out
+ * of them while it is out is not listed here: the page keeps it where the reader saw it
+ * (`heldRow` in `Inbox.tsx`), and a landing holds no such write.
  *
  * The Dismissed view keeps the server's own order, newest dismissal first; every other list is
  * in the order the address's sort names.
@@ -84,8 +82,7 @@ export function inboxCandidates(
 export function inboxShown(
   candidates: readonly InboxListRow[],
   route: InboxRoute,
-  viewer: string | undefined,
-  liveWrite: (askId: string) => boolean
+  viewer: string | undefined
 ): InboxListRow[] {
   const selection = inboxSelection(route, viewer);
   const words = inboxWords(route);
@@ -93,10 +90,9 @@ export function inboxShown(
   const reader = viewer ?? "";
   const narrowed = candidates.filter(
     (row) =>
-      (row.kind === "ask" && liveWrite(row.ask.id)) ||
-      (inAssigneeFilter(row, selection, reader) &&
-        matchesInboxSearch(row, words) &&
-        INBOX_FILTER_FIELDS.every((field) => inFieldFilter(row, field, filters[field], reader)))
+      inAssigneeFilter(row, selection, reader) &&
+      matchesInboxSearch(row, words) &&
+      INBOX_FILTER_FIELDS.every((field) => inFieldFilter(row, field, filters[field], reader))
   );
   return route.show === "dismissed" ? narrowed : sortRows(narrowed, route.sort ?? "newest", reader);
 }

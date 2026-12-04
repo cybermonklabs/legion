@@ -13,6 +13,7 @@ import type { ComposerOwner } from "../features/conversation/composer-model";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import { type FoldStore, storedFoldsByLogin } from "../features/inbox/folded-groups";
+import { parseInboxSearch } from "../features/inbox/inbox-route";
 import { inboxWords } from "../features/inbox/inbox-search";
 import { EVERYONE_FILTER_VALUE } from "../features/inbox/sections";
 import type { AdvancesListing } from "../features/project/issues-table-data";
@@ -24,7 +25,7 @@ import {
   parseProjectPath,
   routeIsInbox,
 } from "../features/refs/page-routes";
-import { buildDispatchReference, documentRoute, parseInboxSearch } from "../features/refs/routes";
+import { buildDispatchReference, documentRoute } from "../features/refs/routes";
 import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { writesOf } from "../features/writes/write-store";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
@@ -722,10 +723,10 @@ export function projectIssuesQueryKey(
 
 /**
  * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
- * and the issue header's label picker. Every observer sets the query's function,
- * so each one takes it from here. A fetch that starts while a board move on the project is
- * unanswered waits for the answer: until then the server may not have applied the move, and its
- * list would put the card back where it came from.
+ * and the issue header's label picker. Every observer sets the query's function, so each one
+ * takes it from here. A fetch that starts while a board move on the project is unanswered waits
+ * for the answer: until then the server may not have applied the move, and its list would put
+ * the card back where it came from.
  */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
