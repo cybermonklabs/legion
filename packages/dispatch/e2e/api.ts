@@ -245,6 +245,28 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** The status `GET /api/v1/issues/{key}` answers alice, read with a plain fetch, so a refusal is
+ *  an answer here rather than a throw. */
+export async function issueStatus(key: string): Promise<number> {
+  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
+    headers: await userHeaders(),
+  });
+  return response.status;
+}
+
+/** `send` for each of `items`, ten requests at a time, each answer in its item's place: the bound
+ *  the suite's bulk seeding writes in (`e2e/scale-seed.ts`, `e2e/bare-references.e2e.ts`). */
+export async function tenAtATime<Item, Answer>(
+  items: readonly Item[],
+  send: (item: Item) => Promise<Answer>
+): Promise<Answer[]> {
+  const answered: Answer[] = [];
+  for (let start = 0; start < items.length; start += 10) {
+    answered.push(...(await Promise.all(items.slice(start, start + 10).map((item) => send(item)))));
+  }
+  return answered;
+}
+
 async function request<T>(
   path: string,
   method: string,
@@ -1422,8 +1444,9 @@ export function forgetListAnswers(options: ApiOptions = {}) {
  * same. Any other refusal throws. It sends its own fetch, as `postFile` does, because `request`
  * throws on every answer but a 2xx and a timeout is an answer here. Test-only endpoint (mounted
  * when DISPATCH_TEST_HOOKS=1, see run-server.sh) that `e2e/scale-seed.ts` calls before each read
- * of the block index's backlog, so the seed waits for a pass rather than for the loop's next
- * tick, up to 30 s away.
+ * of the block index's backlog, and the corpus snapshot's wait for a quiet server (`awaitQuiet`,
+ * `e2e/corpus-snapshot.ts`) after each read that finds work owed, so each waits for a pass rather
+ * than for the loop's next tick, up to 30 s away.
  */
 export async function runBlockIndexPass(): Promise<boolean> {
   const path = routeUrl("/api/v1/artifacts/_test/block-index-pass" satisfies PathsOf<"post">, {});

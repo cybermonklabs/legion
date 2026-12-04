@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /**
  * The round trips a row makes after it has run the page's clock forward (`page.clock.runFor`),
@@ -11,15 +11,16 @@ import type { Page } from "@playwright/test";
  * answer says the timers ran, not that the row has seen what they did. A round trip the page
  * makes after the jump, over the channel the act would take, is what says it: the page reports
  * what it sends over that channel in the order it sends it, so once the round trip has come back
- * an act sent before it has been seen. Each helper below names its channel. Neither waits on a
- * number: each ends when the page has made its round trip.
+ * an act sent before it has been seen. Each round trip below names its channel. None waits on a
+ * number: each ends when the page has made its round trip, and `spendPageClock` once what the row
+ * watches has settled after it.
  */
 
 /** The read `requestRoundTrip` makes: the reader's own per-issue state, a route that writes
- *  nothing (`readWritesNothing`, `route_api_v1_me_state+get.go` in the Go server), the read the
- *  rows of `keyboard-agents-pin.e2e.ts` and `phone-conversation.e2e.ts` make after a jump of their
- *  own. No absence a calling row reads is of this path, and a watch of the requests still out
- *  counts it only until its answer has been read, which the round trip itself waits for. */
+ *  nothing (`readWritesNothing`, `route_api_v1_me_state+get.go` in the Go server), the read a row
+ *  of `phone-conversation.e2e.ts` makes after a jump of its own. No absence a calling row reads is
+ *  of this path, and a watch of the requests still out counts it only until its answer has been
+ *  read, which the round trip itself waits for. */
 const ROUND_TRIP_READ = "/api/v1/me/state";
 
 /** The path of the socket `routeSocketRoundTrips` routes: no route of Dispatch's, and not the
@@ -40,6 +41,24 @@ export async function requestRoundTrip(page: Page): Promise<void> {
     // counts requests still out.
     await (await fetch(path)).text();
   }, ROUND_TRIP_READ);
+}
+
+/**
+ * Spends `ms` of the page's own clock at once (`page.clock.runFor`), which fires every page timer
+ * due in them, makes the read round trip (`requestRoundTrip`), so every request those timers
+ * started has reached the row's watch, and then polls `settled` until it answers `value`, failing
+ * with `message`: a row reads an absence once an act that was coming has landed.
+ */
+export async function spendPageClock<T>(
+  page: Page,
+  ms: number,
+  settled: () => T | Promise<T>,
+  value: T,
+  message: string
+): Promise<void> {
+  await page.clock.runFor(ms);
+  await requestRoundTrip(page);
+  await expect.poll(settled, { message }).toBe(value);
 }
 
 /**

@@ -80,6 +80,7 @@ import {
   listIssueAsks,
   listIssueMessages,
   runBlockIndexPass,
+  tenAtATime,
   uploadIssueFile,
 } from "./api";
 import { authorLiteral } from "./inbox-threads";
@@ -139,18 +140,18 @@ const EVENT_PAGE = 200;
 const DRAIN_POLL_MS = 200;
 
 /** How long the seed waits for the block index to take in the copies (`awaitBlockIndexDrained`).
- *  The bound was set when the seed waited for the loop's own ticks: the reconciliation's first
- *  tick can wait its whole interval, 30 s (`BlockIndexReconcileInterval`), and each tick after
- *  takes 200 comments' blocks (`blockIndexItemBatch`) and 1,000 events (`blockIndexEventPage`,
- *  `docs/block_index_roll.go`) every 2 s while a batch is full: the copies' 9,465 comments are 48
- *  ticks, 96 s, so about 126 s in all. It is more than twice that, for a loaded Job, and stays so
- *  now that the seed asks for each pass, which only takes the waits between the ticks away. */
+ *  On the loop's own ticks alone, the reconciliation's first tick can wait its whole interval,
+ *  30 s (`BlockIndexReconcileInterval`), and each tick after takes 200 comments' blocks
+ *  (`blockIndexItemBatch`) and 1,000 events (`blockIndexEventPage`, `docs/block_index_roll.go`)
+ *  every 2 s while a batch is full: the copies' 9,465 comments are 48 ticks, 96 s, so about 126 s
+ *  in all. The bound is more than twice that, for a loaded Job; the passes the seed asks for
+ *  (`runBlockIndexPass`) only take the waits between those ticks away. */
 const DRAIN_BOUND_MS = 300_000;
 
 /** How long the seed waits for the block index's event cursor: the block index writes it on its
  *  first tick whose horizon has proven an event, which the seed asks for before each read
  *  (`runBlockIndexPass`), and which an idle server otherwise makes every 30 s
- *  (`BlockIndexReconcileInterval`). The bound is two such ticks, as it was before the seed asked. */
+ *  (`BlockIndexReconcileInterval`). The bound is two such ticks. */
 const CURSOR_BOUND_MS = 60_000;
 
 /** The census keys of the three copies (`COPIES`), in the order R21's rows read them. */
@@ -266,19 +267,10 @@ interface WrittenCopy {
   readonly shape: CopyShape;
 }
 
-/** `count` requests, ten at a time, each answered in the order of its index. */
-async function tenAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
-  const answered: T[] = [];
-  for (let start = 0; start < count; start += 10) {
-    answered.push(
-      ...(await Promise.all(
-        Array.from({ length: Math.min(10, count - start) }, (_value, offset) =>
-          send(start + offset)
-        )
-      ))
-    );
-  }
-  return answered;
+/** `0` to `count - 1`: the indices of `count` requests, which `tenAtATime` (`e2e/api.ts`) sends ten
+ *  at a time, each answered in the order of its index. */
+function indices(count: number): number[] {
+  return Array.from({ length: count }, (_, index) => index);
 }
 
 /**
@@ -407,7 +399,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   }
   // The check above proved the events' seqs run on from `before` with no gap, and a seq is the
   // issue's own, so each page's `after` is known before any page answers.
-  const pages = await tenAtATime(Math.ceil(comments.length / EVENT_PAGE), (page) =>
+  const pages = await tenAtATime(indices(Math.ceil(comments.length / EVENT_PAGE)), (page) =>
     getIssueEvents(key, { after: before + page * EVENT_PAGE, limit: EVENT_PAGE })
   );
   const events = pages.flat().map((event) => {
@@ -450,14 +442,13 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
  *  messages together, each kind ten at a time. The server takes one issue's writes one at a time
  *  (each takes the issue's owner lock first, `events/broker.go`'s `lockEventOwner`), so writing
  *  kinds together saves only what each request spends outside that lock. Each record is written
- *  once, with the name and the words it had, so the copy holds what it held and every count and
- *  check reads the same; only records of two kinds now interleave, by their events' `seq`s and
- *  their times, which nothing the seed or its row reads in order. The documents stay before the
- *  files: the issue lists its documents and files together, which this keeps in the order they
- *  were written in before. */
+ *  once, with its own name and words, so every count and check reads the same whichever order the
+ *  server takes them in; records of two kinds interleave, by their events' `seq`s and their times,
+ *  which nothing the seed or its row reads in order. Every document is written before the first
+ *  file: the issue lists its documents and files together, in the order they were written. */
 async function writeRecords(
   key: string,
-  spec: string,
+  specArtifactId: string,
   shape: CopyShape
 ): Promise<Pick<WrittenCopy, "asks" | "census" | "messages">> {
   const copyOf = `the copy of ${shape.label}`;
@@ -475,7 +466,7 @@ async function writeRecords(
       name: "plan.md",
     }),
   ]);
-  const roles = [spec, verification.artifact.id, plan.artifact.id];
+  const roles = [specArtifactId, verification.artifact.id, plan.artifact.id];
   // Each role document is far under the 2,000 blocks a write indexes in its own request
   // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`), so its blocks are read here at once.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
@@ -485,21 +476,21 @@ async function writeRecords(
   const sizes = documentSizes(shape, roleBlocks);
   // INFRA-3149's copy's largest, of 5,600 blocks, is above that bound, so its blocks reach the
   // index through the block index's reconciliation, which `awaitBlockIndexDrained` waits for.
-  const documents = await tenAtATime(sizes.length, (index) =>
+  const documents = await tenAtATime(indices(sizes.length), (index) =>
     createIssueArtifact(key, {
       content: generatedDocument(index + 1, sizes[index] ?? SMALL_DOCUMENT_BLOCKS),
       name: `record-${String(index + 1).padStart(2, "0")}.md`,
     })
   );
   const [, asks, messages] = await Promise.all([
-    tenAtATime(shape.files, (index) =>
+    tenAtATime(indices(shape.files), (index) =>
       uploadIssueFile(key, {
         bytes: FIGURE_BYTES,
         contentType: "image/png",
         name: `figure-${String(index + 1).padStart(2, "0")}.png`,
       })
     ),
-    tenAtATime(shape.asks, async (index) => {
+    tenAtATime(indices(shape.asks), async (index) => {
       const ask = await createAsk(
         key,
         { question: `Which way does part ${index + 1} of ${copyOf} go?` },
@@ -508,7 +499,7 @@ async function writeRecords(
       if (index < FLOORS.waiting) await handAskOn(ask.id, SCALE_READER);
       return ask.id;
     }),
-    tenAtATime(shape.messages + FLOORS.threads, (index) =>
+    tenAtATime(indices(shape.messages + FLOORS.threads), (index) =>
       createMessage(key, { body: `Thread ${index + 1} a session opens on ${copyOf}.` }, asPlanner)
     ),
   ]);
@@ -538,7 +529,7 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
   });
   const key = issue.key;
   const [children, records] = await Promise.all([
-    tenAtATime(FLOORS.children, (index) =>
+    tenAtATime(indices(FLOORS.children), (index) =>
       createIssue({
         force: true,
         parent: key,
@@ -618,7 +609,9 @@ async function expectCopyWritten(copy: WrittenCopy): Promise<ScaleCopy> {
   const { key, shape } = copy;
   const where = `the copy of ${shape.census} (${key})`;
   const blocks = (
-    await tenAtATime(copy.census.length, (index) => getArtifactBlocks(copy.census[index] ?? ""))
+    await tenAtATime(indices(copy.census.length), (index) =>
+      getArtifactBlocks(copy.census[index] ?? "")
+    )
   ).map((read) => read.length);
   const total = blocks.reduce((sum, count) => sum + count, 0);
   const largest = Math.max(...blocks);

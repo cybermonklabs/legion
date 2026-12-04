@@ -28,7 +28,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 
 import { cliBundleVariable, cliScript, openCliBundle } from "../cli-bundle";
-import { cliSession, dispatchEntry } from "../dispatch-cli";
+import { cliEnvironment, cliSession, dispatchEntry } from "../dispatch-cli";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 /** This file's temporary directory, where `openCliBundle` makes the run's directory. Nothing else
@@ -45,21 +45,18 @@ const unknownFlag = "--no-such-flag";
 
 /** Starts `script` once with `args`, as `runDispatch` starts the command: a fresh Bun with `home`
  *  as its HOME, its state directory and its working directory, and the variables `runDispatch`
- *  writes. The Dispatch it names never resolves, since no start here calls one. */
+ *  writes (`cliEnvironment`). The Dispatch it names never resolves, since no start here calls
+ *  one. */
 function start(script: string, args: readonly string[], home: string) {
   return runBounded({
     argv: [process.execPath, script, ...args],
     bound: "short",
     cwd: home,
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      DISPATCH_STATE_DIR: home,
-      DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: cliSession,
-      DISPATCH_URL: "http://dispatch.invalid",
-      DISPATCH_TOKEN: "cli-bundle-row",
-    },
+    env: cliEnvironment(home, {
+      session: cliSession,
+      token: "cli-bundle-row",
+      url: "http://dispatch.invalid",
+    }),
     from: import.meta.url,
   });
 }

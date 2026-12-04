@@ -18,8 +18,9 @@ type blockIndexPasser interface {
 // reconciliation pass now, and answers once each process has run one that began after the call
 // (runTestHookEverywhere), or 504 TEST_HOOK_TIMEOUT after testHookTimeout. Test-only: mounted by
 // routes() only when Deps.TestHooksEnabled is set, so a browser seed that wrote what the block index
-// owes (packages/dispatch/e2e/scale-seed.ts) reads the index as a pass leaves it, rather than
-// waiting up to docs.BlockIndexReconcileInterval for the loop's own tick.
+// owes (packages/dispatch/e2e/scale-seed.ts), and the corpus snapshot's wait for a quiet server
+// (awaitQuiet in packages/dispatch/e2e/corpus-snapshot.ts), read the index as a pass leaves it,
+// rather than waiting up to docs.BlockIndexReconcileInterval for the loop's own tick.
 //
 // Every process runs one, as every test hook acts on every process serving the database
 // (test_hooks_fanout.go): each process's loop keeps state of its own from tick to tick - the

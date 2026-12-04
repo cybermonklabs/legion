@@ -20,13 +20,36 @@ export interface CliRun {
   readonly stderr: string;
 }
 
+/** The whole environment a start of the command is given, `runDispatch`'s: `home` as its HOME and
+ *  its state directory, and `url`, `token` and `session` as the Dispatch it calls, the bearer it
+ *  presents and the session it names itself as. */
+export function cliEnvironment(
+  home: string,
+  {
+    url,
+    token,
+    session,
+  }: { readonly url: string; readonly token: string; readonly session: string }
+): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    DISPATCH_STATE_DIR: home,
+    DISPATCH_HOST: "omp",
+    DISPATCH_SESSION_ID: session,
+    DISPATCH_URL: url,
+    DISPATCH_TOKEN: token,
+  };
+}
+
 /**
  * Runs the real `dispatch` entry against the harness's Dispatch, as a Legion pane's agent runs it.
  *
- * The child's environment is written here rather than inherited: `DISPATCH_TOKEN_FILE` wins over
- * `DISPATCH_TOKEN` in this command (`packages/envoy-client/src/dispatch-config.ts`), and a Legion
- * pane exports one, so an inherited environment would send another Dispatch's token - or point the
- * command at another Dispatch entirely through its own `DISPATCH_URL` or `ENVOY_CONFIG_FILE`.
+ * The child's environment is written whole (`cliEnvironment`) rather than inherited:
+ * `DISPATCH_TOKEN_FILE` wins over `DISPATCH_TOKEN` in this command
+ * (`packages/envoy-client/src/dispatch-config.ts`), and a Legion pane exports one, so an inherited
+ * environment would send another Dispatch's token - or point the command at another Dispatch
+ * entirely through its own `DISPATCH_URL` or `ENVOY_CONFIG_FILE`.
  * `HOME` and `DISPATCH_STATE_DIR` are the row's own temporary directory, so the command reads no
  * developer's `envoy.json` and writes its session state nowhere but there. What `bun` starts is
  * the run's bundle of the entry where `globalSetup` built one, and the entry itself where it did
@@ -58,15 +81,7 @@ export function runDispatch(
   const argv = [cliScript(dispatchEntry), ...args];
   const options = {
     cwd: home,
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      DISPATCH_STATE_DIR: home,
-      DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: session,
-      DISPATCH_URL: baseUrl,
-      DISPATCH_TOKEN: token,
-    },
+    env: cliEnvironment(home, { session, token, url: baseUrl }),
   };
   const child =
     stdin === undefined

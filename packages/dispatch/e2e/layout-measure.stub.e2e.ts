@@ -802,6 +802,19 @@ const redrawingRoute: LayoutRoute = {
   reuseWide: true,
 };
 
+/** `checkLayout` reads one field of its seed, `seededAt`, where it pins the page's clock; the
+ *  paths of the resize row's and the continuation rows' routes read none. */
+const STUB_SEED = { seededAt: "2026-01-01T00:00:00.000Z" } as LayoutSeed;
+
+/** What `checkLayout` reports of `route`, read with `STUB_SEED`: its failure's message, or the
+ *  empty string where it passes. */
+function layoutFailureOf(page: Page, route: LayoutRoute): Promise<string> {
+  return checkLayout(page, route, STUB_SEED).then(
+    () => "",
+    (error: Error) => error.message
+  );
+}
+
 // `checkLayout` reads a `reuseWide` route at 1440 and 1920 px by resizing the page it read at the
 // width before, and waits for the page to settle again before it reads (`waitForRouteSettled`).
 // This row holds that wait. Its page's size observer redraws after a resize, and each resized
@@ -821,13 +834,7 @@ test("checkLayout reads a resized width only once the page has redrawn for it @p
   await page.route(`${REDRAWING_ORIGIN}/`, (route) =>
     route.fulfill({ body: redrawingPage, contentType: "text/html" })
   );
-  // `checkLayout` reads one field of its seed, `seededAt`, where it pins the page's clock; this
-  // route's path reads none.
-  const seed = { seededAt: "2026-01-01T00:00:00.000Z" } as LayoutSeed;
-  const failure = await checkLayout(page, redrawingRoute, seed).then(
-    () => "",
-    (error: Error) => error.message
-  );
+  const failure = await layoutFailureOf(page, redrawingRoute);
   const redrawnAt = (width: number) => `page ${width + REDRAWN_PAST_PX}px in a ${width}px viewport`;
   expect(failure.match(/page \d+px in a \d+px viewport/g)).toEqual([
     redrawnAt(1440),
@@ -856,10 +863,6 @@ const chainPage = `<!doctype html><html><body style="margin: 0">
 <main data-testid="main-content"><h1>${CHAIN_HEADING}</h1>
 <div data-layout-group="${AS_LOADED}"><span>${AS_LOADED}</span></div>${entries(120)}</main>
 </body></html>`;
-
-/** `checkLayout` reads one field of its seed, `seededAt`, where it pins the page's clock; the
- *  continuation rows' path reads none. */
-const CHAIN_SEED = { seededAt: "2026-01-01T00:00:00.000Z" } as LayoutSeed;
 
 /** Serves the continuation rows' page, and writes "load" into `steps` each time the page loads
  *  it: the document request of each `page.goto`, before the load returns. */
@@ -943,10 +946,7 @@ test("a state that continues the state before it is read on that state's page @p
   const route = chainRoute("chain-continued", [first, second]);
   // The budget follows the row's readings (`layoutRowTimeoutMs`), as a route row's does.
   test.setTimeout(layoutRowTimeoutMs(route));
-  const failure = await checkLayout(page, route, CHAIN_SEED).then(
-    () => "",
-    (error: Error) => error.message
-  );
+  const failure = await layoutFailureOf(page, route);
   expect(
     failure,
     "the second state's reading at each width holds the first state's mark, which its rest does not draw"
@@ -990,10 +990,7 @@ test("a state that does not continue the state before it is read on a fresh load
   const route = chainRoute("chain-fresh", [first, second]);
   // The budget follows the row's readings (`layoutRowTimeoutMs`), as a route row's does.
   test.setTimeout(layoutRowTimeoutMs(route));
-  const failure = await checkLayout(page, route, CHAIN_SEED).then(
-    () => "",
-    (error: Error) => error.message
-  );
+  const failure = await layoutFailureOf(page, route);
   expect(
     failure,
     "the second state's reading at each width holds the group the page marks as it loads, " +

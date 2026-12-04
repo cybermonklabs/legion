@@ -39,7 +39,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { acrossABreakpoint, nextFrames, openAt } from "./frames";
+import { loadsAt, nextFrames, openAt } from "./frames";
 import {
   seedNoChildren,
   seedNoSummary,
@@ -1934,12 +1934,11 @@ test("a requirement whose words hold an unbroken run keeps the page inside its v
     );
     const widths = [320, 390, 1440, 1920];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         presetPath(seeded.key, "spec"),
-        previous === undefined || acrossABreakpoint(previous, width)
+        loadsAt(widths, index)
       );
       await expect
         .poll(() => unbroken.count(), {
@@ -1987,12 +1986,11 @@ test("a statement that cites a gone post keeps the page inside its viewport at 3
     );
     const widths = [390, 320];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
       await openAt(
         page,
         { height: PHONE.height, width },
         presetPath(seeded.key, "spec"),
-        previous === undefined || acrossABreakpoint(previous, width)
+        loadsAt(widths, index)
       );
       await expect(
         cited.first(),

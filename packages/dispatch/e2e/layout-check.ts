@@ -383,7 +383,7 @@ export function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "s
   const states = route.states ?? [];
   for (const [index, state] of states.entries()) {
     if (state.after === undefined) continue;
-    const before = index === 0 ? undefined : states[index - 1]?.name;
+    const before = states[index - 1]?.name;
     if (state.after === before) continue;
     throw new Error(
       `${route.name}'s state ${state.name} continues ${state.after}, and ` +

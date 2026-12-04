@@ -10,10 +10,10 @@
  *  Such a helper calls `seededCorpus`. The first row of a worker that asks for the corpus seeds it
  *  as before and then copies it into its stack's database (`snapshotCorpus`); each later row of
  *  that worker that asks for it, right after its own reset, puts the copy back (`restoreCorpus`),
- *  makes every server process forget the list answers it kept (`forgetListAnswers`, e2e/api.ts),
- *  replays what the corpus holds outside Postgres - its fakes' state, which nothing copies -
- *  through the helper's own `replay`, and runs any `holds` guard the helper names, dropping the
- *  snapshot, resetting again and seeding through the API where that guard fails.
+ *  makes every server process forget the list answers it kept (`forgetListAnswers`, e2e/api.ts)
+ *  while it replays what the corpus holds outside Postgres - its fakes' state, which nothing
+ *  copies - through the helper's own `replay`, and runs any `holds` guard the helper names,
+ *  dropping the snapshot, resetting again and seeding through the API where that guard fails.
  *
  *  WHAT A SNAPSHOT HOLDS. Every table of the reset's closure (`closureOf`) that holds rows, the
  *  rows of the node and tuple store the reset takes (`storeDeletes`: not the schema's own
@@ -91,12 +91,15 @@ import { sql } from "./psql";
 import {
   closureOf,
   lockEveryTable,
+  ownedSequencesOf,
+  regclassArray,
   resetDatabase,
   resetTables,
   signedInRows,
   sqlLiteral,
   storeDeletes,
 } from "./seed";
+import { utcDay } from "./visual-day";
 
 /** The tables a snapshot copies and a restore puts back, named as the reset names what it
  *  empties. `harnessSchema` is the Dispatch server's; e2e/__tests__/corpus-snapshot.test.ts names a
@@ -165,13 +168,6 @@ function prefixOf(key: string): string {
   return `c${createHash("sha256").update(key).digest("hex").slice(0, 10)}`;
 }
 
-/** Formats a list of table names as an SQL `regclass[]` literal, safe when empty. */
-function regclassArray(tables: readonly string[]): string {
-  return tables.length === 0
-    ? "'{}'::regclass[]"
-    : `ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[]`;
-}
-
 /** Every table a snapshot of `schema` covers, as one SQL expression of type regclass[]: the
  *  closure, the store's tables and the copied side tables outside the closure. */
 function coveredTables(schema: CorpusSchema): string {
@@ -209,6 +205,23 @@ function copyBlock(prefix: string, where: string): string {
           copy_name, columns, target);
         copies := copies || jsonb_build_array(jsonb_build_object(
           'table', target::text, 'copy', copy_name, 'columns', columns));`;
+}
+
+/** The PL/pgSQL that drops every copy the snapshot of `key` made and the snapshot's row of
+ *  `corporaTable`, where it holds one. It reads and writes the block's `earlier text`. */
+function dropCopiesBlock(key: string): string {
+  return `FOR earlier IN
+          SELECT jsonb_array_elements(c.copies) ->> 'copy' FROM ${corporaTable} c
+            WHERE c.key = ${sqlLiteral(key)}
+        LOOP
+          EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
+        END LOOP;
+        DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};`;
+}
+
+/** Whether this database holds `corporaTable`, which the first snapshot taken in it makes. */
+async function corporaExist(): Promise<boolean> {
+  return (await sql(`SELECT to_regclass(${sqlLiteral(corporaTable)}) IS NOT NULL`)) === "t";
 }
 
 /**
@@ -272,27 +285,18 @@ export async function snapshotCorpus(
             value jsonb NOT NULL
           );
         END IF;
-        FOR earlier IN
-          SELECT jsonb_array_elements(c.copies) ->> 'copy' FROM ${corporaTable} c
-            WHERE c.key = ${sqlLiteral(key)}
-        LOOP
-          EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
-        END LOOP;
-        DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
+        ${dropCopiesBlock(key)}
         FOREACH target IN ARRAY targets || ${sideTargets} LOOP
           EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
           CONTINUE WHEN NOT holds_rows;
           ${copyBlock(prefix, "")}
         END LOOP;
         ${storeCopies}
-        -- The sequences the reset restarts: those a column of the closure owns (pg_depend's 'a'
-        -- for a serial, 'i' for an identity column), whatever their table holds.
+        -- The sequences the reset restarts: those a column of the closure owns
+        -- (ownedSequencesOf), whatever their table holds.
         FOR sequence_name IN
           SELECT DISTINCT s.oid::regclass
-            FROM pg_class s
-            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
-              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-            WHERE s.relkind = 'S' AND d.refobjid = ANY (targets::oid[])
+            ${ownedSequencesOf("targets")}
         LOOP
           EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name)
             INTO held_value, called;
@@ -323,9 +327,14 @@ export async function heldCorpus(
   schema: CorpusSchema,
   key: string
 ): Promise<HeldCorpus | undefined> {
-  if ((await sql(`SELECT to_regclass(${sqlLiteral(corporaTable)}) IS NOT NULL`)) !== "t") {
-    return undefined;
-  }
+  if (!(await corporaExist())) return undefined;
+  return corpusRow(schema, key);
+}
+
+/** The snapshot of `key` as `corporaTable` holds it, or undefined where it holds none, read
+ *  without asking first whether that table exists: a caller in a process that took a snapshot in
+ *  this database, which made the table or found it there, reads through here. */
+async function corpusRow(schema: CorpusSchema, key: string): Promise<HeldCorpus | undefined> {
   const row = await sql(
     `SELECT json_build_object('seededAt', extract(epoch FROM seeded_at) * 1000,
               'current', fingerprint = ${fingerprintOf(coveredTables(schema))}, 'value', value)
@@ -339,9 +348,7 @@ export async function heldCorpus(
 /** The schema-qualified copy table `e2e_snapshots.<copy>` holding `table`'s rows for snapshot
  *  `key`, or undefined where no snapshot of `key` copied `table`. */
 export async function snapshotCopyOf(key: string, table: string): Promise<string | undefined> {
-  if ((await sql(`SELECT to_regclass(${sqlLiteral(corporaTable)}) IS NOT NULL`)) !== "t") {
-    return undefined;
-  }
+  if (!(await corporaExist())) return undefined;
   const copy = await sql(
     `SELECT format('${snapshotSchema}.%I', entry ->> 'copy')
        FROM ${corporaTable} c, jsonb_array_elements(c.copies) entry
@@ -360,13 +367,7 @@ export async function dropCorpus(key: string): Promise<void> {
       IF to_regclass(${sqlLiteral(corporaTable)}) IS NULL THEN
         RETURN;
       END IF;
-      FOR earlier IN
-        SELECT jsonb_array_elements(c.copies) ->> 'copy' FROM ${corporaTable} c
-          WHERE c.key = ${sqlLiteral(key)}
-      LOOP
-        EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
-      END LOOP;
-      DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
+      ${dropCopiesBlock(key)}
     END
   $$`);
   takenHere.delete(key);
@@ -395,7 +396,6 @@ export async function restoreCorpus(schema: CorpusSchema, key: string): Promise<
       contended regclass;
       holders text;
       tries int := 0;
-      holds_rows boolean;
       entry jsonb;
     BEGIN
       -- No trigger and no foreign-key check for this transaction alone: set_config's third
@@ -424,12 +424,11 @@ export async function restoreCorpus(schema: CorpusSchema, key: string): Promise<
       END IF;
       -- What the server's writers put in the emptied tables since the reset committed, plus every
       -- drained queue and copied side table outside the closure (which the reset's deletes wrote
-      -- into or dirty rows mutated).
+      -- into or dirty rows mutated). Each table is emptied without a probe first: this block holds
+      -- ACCESS EXCLUSIVE on all of them and fires no trigger, so a DELETE of an empty table does
+      -- nothing.
       FOREACH target IN ARRAY targets || ${emptiedOutside} LOOP
-        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
-        IF holds_rows THEN
-          EXECUTE format('DELETE FROM %s', target);
-        END IF;
+        EXECUTE format('DELETE FROM %s', target);
       END LOOP;
       ${schema.store.map((entry) => `DELETE FROM ${entry.table} WHERE NOT (${entry.keep});`).join("\n      ")}
       -- OVERRIDING SYSTEM VALUE puts back the value of an identity column GENERATED ALWAYS, which
@@ -511,14 +510,16 @@ async function awaitQuiet(key: string, boundMs: number): Promise<void> {
     await runBlockIndexPass();
     return sql(`SELECT ${quietReading}`);
   };
-  await awaitFact({
-    boundMs,
-    fact: `the snapshot of ${key}: the server owes the corpus nothing`,
-    holds: (owed) => owed === "",
-    intervalMs: quietIntervalMs,
-    read: readQuiet,
-    show: (owed) => owed,
-  });
+  const untilQuiet = (within: number, fact: string) =>
+    awaitFact({
+      boundMs: within,
+      fact,
+      holds: (owed) => owed === "",
+      intervalMs: quietIntervalMs,
+      read: readQuiet,
+      show: (owed) => owed,
+    });
+  await untilQuiet(boundMs, `the snapshot of ${key}: the server owes the corpus nothing`);
   await quiesceDocuments();
   const afterQuiesce = await readQuiet();
   if (afterQuiesce !== "") {
@@ -528,14 +529,10 @@ async function awaitQuiet(key: string, boundMs: number): Promise<void> {
         `the snapshot of ${key}: the server owes the corpus nothing after quiesce: ${afterQuiesce}`
       );
     }
-    await awaitFact({
-      boundMs: remaining,
-      fact: `the snapshot of ${key}: the server owes the corpus nothing after quiesce`,
-      holds: (owed) => owed === "",
-      intervalMs: quietIntervalMs,
-      read: readQuiet,
-      show: (owed) => owed,
-    });
+    await untilQuiet(
+      remaining,
+      `the snapshot of ${key}: the server owes the corpus nothing after quiesce`
+    );
   }
 }
 
@@ -557,7 +554,8 @@ export interface Corpus<Seed> {
   readonly seed: () => Promise<Seed>;
   /** Puts back, after each restore, whatever of the corpus lives outside Postgres - the fakes'
    *  state the seed wrote - and any step the server must take again, given what the seed
-   *  answered. */
+   *  answered. It runs beside `forgetListAnswers`, so it reads no comment list and no activity
+   *  feed. */
   readonly replay: (seed: Seed) => Promise<void>;
   /** Optional guard run after `replay` on a restored corpus: where it throws, the restored state
    *  is not usable on this process, so `seededCorpus` drops the snapshot, resets the database
@@ -570,9 +568,10 @@ export interface Corpus<Seed> {
  *  guard failed and it dropped the snapshot, reset and seeded through the API instead. */
 export type CorpusOutcome = "seeded" | "restored" | "reseeded";
 
-/** The keys this worker process snapshotted itself, which alone it restores (the head of this
- *  file says why). */
-const takenHere = new Set<string>();
+/** When the seed of each snapshot this worker process took itself began (`seededAt`), by key: it
+ *  restores only those (the head of this file says why), and reads a snapshot's age and day here,
+ *  before any SQL. */
+const takenHere = new Map<string, number>();
 
 /** How each key's last `seededCorpus` call came by its corpus, in this process. */
 const outcomes = new Map<string, CorpusOutcome>();
@@ -585,11 +584,6 @@ export function lastCorpusOutcome(key: string): CorpusOutcome | undefined {
   return outcomes.get(key);
 }
 
-/** The UTC day of the moment `at`, in milliseconds since the epoch. */
-function utcDay(at: number): string {
-  return new Date(at).toISOString().slice(0, 10);
-}
-
 /**
  * The corpus `corpus` names, in the database the row's reset has just emptied: put back from this
  * stack's snapshot of it where this worker took one that may still be restored, else seeded and
@@ -598,27 +592,23 @@ function utcDay(at: number): string {
  * wrote first. It answers what the seed answered.
  */
 export async function seededCorpus<Seed>(corpus: Corpus<Seed>): Promise<Seed> {
-  const held = takenHere.has(corpus.key) ? await heldCorpus(harnessSchema, corpus.key) : undefined;
+  const takenAt = takenHere.get(corpus.key);
   const now = Date.now();
+  const held =
+    takenAt !== undefined && now - takenAt < corpus.maxAgeMs && utcDay(takenAt) === utcDay(now)
+      ? await corpusRow(harnessSchema, corpus.key)
+      : undefined;
   let fallback = false;
-  if (
-    held?.current &&
-    now - held.seededAt < corpus.maxAgeMs &&
-    utcDay(held.seededAt) === utcDay(now)
-  ) {
+  if (held?.current) {
     await restoreCorpus(harnessSchema, corpus.key);
+    const value = held.value as Seed;
     // Each restored issue stands at the created_at and the last_seq it stood at in every row
     // before, which is what its activity feed's ETag hashes, so every process forgets the answers
-    // it kept before anything reads one.
-    await forgetListAnswers();
-    const value = held.value as Seed;
-    await corpus.replay(value);
-    if (corpus.holds === undefined) {
-      outcomes.set(corpus.key, "restored");
-      return value;
-    }
+    // it kept before anything reads one. No replay reads a comment list or an activity feed, so
+    // the replay runs beside the forget, and the guard after both.
+    await Promise.all([forgetListAnswers(), corpus.replay(value)]);
     try {
-      await corpus.holds(value);
+      await corpus.holds?.(value);
       outcomes.set(corpus.key, "restored");
       return value;
     } catch (error) {
@@ -638,7 +628,7 @@ export async function seededCorpus<Seed>(corpus: Corpus<Seed>): Promise<Seed> {
   const value = await corpus.seed();
   await awaitQuiet(corpus.key, corpus.boundMs);
   await snapshotCorpus(harnessSchema, corpus.key, value, seededAt, quietReading);
-  takenHere.add(corpus.key);
+  takenHere.set(corpus.key, seededAt);
   outcomes.set(corpus.key, fallback ? "reseeded" : "seeded");
   return value;
 }

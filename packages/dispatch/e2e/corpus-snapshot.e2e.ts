@@ -6,7 +6,7 @@
  *  - `seedThreads()` and `seedThreads({ resolved: true })` keep distinct snapshots on one stack,
  *    each holding its own records and none of the other's;
  *  - `seedAskToday(holds)` restores across two rows on one stack without keeping the first row's
- *    answer, keeping Dashboard's reply-thread card and the pictured ask block;
+ *    answer, keeping the reader's unread reply thread and the pictured ask block;
  *  - `seedWholeIssue()` restores across two rows on one stack with all six Verification check
  *    states intact and without keeping the first row's write, and falls back to the API seed when
  *    a restored check state differs.
@@ -14,17 +14,16 @@
  *  Each pair runs in `serial` mode so Playwright places it together on one worker and runs the
  *  second row right after the first (`e2e/shard-reporter.ts` keeps a `serial` describe on one
  *  leg). */
-import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
-  baseUrl,
   createIssueArtifact,
   getArtifact,
   getAsk,
   getIssueResults,
+  issueStatus,
+  listMyReplies,
   recordCheckResult,
-  userHeaders,
 } from "./api";
 import { dropCorpus, lastCorpusOutcome, snapshotCopyOf } from "./corpus-snapshot";
 import {
@@ -35,15 +34,13 @@ import {
   mainHolds,
   seedAskToday,
 } from "./dashboard-seed";
-import { countOf, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { seedWholeIssue, WHOLE_ISSUE_CORPUS_KEY, type WholeIssueSeed } from "./issue-layout-seed";
-import { HEAD_SHA } from "./issue-layout-seed-support";
+import { HEAD_SHA, wantedState } from "./issue-layout-seed-support";
 import { checkStateOf } from "./issue-layout-seed-text";
-import { viewportAt } from "./issue-page";
+import { onDesktopIssuePage, viewportAt } from "./issue-page";
 import { openPreset } from "./issue-page-i";
-import { withIssuePage } from "./issue-page-option";
 import {
   expectRowsDrawn,
   loadThreads,
@@ -57,11 +54,33 @@ import { asRecorder, verificationCardBoxes, verificationCards } from "./issue-pa
 import { sql } from "./psql";
 import { REVIEW_CORPUS_KEY, seedReviewRoutes } from "./review-seed";
 import { resetDatabase, sqlLiteral } from "./seed";
-import { type Browser, expect, type Page, test } from "./test";
-import { asUser, withAlice } from "./users";
+import { expect, type Page, test } from "./test";
+import { withAlice } from "./users";
 
 const firstArtifact = "snapshot-isolation-first.md";
 const secondArtifact = "snapshot-isolation-second.md";
+
+/**
+ * The corpus of `key` that `seed` writes, put back from its snapshot: each snapshot `drop` names
+ * is dropped first, then the corpus is asked for, and where that call seeded and snapshotted it
+ * (a worker with no snapshot of `key` yet), the database is reset and the corpus asked for again,
+ * so the row itself writes into a restored corpus and leaves the snapshot in place for the next
+ * row. Fails unless the last call restored it.
+ */
+async function restoredCorpus<Seed>(
+  key: string,
+  seed: () => Promise<Seed>,
+  drop: readonly string[] = []
+): Promise<Seed> {
+  for (const dropped of drop) await dropCorpus(dropped);
+  let seeded = await seed();
+  if (lastCorpusOutcome(key) === "seeded") {
+    await resetDatabase();
+    seeded = await seed();
+  }
+  expect(lastCorpusOutcome(key)).toBe("restored");
+  return seeded;
+}
 
 test.describe("corpus snapshot isolation", () => {
   test.describe.configure({ mode: "serial" });
@@ -73,15 +92,11 @@ test.describe("corpus snapshot isolation", () => {
   }) => {
     // Drop any snapshot an earlier spec on this worker left behind so this pair runs on a fresh
     // snapshot and cannot expire between the two rows (review's maxAgeMs is 60 s).
-    await dropCorpus(REVIEW_CORPUS_KEY);
-    let seed = await seedReviewRoutes({ boundMs: expectTimeout });
-    // On a fresh worker the first call seeds and snapshots; reset and call again so this row
-    // itself writes into a restored corpus and leaves the snapshot in place for the next row.
-    if (lastCorpusOutcome(REVIEW_CORPUS_KEY) === "seeded") {
-      await resetDatabase();
-      seed = await seedReviewRoutes({ boundMs: expectTimeout });
-    }
-    expect(lastCorpusOutcome(REVIEW_CORPUS_KEY)).toBe("restored");
+    const seed = await restoredCorpus(
+      REVIEW_CORPUS_KEY,
+      () => seedReviewRoutes({ boundMs: expectTimeout }),
+      [REVIEW_CORPUS_KEY]
+    );
 
     await createIssueArtifact(seed.issue, {
       content: "# First isolation row\n\nThis document belongs to the first row alone.\n",
@@ -121,38 +136,17 @@ test.describe("corpus snapshot isolation", () => {
     });
   });
 });
-/** Opens a desktop page signed in as alice with the new issue page turned on, and closes her
- *  context once `check` returns. */
-async function withThreadsPage(
-  browser: Browser,
-  check: (page: Page) => Promise<void>
-): Promise<void> {
-  const context = await asUser(browser, "alice");
-  try {
-    await withIssuePage(context, "alice");
-    const page = await context.newPage();
-    await page.setViewportSize(viewportAt(1440));
-    await check(page);
-  } finally {
-    await context.close();
-  }
-}
 
-/** Opens today's Dashboard for `seed.key` and asserts that the unread reply-thread card
- *  (`seed.records.thread`) is drawn under Waiting on you, as `e2e/ask-body-today.e2e.ts` reads
- *  it. */
-async function expectDashboardReplyThreadCard(page: Page, seed: AskTodaySeed): Promise<void> {
-  await page.goto(presetPath(seed.key, "dashboard"));
-  const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
-  const count = countOf(waiting);
-  await expect(count).toHaveText(/^\d+$/);
-  const total = Number(await count.innerText());
-  for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
-  const card = waiting.getByTestId(`dashboard-item-thread-${seed.records.thread}`);
-  await expect(card).toBeVisible();
-  await expect(card.locator("[data-ask-body]")).toHaveCount(1);
-  await expect(card).toContainText("Which orders work for the next batch?");
-  await expect(card).toContainText(seed.plannerName);
+/** Fails unless the reader's unread replies on `seed.key` list the reply thread
+ *  `seed.records.thread`: the read the seed itself waits on (`awaitUnread`,
+ *  `e2e/dashboard-seed.ts`). A row reads it before it opens any page, since the thread's card on
+ *  the Dashboard marks the thread read once it is on screen (`useMarkThreadRead`). */
+async function expectUnreadReplyThread(seed: AskTodaySeed): Promise<void> {
+  const unread = (await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? [];
+  expect(
+    unread.map((row) => row.thread_id),
+    `${seed.key}'s unread replies do not list the reply thread ${seed.records.thread}`
+  ).toContain(seed.records.thread);
 }
 
 /** Opens the spec's pictured ask block and asserts that the uploaded image (`rollout.png`) is
@@ -185,19 +179,15 @@ test.describe("threads corpus variants", () => {
     const key = threadsCorpusKey();
     // Drop both variants' snapshots an earlier spec on this worker may hold so the pair runs on
     // fresh ones and neither expires before the second row restores.
-    await dropCorpus(key);
-    await dropCorpus(threadsCorpusKey({ resolved: true }));
-    let seed = await seedThreads();
-    if (lastCorpusOutcome(key) === "seeded") {
-      await resetDatabase();
-      seed = await seedThreads();
-    }
-    expect(lastCorpusOutcome(key)).toBe("restored");
+    const seed = await restoredCorpus(key, () => seedThreads(), [
+      key,
+      threadsCorpusKey({ resolved: true }),
+    ]);
     expect(seed.asks.resolved).toBeNull();
     plainIssue = seed.key;
     plainRemark = seed.comments.remark;
 
-    await withThreadsPage(browser, async (page) => {
+    await onDesktopIssuePage(browser, async (page) => {
       await loadThreads(page, seed.key);
       await expectRowsDrawn(page, "All");
       await pickChoice(page, "waiting");
@@ -214,23 +204,15 @@ test.describe("threads corpus variants", () => {
     browser,
   }) => {
     const key = threadsCorpusKey({ resolved: true });
-    let seed = await seedThreads({ resolved: true });
-    if (lastCorpusOutcome(key) === "seeded") {
-      await resetDatabase();
-      seed = await seedThreads({ resolved: true });
-    }
-    expect(lastCorpusOutcome(key)).toBe("restored");
+    const seed = await restoredCorpus(key, () => seedThreads({ resolved: true }));
     expect(seed.asks.resolved).not.toBeNull();
     expect(seed.key).not.toBe(plainIssue);
     expect(seed.comments.remark).not.toBe(plainRemark);
 
     // The plain variant's issue from the row before is absent once this variant is restored.
-    const plainRead = await fetch(new URL(`/api/v1/issues/${plainIssue}`, baseUrl), {
-      headers: await userHeaders("alice"),
-    });
-    expect(plainRead.status).toBe(404);
+    expect(await issueStatus(plainIssue)).toBe(404);
 
-    await withThreadsPage(browser, async (page) => {
+    await onDesktopIssuePage(browser, async (page) => {
       await loadThreads(page, seed.key);
       await expectRowsDrawn(page, "All");
       await pickChoice(page, "waiting");
@@ -250,26 +232,21 @@ test.describe("ask-today corpus restore", () => {
   });
 
   // SLOW(>=2s): seeds the ask-today corpus when this worker has no snapshot yet, restores it
-  // after a reset, reads Dashboard's reply-thread card and the pictured ask block, and answers an
-  // open ask.
-  test("the ask-today corpus restores with Dashboard's reply-thread card and the pictured ask block", async ({
+  // after a reset, reads the reader's unread reply thread and the pictured ask block, and answers
+  // an open ask.
+  test("the ask-today corpus restores with the reader's unread reply thread and the pictured ask block", async ({
     browser,
   }) => {
     if (holds === undefined) throw new Error("The server probe did not run");
-    const key = askTodayCorpusKey(holds);
+    const probed = holds;
+    const key = askTodayCorpusKey(probed);
     // Drop any snapshot an earlier spec on this worker left behind so this pair runs on a fresh
     // snapshot and cannot expire between the two rows.
-    await dropCorpus(key);
-    let seed = await seedAskToday(holds);
-    if (lastCorpusOutcome(key) === "seeded") {
-      await resetDatabase();
-      seed = await seedAskToday(holds);
-    }
-    expect(lastCorpusOutcome(key)).toBe("restored");
+    const seed = await restoredCorpus(key, () => seedAskToday(probed), [key]);
+    await expectUnreadReplyThread(seed);
 
     await withAlice(browser, async (page) => {
       await page.setViewportSize(viewportAt(1440));
-      await expectDashboardReplyThreadCard(page, seed);
       await expectPicturedAskBlock(page, seed);
     });
 
@@ -282,7 +259,7 @@ test.describe("ask-today corpus restore", () => {
   });
 
   // SLOW(>=2s): restores the ask-today corpus a second time on the same stack and reads that the
-  // first row's answer is gone and Dashboard's reply-thread card and picture still draw.
+  // first row's answer is gone, the reader's reply thread is unread and the picture still draws.
   test("the next row on the same stack restores the ask-today corpus again without the first row's answer", async ({
     browser,
   }) => {
@@ -291,10 +268,10 @@ test.describe("ask-today corpus restore", () => {
     const seed = await seedAskToday(holds);
     expect(lastCorpusOutcome(key)).toBe("restored");
     expect((await getAsk(seed.asks.inWords)).ask.state).toBe("open");
+    await expectUnreadReplyThread(seed);
 
     await withAlice(browser, async (page) => {
       await page.setViewportSize(viewportAt(1440));
-      await expectDashboardReplyThreadCard(page, seed);
       await expectPicturedAskBlock(page, seed);
     });
   });
@@ -305,13 +282,10 @@ test.describe("ask-today corpus restore", () => {
 async function expectWholeIssueCheckStates(page: Page, seed: WholeIssueSeed): Promise<void> {
   const verificationSlug = (await getArtifact(seed.verificationArtifactId)).slug;
   const expected = Object.fromEntries(
-    seed.checks.all.map((block, index) => {
-      const seededState = checkStateOf(index + 1);
-      return [
-        blockNodeId(verificationSlug, block),
-        seededState === "no-control" ? "passed" : seededState,
-      ];
-    })
+    seed.checks.all.map((block, index) => [
+      blockNodeId(verificationSlug, block),
+      wantedState(checkStateOf(index + 1), false),
+    ])
   );
   await openPreset(page, seed.key, "verification");
   await expect
@@ -337,15 +311,11 @@ test.describe("whole-issue corpus restore", () => {
   }) => {
     // Drop any snapshot an earlier spec on this worker left behind so this group runs on a fresh
     // snapshot and cannot expire before the following rows restore it.
-    await dropCorpus(WHOLE_ISSUE_CORPUS_KEY);
-    let seed = await seedWholeIssue();
-    if (lastCorpusOutcome(WHOLE_ISSUE_CORPUS_KEY) === "seeded") {
-      await resetDatabase();
-      seed = await seedWholeIssue();
-    }
-    expect(lastCorpusOutcome(WHOLE_ISSUE_CORPUS_KEY)).toBe("restored");
+    const seed = await restoredCorpus(WHOLE_ISSUE_CORPUS_KEY, seedWholeIssue, [
+      WHOLE_ISSUE_CORPUS_KEY,
+    ]);
 
-    await withThreadsPage(browser, async (page) => {
+    await onDesktopIssuePage(browser, async (page) => {
       await expectWholeIssueCheckStates(page, seed);
     });
 
@@ -384,7 +354,7 @@ test.describe("whole-issue corpus restore", () => {
     );
     expect(restoredPassed?.results?.length).toBe(1);
 
-    await withThreadsPage(browser, async (page) => {
+    await onDesktopIssuePage(browser, async (page) => {
       await expectWholeIssueCheckStates(page, seed);
     });
   });
@@ -415,7 +385,7 @@ test.describe("whole-issue corpus restore", () => {
     const seed = await seedWholeIssue();
     expect(lastCorpusOutcome(WHOLE_ISSUE_CORPUS_KEY)).toBe("reseeded");
 
-    await withThreadsPage(browser, async (page) => {
+    await onDesktopIssuePage(browser, async (page) => {
       await expectWholeIssueCheckStates(page, seed);
     });
   });

@@ -6,8 +6,9 @@ body: |-
   process has run a pass that began after the call, or `504 TEST_HOOK_TIMEOUT` after 10 s. A
   process whose tick the lease refused asks again every 100 ms until a pass of its own runs, and a
   process that runs no block-index loop answers `500 TEST_HOOK_FAILED`. The browser suite's scale
-  seed calls it before each read of the block index's backlog instead of waiting for the loop's
-  own tick, up to 30 s away. Without the flag the route is not mounted.
+  seed calls it before each read of the block index's backlog, and its corpus snapshot's wait for a
+  quiet server after each read that finds work owed, instead of waiting for the loop's own tick, up
+  to 30 s away. Without the flag the route is not mounted.
 time: 2026-12-04T15:47:33Z
 custom:
     Issue: INFRA-7833

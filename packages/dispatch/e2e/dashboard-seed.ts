@@ -1198,7 +1198,7 @@ const ASK_TODAY_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
  * never empties the bucket); when unset, the bytes live in `artifact_versions`, which the
  * snapshot copies and restores.
  */
-export async function writeAskToday(holds: MainHolds): Promise<AskTodaySeed> {
+async function writeAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   const seed = await seedDashboard(holds);
   const { key } = seed;
   const picture = await uploadIssueFile(key, {

@@ -2,7 +2,6 @@ import { DISPATCH_TEXT_REFERENCES, isIdPrefix } from "@legion/contracts";
 
 import {
   answerAsk,
-  baseUrl,
   createAsk,
   createComment,
   createIssueArtifact,
@@ -10,8 +9,9 @@ import {
   editComment,
   getArtifactText,
   getComment,
+  issueStatus,
   listMyAnswers,
-  userHeaders,
+  tenAtATime,
 } from "./api";
 import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
@@ -150,20 +150,6 @@ function caseOf(cases: readonly Case[], body: string): Case {
   return found;
 }
 
-/** `send` for each of `items`, ten requests at a time, each answer in its item's place: the bound
- *  the suite's bulk seeding writes in (`tenAtATime`, `e2e/scale-seed.ts`), taken over the items
- *  themselves rather than their indices. */
-async function tenAtATime<Item, Answer>(
-  items: readonly Item[],
-  send: (item: Item) => Promise<Answer>
-): Promise<Answer[]> {
-  const answered: Answer[] = [];
-  for (let start = 0; start < items.length; start += 10) {
-    answered.push(...(await Promise.all(items.slice(start, start + 10).map((item) => send(item)))));
-  }
-  return answered;
-}
-
 /**
  * `text` with each id of `ids` replaced by the real record's: every prefix of the written id
  * eight characters or longer becomes that many characters of the real one, in the case it was
@@ -278,14 +264,6 @@ function standaloneKeys(body: string): string[] {
   return keys;
 }
 
-/** What `GET /api/v1/issues/{key}` answers alice. */
-async function issueStatus(key: string): Promise<number> {
-  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
-    headers: await userHeaders(),
-  });
-  return response.status;
-}
-
 /** The key of the issue `link` is the address of, as `dispatch://XCORE-1` is XCORE-1's. A key
  *  longer than a key can be names no issue, so its address is none. */
 function issueKeyOf(link: string): string | undefined {
@@ -310,8 +288,8 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
     return answered;
   };
   // Every key the checks below ask about is asked first, ten at a time, since no read takes
-  // another's answer. The checks then read each key's answer in the rows' order, as they did when
-  // they asked one key at a time, so the first row that fails is still the one named.
+  // another's answer. The checks then read each key's answer in the rows' order, so the first row
+  // that fails is the one named.
   const asked = new Set(
     cases.flatMap((item) => [
       ...(item.row.issues ?? []),

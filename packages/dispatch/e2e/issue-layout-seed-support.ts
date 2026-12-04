@@ -59,7 +59,7 @@ export const REVIEWER = "issue-layout-reviewer";
 export const TESTER = "issue-layout-tester";
 /** The sessions `seedIssueWithDocuments` subscribes to the seeded issue in the fake Envoy, reused
  *  when `seedWholeIssue` replays fake state after a SQL restore. */
-export const WHOLE_ISSUE_SUBSCRIBERS = [PLANNER, REVIEWER, TESTER] as const;
+export const ISSUE_LAYOUT_SESSIONS = [PLANNER, REVIEWER, TESTER] as const;
 /** The title the planner's session stamps on what it writes, and the one the fake Envoy lists it
  *  under, so the page names it the same whichever it reads. */
 export const PLANNER_TITLE = "Planner (issue layout)";
@@ -97,7 +97,7 @@ export async function pause(milliseconds: number): Promise<void> {
  *  Dispatch cannot read is the one it can judge nothing of; with one installed, a result at a
  *  commit the default branch does not hold stands at another commit and reads `older` instead
  *  (results_comparison.go's `passStandsOf`). `no-control` is a pass like any other. */
-function wantedState(state: SeededCheckState, repositoryInstalled: boolean): string {
+export function wantedState(state: SeededCheckState, repositoryInstalled: boolean): string {
   if (state === "no-control") return "passed";
   return state === "unmarked" && repositoryInstalled ? "older" : state;
 }
@@ -106,13 +106,13 @@ function wantedState(state: SeededCheckState, repositoryInstalled: boolean): str
  *  came out in four states fails here and not inside the test that reads the fifth. The state is
  *  read with the page's own rule (`checkStanding` in `web/src/features/issue-page/statement-rules.ts`), so
  *  the seed waits for what the page draws and never for a copy of that rule that has fallen
- *  behind it. With `only`, it waits for the checks seeded in that one state alone. */
+ *  behind it. With `only`, it waits for the checks seeded in that one state alone; it fails once
+ *  `boundMs`, 20 s unless given, has passed. */
 export async function awaitSeededCheckStates(
   issueKey: string,
   checks: number,
   repositoryInstalled: boolean,
-  only?: SeededCheckState,
-  boundMs = 20_000
+  { only, boundMs = 20_000 }: { readonly only?: SeededCheckState; readonly boundMs?: number } = {}
 ): Promise<void> {
   const wanted = new Map<string, string>();
   for (let index = 1; index <= checks; index += 1) {
@@ -262,7 +262,7 @@ async function recordSeededResults(
     if (state === "unmarked") unmarked.push(index);
     else await record(index, state);
   }
-  await awaitSeededCheckStates(issueKey, checks, true, "no-control");
+  await awaitSeededCheckStates(issueKey, checks, true, { only: "no-control" });
   for (const index of unmarked) await record(index, "unmarked");
 }
 
@@ -321,7 +321,7 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
   // on the restored `pull_request_heads` and `branch_commits` rows (`e2e/issue-layout-seed.ts`).
   const repository = `${shape.repository}-${crypto.randomUUID().slice(0, 8)}`;
   await seedProjectSurroundings(issue.key, repository);
-  await seedSessions(issue.key, WHOLE_ISSUE_SUBSCRIBERS);
+  await seedSessions(issue.key, ISSUE_LAYOUT_SESSIONS);
   await patchIssue(issue.key, {
     assignee: "alice",
     components: { ids: COMPONENT_IDS, mode: "explicit" },

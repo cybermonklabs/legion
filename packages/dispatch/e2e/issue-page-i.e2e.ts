@@ -51,7 +51,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
-import { acrossABreakpoint, nextFrames, openAt } from "./frames";
+import { loadsAt, nextFrames, openAt } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -133,7 +133,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expectIssueReference } from "./reference-surfaces";
-import { requestRoundTrip } from "./round-trips";
+import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -1008,7 +1008,6 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     const questionId = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const question = (await getAsk(seeded.openQuestion.askId)).ask.question;
     for (const [index, width] of ONE_LINE_WIDTHS.entries()) {
-      const previous = ONE_LINE_WIDTHS[index - 1];
       // Every read of the load settles before the rows are measured: the comments and messages
       // come by reads of their own, and the phone's bullet reading below reads every row drawn.
       // A resize waits the same, so a read the new width sends is answered before the reading.
@@ -1017,7 +1016,7 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
         page,
         { height: PHONE.height, width },
         `/issues/${seeded.key}/conversation`,
-        previous === undefined || acrossABreakpoint(previous, width)
+        loadsAt(ONE_LINE_WIDTHS, index)
       );
       await expectLoadSettled(settling);
       await expectIssuePageDrawn(page);
@@ -3030,13 +3029,13 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     // has reached `settling` (`requestRoundTrip`), and the poll waits until nothing the page sent
     // is still out (`quietFor(0)`), so the folded thread is read as unread once a mark that was
     // coming has landed.
-    await page.clock.runFor(2 * DWELL_MS);
-    await requestRoundTrip(page);
-    await expect
-      .poll(() => settling.quietFor(0), {
-        message: "a request the page sent in the span never ended",
-      })
-      .toBe(true);
+    await spendPageClock(
+      page,
+      2 * DWELL_MS,
+      () => settling.quietFor(0),
+      true,
+      "a request the page sent in the span never ended"
+    );
     expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
     expect(
       rowOf(await drawnRows(page), seeded.head)?.expanded,
@@ -3069,12 +3068,11 @@ test("a statement whose words hold an unbroken run keeps the outline inside its 
   await phase(browser, seedUnbrokenWords, async (page, seeded) => {
     const widths = [320, 390, 1440];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        previous === undefined || acrossABreakpoint(previous, width)
+        loadsAt(widths, index)
       );
       await expectIssuePageDrawn(page);
       // The words are on the page before it is measured, so a fit read before the rows draw
@@ -3100,12 +3098,11 @@ test("a child whose title holds an unbroken run keeps the page inside its viewpo
   await phase(browser, seedUnbrokenChildTitle, async (page, seeded) => {
     const widths = [320, 390, 1440];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        previous === undefined || acrossABreakpoint(previous, width)
+        loadsAt(widths, index)
       );
       await expectIssuePageDrawn(page);
       // The title is on the page before it is measured, so a fit read before the rows draw

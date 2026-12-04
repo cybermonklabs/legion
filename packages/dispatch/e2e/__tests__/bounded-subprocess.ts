@@ -27,8 +27,9 @@
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
  * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
- * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
- * `outside-agent-acceptance.test.ts` leaves running until its row ends. Four subprocesses a row
+ * `outside-agent-tailnet-stand-ins.ts` starts, the squatters `squat` of
+ * `outside-agent-acceptance.test.ts` leaves running until its row ends, and the stack Postgres
+ * each restore describe of `corpus-snapshot.test.ts` starts and stops. Five subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
@@ -41,7 +42,12 @@
  * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`. The fourth
  * is the `bun build` that `openCliBundle` of `e2e/cli-bundle.ts` starts, which the rows of
  * `cli-bundle.test.ts` call as `globalSetup` calls it, so they hold the bundle the run builds and
- * not a copy of its command; each of those rows counts that build as one `short` child.
+ * not a copy of its command; each of those rows counts that build as one `short` child. The fifth
+ * is what starts the stack Postgres of `corpus-snapshot.test.ts`: the `initdb`, the copy of its
+ * template and the `pg_ctl` (or the `docker run`) that `stackPostgres` of `e2e/harness-postgres.ts`
+ * runs, as it runs them for every harness run's stacks, so bounding them would reach past
+ * `e2e/__tests__/`. The hook that starts a stack states its limit under a reason, and the wait for
+ * the stack's server to answer ends within that module's `readyMs`, 120 s.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
  * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
@@ -64,8 +70,8 @@
  * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
  * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
  * later run may read more: a bound holds while it stays at least three times the largest reading
- * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
- * was taken from cold, on a pod with four cores.
+ * of its kind, and that is what a reader of a new run checks. The readings behind `twoStackBuild`
+ * and `goRun` were taken from cold: the first on a pod with four cores, the second on one of two.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
@@ -131,12 +137,18 @@
  *   on 2026-11-26. Each run used the file's parallel P6 row and its browser row; the starts read
  *   6.018 s minimum, 9.1415 s median and 9.905 s maximum. Three times the maximum is 29.715 s,
  *   rounded up to 30 s.
+ * - `goRun`, against 151.3 s: the `go run ./cmd/dispatch backfill-graph-store` of the real-schema
+ *   hook of `corpus-snapshot.test.ts`, run as that hook runs it against a fresh database on a
+ *   scratch Postgres, with an empty Go build cache and a filled module cache, on an issue pod of 2
+ *   CPUs under gVisor on 2026-12-04. That child builds the Dispatch command, applies every
+ *   migration and fills the graph store. With the build cache warm, three runs the same hour read
+ *   34.9 s, 11.4 s and 12.7 s. Three times 151.3 s, rounded up to the minute, is 480 s.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
  * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
- * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
- * of the edge check after 9 minutes, and
+ * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, the
+ * real-schema hook's `go run` after 8 minutes, a run of the edge check after 9 minutes, and
  * the two-stack build after 30 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
@@ -154,7 +166,9 @@
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
  * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
  * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either. The real-schema
+ * hook of `corpus-snapshot.test.ts`, which states 510 000 ms, skips unless one of them names a
+ * Postgres too.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -187,6 +201,9 @@ export const bounds = Object.freeze({
   publicT5Diagnostic: 30_000,
   /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
   publicRun: 240_000,
+  /** The `go run ./cmd/dispatch backfill-graph-store` of the real-schema hook of
+   *  `corpus-snapshot.test.ts`, which builds the Dispatch command and migrates a fresh database. */
+  goRun: 480_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */

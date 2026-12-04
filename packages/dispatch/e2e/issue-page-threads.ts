@@ -6,8 +6,7 @@
  * The rows were written before the view existed, so neither this file nor its rows import anything
  * under `features/issue-page/threads/` or the view's words file: every word and selector the rows
  * read is a literal constant under "The contract" below. `seedThreads` restores its corpus through
- * `e2e/corpus-snapshot.ts` on the current tree; a caller running against an older build without
- * the snapshot harness calls `writeThreads` directly.
+ * `e2e/corpus-snapshot.ts`.
  *
  * Each row derives what it expects from the server's records, read through the API with the reads
  * the view sends, and never from a count written here. The oracles below hold the spec's rules
@@ -661,7 +660,7 @@ const THREADS_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
  * With `second`, the second issue too (rows 4 and 10). With `resolved`, a question the reader
  * wrote in that the planner resolves after the replies in the reader's remark (row 3).
  */
-export async function writeThreads(options: ThreadsSeedOptions = {}): Promise<ThreadsSeed> {
+async function writeThreads(options: ThreadsSeedOptions = {}): Promise<ThreadsSeed> {
   const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
   const daemon: Actor = { id: `legion-daemon:${project}`, kind: "session" };
   await createProject({ key: project, name: "Threads" });

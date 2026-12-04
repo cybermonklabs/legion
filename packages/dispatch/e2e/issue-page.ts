@@ -56,10 +56,30 @@ export function viewportAt(width: number): { height: number; width: number } {
 const phasedRows = new WeakSet<TestInfo>();
 
 /**
+ * A page read by alice with the new page turned on: alice signs in to a new context,
+ * `withIssuePage` turns the page on for her, and a page opens at 1440 by 900 for `body`. Her
+ * context closes once `body` returns or throws.
+ */
+export async function onDesktopIssuePage(
+  browser: Browser,
+  body: (page: Page) => Promise<void>
+): Promise<void> {
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await page.setViewportSize(DESKTOP);
+    await body(page);
+  } finally {
+    await context.close();
+  }
+}
+
+/**
  * One seeded issue, read by alice with the new page turned on: the database is empty, `seed`
- * writes what the row reads, alice signs in to a new context, `withIssuePage` turns the page on
- * for her, and a page opens at 1440 by 900. A row that reads two seeds runs a `phase` for each,
- * and each `phase` after the row's first resets the database, which ends every session.
+ * writes what the row reads, and the issue is read on `onDesktopIssuePage`. A row that reads two
+ * seeds runs a `phase` for each, and each `phase` after the row's first resets the database,
+ * which ends every session.
  */
 export async function phase<T>(
   browser: Browser,
@@ -72,15 +92,7 @@ export async function phase<T>(
   }
   phasedRows.add(row);
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
-  try {
-    await withIssuePage(context, "alice");
-    const page = await context.newPage();
-    await page.setViewportSize(DESKTOP);
-    await body(page, seeded);
-  } finally {
-    await context.close();
-  }
+  await onDesktopIssuePage(browser, (page) => body(page, seeded));
 }
 
 /** Opens `path` and waits for the new page's root, so a row's first failure is an assertion of

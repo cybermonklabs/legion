@@ -208,8 +208,9 @@ var ErrNoBlockIndexLoop = errors.New("this process runs no block-index loop")
 // next tick now, and returns once a pass of that loop has run that began after the call. It is the
 // local action of the api package's test hook POST /api/v1/artifacts/_test/block-index-pass, which
 // runs it on every process, so a browser seed that wrote what the index owes
-// (packages/dispatch/e2e/scale-seed.ts) waits for a pass rather than for the loop's next tick, up
-// to BlockIndexReconcileInterval away.
+// (packages/dispatch/e2e/scale-seed.ts), and the corpus snapshot's wait for a quiet server
+// (awaitQuiet in packages/dispatch/e2e/corpus-snapshot.ts), wait for a pass rather than for the
+// loop's next tick, up to BlockIndexReconcileInterval away.
 //
 // It wakes the loop rather than running blockIndexTick itself, for two reasons. The loop's ticks
 // are the one writer of the state they carry from tick to tick - the keyset cursors each starts
@@ -248,10 +249,8 @@ func (s *Service) RunBlockIndexPassNow(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		select {
-		case <-time.After(blockIndexPassRetry):
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := clock.Real().Sleep(ctx, blockIndexPassRetry); err != nil {
+			return err
 		}
 	}
 }

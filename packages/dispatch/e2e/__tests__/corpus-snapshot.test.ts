@@ -5,14 +5,12 @@
  *  needed. The restore sets `session_replication_role = replica` for its transaction, which
  *  requires a superuser login — as the harness's own Postgres signs in as (`postgres`,
  *  `e2e/harness-postgres.ts`), while `LEGION_TEST_PG_DSN`'s `legion_test` login is not one. So
- *  the restore cases start one stack Postgres through `stackPostgres` when `DISPATCH_E2E_PG_BIN`
- *  or `DISPATCH_E2E_PG_IMAGE` names a provider, and skip with a line naming both when neither is
- *  set (as `e2e/__tests__/second-global-setup.test.ts` does). */
+ *  the restore cases start their stacks from one `stackPostgres` provider when
+ *  `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE` names one, and skip with a line naming both
+ *  when neither is set (as `e2e/__tests__/second-global-setup.test.ts` does). */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -35,9 +33,9 @@ import {
   stackPostgres,
 } from "../harness-postgres";
 import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
-import { closureOf, signedInRows, sqlLiteral, storeDeletes } from "../seed";
+import { closureOf, ownedSequencesOf, resetDatabaseOnce, sqlLiteral } from "../seed";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 
-const execFileAsync = promisify(execFile);
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
 const withoutPsql = hostTool("psql") === null;
 const goTool = hostTool("go");
@@ -88,6 +86,81 @@ if (!liveRealSchema) {
     `Skipped the real-schema restore SQL tests in ${import.meta.path}. This run does not have: ` +
       `${missingRealSchema.join("; ")}. Supply what is missing and run the tests again.`
   );
+}
+
+/** The one Postgres provider both restore describes start their stacks from, so one `initdb`
+ *  serves both (`binariesProvider`, e2e/harness-postgres.ts): the small schema's stack is its
+ *  stack 0 and the real schema's its stack 1. Its directory is the file's, which the fixture
+ *  removes once every describe has stopped its stack in its own `afterAll`. */
+const stacks = liveRestore
+  ? stackPostgres({
+      dir: temporaryDirectory("dispatch-corpus-snapshot-"),
+      // Avoid invoking `go run` for the connection limit: one test psql needs twenty slots.
+      env: { ...process.env, [pgConnectionsVariable]: "20" },
+      run: `corpus-snapshot-${randomUUID().slice(0, 8)}`,
+    })
+  : undefined;
+
+/** Starts stack `index` of the file's provider. */
+function startStack(index: number): Promise<StackDatabase> {
+  if (stacks === undefined) {
+    throw new Error("expected a stackPostgres provider when liveRestore is true");
+  }
+  return stacks.start(index);
+}
+
+/** Points this process's psql at `url`: a new session, on a `DATABASE_URL` of `url`, with neither
+ *  Playwright variable a harness run sets. Answers what puts those three variables back. */
+function pointSqlAt(url: string): () => void {
+  const restoreNames = captureEnvironment([
+    "DATABASE_URL",
+    "PLAYWRIGHT_BASE_URL",
+    "PLAYWRIGHT_DATABASE_URL",
+  ]);
+  resetSession();
+  process.env.DATABASE_URL = url;
+  delete process.env.PLAYWRIGHT_BASE_URL;
+  delete process.env.PLAYWRIGHT_DATABASE_URL;
+  return restoreNames;
+}
+
+/** A restore describe's stack, and what puts back the variables `pointSqlAt` set for it, once its
+ *  `beforeAll` has set them. */
+interface RunningStack {
+  stack?: StackDatabase;
+  restoreNames?: () => void;
+}
+
+/** Registers the `afterAll` of a describe that runs on `running`'s stack: it puts the variables
+ *  back, ends the psql session and stops the stack's Postgres. */
+function stopsAfterAll(running: RunningStack): void {
+  afterAll(
+    async () => {
+      running.restoreNames?.();
+      resetSession();
+      await running.stack?.stop(false);
+    },
+    // Stopping the temporary Postgres cluster waits on pg_ctl stop -w, bounded by PGCTLTIMEOUT
+    // rather than by this file; sixty seconds leaves room for an immediate shutdown under load.
+    60_000
+  );
+}
+
+/** Applies every Dispatch migration to the database `url` names, with the server's own runner
+ *  (`go run ./cmd/dispatch backfill-graph-store`), which also fills the graph store, as a bounded
+ *  child; throws, naming the child and its stderr, unless it exits 0. */
+async function backfillGraphStore(url: string): Promise<void> {
+  if (goTool === null) {
+    throw new Error("expected go on PATH when liveRealSchema is true");
+  }
+  const { code, named, stderr } = await runBounded({
+    argv: [goTool, "run", "./cmd/dispatch", "backfill-graph-store"],
+    bound: "goRun",
+    cwd: envoyDirectory,
+    env: { ...process.env, DATABASE_URL: url },
+    from: import.meta.url,
+  });
+  if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
 }
 
 /** A small schema exercising every shape the Dispatch schema holds: named tables, foreign-key
@@ -236,6 +309,15 @@ async function seedMiniCorpus(): Promise<void> {
   `);
 }
 
+/** Reads every row of `table` as sorted JSON lines, so any difference in rows or columns fails
+ *  under that table's name. */
+async function readTableRows(table: string): Promise<string[]> {
+  const raw = await sql(
+    `SELECT coalesce(json_agg(row_to_json(t)::text ORDER BY row_to_json(t)::text), '[]'::json) FROM ${table} t`
+  );
+  return JSON.parse(raw) as string[];
+}
+
 /** Reads every row of every table in `closureOf(miniSchema.tables)` plus `graph_nodes` and
  *  `graph_tuples`, keyed by table name, as sorted JSON lines, so any table left out of a restore
  *  differs under its own name. */
@@ -250,10 +332,7 @@ async function readEveryCoveredTable(): Promise<Record<string, string[]>> {
     .filter((line) => line !== "");
   const out: Record<string, string[]> = {};
   for (const name of names) {
-    const raw = await sql(
-      `SELECT coalesce(json_agg(row_to_json(t)::text ORDER BY row_to_json(t)::text), '[]'::json) FROM ${name} t`
-    );
-    out[name] = JSON.parse(raw) as string[];
+    out[name] = await readTableRows(name);
   }
   return out;
 }
@@ -265,10 +344,7 @@ async function readOwnedSequences(): Promise<
   const names = (
     await sql(`
       SELECT DISTINCT s.oid::regclass::text
-        FROM pg_class s
-        JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
-          AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-        WHERE s.relkind = 'S' AND d.refobjid = ANY ((${closureOf(miniSchema.tables)})::oid[])
+        ${ownedSequencesOf(closureOf(miniSchema.tables))}
         ORDER BY 1
     `)
   )
@@ -293,15 +369,7 @@ describe.skipIf(!liveServer)("snapshot SQL on LEGION_TEST_PG_DSN", () => {
       await sqlAt(server, [`create database ${database}`]);
       const url = new URL(server);
       url.pathname = `/${database}`;
-      restoreNames = captureEnvironment([
-        "DATABASE_URL",
-        "PLAYWRIGHT_BASE_URL",
-        "PLAYWRIGHT_DATABASE_URL",
-      ]);
-      resetSession();
-      process.env.DATABASE_URL = url.href;
-      delete process.env.PLAYWRIGHT_BASE_URL;
-      delete process.env.PLAYWRIGHT_DATABASE_URL;
+      restoreNames = pointSqlAt(url.href);
       await installMiniSchema();
       await seedMiniCorpus();
     },
@@ -377,48 +445,13 @@ describe.skipIf(!liveServer)("snapshot SQL on LEGION_TEST_PG_DSN", () => {
 });
 
 describe.skipIf(!liveRestore)("restore SQL on a superuser stack Postgres", () => {
-  let stack: StackDatabase | undefined;
-  let restoreNames: (() => void) | undefined;
-
-  // Registered before `temporaryDirectory` so Bun runs this stop hook before the fixture deletes
-  // the cluster's data directory under a live postmaster.
-  afterAll(
-    async () => {
-      restoreNames?.();
-      resetSession();
-      await stack?.stop(false);
-    },
-    // Stopping the temporary Postgres cluster waits on pg_ctl stop -w, bounded by PGCTLTIMEOUT
-    // rather than by this file; sixty seconds leaves room for an immediate shutdown under load.
-    60_000
-  );
-
-  const dir = temporaryDirectory("dispatch-corpus-snapshot-");
+  const running: RunningStack = {};
+  stopsAfterAll(running);
 
   beforeAll(
     async () => {
-      const provider = stackPostgres({
-        dir,
-        env: {
-          ...process.env,
-          // Avoid invoking `go run` for the connection limit: one test psql needs twenty slots.
-          [pgConnectionsVariable]: "20",
-        },
-        run: `corpus-snapshot-${randomUUID().slice(0, 8)}`,
-      });
-      if (provider === undefined) {
-        throw new Error("expected a stackPostgres provider when liveRestore is true");
-      }
-      stack = await provider.start(0);
-      restoreNames = captureEnvironment([
-        "DATABASE_URL",
-        "PLAYWRIGHT_BASE_URL",
-        "PLAYWRIGHT_DATABASE_URL",
-      ]);
-      resetSession();
-      process.env.DATABASE_URL = stack.url;
-      delete process.env.PLAYWRIGHT_BASE_URL;
-      delete process.env.PLAYWRIGHT_DATABASE_URL;
+      running.stack = await startStack(0);
+      running.restoreNames = pointSqlAt(running.stack.url);
       await installMiniSchema();
       await seedMiniCorpus();
     },
@@ -589,68 +622,6 @@ describe.skipIf(!liveRestore)("restore SQL on a superuser stack Postgres", () =>
     }
   });
 });
-
-/** Reads every row of `table` as sorted JSON lines, so any difference in rows or columns fails
- *  under that table's name. */
-async function readTableRows(table: string): Promise<string[]> {
-  const raw = await sql(
-    `SELECT coalesce(json_agg(row_to_json(t)::text ORDER BY row_to_json(t)::text), '[]'::json) FROM ${table} t`
-  );
-  return JSON.parse(raw) as string[];
-}
-
-/** Empties every closure table and scenario graph row on the real Dispatch schema with DELETE
- *  statements (firing every real DELETE trigger, as `resetDatabaseOnce` in `e2e/seed.ts` does),
- *  restarts closure sequences and re-inserts reset logins. */
-async function resetRealSchemaByDeletes(): Promise<void> {
-  await sql(`DO $$
-    DECLARE
-      targets regclass[] := ${closureOf(harnessSchema.tables)};
-      target regclass;
-      logging regclass[];
-      deletes text[];
-      refilled boolean;
-      emptied regclass[] := '{}';
-      holds_rows boolean;
-      passes int := 0;
-      sequence_name text;
-    BEGIN
-      SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
-        FROM pg_trigger t
-        WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
-      LOOP
-        deletes := '{}';
-        refilled := false;
-        FOREACH target IN ARRAY targets LOOP
-          EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
-          IF holds_rows THEN
-            emptied := emptied || target;
-            deletes := deletes || format('d%s AS (DELETE FROM %s)', cardinality(deletes), target);
-            refilled := refilled OR target = ANY (logging);
-          END IF;
-        END LOOP;
-        EXIT WHEN cardinality(deletes) = 0;
-        EXECUTE 'WITH ' || array_to_string(deletes, ', ') || ' SELECT 1';
-        EXIT WHEN NOT refilled;
-        passes := passes + 1;
-        IF passes > 3 THEN
-          RAISE EXCEPTION 'tables still held rows after % delete passes', passes;
-        END IF;
-      END LOOP;
-      ${storeDeletes.map((entry) => `DELETE FROM ${entry.rows};`).join("\n      ")}
-      FOR sequence_name IN
-        SELECT DISTINCT s.oid::regclass::text
-          FROM pg_class s
-          JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
-            AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-          WHERE s.relkind = 'S' AND d.refobjid = ANY (emptied::oid[])
-      LOOP
-        EXECUTE format('ALTER SEQUENCE %s RESTART', sequence_name);
-      END LOOP;
-      ${signedInRows(harnessSchema.logins)}
-    END
-  $$`);
-}
 
 /** The server's `searchTermItemsSQL` (packages/envoy/internal/dispatch/api/related_terms.go),
  *  parameterised by SQL literal `projectLiteral`. */
@@ -825,58 +796,25 @@ async function readRelatedTerms(project: string, text: string): Promise<string[]
 }
 
 describe.skipIf(!liveRealSchema)("restore SQL on the real Dispatch schema", () => {
-  let stack: StackDatabase | undefined;
-  let restoreNames: (() => void) | undefined;
-
-  // Registered before `temporaryDirectory` so Bun stops the postmaster before deleting its data dir.
-  afterAll(
-    async () => {
-      restoreNames?.();
-      resetSession();
-      await stack?.stop(false);
-    },
-    // Stopping the temporary Postgres cluster waits on pg_ctl stop -w, bounded by PGCTLTIMEOUT
-    // rather than by this file; sixty seconds leaves room for an immediate shutdown under load.
-    60_000
-  );
-
-  const dir = temporaryDirectory("dispatch-corpus-snapshot-real-");
+  const running: RunningStack = {};
+  stopsAfterAll(running);
 
   beforeAll(
     async () => {
-      const provider = stackPostgres({
-        dir,
-        env: {
-          ...process.env,
-          [pgConnectionsVariable]: "20",
-        },
-        run: `corpus-snapshot-real-${randomUUID().slice(0, 8)}`,
-      });
-      if (provider === undefined) {
-        throw new Error("expected a stackPostgres provider when liveRealSchema is true");
-      }
-      stack = await provider.start(0);
-      if (goTool === null) {
-        throw new Error("expected go on PATH when liveRealSchema is true");
-      }
-      await execFileAsync(goTool, ["run", "./cmd/dispatch", "backfill-graph-store"], {
-        cwd: envoyDirectory,
-        env: { ...process.env, DATABASE_URL: stack.url },
-      });
-      restoreNames = captureEnvironment([
-        "DATABASE_URL",
-        "PLAYWRIGHT_BASE_URL",
-        "PLAYWRIGHT_DATABASE_URL",
-      ]);
-      resetSession();
-      process.env.DATABASE_URL = stack.url;
-      delete process.env.PLAYWRIGHT_BASE_URL;
-      delete process.env.PLAYWRIGHT_DATABASE_URL;
+      running.stack = await startStack(1);
     },
-    // Starting one stack Postgres and applying all real Dispatch migrations via go run can take
-    // up to a minute on a cold build cache; three minutes leaves headroom on a busy host.
-    180_000
+    // Starting one stack Postgres copies the file's template, which initdb makes first where the
+    // small schema's describe has not, and waits for pg_ctl start; two minutes matches
+    // harness-postgres.ts's own readyMs bound on a busy host.
+    120_000
   );
+
+  beforeAll(async () => {
+    const url = running.stack?.url;
+    if (url === undefined) throw new Error("the real schema's stack did not start");
+    await backfillGraphStore(url);
+    running.restoreNames = pointSqlAt(url);
+  }, rowLimit("goRun"));
 
   test("harnessSchema sideTables and drainedQueues are outside closureOf(resetTables) and storeDeletes", async () => {
     const closureRaw = await sql(
@@ -892,7 +830,7 @@ describe.skipIf(!liveRealSchema)("restore SQL on the real Dispatch schema", () =
   });
 
   test("restoreCorpus preserves search_term_queue, related-term stats and every copied side table identically to an API seed", async () => {
-    await resetRealSchemaByDeletes();
+    await resetDatabaseOnce();
     // Clear any residual rows from earlier tests in side tables so the seed starts clean.
     for (const table of [...harnessSchema.drainedQueues, ...harnessSchema.sideTables]) {
       await sql(`DELETE FROM ${table}`);
@@ -970,7 +908,7 @@ describe.skipIf(!liveRealSchema)("restore SQL on the real Dispatch schema", () =
       // Run two full reset -> dirty -> restore cycles to prove no drift accumulates across
       // repeated restores (the exact regression measured over 16 restores in CI).
       for (let cycle = 0; cycle < 2; cycle++) {
-        await resetRealSchemaByDeletes();
+        await resetDatabaseOnce();
 
         // Confirm the real DELETE triggers polluted the queues and emptied session_projects and
         // search_coverage_issues as they do in a real reset.
@@ -1028,7 +966,7 @@ describe.skipIf(!liveRealSchema)("restore SQL on the real Dispatch schema", () =
       }
     } finally {
       await dropCorpus("real-related-terms");
-      await resetRealSchemaByDeletes();
+      await resetDatabaseOnce();
       for (const table of [...harnessSchema.drainedQueues, ...harnessSchema.sideTables]) {
         await sql(`DELETE FROM ${table}`);
       }

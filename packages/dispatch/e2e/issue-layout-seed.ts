@@ -30,12 +30,12 @@ import {
   awaitBlockAsk,
   awaitSeededCheckStates,
   BASELINE_REPO,
+  ISSUE_LAYOUT_SESSIONS,
   PLANNER,
   PROJECT,
   REVIEWER,
   seedIssueWithDocuments,
   seedSessions,
-  WHOLE_ISSUE_SUBSCRIBERS,
   WHOLE_REPO,
 } from "./issue-layout-seed-support";
 import {
@@ -104,11 +104,11 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   (`packages/envoy/internal/dispatch/api/results_comparison.go`'s `commitStands`, read
  *   2026-11-12). So `writeWholeIssue` records its results while the fake GitHub serves the
  *   repository and the pull request and then seeds the fake with no repository: the head results
- *   go on standing at that head, the after-merge pass stands on the restored `branch_commits` yes
- *   row, the reworded check's result speaks for words that have moved and reads `older`, and the
- *   one at a commit no pull request names is not known, so no pass of
- *   its check stands and the page draws the `unmarked` state of `NODE_STATE_WORDS.check` as
- *   `Cannot tell`.
+ *   go on standing at that head, the after-merge pass stands on the `branch_commits` yes row the
+ *   seed's results read wrote while the App was installed (which a restore puts back), the
+ *   reworded check's result speaks for words that have moved and reads `older`, and the one at a
+ *   commit no pull request names is not known, so no pass of its check stands and the page draws
+ *   the `unmarked` state of `NODE_STATE_WORDS.check` as `Cannot tell`.
  *   `seedRequestBaseline` keeps the repository installed, because its three GitHub reads are
  *   part of the measured baseline, so only four of the five states appear there.
  * - **The reply that answers a reply.** `threadHeadOf` in
@@ -204,7 +204,7 @@ const RESTORE_CHECK_STATES_BOUND_MS = 2_000;
  *  `DISPATCH_E2E_FILE_STORE_ENDPOINT` is set, `files.Store` stores bytes under their SHA-256 with
  *  no delete operation and `resetDatabase` never empties the bucket; when unset, the bytes live in
  *  `artifact_versions`, which the snapshot copies and restores. */
-export async function writeWholeIssue(): Promise<WholeIssueSeed> {
+async function writeWholeIssue(): Promise<WholeIssueSeed> {
   const seeded = await seedIssueWithDocuments({
     checks: 6,
     children: 7,
@@ -324,7 +324,7 @@ export function seedWholeIssue(): Promise<WholeIssueSeed> {
     // Guard (dispatch://INFRA-7833/comment/10a64989-ef1f-4633-808d-fad47c864798): confirm all six
     // check states stand after restore + replay, else drop the snapshot, reset and API-seed.
     holds: (seed) =>
-      awaitSeededCheckStates(seed.key, 6, false, undefined, RESTORE_CHECK_STATES_BOUND_MS),
+      awaitSeededCheckStates(seed.key, 6, false, { boundMs: RESTORE_CHECK_STATES_BOUND_MS }),
     key: WHOLE_ISSUE_CORPUS_KEY,
     maxAgeMs: WHOLE_ISSUE_SNAPSHOT_MAX_AGE_MS,
     // Replay only what lives outside Postgres (the fake Envoy sessions and issue interests) and
@@ -337,7 +337,7 @@ export function seedWholeIssue(): Promise<WholeIssueSeed> {
     // the guard on every row. The six states stand on the restored `pull_request_heads`,
     // `branch_commits` and `check_results` rows alone (`api/results_head_bases.go:29-32`).
     replay: async (seed) => {
-      await seedSessions(seed.key, WHOLE_ISSUE_SUBSCRIBERS);
+      await seedSessions(seed.key, ISSUE_LAYOUT_SESSIONS);
       await seedFakeGithub({});
     },
     seed: writeWholeIssue,

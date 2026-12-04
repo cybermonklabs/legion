@@ -31,7 +31,7 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { acrossABreakpoint, nextFrames, openAt } from "./frames";
+import { loadsAt, nextFrames, openAt } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -548,13 +548,7 @@ test("every property with a value is visible in Details at every width @phone", 
     // writes nothing.
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
-      await openAt(
-        page,
-        viewportAt(width),
-        `/issues/${one}/conversation`,
-        previous === undefined || acrossABreakpoint(previous, width)
-      );
+      await openAt(page, viewportAt(width), `/issues/${one}/conversation`, loadsAt(widths, index));
       await openDetails(page);
       // The labels of Development's rows, in the order they stand (`details-leaves.tsx`'s `Row`).
       await expect(
@@ -1073,8 +1067,7 @@ test("a label of the most characters Dispatch takes is whole in Details at every
     // it and opened again after it, as a load draws it shut.
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
-      const load = previous === undefined || acrossABreakpoint(previous, width);
+      const load = loadsAt(widths, index);
       if (!load) await closeDetails(page);
       await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
       await openDetails(page);
@@ -1113,8 +1106,7 @@ test("a repository of a long name is whole in Details at every width @phone", as
     // resize to 1280 px and opened again after it.
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
-      const previous = widths[index - 1];
-      const load = previous === undefined || acrossABreakpoint(previous, width);
+      const load = loadsAt(widths, index);
       if (!load) await closeDetails(page);
       await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
       await openDetails(page);

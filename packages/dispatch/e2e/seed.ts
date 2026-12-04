@@ -141,6 +141,25 @@ export function closureOf(named: readonly string[]): string {
         SELECT array_agg(rel ORDER BY rel::text) FROM truncated)`;
 }
 
+/** `tables` as an SQL `regclass[]` literal, safe when empty. */
+export function regclassArray(tables: readonly string[]): string {
+  return tables.length === 0
+    ? "'{}'::regclass[]"
+    : `ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[]`;
+}
+
+/** The FROM and WHERE of a read of every sequence a column of `tables`, an SQL expression of type
+ *  regclass[], owns: pg_depend's 'a' for a serial, 'i' for an identity column, which are the
+ *  sequences RESTART IDENTITY restarts. `s` is the sequence's `pg_class` row: each caller writes
+ *  its own select list before it and its own order after it. The reset restarts them
+ *  (`resetDatabaseOnce`), and a corpus's snapshot keeps their values (e2e/corpus-snapshot.ts). */
+export function ownedSequencesOf(tables: string): string {
+  return `FROM pg_class s
+            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+            WHERE s.relkind = 'S' AND d.refobjid = ANY (${tables}::oid[])`;
+}
+
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
  *  variable inside a quoted literal, so text reaches Postgres as written. */
 export function sqlLiteral(value: string): string {
@@ -382,8 +401,10 @@ export function signedInRows(logins: readonly string[], conflict = ""): string {
 
 // One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
 // the delete's own transaction makes, and the reset pays psql one round trip rather than the five
-// a BEGIN, the block, each insert and a COMMIT paid.
-async function resetDatabaseOnce(): Promise<void> {
+// a BEGIN, the block, each insert and a COMMIT paid. `resetDatabase` runs it after the server's
+// quiesce; e2e/__tests__/corpus-snapshot.test.ts runs it alone on a stack of its own, which has no
+// server to quiesce and no fakes to clear.
+export async function resetDatabaseOnce(): Promise<void> {
   await sql(
     `DO $$
       DECLARE
@@ -455,7 +476,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Every table this block empties, which is the closure plus the store's own two: the
         -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
         -- tuple between the projection's delete and theirs.
-        locked := targets || ARRAY[${storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
+        locked := targets || ${regclassArray(storeDeletes.map((entry) => entry.table))};
         ${lockEveryTable("reset")}
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
@@ -528,15 +549,12 @@ ${storeDeletes
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
-        -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
-        -- them where they stood, and the next insert would then collide with a row a trigger
-        -- logged under a seq this reset gave back (delivery_changes), so this is not optional.
+        -- columns own (ownedSequencesOf). A DELETE leaves them where they stood, and the next
+        -- insert would then collide with a row a trigger logged under a seq this reset gave back
+        -- (delivery_changes), so this is not optional.
         FOR sequence_name IN
           SELECT DISTINCT s.oid::regclass::text
-            FROM pg_class s
-            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
-              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
-            WHERE s.relkind = 'S' AND d.refobjid = ANY (emptied::oid[])
+            ${ownedSequencesOf("emptied")}
         LOOP
           EXECUTE format('ALTER SEQUENCE %s RESTART', sequence_name);
           restarted := restarted + 1;

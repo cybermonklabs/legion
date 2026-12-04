@@ -33,7 +33,7 @@ import { resizeTo } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
-import { requestRoundTrip } from "./round-trips";
+import { spendPageClock } from "./round-trips";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -3071,13 +3071,13 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       // them; the round trip after the jump comes back only once a write they started is in
       // `writesOut` (`requestRoundTrip`), and the poll waits for it to end, so the absence is
       // read once a write that was coming has landed.
-      await page.clock.runFor(5_000);
-      await requestRoundTrip(page);
-      await expect
-        .poll(() => writesOut.size, {
-          message: `a write after a keystroke in ${where} never ended`,
-        })
-        .toBe(0);
+      await spendPageClock(
+        page,
+        5_000,
+        () => writesOut.size,
+        0,
+        `a write after a keystroke in ${where} never ended`
+      );
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
   } finally {
@@ -4032,13 +4032,13 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
  *  and a row reads its absence then. The table's runner installs the clock before the cell's page
  *  loads, so every timer the page sets is the clock's. */
 async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
-  await cell.page.clock.runFor(5_000);
-  await requestRoundTrip(cell.page);
-  await expect
-    .poll(() => cell.writes.every((write) => write.status !== undefined), {
-      message: "a write of the field the page sent was never answered",
-    })
-    .toBe(true);
+  await spendPageClock(
+    cell.page,
+    5_000,
+    () => cell.writes.every((write) => write.status !== undefined),
+    true,
+    "a write of the field the page sent was never answered"
+  );
 }
 
 /** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
