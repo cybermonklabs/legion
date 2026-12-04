@@ -505,9 +505,14 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
+	// browser: a confirmed box sign-in's token on any route whose declaration carries
+	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
+	// decides a credential request or mints or changes a personal token), and any token requesting
+	// include_children with done on status-change.
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
