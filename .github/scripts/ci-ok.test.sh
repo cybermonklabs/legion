@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `ci-ok.sh`: ci-ok passes only when every job the always-run list names succeeded,
 # every job `changes` selected succeeded, and every job it did not select succeeded or was
-# skipped.
+# skipped; on a request, only when the request was not refused, `changes` and every requested job
+# ci-ok needs succeeded, and every other job was skipped.
 #
 # Every input of ci-ok.sh but the one GitHub read below comes from its environment, so each case
 # hands it the NEEDS ci.yaml's ci-ok job builds with `toJSON(needs)`, which ci-ok-report.sh builds
@@ -12,12 +13,13 @@
 # smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
 # another event than pull_request, which is what
 # PULL_REQUEST_ONLY turns on; the script takes the event as a string and knows no workflow's
-# triggers. docs also stands for one of the slow suites, whose output a pull request
-# without the job's own `lane:<output>` label holds false whatever the paths
-# filter answered: six cases hand the run the filter's own verdicts beside the outputs
-# (with_verdicts below) and hold the report to telling that skip from a filter miss, and to
-# naming such a job as not run at this head, with its own lane label, in its log and its job
-# summary, only where the pull request held it back.
+# triggers. docs also stands for one of the slow suites, whose output every pull-request push
+# holds false whatever the paths filter answered: six cases hand the run the filter's own
+# verdicts beside the outputs (with_verdicts below) and hold the report to telling that skip from
+# a filter miss, and to naming such a job as not run at this head, with the request that runs it,
+# in its log and its job summary, only where the pull request held it back. The request cases
+# judge a dispatch over the real ci.yaml's classes and the jobs its ci-ok job needs, and each of
+# their rows has a control: a copy of ci-ok.sh with one text changed, which the case fails.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -124,18 +126,20 @@ push_selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "tr
 
 # `changes` publishes the paths filter's own verdict for every filter beside its outputs
 # (ci.yaml's changes job, filter_verdicts), as the JSON text toJSON() gives. The slow
-# suites' outputs carry a `lane:<output>` term in front of that verdict, so on a pull request
-# without that label the output is false whatever the filter
-# said; docs stands for one of them below.
+# suites' outputs carry a hold term in front of that verdict, so on every pull-request push the
+# output is false whatever the filter said; docs stands for one of them below.
 with_verdicts() { # with_verdicts <outputs> <the filter's own verdicts>
   jq -nc --argjson outputs "$1" --argjson verdicts "$2" '$outputs + {filter_verdicts: ($verdicts | tojson)}'
 }
-# The filter said yes and the output is false: only the missing label can have done that.
+# The filter said yes and the output is false: only the hold term can have done that.
 gated_selects=$(with_verdicts "$selects" \
   '{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "true"}')
-# The filter said no, so the label decided nothing and the output would be false with it too.
+# The filter said no, so the hold term decided nothing and the output would be false without it too.
 unmatched_selects=$(with_verdicts "$selects" \
   '{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "false"}')
+
+# The script each case runs: ci-ok.sh beside this file, or a control's copy of it (ci_ok_copy).
+ci_ok=$script_dir/ci-ok.sh
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
 # defaults to pull_request and the always-run list to ci.yaml's own two jobs. The GitHub half of
@@ -149,7 +153,7 @@ run_ci_ok() {
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} SELECTED_BY=$selected_by \
     PULL_REQUEST_ONLY=$pull_request_only ALWAYS_RUN=${3:-$always_run} \
-    GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
+    GITHUB_STEP_SUMMARY="$work/step-summary" "$ci_ok" 2>&1)
   status=$?
   set -e
   step_summary=$(cat "$work/step-summary")
@@ -174,25 +178,6 @@ check "and the unselected job's" \
   "$(contains "$out" '^envoy-client: skipped (not selected: needs.changes.outputs.envoy_client is false)$')"
 check "says why it passed" "$(contains "$out" 'changes and lint succeeded, every job changes selected succeeded')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
-
-echo "case: the full browser lane covers the skipped pull-request subset"
-saved_selected_by=$selected_by
-saved_pull_request_only=$pull_request_only
-selected_by='{"dispatch-browser": "dispatch_browser", "dispatch-browser-pr": "dispatch_browser_pr"}'
-pull_request_only='["dispatch-browser-pr"]'
-browser_outputs=$(with_verdicts '{"dispatch_browser": "true", "dispatch_browser_pr": "false"}' \
-  '{"dispatch_browser": "true", "dispatch_browser_pr": "true"}')
-run_ci_ok "$(needs success "$browser_outputs" success dispatch-browser=success dispatch-browser-pr=skipped)"
-check "passes when the full lane passed" "$(is "$status" 0)"
-check "names the full lane, not a deferred check" \
-  "$(contains "$out" '^dispatch-browser-pr: skipped (not selected: the full dispatch-browser lane covers its rows on this head)$')"
-check "reports no test deferred to the queue" "$(is "$(contains "$out" 'not run at this head: dispatch-browser-pr')" false)"
-for result in failure cancelled skipped; do
-  run_ci_ok "$(needs success "$browser_outputs" success "dispatch-browser=$result" dispatch-browser-pr=skipped)"
-  check "the selected full lane ending $result fails ci-ok" "$(is "$status" 1)"
-done
-selected_by=$saved_selected_by
-pull_request_only=$saved_pull_request_only
 
 echo "case: a job changes did not select, skipped, beside a selected one that succeeded"
 run_ci_ok "$(needs success '{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false"}' success \
@@ -249,7 +234,7 @@ check "fails" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "^::error::docs ended skipped, but changes selected it (needs.changes.outputs.docs is true)")"
 
-echo "case: docs' paths matched and the pull request has no lane label, so changes held it back"
+echo "case: docs' paths matched on a pull request, so changes held it back"
 run_ci_ok "$(needs success "$gated_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes, as it does for any job changes did not select" "$(is "$status" 0)"
 check "says the pull request held it back, not the filter" \
@@ -259,9 +244,9 @@ check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 # line after it says every job changes selected succeeded: read together they let a green ci-ok
 # stand for a docs that never ran. So the verdict names docs once more, after the pass line and
 # in a shape of its own, and the job summary sets it apart from the jobs that ran and passed.
-# Match each whole line: a prefix alone misses a lost merge-queue explanation or stated-need
-# condition, even when it still carries the right lane label.
-not_run_docs="not run at this head: docs (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:docs runs it here only for a need the pull request names)"
+# Match each whole line: a prefix alone misses a lost merge-queue explanation or the request that
+# runs it, even when it still names the right job.
+not_run_docs="not run at this head: docs (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and \`gh workflow run ci.yaml --ref <branch> -f job=docs -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\` runs it here only for a check that names it)"
 check "names docs after the pass line as not run at this head" \
   "$(contains "$(sed -n '/^changes and lint succeeded/,$p' <<<"$out")" "^$not_run_docs\$")"
 check "the job summary names docs as not run at this head" \
@@ -272,7 +257,7 @@ check "the job summary's headline says the verdict passed" "$(contains "$step_su
 check "one notice annotation names docs as not run, for the pull request's page" \
   "$(contains "$out" "^::notice title=ci-ok did not run every job this head's paths selected::$not_run_docs\$")"
 
-echo "case: docs held back by the label beside a selected job that failed"
+echo "case: docs held back beside a selected job that failed"
 # A red ci-ok sends its reader to the failure, and the not-run line still says docs did not run,
 # so a re-run that turns the failure green leaves nobody thinking docs passed with it.
 run_ci_ok "$(needs success "$gated_selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
@@ -284,21 +269,21 @@ check "which leaves the failed job out of the jobs that ran and passed" \
 check "the job summary's headline says the verdict failed" "$(contains "$step_summary" '^### ci-ok: failure, ')"
 check "and so does the notice" "$(contains "$out" "^::notice title=ci-ok did not run every job this head's paths selected::$not_run_docs\$")"
 
-echo "case: the not-run line names each held-back job's own lane label"
-# The label that turns one held-back job on is lane:<its changes output>, which is not its job id:
-# envoy-client's output is envoy_client, so the line must say lane:envoy_client, never a label
-# that turns on nothing.
+echo "case: the not-run line names the request of each held-back job by its job id"
+# A request names a job id, which is not its changes output: envoy-client's output is
+# envoy_client, so the line must say job=envoy-client, never an id that is no job.
 envoy_gated=$(with_verdicts "$selects" \
   '{"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false"}')
 run_ci_ok "$(needs success "$envoy_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
-check "names envoy-client with its output's label" \
-  "$(contains "$out" "^not run at this head: envoy-client (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)\$")"
-check "and no label named for the job id" "$(is "$(contains "$out" 'lane:envoy-client')" false)"
-# The line is what an author reads on a green ci-ok: it says where the suite runs and names the
-# one label that runs it here, never the label that runs every slow suite
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-check "and asks for no full-ci" "$(is "$(contains "$out" 'full-ci')" false)"
+check "names envoy-client's own request" \
+  "$(contains "$out" "^not run at this head: envoy-client (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and \`gh workflow run ci.yaml --ref <branch> -f job=envoy-client -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\` runs it here only for a check that names it)\$")"
+check "and no request of its output's name" "$(is "$(contains "$out" 'job=envoy_client')" false)"
+# The line is what an author reads on a green ci-ok: it says where the suite runs and the request
+# that runs it here. No label turns a suite on any more, so it names none, neither a lane label nor
+# the label that once ran every slow suite.
+check "and names no lane label" "$(is "$(contains "$out" 'lane:')" false)"
+check "and no full-ci" "$(is "$(contains "$out" 'full-ci')" false)"
 check "and names docs, whose filter said no, nowhere as not run" \
   "$(is "$(contains "$out" 'not run at this head: docs')" false)"
 
@@ -311,11 +296,11 @@ both_gated=$(with_verdicts "$selects" \
 run_ci_ok "$(needs success "$both_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 check "writes exactly one notice" "$(is "$(grep -c '^::notice' <<<"$out")" 1)"
-not_run_envoy="not run at this head: envoy-client (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)"
+not_run_envoy="not run at this head: envoy-client (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and \`gh workflow run ci.yaml --ref <branch> -f job=envoy-client -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\` runs it here only for a check that names it)"
 check "whose data is the two not-run lines joined by %0A, in NEEDS order" \
   "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job this head's paths selected::$not_run_envoy%0A$not_run_docs")"
 
-echo "case: docs' paths did not match on a pull request, where the label would have changed nothing"
+echo "case: docs' paths did not match on a pull request, so nothing held it back"
 run_ci_ok "$(needs success "$unmatched_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 check "keeps today's wording" \
@@ -325,17 +310,17 @@ check "names no job as not run at this head" "$(is "$(contains "$out" 'not run a
 check "writes no job summary" "$(is "$step_summary" "")"
 check "and writes no notice" "$(is "$(contains "$out" '^::notice')" false)"
 
-echo "case: docs' paths matched and the pull request carries lane:docs, so docs ran"
-labelled_selects=$(with_verdicts "$selects_docs" \
+echo "case: docs' paths matched and its output is true, so docs ran"
+ran_selects=$(with_verdicts "$selects_docs" \
   '{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "true"}')
-run_ci_ok "$(needs success "$labelled_selects" success typecheck=success envoy-client=skipped worker-image=success docs=success)"
+run_ci_ok "$(needs success "$ran_selects" success typecheck=success envoy-client=skipped worker-image=success docs=success)"
 check "passes" "$(is "$status" 0)"
 check "prints docs as selected" "$(contains "$out" '^docs: success (selected: needs.changes.outputs.docs is true)$')"
 check "names no job as not run at this head" "$(is "$(contains "$out" 'not run at this head')" false)"
 check "writes no job summary" "$(is "$step_summary" "")"
 check "and writes no notice" "$(is "$(contains "$out" '^::notice')" false)"
 
-echo "case: a merge-group run never names a lane label, since the label term of those outputs is already true there"
+echo "case: a merge-group run names no job as not run, since the hold term of those outputs is true there"
 run_ci_ok "$(needs success "$gated_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" merge_group
 check "passes" "$(is "$status" 0)"
 check "keeps today's wording" \
@@ -412,6 +397,299 @@ run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=ski
 check "fails" "$(is "$status" 1)"
 check "names it and the three classes it could join" \
   "$(contains "$out" '^::error::smoke-gate ended success, and ci-ok does not know what selects it; gate its if: on exactly one output of changes')"
+
+# A request is judged over the real ci.yaml: the classes ci-ok-classes.sh reads off its jobs, which
+# the ci-ok job hands ci-ok.sh on every run, and the jobs its ci-ok job needs, each of which
+# toJSON(needs) gives a result. A job CI_OK_EXEMPT names is in neither.
+real_workflow=$script_dir/../workflows/ci.yaml
+real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+ci_ok_needs=$(yq -o=json '.jobs["ci-ok"].needs' "$real_workflow" | jq -c .)
+
+# dispatch_needs <changes result> <changes outputs> [<job>=<result>]...: a dispatch's NEEDS over
+# the jobs the real ci-ok job needs: changes at the result and outputs given, each job given at
+# its result, and every other job skipped, as a request that does not name it leaves it.
+dispatch_needs() {
+  local changes=$1 outputs=$2 pair doc
+  shift 2
+  doc=$(jq -nc --arg c "$changes" --argjson o "$outputs" --argjson jobs "$ci_ok_needs" \
+    'reduce ($jobs[] | select(. != "changes")) as $j ({changes: {result: $c, outputs: $o}};
+       .[$j] = {result: "skipped", outputs: {}})')
+  for pair in "$@"; do
+    doc=$(jq -c --arg j "${pair%%=*}" --arg r "${pair#*=}" '.[$j] = {result: $r, outputs: {}}' <<<"$doc")
+  done
+  echo "$doc"
+}
+
+# requested <job>...: the outputs of a changes that accepted a request of the first job, whose
+# closure is the jobs given, as the scope step writes them: requested_jobs, the JSON list, and
+# matched_filters=all. ci-ok.sh reads no flag on a request, so none is written here.
+requested() { jq -nc '{requested_jobs: ($ARGS.positional | tojson), matched_filters: "all"}' --args "$@"; }
+
+# run_request <needs>: sets out, status and step_summary, as run_ci_ok does, for a
+# workflow_dispatch judged beside the real ci.yaml's classes.
+run_request() {
+  local saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
+  selected_by=$(jq -c .selected_by <<<"$real_classes")
+  pull_request_only=$(jq -c .pull_request_only <<<"$real_classes")
+  run_ci_ok "$1" workflow_dispatch "$(jq -c .always_run <<<"$real_classes")"
+  selected_by=$saved_selected_by
+  pull_request_only=$saved_pull_request_only
+}
+
+# ci_ok_copy <name> <file> <text> <replacement>: a copy of ci-ok.sh and the files it reads beside
+# it under $work/<name>, the one named <file> (ci-ok.sh or ci-ok.jq) with <text> replaced by
+# <replacement>; echoes the copy's ci-ok.sh. A <text> the file does not hold exactly once fails,
+# naming the file and the text, since a control run over an unchanged copy would test ci-ok.sh as
+# it is.
+ci_ok_copy() {
+  mkdir -p "$work/$1"
+  cp "$script_dir/ci-ok.sh" "$script_dir/ci-ok.jq" "$script_dir/runner-shutdown.sh" "$script_dir/gh-read.sh" "$work/$1/"
+  python3 - "$work/$1/$2" "$3" "$4" <<'PY' || return 1
+import sys
+path, text, replacement = sys.argv[1:]
+body = open(path).read()
+if body.count(text) != 1:
+    sys.exit(f"ci_ok_copy: {path} holds {text!r} {body.count(text)} times, not once")
+open(path, "w").write(body.replace(text, replacement))
+PY
+  echo "$work/$1/ci-ok.sh"
+}
+
+# control <name> <file> <text> <replacement>: points ci_ok at that copy (ci_ok_copy), so the runs
+# after it are a control's until ci_ok is set back. A text the file does not hold once is a
+# failed check, and ci_ok stays the real script, whose run then fails the control's checks too.
+control() {
+  local copy
+  if copy=$(ci_ok_copy "$@"); then ci_ok=$copy; else check "ci_ok_copy found the text $1 changes" false; fi
+}
+
+# The one text of each control: a requested job's error, an error of a job the request does not
+# name, and the refusal's, each written as a line of the log instead; the request's reading off
+# requested_jobs, turned off or read off the event instead; and the changes row's error.
+requested_error='["error", "\($job) ended \($result), but the request named it'
+unrequested_error='["error", "\($job) started on a request that does not name it'
+refusal_error='["error", "the request was refused: \($refusal)"]'
+request_mode='| ($requested_text != "") as $request'
+changes_error='| ["error", "changes ended \($result); it selects'
+
+echo "case: an accepted request of text-checks passes when changes and text-checks succeeded and every other job skipped"
+run_request "$(dispatch_needs success "$(requested text-checks)" text-checks=success)"
+check "passes" "$(is "$status" 0)"
+check "prints the requested job" "$(contains "$out" '^text-checks: success (requested)$')"
+check "and every other job as not requested" "$(contains "$out" '^typecheck: skipped (not requested)$')"
+check "says the request ran text-checks and that no other job started" \
+  "$(contains "$out" '^the request of text-checks ran text-checks, and no other job started$')"
+check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
+check "names no job as not run at this head" "$(is "$(contains "$out" 'not run at this head')" false)"
+
+echo "case: lint skipped on a request is no failure"
+# lint and priority-conflicts run on every change, so ALWAYS_RUN names them, but a request that
+# does not name them skips them (the dispatch term of their if:): on a request the classes judge
+# nothing.
+check "the real classes hold lint and priority-conflicts to every change" \
+  "$(is "$(jq -c .always_run <<<"$real_classes")" '["changes","lint","priority-conflicts"]')"
+run_request "$(dispatch_needs success "$(requested text-checks)" text-checks=success)"
+check "passes" "$(is "$status" 0)"
+check "prints lint skipped, as a job the request does not name" "$(contains "$out" '^lint: skipped (not requested)$')"
+check "and priority-conflicts" "$(contains "$out" '^priority-conflicts: skipped (not requested)$')"
+
+echo "case: control, a copy of ci-ok.sh that reads no request fails that request on lint's skip"
+control no-request ci-ok.sh "$request_mode" '| false as $request'
+run_request "$(dispatch_needs success "$(requested text-checks)" text-checks=success)"
+check "fails" "$(is "$status" 1)"
+check "on lint, as a job that runs on every change" "$(contains "$out" '^::error::lint ended skipped; lint runs on every change')"
+ci_ok=$script_dir/ci-ok.sh
+
+for result in skipped failure cancelled; do
+  echo "case: a requested job $result fails the request"
+  run_request "$(dispatch_needs success "$(requested text-checks)" "text-checks=$result")"
+  check "fails" "$(is "$status" 1)"
+  check "names the job, its result and that the request named it" \
+    "$(contains "$out" "^::error::text-checks ended $result, but the request named it (needs.changes.outputs.requested_jobs holds it); a requested job must succeed, and ")"
+  case $result in
+    skipped) cut_off="a skip here means the job's if: did not admit the run although changes chose it" ;;
+    failure) cut_off="this one failed: its log says what broke\$" ;;
+    cancelled) cut_off="a cancellation here is the job cut off rather than filtered out" ;;
+  esac
+  check "with today's reason for a $result" "$(contains "$out" "a requested job must succeed, and $cut_off")"
+
+  echo "case: control, a copy of ci-ok.sh that logs a requested job's error passes the request whose job ended $result"
+  control "requested-$result" ci-ok.sh "$requested_error" '["info", "\($job) ended \($result), but the request named it'
+  run_request "$(dispatch_needs success "$(requested text-checks)" "text-checks=$result")"
+  check "passes" "$(is "$status" 0)"
+  ci_ok=$script_dir/ci-ok.sh
+done
+
+for started in typecheck=success typecheck=failure typecheck=cancelled lint=success; do
+  job=${started%%=*}
+  result=${started#*=}
+  echo "case: a job outside the request that started fails it: $job ended $result"
+  run_request "$(dispatch_needs success "$(requested text-checks)" text-checks=success "$started")"
+  check "fails" "$(is "$status" 1)"
+  check "names the job that started" \
+    "$(contains "$out" "^::error::$job started on a request that does not name it: it ended $result, and a request starts only the jobs needs.changes.outputs.requested_jobs names\$")"
+
+  echo "case: control, a copy of ci-ok.sh that logs that error passes the request beside $job $result"
+  control "unrequested-$job-$result" ci-ok.sh "$unrequested_error" '["info", "\($job) started on a request that does not name it'
+  run_request "$(dispatch_needs success "$(requested text-checks)" text-checks=success "$started")"
+  check "passes" "$(is "$status" 0)"
+  ci_ok=$script_dir/ci-ok.sh
+done
+
+echo "case: a failed ci-images fails a request of tool-fallback"
+# tool-fallback needs ci-images, so a request of it starts both, and GitHub skips tool-fallback
+# once ci-images failed.
+check "tool-fallback needs ci-images in ci.yaml" \
+  "$(is "$(yq -o=json '.jobs["tool-fallback"].needs' "$real_workflow" | jq -c 'index("ci-images") != null')" true)"
+run_request "$(dispatch_needs success "$(requested tool-fallback ci-images)" ci-images=failure tool-fallback=skipped)"
+check "fails" "$(is "$status" 1)"
+check "names ci-images' failure" \
+  "$(contains "$out" '^::error::ci-images ended failure, but the request named it (needs.changes.outputs.requested_jobs holds it); a requested job must succeed, and this one failed: its log says what broke$')"
+check "and tool-fallback's skip" "$(contains "$out" '^::error::tool-fallback ended skipped, but the request named it')"
+
+echo "case: control, a copy of ci-ok.sh that logs a requested job's error passes that request of tool-fallback"
+control requested-tool-fallback ci-ok.sh "$requested_error" '["info", "\($job) ended \($result), but the request named it'
+run_request "$(dispatch_needs success "$(requested tool-fallback ci-images)" ci-images=failure tool-fallback=skipped)"
+check "passes" "$(is "$status" 0)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a request of tool-fallback passes when ci-images and tool-fallback succeeded"
+run_request "$(dispatch_needs success "$(requested tool-fallback ci-images)" ci-images=success tool-fallback=success)"
+check "passes" "$(is "$status" 0)"
+check "names the requested job and the closure it counts" \
+  "$(contains "$out" '^the request of tool-fallback ran tool-fallback and ci-images, and no other job started$')"
+check "and tool-fallback-arm, which shares its output, skipped as a job the request does not name" \
+  "$(contains "$out" '^tool-fallback-arm: skipped (not requested)$')"
+
+echo "case: changes failed on a request fails it"
+# A step of changes failed once the scope step had published the request, so GitHub skipped every
+# work job (the dispatch term of each job's if:).
+run_request "$(dispatch_needs failure "$(requested text-checks)")"
+check "fails" "$(is "$status" 1)"
+check "names changes and why" "$(contains "$out" '^::error::changes ended failure; it selects the jobs from this head')"
+
+echo "case: control, a copy of ci-ok.sh that logs the changes row's error does not name changes' failure"
+control changes-row ci-ok.sh "$changes_error" '| ["info", "changes ended \($result); it selects'
+run_request "$(dispatch_needs failure "$(requested text-checks)")"
+check "names no error of changes" "$(is "$(contains "$out" '^::error::changes ended')" false)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a refused request fails, naming the refusal"
+refused='{"requested_jobs": "[]", "refusal": "job no-such-job is no job of ci.yaml"}'
+run_request "$(dispatch_needs success "$refused")"
+check "fails" "$(is "$status" 1)"
+check "names the reason" "$(contains "$out" '^::error::the request was refused: job no-such-job is no job of ci.yaml$')"
+check "and no job that started" "$(is "$(contains "$out" 'started on a request')" false)"
+
+echo "case: control, a copy of ci-ok.sh that logs the refusal passes the refused request"
+control refusal ci-ok.sh "$refusal_error" '["info", "the request was refused: \($refusal)"]'
+run_request "$(dispatch_needs success "$refused")"
+check "passes" "$(is "$status" 0)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a request of exempt-report, which is outside NEEDS, passes when changes and dispatch-browser succeeded"
+# exempt-report is a fixture job (testdata/ci-scope/fixture-jobs.yaml) that the router harness's
+# copy of ci.yaml names in CI_OK_EXEMPT, so that copy's ci-ok job does not need it, and it needs
+# dispatch-browser, which ci-ok needs.
+check "the fixture job needs dispatch-browser" \
+  "$(is "$(yq -o=json '.["exempt-report"].needs' "$script_dir/testdata/ci-scope/fixture-jobs.yaml" | jq -c .)" '["changes","dispatch-browser"]')"
+check "and ci-ok needs dispatch-browser, and not exempt-report" \
+  "$(is "$(jq -c '[index("dispatch-browser") != null, index("exempt-report") != null]' <<<"$ci_ok_needs")" '[true,false]')"
+run_request "$(dispatch_needs success "$(requested exempt-report dispatch-browser)" dispatch-browser=success)"
+check "passes" "$(is "$status" 0)"
+check "says the request ran dispatch-browser, and that exempt-report's own check run carries its result" \
+  "$(contains "$out" "^the request of exempt-report ran dispatch-browser, and no other job started; ci-ok does not need exempt-report, so exempt-report's own check run carries its result\$")"
+check "gives exempt-report no row of its own" "$(is "$(contains "$out" '^exempt-report')" false)"
+
+echo "case: control, a copy of ci-ok.sh that gives a requested job outside NEEDS a row fails that request"
+control exempt-row ci-ok.sh '(select($requested != [])' \
+  '($requested[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")), (select($requested != [])'
+run_request "$(dispatch_needs success "$(requested exempt-report dispatch-browser)" dispatch-browser=success)"
+check "fails" "$(is "$status" 1)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: control, a copy of ci-ok.sh whose pass line leaves the jobs outside NEEDS out says nothing of exempt-report"
+control exempt-line ci-ok.sh 'if $outside == [] then ""' 'if true then ""'
+run_request "$(dispatch_needs success "$(requested exempt-report dispatch-browser)" dispatch-browser=success)"
+check "passes" "$(is "$status" 0)"
+check "and names no check run of exempt-report" "$(is "$(contains "$out" "exempt-report's own check run")" false)"
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a request of exempt-report fails when dispatch-browser failed"
+run_request "$(dispatch_needs success "$(requested exempt-report dispatch-browser)" dispatch-browser=failure)"
+check "fails" "$(is "$status" 1)"
+check "names dispatch-browser's failure" "$(contains "$out" '^::error::dispatch-browser ended failure, but the request named it')"
+
+echo "case: control, a copy of ci-ok.sh that logs a requested job's error passes that request of exempt-report"
+control requested-exempt ci-ok.sh "$requested_error" '["info", "\($job) ended \($result), but the request named it'
+run_request "$(dispatch_needs success "$(requested exempt-report dispatch-browser)" dispatch-browser=failure)"
+check "passes" "$(is "$status" 0)"
+ci_ok=$script_dir/ci-ok.sh
+
+# changes writes requested_jobs, a JSON list, on every request it accepts and [] beside a
+# refusal: anything else is a fault of the writer, and a verdict that read it as no request, or as
+# a request of nothing, would pass a run that judged nothing.
+n=0
+for value in 'text-checks' '{}' '[1]' '[]'; do
+  n=$((n + 1))
+  echo "case: a requested_jobs of $value, with no refusal, is no JSON list of the jobs a request starts, and fails the run"
+  malformed=$(jq -nc --arg value "$value" '{requested_jobs: $value}')
+  run_request "$(dispatch_needs success "$malformed")"
+  check "fails" "$(is "$status" 1)"
+  # A whole-text match, since the value holds the brackets a regex reads.
+  check "and is named" \
+    "$([[ $out == *"::error::needs.changes.outputs.requested_jobs is $value, which is no JSON list of the jobs a request starts"* ]] && echo true || echo false)"
+
+  echo "case: control, a copy of ci-ok.sh that reads any requested_jobs passes $value"
+  control "malformed-$n" ci-ok.sh '(select($requested_valid | not)' '(select(false)'
+  run_request "$(dispatch_needs success "$malformed")"
+  check "passes" "$(is "$status" 0)"
+  ci_ok=$script_dir/ci-ok.sh
+done
+
+# The dispatch of main and the release comparison publish no request: the scope step writes the
+# flags of every job, or of the two-build job alone, and the run is judged by the classes, as
+# every run that is no request is. GitHub's toJSON gives an output its expression left empty as
+# "", which reads as no request.
+main_outputs=$(jq -c '[.selected_by[]] | unique | map({key: ., value: "true"}) | from_entries
+  + {matched_filters: "all", filter_verdicts: "{}", ref_is_main: "true", requested_jobs: "", refusal: ""}' <<<"$real_classes")
+mapfile -t main_results < <(jq -r --argjson pr "$(jq -c .pull_request_only <<<"$real_classes")" \
+  '.[] | select(. != "changes") | . as $job | "\($job)=\(if $pr | index($job) then "skipped" else "success" end)"' <<<"$ci_ok_needs")
+two_builds_outputs='{"dispatch_two_builds": "true", "dispatch_two_builds_go": "true", "ref_is_main": "false"}'
+today_pass='^changes, lint and priority-conflicts succeeded, every job changes selected succeeded, and every other job succeeded or was skipped$'
+
+echo "case: the dispatch of main passes when every job passed, as today"
+# Every job passed but the two whose if: admits only pull_request, which a dispatch skips.
+run_request "$(dispatch_needs success "$main_outputs" "${main_results[@]}")"
+check "passes" "$(is "$status" 0)"
+check "with today's pass line" "$(contains "$out" "$today_pass")"
+check "judging lint as a job that runs on every change" "$(contains "$out" '^lint: success$')"
+
+echo "case: the release comparison passes when changes, lint, priority-conflicts and dispatch-two-builds passed and every other job skipped, as today"
+run_request "$(dispatch_needs success "$two_builds_outputs" lint=success priority-conflicts=success dispatch-two-builds=success)"
+check "passes" "$(is "$status" 0)"
+check "with today's pass line" "$(contains "$out" "$today_pass")"
+check "and dispatch-two-builds selected by its output" \
+  "$(contains "$out" '^dispatch-two-builds: success (selected: needs.changes.outputs.dispatch_two_builds is true)$')"
+
+echo "case: a dispatch whose changes published no outputs is judged as today, and fails on changes"
+# A lost runner or a job setup that failed before the first step leaves changes with no outputs,
+# so no requested_jobs, and GitHub skips every work job of the dispatch.
+run_request "$(dispatch_needs failure '{}')"
+check "fails" "$(is "$status" 1)"
+check "names changes and why" "$(contains "$out" '^::error::changes ended failure; it selects the jobs from this head')"
+check "judging lint as a job that runs on every change" "$(contains "$out" '^lint: skipped$')"
+
+echo "case: control, a copy of ci-ok.sh that reads a request off the event fails the dispatch of main and the release comparison"
+control event-mode ci-ok.sh "$request_mode" '| ($event == "workflow_dispatch") as $request'
+run_request "$(dispatch_needs success "$main_outputs" "${main_results[@]}")"
+check "fails the dispatch of main" "$(is "$status" 1)"
+run_request "$(dispatch_needs success "$two_builds_outputs" lint=success priority-conflicts=success dispatch-two-builds=success)"
+check "and the release comparison" "$(is "$status" 1)"
+run_request "$(dispatch_needs failure '{}')"
+check "and judges lint as no job that runs on every change where changes published nothing" \
+  "$(is "$(contains "$out" '^lint: skipped$')" false)"
+ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a selected job whose runner was shut down under it"
 # GitHub reports such a job `failure`, and the runner's two ##[error] lines are the annotations
