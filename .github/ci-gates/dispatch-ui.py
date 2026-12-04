@@ -8,9 +8,26 @@
 DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
+DISPATCH_UI_MODULES = at("dispatch-ui-harness", "Check module rules", DISPATCH_UI_FILE)
+DISPATCH_UI_RATCHETS = at("dispatch-ui", "Check the baselines only shrink")
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
+    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_MODULES}, {DISPATCH_UI_RATCHETS}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it; {DISPATCH_UI_MODULES} cruises it and {DISPATCH_UI_RATCHETS} checks its Biome suppressions"),
+    (".dependency-cruiser.json",
+     f"{DISPATCH_UI_MODULES}: `packages/dispatch/web/scripts/check-modules.ts#readModuleRules` reads the forbidden rules"),
+    (".dependency-cruiser-known-violations.json",
+     f"{DISPATCH_UI_MODULES}: `packages/dispatch/web/scripts/check-modules.ts#knownEntries` reads known module breaches; "
+     f"{DISPATCH_UI_RATCHETS}: `packages/dispatch/web/scripts/ratchets/readers/known-violations.ts#readEntries` reads them at the head and base"),
+    (".dependency-cruiser-known-feature-cycles.json",
+     f"{DISPATCH_UI_MODULES}: `packages/dispatch/web/scripts/check-modules.ts#knownEntries` reads known feature cycles; "
+     f"{DISPATCH_UI_RATCHETS}: `packages/dispatch/web/scripts/ratchets/readers/known-violations.ts#readEntries` reads them at the head and base"),
+    ("tools/moves/registry/**", f"{DISPATCH_UI_RATCHETS}: its registry check lists the directories under it, with `git ls-files` at the head and `git ls-tree` at the base, and a directory the head adds lets an entry with no equal at the base pass"
+     f"; {DISPATCH_UI_MODULES} uses the same `packages/dispatch/web/scripts/moves.ts#movesOf` predicate for the move exception"),
+    (EDITED_MIGRATIONS_BASE, f"{DISPATCH_UI_RATCHETS} runs it for the base it compares the head with, the first parent of the commit the run checked out"
+     f"; {DISPATCH_UI_MODULES} runs it for the same base. `.github/scripts/edited-migrations-base.sh#MIGRATION_BASE` supplies that base on a dispatch that names one"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{DISPATCH_UI_RATCHETS}: edited-migrations-base.sh fetches that base through it"
+     f"; {DISPATCH_UI_MODULES} does the same through `.github/scripts/edited-migrations-base.sh#script_dir`"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).
@@ -67,7 +84,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
-  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
+  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + biome(DISPATCH_UI_HARNESS) + bun_job("dispatch-ui")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),
