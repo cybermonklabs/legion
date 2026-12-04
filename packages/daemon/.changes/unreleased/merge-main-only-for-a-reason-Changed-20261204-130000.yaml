@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  The implementer's and the merger's role prompts merge the default branch into a pull request's
+  branch for two reasons only: a confirmed conflict, or a named check that cannot run on an
+  unpushed merge tree. A conflict is confirmed by `git merge-tree --write-tree` of the head onto
+  the base's tip, or by two `DIRTY` reads at least a minute apart, which the daemon's merge-forward
+  message counts as. One `DIRTY` read, a `BEHIND` state, a retarget, the branch's age, and a plan
+  or message that asks for a merge within a time window start no merge. A check that needs the
+  base's newer code runs first on an unpushed merge commit (`git commit-tree` of the merge tree,
+  checked out in a scratch worktree outside the issue workspace). Before the push, the
+  forward-merge comment names the conflict's files or the check, why an unpushed merge tree cannot
+  run that check, and the base SHA. While the pull request is in the merge queue, no role merges
+  the default branch into a head that `git merge-tree` reads clean onto its tip.
+
+  The architect's rule for stacked work no longer asks for a merge of the default branch after a
+  retarget: a retargeted head whose `git merge-tree` onto the default branch's tip is clean is
+  accepted on passes read on the unpushed merge tree, and goes back only for a confirmed conflict
+  or for a named check that cannot run on an unpushed merge tree.
+time: 2026-12-04T13:00:00Z
+custom:
+    Issue: merge-main-only-for-a-reason

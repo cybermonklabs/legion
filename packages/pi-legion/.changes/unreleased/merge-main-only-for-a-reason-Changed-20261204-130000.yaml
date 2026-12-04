@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `legion-worker`'s conflicts reference merges the default branch into a branch for two reasons
+  only: a confirmed conflict, or a named check that cannot run on an unpushed merge tree. Its
+  commands file gains *The conflict read* (`git merge-tree --write-tree --name-only` of the head
+  onto the base's tip, read by its exit status) and *The unpushed merge tree* (`git commit-tree` of
+  that tree, checked out in a scratch worktree), and the forward-merge comment, posted before the
+  push, names the conflict's files or the check, why an unpushed merge tree cannot run it, and the
+  base SHA. A retarget, a `BEHIND` state, one `DIRTY` read, the branch's age and a time window for
+  merging the default branch are no reason to merge it.
+time: 2026-12-04T13:00:00Z
+custom:
+    Issue: merge-main-only-for-a-reason
