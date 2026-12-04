@@ -19,14 +19,14 @@ type NamedIssuer struct {
 // IssuerName is the name of the issuer of issuers, a setting's list in its order, whose URL is
 // url: the URL a row records as the issuer whose token made it, such as a token login's launcher
 // credential or a pod's enrollment. A row that records none (nil) was written before rows recorded
-// one, when the setting named one issuer, which stays its first. A URL the list no longer holds is
-// no issuer's, and so is every row when the list is empty: ok is false, and the empty name an
-// issuer of a bare-URL setting has is never answered for it.
+// one, when the setting named one issuer, which stays its first; read against no list, it is the
+// issuer of no name. A URL the list does not hold is no issuer's, and so is every URL when the list
+// is empty: ok is false.
 func IssuerName(issuers []NamedIssuer, url *string) (name string, ok bool) {
-	if len(issuers) == 0 {
-		return "", false
-	}
-	if url == nil {
+	switch {
+	case url == nil && len(issuers) == 0:
+		return "", true
+	case url == nil:
 		return issuers[0].Name, true
 	}
 	for _, issuer := range issuers {
@@ -35,6 +35,17 @@ func IssuerName(issuers []NamedIssuer, url *string) (name string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// NamesIssuer reports whether names, the issuer names an account entry gives, take a token of the
+// issuer named issuer: one of names, or, for an entry that names none, the issuer of no name, the
+// one issuer of a bare-URL setting or of a provider that names no issuers. A token of a named
+// issuer is taken only by an entry that names it.
+func NamesIssuer(names []string, issuer string) bool {
+	if len(names) == 0 {
+		return issuer == ""
+	}
+	return slices.Contains(names, issuer)
 }
 
 // IssuerSet verifies tokens of several issuers for one audience, or for any of one list of

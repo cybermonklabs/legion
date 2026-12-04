@@ -674,16 +674,19 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 // credential accountAuth's routes take, and answers the caller BROKER_API_ACCOUNTS names it:
 // its name and its powers, which authenticate then checks against the route's. The token is
 // verified as identityAccount verifies it; a sound one naming an account BROKER_API_ACCOUNTS does
-// not name is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not the
-// credential.
+// not name, or whose entry does not name the issuer that signed it (issuerNamed), is 403
+// ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not the credential.
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, ok := s.identityAccount(w, r)
+	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
 	}
-	listed, found := s.deps.APIAccounts[account]
+	listed, found := s.deps.APIAccounts[verified.Account]
 	if !found {
 		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this account is not in BROKER_API_ACCOUNTS")
+		return caller{}, false
+	}
+	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
 	return caller{account: listed}, true
@@ -692,22 +695,39 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
 // credential edgeListenerAuth's routes take, and answers the edge-listener entry of
 // BROKER_NATS_SERVICES that names its account (Deps.EdgeListeners). The token is the one a listed
-// caller presents, verified the same way (identityAccount); a sound one naming an account no
-// edge-listener entry names is 403 NOT_AN_EDGE_LISTENER, whatever else lists that account: the
-// Envoy listener's entry of kind listener, or its BROKER_API_ACCOUNTS name, makes it no edge
-// listener.
+// caller presents, verified the same way (identityAccount), and its entry is held to the issuers
+// it names as a BROKER_API_ACCOUNTS entry is (issuerNamed); a sound one naming an account no
+// edge-listener entry names, or one whose entry does not name the issuer that signed it, is 403
+// NOT_AN_EDGE_LISTENER, whatever else lists that account: the Envoy listener's entry of kind
+// listener, or its BROKER_API_ACCOUNTS name, makes it no edge listener.
 func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, ok := s.identityAccount(w, r)
+	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
 	}
 	for _, edge := range s.deps.EdgeListeners {
-		if edge.Account == account {
-			return caller{edge: edge}, true
+		if edge.Account != verified.Account {
+			continue
 		}
+		if !issuerNamed(w, verified, edge.Issuers, "NOT_AN_EDGE_LISTENER", "edge-listener entry of BROKER_NATS_SERVICES") {
+			return caller{}, false
+		}
+		return caller{edge: edge}, true
 	}
 	writeError(w, http.StatusForbidden, "NOT_AN_EDGE_LISTENER", "this account is named by no edge-listener entry of BROKER_NATS_SERVICES")
 	return caller{}, false
+}
+
+// issuerNamed reports whether the entry that lists verified's account, whose issuer names are
+// issuers, takes verified's token (oidc.NamesIssuer), or writes the refusal: code, the 403 of an
+// account that entry's list does not name, its sentence naming entry. The same account name in
+// another cluster is another ServiceAccount, which the entry does not list.
+func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []string, code, entry string) bool {
+	if oidc.NamesIssuer(issuers, verified.Issuer) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, code, "this account's "+entry+" does not name the issuer that signed its token")
+	return false
 }
 
 // identityKeysReserve is the most of a request's time that identityAccount keeps for the steps
@@ -754,9 +774,11 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 	return projectaccess.ReadContext(ctx, 0, reserve)
 }
 
-// identityAccount verifies r's bearer, a caller's own identity token, and answers the account it
-// names, with its kind, or writes the refusal: the one verification accountCaller and
-// edgeListenerCaller share.
+// identityAccount verifies r's bearer, a caller's own identity token, and answers the caller it
+// names, its account with its kind and the name of the issuer that signed it, or writes the
+// refusal: the one verification accountCaller and edgeListenerCaller share. Each verifier answers
+// oidc.ErrIssuer, reading no key, for a token of an issuer it does not take, so a Google token
+// reaches the Google verifier whatever the Kubernetes issuers' reads answer.
 //
 // The taxonomy is the one a daemon's token login uses (machine.Service.VerifyServiceToken) and
 // means the same thing for every kind: a broker that trusts no issuer for its callers at all
@@ -765,14 +787,15 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 // its provider's words) — and one that lives longer than machine.MaxTokenLoginLifetime from its
 // issue, so a copied token is spendable for at most an hour. Each is a 401, and no refusal
 // repeats the token. A token whose check reached no verdict because its issuer's key set could
-// not be read is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
+// not be read, or, for a Kubernetes issuer the broker reads in the background, its discovery
+// document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
 // (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set ends before
 // the request's deadline (identityKeysContext), so a key set that does not answer is that 503
 // too, never the 401 of a check whose request ended first.
-func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Account, bool) {
+func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
-		return identity.Account{}, false
+		return identity.Caller{}, false
 	}
 	raw := bearer(r)
 	keysDeadline, release := identityKeysContext(r.Context())
@@ -786,12 +809,12 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 		var none *identity.NoAccountError
 		if errors.As(err, &none) {
 			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
-			return identity.Account{}, false
+			return identity.Caller{}, false
 		}
-		return verified.Account, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
+		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
 	}
 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
-	return identity.Account{}, false
+	return identity.Caller{}, false
 }
 
 // liveIdentityToken is identityAccount's judgement of one token its verifier judged, whichever
@@ -823,12 +846,13 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // machine.ServiceAccount, which serviceAuth hands the handler. It is the token login's own
 // check (machine.Service.VerifyServiceToken), so a route of this class and a daemon's token
 // login accept exactly the same credential: the same verifier, the same hour-from-issue bound
-// on a copied token, and the same list. An account the list does not name is 403
-// ACCOUNT_NOT_LISTED, the credential being sound and the broker's list refusing; a broker that
-// trusts no Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then
-// authenticate no one. No refusal repeats the token. A token whose check reached no verdict
-// because the issuer's key set could not be read is no refusal: 503 ISSUER_UNAVAILABLE with
-// Retry-After (refuseIssuerUnavailable).
+// on a copied token, and the same list, issuers and all. An account the list does not name, or
+// whose entry does not name the issuer that signed its token, is 403 ACCOUNT_NOT_LISTED, the
+// credential being sound and the broker's list refusing; a broker that trusts no Kubernetes token
+// issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then authenticate no one. No
+// refusal repeats the token. A token whose check reached no verdict because the issuer's key set
+// could not be read, or its discovery document has not been read, is no refusal: 503
+// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
 //
 // A verified account that BROKER_POD_OPERATORS maps to a person (machine.ServiceAccount.Person)
 // is 403 PERSON_ACCOUNT, and the refusal names the account. A mapped account is a person's
@@ -847,7 +871,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue")
 		return caller{}, false
 	case errors.Is(err, machine.ErrAccountNotListed):
-		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS")
+		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token")
 		return caller{}, false
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)

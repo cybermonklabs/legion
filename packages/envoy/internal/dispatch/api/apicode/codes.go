@@ -16,7 +16,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
@@ -323,7 +322,7 @@ var (
 	NoVersion                 = both("NO_VERSION", http.StatusConflict)
 	NULCharacter              = both("NUL_CHARACTER", http.StatusBadRequest)
 	OAuthScopeRequired        = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	OIDCIssuerUnavailable     = both(oidc.IssuerUnavailableCode, http.StatusServiceUnavailable)
+	OIDCIssuerUnavailable     = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid          = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock

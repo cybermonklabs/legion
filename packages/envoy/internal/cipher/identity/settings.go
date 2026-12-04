@@ -55,6 +55,10 @@ type Opened struct {
 	// PodRegistration verifies the pod token a registration carries, at the audience
 	// BROKER_POD_REGISTRATION_AUDIENCE names; nil where no setting names one.
 	PodRegistration PodVerifier
+	// Issuers is the pod provider's issuers, in its settings' order, by which a row that records
+	// the URL of the issuer whose token made it is read as that issuer's name (oidc.IssuerName);
+	// nil from every other provider and from one told about no cluster.
+	Issuers []oidc.NamedIssuer
 }
 
 // ProviderConfig is one provider's own parsed configuration, as the provider's package read it

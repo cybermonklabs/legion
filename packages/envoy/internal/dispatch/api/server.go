@@ -1830,7 +1830,8 @@ var (
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable, "%s", oidc.IssuerUnavailableMessage)
+		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
+			"the service-account token issuer cannot be reached; try again in a minute")
 	}
 	if err != nil {
 		reason := oidc.Reason(err)

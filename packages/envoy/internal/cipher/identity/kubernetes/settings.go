@@ -530,9 +530,10 @@ func parseAudienceList(setting, value string) ([]string, error) {
 // Open builds the Kubernetes provider from this configuration: the clusters BROKER_K8S_OIDC_ISSUER
 // names, the exchange's account and read entries, the pod verifiers at BROKER_K8S_OIDC_AUDIENCE
 // and BROKER_POD_REGISTRATION_AUDIENCE, and the API's and the NATS auth service's callers at
-// their audiences, every one of them on one oidc.IssuerSet. It tries every issuer at once and logs
-// a line for each (issuerReads.boot), and reads each one it could not in the background until ctx
-// ends (issuerReads.run): an issuer it cannot read refuses no boot, and keys reads none of them. A
+// their audiences, every one of them on one oidc.IssuerSet, and the issuers themselves, which a
+// row that records one is read against. It tries every issuer at once and logs a line for each
+// (issuerReads.boot), and reads each one it could not in the background until ctx ends
+// (issuerReads.run): an issuer it cannot read refuses no boot, and keys reads none of them. A
 // broker told about no cluster reads nothing and verifies no pod.
 func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, error) {
 	p, err := New(c)
@@ -547,7 +548,7 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 		p.issuers.boot(ctx)
 		go p.issuers.run(ctx)
 	}
-	built.Pods = p.PodVerifier(c.Audiences)
+	built.Pods, built.Issuers = p.PodVerifier(c.Audiences), slices.Clone(c.Issuers)
 	if c.PodRegistrationAudience != "" {
 		built.PodRegistration = p.PodVerifier([]string{c.PodRegistrationAudience})
 	}

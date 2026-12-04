@@ -529,7 +529,7 @@ func main() {
 	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
 	exchangePolicy := identities.Registry.Policy()
 	enr := &enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
 	}
@@ -542,6 +542,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
+	reqMachine.Issuers = identities.Issuers
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -1779,13 +1780,13 @@ func serviceNames(cfg config.Config) []string {
 	return slices.Compact(names)
 }
 
-// issuerKeys reads issuer's published signing keys: the source a token's own key is resolved
-// against, both for the verifier that answers whether a token verifies (a projected
-// service-account token) and for the RFC 8693 exchange, which
-// needs the key itself. It takes the same boot deadline
-// discovery does: an issuer that accepts the connection and never answers refuses the boot rather
-// than hanging it with no health endpoint serving. No key is fetched here; the first token read
-// reads the set.
+// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
+// source a token's own key is resolved against, both for the verifier that answers whether a
+// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
+// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
+// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
+// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
+// names itself, in the background, so none of them refuses the boot.
 func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()

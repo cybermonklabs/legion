@@ -47,9 +47,9 @@ type Caller struct {
 // API or of the NATS auth service.
 type CallerVerifier interface {
 	Kind() Kind
-	// Issuer is the `iss` this verifier's tokens carry, which the NATS auth service picks a
-	// verifier by.
-	Issuer() string
+	// TakesIssuer reports whether iss, a token's iss read without trusting it, is the URL of an
+	// issuer whose tokens this verifier checks, which the NATS auth service picks a verifier by.
+	TakesIssuer(iss string) bool
 	// VerifyCaller verifies raw for this verifier's audience. An error matching oidc.ErrIssuer
 	// is another issuer's token; *NoAccountError is a sound token that names no account.
 	VerifyCaller(ctx context.Context, raw string) (Caller, error)

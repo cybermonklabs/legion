@@ -35,6 +35,10 @@ type Boot struct {
 	// PodRegistration verifies a registration's pod token at BROKER_POD_REGISTRATION_AUDIENCE, on
 	// the cluster's key set; nil on a broker with no such audience.
 	PodRegistration identity.PodVerifier
+	// Issuers is the pod provider's issuers, BROKER_K8S_OIDC_ISSUER's in its order: what the
+	// enrollment service and the request machine read the issuer a credential or an enrollment
+	// records against (oidc.IssuerName); nil on a broker told about no cluster.
+	Issuers []oidc.NamedIssuer
 	// SettingsFields are the providers' own fields of GET /v1/settings, by JSON name, which the
 	// broker merges with its store's (settingsfields.Merge); never nil.
 	SettingsFields map[string]string
@@ -415,6 +419,9 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		}
 		if opened.PodRegistration != nil {
 			b.PodRegistration = opened.PodRegistration
+		}
+		if opened.Issuers != nil {
+			b.Issuers = opened.Issuers
 		}
 		if err := settingsfields.Merge(settings, opened.Settings); err != nil {
 			return Boot{}, fmt.Errorf("identity: the %s provider's settings fields: %w", e.kind, err)

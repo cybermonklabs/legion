@@ -332,7 +332,11 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 	}
 	var issuersOf []string
 	for _, caller := range b.Registry.Callers(identity.UseNATS) {
-		issuersOf = append(issuersOf, string(caller.Kind())+"="+caller.Issuer())
+		for _, url := range []string{i.cluster.URL(), i.google.URL()} {
+			if caller.TakesIssuer(url) {
+				issuersOf = append(issuersOf, string(caller.Kind())+"="+url)
+			}
+		}
 	}
 	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL()}; !slices.Equal(issuersOf, want) {
 		t.Errorf("Callers(UseNATS) = %v, want %v", issuersOf, want)

@@ -268,7 +268,7 @@ func New(c Config) (*Provider, error) {
 		p.accounts[entry.Account] = entry
 		p.listings = append(p.listings, exchange.Listing{
 			Where: where, Principal: Principal(entry.Account), Person: entry.Person, Project: entry.Project,
-			Session: entry.Session, Job: entry.Job,
+			Session: entry.Session, Job: entry.Job, Issuers: entry.Issuers,
 		})
 	}
 	for i, entry := range c.Reads {
@@ -289,7 +289,7 @@ func New(c Config) (*Provider, error) {
 			return nil, fmt.Errorf("exchange: %s: an account entry lists the same account, and one account mints one kind of token", where)
 		}
 		p.reads[entry.Account] = entry
-		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: Principal(entry.Account), Session: entry.Session, Service: entry.Service})
+		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: Principal(entry.Account), Session: entry.Session, Service: entry.Service, Issuers: entry.Issuers})
 	}
 	return p, nil
 }

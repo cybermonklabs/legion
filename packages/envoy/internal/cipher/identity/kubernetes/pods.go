@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
@@ -72,24 +74,24 @@ func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims
 
 // callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's
 // subject, bound to a pod or not.
-type callerVerifier struct {
-	issuer string
-	pods   podVerifier
-}
+type callerVerifier struct{ pods podVerifier }
 
-// CallerVerifier verifies a service's projected token of any audience audiences lists; nil on a
-// provider that trusts no cluster and on an empty list. Its Issuer is the URL of the first issuer
-// BROKER_K8S_OIDC_ISSUER lists.
+// CallerVerifier verifies a service's projected token of any audience audiences lists, each
+// against the issuer it names; nil on a provider that trusts no cluster and on an empty list.
 func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 	issuers := p.verifier(audiences)
 	if issuers == nil {
 		return nil
 	}
-	return callerVerifier{issuer: p.config.Issuers[0].URL, pods: podVerifier{issuers: issuers}}
+	return callerVerifier{pods: podVerifier{issuers: issuers}}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }
-func (v callerVerifier) Issuer() string      { return v.issuer }
+
+// TakesIssuer reports whether iss is the URL of an issuer BROKER_K8S_OIDC_ISSUER names.
+func (v callerVerifier) TakesIssuer(iss string) bool {
+	return slices.ContainsFunc(v.pods.issuers, func(entry issuerVerifier) bool { return entry.issuer.URL == iss })
+}
 
 func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
 	claims, err := v.pods.VerifyAccount(ctx, raw)
@@ -104,7 +106,10 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 
 // pod answers the claims for a pod's Kubernetes service-account token. The token's own shape is
 // read first — the account it was minted for, and the pod it is bound to — and the entry for that
-// account second, so an operator reading the refusal learns which of the two to fix.
+// account second, so an operator reading the refusal learns which of the two to fix. The entry
+// must name the issuer that signed the token (tradeIssuer): the same account name in another
+// cluster is another ServiceAccount, so a token of an issuer the entry does not name is refused
+// (exchange.ErrIssuerNotNamed).
 //
 // A token carrying no pod uid is refused however the account is listed: Kubernetes mints such a
 // token to anyone holding the account's credentials, and it proves only that the account exists,
@@ -154,6 +159,10 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 	if err != nil {
 		return exchange.Claims{}, err
 	}
+	issuer, taken := p.tradeIssuer(token)
+	if issuers := listing.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
+		return exchange.Claims{}, fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
+	}
 	name, err := exchange.ResolveSession(listing.fixed(), session, account)
 	if err != nil {
 		return exchange.Claims{}, err
@@ -175,6 +184,28 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		claims.Instance = uid
 	}
 	return claims, nil
+}
+
+// tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
+// has checked, and true: its one issuer, whose URL the library held the token's iss to, or, of two
+// or more, the one whose URL the token's iss is, whose keys checked its signature (TokenTypes). A
+// provider whose exchange takes no issuer decides no trade the library lets through, and answers
+// the issuer of no name. A token whose iss no exchange issuer has answers that iss, and false.
+func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
+	issuers := p.config.ExchangeIssuers
+	switch len(issuers) {
+	case 0:
+		return "", true
+	case 1:
+		return issuers[0].Name, true
+	}
+	iss, _ := token["iss"].(string)
+	for _, issuer := range issuers {
+		if issuer.URL == iss {
+			return issuer.Name, true
+		}
+	}
+	return iss, false
 }
 
 // isLegionDaemon reports whether entry is a Legion daemon's own entry
@@ -204,6 +235,14 @@ func (l podListing) fixed() string {
 	return l.account.Session
 }
 
+// issuers is the names of the issuers whose tokens the listing's entry takes.
+func (l podListing) issuers() []string {
+	if l.readOnly {
+		return l.read.Issuers
+	}
+	return l.account.Issuers
+}
+
 // podEntry is the reading of a pod's identity that pod and Registration both begin with: the
 // pod uid the token must carry, refused first because a token bound to no pod proves only that
 // the account exists, and then the entry that lists the account, an account entry or a read
@@ -228,9 +267,10 @@ func (p *Provider) podEntry(account, uid string) (podListing, error) {
 // registration because its name is the configuration's. A read entry is always that last: it
 // fixes the session its token names. The first two refusals are podEntry, the one reading of a
 // pod's identity the exchange's decision makes too, so a registrar and the exchange that reads
-// its row refuse the same pods for the same reasons; what it does not decide is whether the name
-// belongs to the account, which only the claim on the name answers
-// (oauthstore.Store.BindSession).
+// its row refuse the same pods for the same reasons. What it does not decide is whether the name
+// belongs to the account, which only the claim on the name answers (oauthstore.Store.BindSession),
+// and whether the entry names the issuer of the token the pod exchanges, which pod decides on that
+// token.
 func (p *Provider) Registration(account, podUID, session string) error {
 	listing, err := p.podEntry(account, podUID)
 	if err != nil {

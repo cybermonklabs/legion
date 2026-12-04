@@ -19,11 +19,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
 	ErrNoEntry           = errors.New("exchange: no entry lists this identity")
 	ErrTwoEntries        = errors.New("exchange: two entries list this identity")
+	ErrIssuerNotNamed    = errors.New("exchange: the identity's entry does not name the issuer of its token")
 	ErrNoPodBinding      = errors.New("exchange: the subject token is bound to no pod")
 	ErrSessionMismatch   = errors.New("exchange: the request names a session the entry does not fix")
 	ErrSessionRequired   = errors.New("exchange: the request names no session and the entry fixes none")
@@ -265,13 +267,15 @@ type Reservation struct {
 // Listing is one identity an operator's entry lists, as its identity provider spells it: the
 // principal its tokens hold session names under, the person and the one project the entry gives
 // it (both empty for an entry that names no person), the job list it gives it instead (the zero
-// JobProjects for an entry that names none), the session the entry fixes ("" for none), and the
-// service its machines or its read-only pods are. Where names the entry in a refusal ("account
-// entry 1, …"). This package spells no provider's principal: each provider builds its own
-// listings, and a Set built from them answers every question that needs no token.
+// JobProjects for an entry that names none), the session the entry fixes ("" for none), the
+// service its machines or its read-only pods are, and the names of the issuers whose tokens the
+// entry takes (nil from a provider whose entries name none). Where names the entry in a refusal
+// ("account entry 1, …"). This package spells no provider's principal: each provider builds its
+// own listings, and a Set built from them answers every question that needs no token.
 type Listing struct {
 	Where, Principal, Person, Project, Session, Service string
 	Job                                                 JobProjects
+	Issuers                                             []string
 }
 
 // EntryFields splits one entry of an exchange setting into want fields on "=", the last field — a
@@ -366,6 +370,7 @@ func NewSet(listings []Listing) (*Set, error) {
 			fixedBy[listing.Session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: listing.Session, Principal: listing.Principal})
 		}
+		listing.Issuers = slices.Clone(listing.Issuers)
 		set.listed[listing.Principal] = listing
 		set.mapped[listing.Principal] = mappingOf(listing.Person, listing.Project, listing.Job)
 	}
@@ -379,6 +384,9 @@ func (s *Set) Reservations() []Reservation {
 	return slices.Clone(s.reservations)
 }
 
+// MappedProjects is the person and the projects the entry of principal gives its tokens, and
+// false for a principal no listing names. It reads no issuer: a pod's account is answered for the
+// issuer its token came from by MappedProjectsFrom.
 func (s *Set) MappedProjects(principal string) (person string, projects []string, ok bool) {
 	if s == nil {
 		return "", nil, false
@@ -388,6 +396,17 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
+}
+
+// MappedProjectsFrom is MappedProjects for a token of the issuer named issuer, and false, with no
+// person and no project, where the entry of principal does not take that issuer
+// (oidc.NamesIssuer): the same account name in another cluster is another ServiceAccount, whose
+// token the exchange refuses too (ErrIssuerNotNamed).
+func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
+	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		return "", nil, false
+	}
+	return s.MappedProjects(principal)
 }
 
 // Listed is the listing of principal, and false for a principal no listing names, a person's own

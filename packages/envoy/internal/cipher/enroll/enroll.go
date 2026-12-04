@@ -268,6 +268,12 @@ type Enrollment struct {
 	// records it (ownerKey): Create works it out from what the caller proved and from the claim a
 	// launcher stated, so, like carry, it is never a caller's to state.
 	owner *string
+	// issuer is the URL of the issuer whose token proved a pod enrollment's Subject, as
+	// enrollments.issuer records it, and nil for every other kind: the request machine gives the
+	// pod of a service the project an operator's entry maps its account to only while that entry
+	// names this issuer. Create sets it from the token, as it sets Subject, so it is never a
+	// caller's to state either.
+	issuer *string
 }
 
 // SessionBinder binds a session name to the principal that holds it and refuses it to every other
@@ -305,10 +311,16 @@ type Service struct {
 	// for both, so the window the sweep keeps and the window a launcher is told of are one
 	// window. 0 is no carry: the next sweep ends every dormant enrollment it finds.
 	Carry time.Duration
-	// Pod verifies the cluster's projected ServiceAccount tokens against BROKER_K8S_OIDC_ISSUER and
-	// any audience BROKER_K8S_OIDC_AUDIENCE lists; nil on a broker that trusts no Kubernetes
-	// token issuer, which enrolls no pod and serves no Kubernetes token login.
+	// Pod verifies the projected ServiceAccount tokens of the clusters BROKER_K8S_OIDC_ISSUER names,
+	// each against the issuer it names, for any audience BROKER_K8S_OIDC_AUDIENCE lists; nil on a
+	// broker that trusts no Kubernetes token issuer, which enrolls no pod and serves no Kubernetes
+	// token login.
 	Pod identity.PodVerifier
+	// Issuers is BROKER_K8S_OIDC_ISSUER: the issuers whose tokens Pod verifies, in the setting's
+	// order. A token login's credential and a pod's enrollment record the URL of the issuer whose
+	// token made them (IssuerURL), and AuthenticateLauncher reads a credential's back as that
+	// issuer's name (oidc.IssuerName).
+	Issuers []oidc.NamedIssuer
 
 	// Projects asks Dispatch whether a person may see a project and what kind of member they are
 	// (projectaccess.Client, BROKER_PROJECT_ACCESS_URL). Create asks it, before its transaction
@@ -497,7 +509,12 @@ type TokenLogin struct {
 	//
 	// A machine's own credential and every other Kubernetes login act for no person. Their
 	// enrollments reach their service's secrets alone.
-	Operator     string
+	Operator string
+	// Issuer is the URL of the BROKER_K8S_OIDC_ISSUER issuer that signed a Kubernetes
+	// ServiceAccount's token (IssuerURL), which the credential records so that AuthenticateLauncher
+	// holds it to the issuers its BROKER_SERVICE_LOGINS entry names. "" for a machine's login and a
+	// person's sign-in, whose tokens are Google's and whose credentials record none.
+	Issuer       string
 	TokenExpires time.Time
 	Thumbprint   string
 	JWK          json.RawMessage
@@ -544,6 +561,10 @@ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.U
 // target cannot match it; such a pod claims that row for itself on its next login, by its
 // subject and the key the login signed with, and keeps its id, rather than being refused its own
 // key for as long as the row lives.
+//
+// The credential, and the launcher_credential.token_login audit row, record the issuer whose
+// token made it (login.Issuer), so a subject that logs in from another cluster moves its
+// credential to that cluster's issuer.
 func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
 	var operator *string
 	if login.Operator != "" {
@@ -603,20 +624,20 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 		}
 	}
 	var id uuid.UUID
-	if err := tx.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, record_id, subject, pod_uid, expires_at)
-		values ($1, $2, $3, $4, $5, $6, null, $7, nullif($8::text,''), $9)
+	if err := tx.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, record_id, subject, pod_uid, issuer, expires_at)
+		values ($1, $2, $3, $4, $5, $6, null, $7, nullif($8::text,''), nullif($9::text,''), $10)
 		on conflict `+conflict+`
 		do update set operator=excluded.operator, service=excluded.service, host=excluded.host,
 			key_thumbprint=excluded.key_thumbprint, public_jwk=excluded.public_jwk,
-			pod_uid=excluded.pod_uid, expires_at=excluded.expires_at
+			pod_uid=excluded.pod_uid, issuer=excluded.issuer, expires_at=excluded.expires_at
 		returning id`,
-		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Expires).Scan(&id); err != nil {
+		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Issuer, login.Expires).Scan(&id); err != nil {
 		return uuid.Nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.token_login',$1,
 		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'service',$3::text,'subject',$4::text,'pod_uid',nullif($5::text,''),
-			'operator',nullif($6::text,''),'key_thumbprint',$7::text,'expires_at',$8::timestamptz,'token_expires_at',$9::timestamptz)))`,
-		record.LauncherActor(id.String()), id.String(), login.Service, login.Subject, login.PodUID, login.Operator,
+			'operator',nullif($6::text,''),'issuer',nullif($7::text,''),'key_thumbprint',$8::text,'expires_at',$9::timestamptz,'token_expires_at',$10::timestamptz)))`,
+		record.LauncherActor(id.String()), id.String(), login.Service, login.Subject, login.PodUID, login.Operator, login.Issuer,
 		login.Thumbprint, login.Expires, login.TokenExpires); err != nil {
 		return uuid.Nil, err
 	}
@@ -666,7 +687,8 @@ func NewChainVerifier(st *store.Store, audience string, skew time.Duration) *rec
 // never authenticates. A credential a token login issued (IssueTokenLoginTx, its subject set,
 // and so its service, as the table's check constraint holds) authenticates while its subject is
 // still listed for its service (tokenLoginListed), so removing an account from
-// BROKER_SERVICE_LOGINS or BROKER_VM_SERVICES ends its credential at its next call. A Dispatch
+// BROKER_SERVICE_LOGINS or BROKER_VM_SERVICES ends its credential at its next call, as does an
+// entry that stops naming the issuer whose token made the credential. A Dispatch
 // sign-in's credential (dispatch_scopes set, oauthwire.ScopeDispatch) never authenticates a
 // launcher proof: its person approved it for Dispatch alone, so it enrolls no session and reads no
 // secret. Its own device grant never comes here: the device code grant locks its row through
@@ -680,11 +702,11 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return "", false, nil
 	}
 	var thumbprint string
-	var recordID, service, subject *string
+	var recordID, service, subject, issuer *string
 	var dispatchScopes *[]string
 	var expiresAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
-		Scan(&thumbprint, &recordID, &service, &subject, &dispatchScopes, &expiresAt)
+	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
+		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &dispatchScopes, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -695,7 +717,7 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return "", false, nil
 	}
 	if subject != nil {
-		if !s.tokenLoginListed(*subject, *service) {
+		if !s.tokenLoginListed(*subject, *service, issuer) {
 			return "", false, nil
 		}
 		return thumbprint, true, nil
@@ -712,6 +734,14 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	return thumbprint, true, nil
 }
 
+// tokenLoginListed reports whether a token login's subject still logs in as service: a machine
+// and a person's sign-in on one while the entry of that box's account still lists it for that
+// service, and a Kubernetes ServiceAccount while BROKER_SERVICE_LOGINS names it for that service
+// and names the issuer whose token made the credential, the URL issuer is (loginIssuerNamed).
+// Which of these a subject is, and the account a machine's and a sign-in's carry, are one reading
+// (Subjects.ReadSubject). A machine's and a sign-in's credential record no issuer, since Google
+// signed their tokens, and issuer is not read for them.
+//
 // A machine's own test is the account alone, because the account is what a listed identity is:
 // where the machine runs, and which of two machines of one account this is, were decided by the
 // entry when the exchange minted the credential, and the subject keeps only enough to tell the
@@ -725,13 +755,35 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 // but the revoke itself, which ends that credential in the transaction it revokes the sign-in in
 // (RevokePersonSignIn): "listed" is a question about the configuration, and a revoke is a fact
 // about the row.
-func (s *Service) tokenLoginListed(subject, service string) bool {
+func (s *Service) tokenLoginListed(subject, service string, issuer *string) bool {
 	if read := s.Subjects.ReadSubject(subject); read.Kind != identity.SubjectOther {
 		listing, listed := s.Policy.Listed(read.Principal)
 		return listed && listing.Service == service
 	}
 	login, found := s.ServiceLogins[subject]
-	return found && login.Service == service
+	return found && login.Service == service && s.loginIssuerNamed(login.Issuers, issuer)
+}
+
+// loginIssuerNamed reports whether issuer, the URL a token login's credential records, is the URL
+// of one of names, the issuers its BROKER_SERVICE_LOGINS entry names (oidc.NamesIssuer). A
+// credential that records none was made before credentials recorded one, when
+// BROKER_K8S_OIDC_ISSUER named one issuer, which stays its first; an issuer the setting no longer
+// holds is one no entry names (oidc.IssuerName).
+func (s *Service) loginIssuerNamed(names []string, issuer *string) bool {
+	name, ok := oidc.IssuerName(s.Issuers, issuer)
+	return ok && oidc.NamesIssuer(names, name)
+}
+
+// IssuerURL is the URL of the issuer of Issuers named name, the name a verified token's claims
+// carry (identity.AccountClaims.Issuer), which a credential or an enrollment records, and "" where
+// Issuers holds no issuer of that name.
+func (s *Service) IssuerURL(name string) string {
+	for _, issuer := range s.Issuers {
+		if issuer.Name == name {
+			return issuer.URL
+		}
+	}
+	return ""
 }
 
 // CredentialForKey loads a launcher credential's own identity (operator, service, host, and a
@@ -870,7 +922,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
 			return Enrollment{}, err
 		}
-		in.Subject = &claims.Subject
+		in.Subject, in.issuer = &claims.Subject, nullable(s.IssuerURL(claims.Issuer))
 	}
 	// The list is held sorted, the one order a credential's list takes (oauthwire.ValidProjects),
 	// so a caller's order is no refusal and two spellings of one list are one list.
@@ -1046,10 +1098,11 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	}
 	// pod_token_renewed_at starts null on every row, a pod's included: the first renewal carrying
 	// the pod's token sets it, and from then on Renew refuses a token-less renewal from every live
-	// enrollment naming that pod UID (podTokenRatcheted).
-	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'))`,
-		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects)
+	// enrollment naming that pod UID (podTokenRatcheted). A pod's row records the issuer whose
+	// token proved its subject; every other kind's records none.
+	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15)`,
+		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer)
 	if store.IsUniqueViolation(err) {
 		// The failed insert aborted tx, which still holds its pooled connection. Release it before
 		// recovery asks the pool for one: holding one connection while waiting for a second is how
@@ -2430,7 +2483,8 @@ func (s *Service) machineCredential(cred Credential) bool {
 // credential's service (tokenLoginListed). Otherwise it answers the refusal that names which,
 // ErrMachineLoginEnded or ErrSignInCredentialEnded. Every other session, a pod's and one under a
 // machine login a person approved, is held to nothing here, and is nil. A sign-in's credential
-// with no service fails the listing, since no account can be listed for none.
+// with no service fails the listing, since no account can be listed for none. Neither credential
+// records an issuer, a machine's and a sign-in's tokens being Google's, so the listing reads none.
 func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive bool) error {
 	if kind != "session" {
 		return nil
@@ -2444,7 +2498,7 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 	default:
 		return nil
 	}
-	if credLive && cred.Service != nil && s.tokenLoginListed(*cred.Subject, *cred.Service) {
+	if credLive && cred.Service != nil && s.tokenLoginListed(*cred.Subject, *cred.Service, nil) {
 		return nil
 	}
 	return ended
