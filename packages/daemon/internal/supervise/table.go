@@ -2861,15 +2861,24 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // the task: a refused task taken back is one the stop owes the role a launch for, and a finished
 // one is retired by the settle that follows every decision (Handle).
 //
-// A result that says the turn ran with no provider error makes final what the task's confirmation
-// credited of news of the approved design: the delivery is marked so (Delivery.Ran), and the write
-// that records the mark folds the copy into the told rows (the claim store's settleDesignNews), so
-// the retirement that follows ends nothing of it. Until then the credit is the delivery's own row,
-// so a task a newer one replaced while its turn still ran, or whose turn ended in a provider error
-// that the fence then dropped as stale, owes its news again once that row goes. A write of the mark
-// that fails leaves the delivery unsaved, and settle's next write of it folds the copy then. A task
-// this result confirms is confirmed with the news its own prompt carried (promptNews), or, for a
-// prompt this daemon did not see acknowledged, the copy the task holds.
+// A result that says the turn ran with no provider error is stored with the task, news of the
+// approved design or none: the delivery is marked so (Delivery.Ran), and the write that records the
+// mark (putPending) is what tells a confirmation that rests on its prompt's result from one that
+// rests on its turn alone once the machine is built again from the store (a daemon start, the read
+// after a refused claim write), since the same fact in memory (Machine.ranTask) is gone by then.
+// Where the confirmation credited news (Delivery.Carried), the result makes that credit final, and
+// the same write folds the copy into the told rows (the claim store's settleDesignNews), so the
+// retirement that follows ends nothing of it; on a delivery with no copy it folds nothing. Until
+// then the credit is the delivery's own row, so a task a newer one replaced while its turn still
+// ran, or whose turn ended in a provider error that the fence then dropped as stale, owes its news
+// again once that row goes. A write of the mark that the rule owes — the store away, or the window
+// after a refused write's read (withheld) — leaves the delivery unsaved (saved), and the decision
+// goes on as the result decided it: settle's next write of the delivery, in this decision or the
+// next, records the mark and folds the copy then, and a retirement made before any such write lands
+// ends the credit with the row, so the news is told again. A write the rule refuses ends the
+// decision, and the machine built again over the row reads no result of the task (settleRefusal).
+// A task this result confirms is confirmed with the news its own prompt carried (promptNews), or,
+// for a prompt this daemon did not see acknowledged, the copy the task holds.
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
@@ -2939,22 +2948,25 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	if p := m.claim.Pending; len(p.Carried) > 0 && !p.Ran {
+	// The result is stored for every task (Delivery.Ran). An owed write leaves the delivery unsaved
+	// for settle and the decision goes on; a refused one ends it (settleRefusal).
+	var unsaved error
+	if p := m.claim.Pending; !p.Ran {
 		p.Ran = true
-		if err := m.putPending(ctx); err != nil {
-			return err
+		if unsaved = m.putPending(ctx); unsaved != nil && m.refusal != nil {
+			return unsaved
 		}
 	}
 	if m.claim.State == StateWorking {
-		return m.sendPending(ctx)
+		return errors.Join(unsaved, m.sendPending(ctx))
 	}
 	if m.pauseHoldAtResult() {
-		return m.suspendHeld(ctx)
+		return errors.Join(unsaved, m.suspendHeld(ctx))
 	}
 	if err := m.settle(ctx); err != nil {
-		return err
+		return errors.Join(unsaved, err)
 	}
-	return m.afterTurn(ctx)
+	return errors.Join(unsaved, m.afterTurn(ctx))
 }
 
 // waitedOutAnswer is the answer, with no turn run, of a prompt of the task whose wait for its turn

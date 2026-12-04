@@ -45,8 +45,13 @@ var _ supervise.Store = (*Store)(nil)
 // Whether the delivery is a task of news alone (supervise.Delivery.NewsOnly) is the delivery's own
 // column (news_only), written and read beside the news it carries, so no writer of that news can
 // drop the mark. What the prompt a confirmation answers carried of that news
-// (supervise.Delivery.Carried), and whether that turn's result said it ran (supervise.Delivery.Ran),
-// are read beside both (carried_news and carried_ran, design_news_told.go).
+// (supervise.Delivery.Carried) is read beside both (carried_news, design_news_told.go), and so is
+// whether that turn's result said it ran (supervise.Delivery.Ran, carried_ran). The machine writes
+// that mark at every clean result of a task, news or none, so a machine built from this read (a
+// daemon start, the read after a refused claim write) tells a confirmation its prompt's result
+// backs from one that rests on its turn alone. The column keeps the name of the news it was first
+// written for, and only a delivery with a copy holds a credit for the mark to make final
+// (settleDesignNews).
 //
 // The two cause columns are read beside held_for, which says whether a `provider_error` either of
 // them holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three
@@ -1018,10 +1023,12 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // this delivery id, taking each from the start row that claimed it and from whatever id the
 // claim's previous delivery held it under; the write that records the confirmation tells them.
 // The news a prompt of it carried (Delivery.Carried) is the delivery's credit while the row holds
-// a confirmation, which the readers of what an audience took read from the row; the write of a
-// final credit (Delivery.Ran) folds it into the told rows (settleDesignNews). Each rendering of its
-// news takes the next mark of the order of opening writes when it is first written, and the copy
-// keeps the mark of the rendering it copies (deliveryMarks).
+// a confirmation, which the readers of what an audience took read from the row; the write that
+// records the turn's clean result (Delivery.Ran, carried_ran), which the machine makes for every
+// task, makes that credit final and folds it into the told rows (settleDesignNews), and on a
+// delivery with no copy folds nothing. Each rendering of its news takes the next mark of the order
+// of opening writes when it is first written, and the copy keeps the mark of the rendering it
+// copies (deliveryMarks).
 // All of it is in the caller's transaction, so no row is ever held by a delivery the store does
 // not hold, and no confirmation commits without telling what it confirmed.
 //

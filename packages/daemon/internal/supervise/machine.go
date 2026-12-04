@@ -3853,23 +3853,41 @@ func timesADelivery(kind TimerKind) bool {
 // (promptResulted), so an acknowledgement after it would wait on a result that has come already,
 // and with the task held, nothing would retire it; an answer that ran none took the task back
 // under a new id, which may go from here.
+//
+// The outcome of a send this machine no longer holds is moot the same way where it names the
+// pending delivery and that delivery holds its result (Delivery.Ran): a send that a rebuild from
+// the store forgot (giveBackHeld) after its task's clean result was stored, or that a let-go
+// forgot (letGo) after that result came. Its acknowledgement would add a wait for a result that
+// came already (takeAck), so the turn's end would retire nothing, and its refusal would take back
+// a confirmation the result backs (refused), so the task would go out a second time; so it is
+// dropped as stale (dropStale), and the turn's end retires the task as the result left it. For the
+// machine's own send the mark adds nothing: the result that stored it marked that send answered
+// (sending.resulted). The mark counts only on a confirmed delivery, the only one promptResulted
+// marks, so a mark that a release older than the column left standing on a later delivery of the
+// claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
+// Delivery.credit).
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string) (bool, error) {
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
 		m.send = nil
 	}
-	if !resulted && generation == m.claim.Generation && pendingID(m.claim.Pending) == deliveryID {
+	p := m.claim.Pending
+	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
+	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
 		return true, nil
 	}
 	if own {
 		m.helloDuringSend = false
 		return false, m.sendPending(ctx)
 	}
-	if generation != m.claim.Generation {
+	switch {
+	case generation != m.claim.Generation:
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
-	} else {
-		m.dropStale(event, "delivery", deliveryID, pendingID(m.claim.Pending))
+	case ran:
+		m.dropStale(event, "result", deliveryID, "ran")
+	default:
+		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
 	return false, nil
 }

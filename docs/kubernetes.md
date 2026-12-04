@@ -4205,7 +4205,12 @@ The task's text still holds that news, and a delivery that carries no copy holds
 A confirmed delivery's copy goes too.
 Where its turn's result had not yet said the turn ran, that copy was the delivery's credit, the only record that the holder took that news, so the fourth statement gives that credit back, and this release tells that news again after the roll forward: told twice, never lost.
 Where the result had come (`carried_ran`), the write that recorded it folded the copy into `design_news_told`, and that stands.
-The earlier release writes neither `carried_news` nor `carried_ran`, so after the fourth statement no row holds a copy for a roll forward to count, and a `carried_ran` it leaves standing on a row with no copy counts for nothing.
+The earlier release writes neither `carried_news` nor `carried_ran`, so after the fourth statement no row holds a copy for a roll forward to count.
+From the release whose daemon waits for a task's own result after it builds a claim from the store, `carried_ran` records that the result of the prompt whose turn confirmed the delivery said the turn ran with no provider error, for every task, news or none, and that daemon reads a confirmation that holds it as backed by that result (`supervise.Delivery.Ran`).
+A rollback from that release to this one, or to another release that names the column, leaves no stale mark: such a release writes the column at every delivery write and sets it only where a result made a copy's credit final, so it writes `false` for each task it sends with no news, and no mark outlives the delivery it was written for.
+A release before `20261119203047` does not name the column, and the fourth statement leaves the column as it stands, so the earlier release can leave a `true` standing on a later delivery that it writes over the same claim's row.
+That mark counts for no news, since the row holds no copy for it to make final.
+After a roll forward, such a delivery that the earlier release confirmed reads as backed by a result, so its turn's end retires it, as every release before the one that waits for the result does; one it left unconfirmed loses the mark at its acknowledgement or its confirmation.
 
 The four statements leave the two keys that the project pause adds to a `start` row, `wakeKind` and `pause`, where they stand: a news-only start carries neither, and the release of the project pause decodes both.
 A rollback that also goes past the project pause, to a release before both, runs these four statements first.

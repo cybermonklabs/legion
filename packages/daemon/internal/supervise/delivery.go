@@ -255,10 +255,19 @@ type Delivery struct {
 	// the turn's result says the turn ran, which makes the credit final (Ran).
 	Carried []byte
 	// Ran says the result of the prompt whose turn this delivery's confirmation took said that turn
-	// ran with no provider error (promptResulted): the agent read what Carried credits, so the
-	// credit is final, and the write that records Ran folds it into the told rows (the claim store's
-	// settleDesignNews), where it outlives the delivery. It is set only on a confirmed delivery with
-	// a copy, and it goes with the copy: every write of Carried writes it false (credit).
+	// ran with no provider error (promptResulted), which writes it at that result for every task,
+	// with news of the approved design or none. So the stored row tells a confirmation that rests on
+	// its prompt's result from one that rests on its turn alone, and a machine built again from the
+	// store (a daemon start, the read after a refused claim write) still holds that fact where the
+	// same fact in memory (Machine.ranTask, memory only) is gone; the outcome of a send such a
+	// rebuild forgot is moot for a delivery that holds it (fenceOutcome). For a task with a copy, the
+	// agent read what Carried credits, so the credit is final, and the write that records Ran folds
+	// it into the told rows (the claim store's settleDesignNews), where it outlives the delivery; on
+	// a delivery with no copy that write folds nothing. It is set only on a confirmed delivery, and
+	// it goes with the confirmation as it goes with the copy: every write of Carried writes it false
+	// (credit), so a confirmation (confirmCarrying) starts with none, and every take-back of one
+	// clears it (takeBackConfirmation, takeBackInterrupted), so the result of an earlier
+	// confirmation never backs a later one.
 	Ran bool
 	// NewsOnly says the task was queued for news of the approved design alone
 	// (RequestDeliver.NewsOnly, the daemon's news-only start). It names its member's phase and run,
@@ -2883,7 +2892,8 @@ func (m *Machine) copyTurnNews(p *Delivery) bool {
 // of the copy writes it — a confirmation (confirmCarrying), the writer of an unconfirmed copy
 // (copyTurnNews) and a let-go's take-back of a confirmation (interrupted), which drops the copy
 // and with it the credit the confirmation held — so no copy is ever written beside a stale mark
-// that it is final.
+// that it is final, and no confirmation, made or taken back, keeps the result an earlier one
+// recorded.
 func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
 }
