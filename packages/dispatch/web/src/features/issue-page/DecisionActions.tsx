@@ -281,7 +281,8 @@ function DecisionControls({
   // again; none where that request is not a Change's.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
   // Whether a Change of this decision is out: a press of the form or of a kept Change's Send, or
-  // a kept Change made again (`keptPending`). Every Send holds while it is.
+  // a kept Change of it that is out (`keptPending`) - made again by a Retry, these controls',
+  // another surface's or Pending changes', or resumed by a reload. Every Send holds while it is.
   const pending = send.isPending || send.keptPending;
   /** Posts `input` as a Change; `sent` runs once it lands. */
   const sendChange = (input: ChangeInput, sent?: () => void) => {

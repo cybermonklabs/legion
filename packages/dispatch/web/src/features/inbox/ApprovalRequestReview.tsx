@@ -298,8 +298,9 @@ export function ApprovalRequestReview({
     ownRefusal === undefined
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
-  // A kept Approve the column made again (`kept.retry()`) holds Approve as its own press does
-  // while it is out: a press then would send a second approval under a new key.
+  // A kept Approve of this request that is out (`keptPending`) - made again by a Retry, the
+  // column's, another surface's or Pending changes', or resumed by a reload - holds Approve as its
+  // own press does while it is out: a press then would send a second approval under a new key.
   const pending = approve.isPending || approve.keptPending;
   return (
     <>

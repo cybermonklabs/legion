@@ -321,8 +321,9 @@ export function AskReplyComposer({
     subject: (press: ReplyPress) => replySubject(press.ask.id),
     target: () => undefined,
   });
-  // A kept reply the composer made again (`kept.retry()`) holds the composer as its own send
-  // does while it is out: Reply then would post the same words a second time under a new key.
+  // A kept reply to this ask that is out (`keptPending`) - made again by a Retry, the composer's,
+  // another surface's or Pending changes', or resumed by a reload - holds the composer as its own
+  // send does while it is out: Reply then would post the same words a second time under a new key.
   const sending = mutationSending || submit.keptPending;
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);

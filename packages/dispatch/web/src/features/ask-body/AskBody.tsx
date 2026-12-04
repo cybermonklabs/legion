@@ -318,7 +318,9 @@ export function AskBody({
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
-  /** Whether this body's answer is out: its own press, or a kept answer it made again. */
+  /** Whether this body's answer is out: its own press, or a kept answer of its ask that is out
+   *  (`keptPending`) - made again by a Retry, this body's, another surface's or Pending changes',
+   *  or resumed by a reload. */
   const answering = mutation.isPending || mutation.keptPending;
   /** Whether this body's question back is out, the same way. */
   const askingBack = clarification.isPending || clarification.keptPending;

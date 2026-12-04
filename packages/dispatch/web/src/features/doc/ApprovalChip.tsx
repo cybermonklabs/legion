@@ -575,8 +575,10 @@ export function ApprovalChip({
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
-  // A kept review the chip made again (`kept.retry()`) holds the chip's actions as its own press
-  // does while it is out: a press then would send a second review under a new key.
+  // A kept review of this document that is out (`keptPending`) - made again by a Retry, the
+  // chip's, another surface's or Pending changes', or resumed by a reload - holds the chip's
+  // actions as its own press does while it is out: a press then would send a second review under
+  // a new key.
   const pending = review.isPending || review.keptPending;
 
   // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's

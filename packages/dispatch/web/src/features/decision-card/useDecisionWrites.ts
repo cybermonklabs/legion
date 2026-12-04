@@ -114,7 +114,9 @@ export function useDecisionWrites({
             // The words a kept Change carried, read back from the request it was kept as.
             kept:
               kept === undefined ? undefined : { ...kept, body: changeInputOf(kept.body)?.body },
-            // A kept Change the card made again (`kept.retry()`) holds Send as its own does.
+            // A kept Change of this decision that is out (`keptPending`) - made again by a Retry,
+            // the card's, another surface's or Pending changes', or resumed by a reload - holds
+            // Send as its own does.
             pending: reading || send.isPending || send.keptPending,
             quote,
           },

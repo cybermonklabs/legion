@@ -147,7 +147,9 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
             retry: kept.retry,
           },
     liveAskId: livePress(mutation)?.ask.id,
-    // A kept hand-on the control made again holds it as its own press does while it is out.
+    // A kept hand-on of this ask that is out (`keptPending`) - made again by a Retry, the
+    // control's, another surface's or Pending changes', or resumed by a reload - holds it as its
+    // own press does while it is out.
     pending: mutation.isPending || mutation.keptPending,
     retry: mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),

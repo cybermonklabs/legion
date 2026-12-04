@@ -40,6 +40,7 @@ import {
   saveCommentEdit,
   sendAttempt,
   sendKind,
+  sendMethod,
 } from "./send-request";
 
 /** A held send's draft as its composer restores it: the text, a suggestion's replacement, and
@@ -657,8 +658,7 @@ export class HeldSends {
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
-        // A comment's edit is its `PATCH`; every other send is a `POST` (`sendAttempt`).
-        method: request.edit === undefined ? "POST" : "PATCH",
+        method: sendMethod(request),
         write: sendAttempt(request),
       })
       .catch(() => {});

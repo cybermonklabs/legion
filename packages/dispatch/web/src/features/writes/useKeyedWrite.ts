@@ -277,13 +277,15 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  one the store holds no request of, whose method no surface could say. */
   readonly kept: KeptSurfaceWrite | undefined;
   /** Whether a kept write of `drawnFor` is out - waiting its turn, sending or late - that no
-   *  press of this instance made: one a reload took up (`Write.resumed`), made again by whichever
-   *  surface's Retry or Pending changes' own, or one this surface made again (`kept.retry()`).
-   *  Every surface drawn for the subject is then pending in all but name, so its controls hold as
-   *  they hold for `isPending`, and a press then would send the same words a second time under a
-   *  new key. Another instance's own press that no reload took up is none of this one's: the
-   *  drawer's Inbox shares the subject of its dismissals with the page's, and a dismissal in one
-   *  holds no press of the other. */
+   *  press of this instance made: one a reload took up (`Write.resumed`) and made again on its
+   *  own, or made again by a Retry - this surface's (`kept.retry()`), another surface's or
+   *  Pending changes' own. Every surface drawn for the subject is then pending in all but name:
+   *  one whose press would send the same words a second time under a new key holds its controls
+   *  as it holds them for `isPending`, while one whose every press names a change of its own -
+   *  the Inbox's Dismiss - reads none of it, and its press waits behind the kept write in their
+   *  target's line. Another instance's own press that no reload took up is none of this one's:
+   *  the drawer's Inbox shares the subject of its dismissals with the page's, and a dismissal in
+   *  one is no kept write of the other. */
   readonly keptPending: boolean;
   /** The request of the kept write `keptPending` is of, as the store holds it
    *  (`Writes.requestOf`), which a surface reads which way that write goes from - a `DELETE`, or

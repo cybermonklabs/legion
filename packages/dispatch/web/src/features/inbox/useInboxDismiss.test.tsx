@@ -1,13 +1,15 @@
 /**
  * The Inbox's Dismiss across a reload: a press a reload ended without Dispatch's verdict is the
  * list's to say, not sent or not confirmed, with its Retry under the press's own key
- * (`useInboxDismiss`'s `kept`).
+ * (`useInboxDismiss`'s `kept`), and a press made while a kept one is out waits behind it and goes
+ * out after it.
  */
 
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
@@ -19,7 +21,12 @@ import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AS_OF, renderInbox, seedInbox } from "./dismiss-fixture";
-import { dismissKeptText, inboxDismissBody } from "./useInboxDismiss";
+import {
+  dismissKeptText,
+  dismissThreadRow,
+  inboxDismissBody,
+  useInboxDismiss,
+} from "./useInboxDismiss";
 
 // A thread row's controls are named after its subject's plain-text reading, which reads nothing
 // until the lazy Markdown engine has loaded: the file loads it before its first row.
@@ -188,10 +195,20 @@ test("nothing went out: a Move to Inbox under the narrowing a reload interrupted
   );
 });
 
-// A kept dismissal the list made again is the list's own press in all but name while it is out:
-// its row is back on the page since the reload, and a Dismiss of it then sends nothing, so the
-// same change never goes a second time under a new key.
-test("a kept dismissal's Retry that is out takes no Dismiss of its row", async () => {
+/** `useInboxDismiss` of the Inbox over `client`, as the list draws it. */
+function renderDismissOver(client: QueryClient) {
+  return renderHook(() => useInboxDismiss({ show: "inbox" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
+// A kept dismissal that is out holds no press of the list: after a reload that made one again on
+// its own, a Dismiss of another thread is the reader's own press, kept in this tab. It waits
+// behind the kept one in the one line every dismissal goes out in, its rows pending meanwhile,
+// and goes out once the kept one lands, so nothing the reader pressed is dropped.
+test("a Dismiss of another thread while a kept dismissal is out waits behind it with its rows pending, and goes out once the kept one lands", async () => {
   const dismissed = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
   const before = seededPage(signedInClient());
   const first = renderInbox(before);
@@ -207,24 +224,51 @@ test("a kept dismissal's Retry that is out takes no Dismiss of its row", async (
     writesOf(before).clear();
   }
 
-  const { client, writes } = reloadWith(key, kept);
-  const second = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
+  // Page 2, a moment after the press: the reload makes the kept dismissal again on its own, and
+  // Dispatch is slow to answer it.
+  const keptLanded = Promise.withResolvers<InboxDismissResponse>();
+  dismissed.mockImplementation(() => keptLanded.promise);
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+  const client = seededPage(signedInClient());
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const hook = renderDismissOver(client);
   try {
-    const alert = await keptLine();
-    const landed = Promise.withResolvers<InboxDismissResponse>();
-    dismissed.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
     expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
+    expect(writes.rows()).toMatchObject([{ key, resumed: true, status: "sending" }]);
 
-    await dismissRow("reply:c1");
+    const pressLanded = Promise.withResolvers<InboxDismissResponse>();
+    dismissed.mockImplementation(() => pressLanded.promise);
+    const press = dismissThreadRow(replyRow("c9"));
+    await act(async () => hook.result.current.submit({ rows: [press] }));
+    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    // The press is kept in this tab and waits its turn: nothing of it goes out while the kept
+    // dismissal is out.
+    await waitFor(() =>
+      expect(writes.rows()).toMatchObject([
+        { key, status: "sending" },
+        { sent: false, status: "queued", subject: "dismiss:inbox" },
+      ])
+    );
     expect(dismissed).toHaveBeenCalledTimes(2);
 
-    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
-    await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
-    expect(dismissed).toHaveBeenCalledTimes(2);
+    await act(async () => keptLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
+    // Kept first, then the press, under a key of its own.
+    expect(dismissed.mock.calls.slice(1).map(([body]) => body)).toEqual([
+      inboxDismissBody({ rows: [dismissThreadRow(replyRow("c1"))] }),
+      inboxDismissBody({ rows: [press] }),
+    ]);
+    expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
+    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+
+    await act(async () => pressLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await waitFor(() => expect(hook.result.current.pending.size).toBe(0));
+    expect(dismissed).toHaveBeenCalledTimes(3);
+    expect(writes.rows()).toEqual([]);
   } finally {
-    second.unmount();
+    hook.unmount();
     writes.clear();
   }
 });

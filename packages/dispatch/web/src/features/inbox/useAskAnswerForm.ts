@@ -626,8 +626,10 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  // A kept write the card made again (`keptPending`) holds the form as its own press does: a
-  // press while it is out would send the same words a second time under a new key.
+  // A kept answer or question back of this ask that is out (`keptPending`) - made again by a
+  // Retry, the card's, another surface's or Pending changes', or resumed by a reload - holds the
+  // form as its own press does: a press while it is out would send the same words a second time
+  // under a new key.
   const isSubmitting =
     mutation.isPending ||
     mutation.keptPending ||

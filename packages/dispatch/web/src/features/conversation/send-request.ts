@@ -1,4 +1,4 @@
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
@@ -154,6 +154,13 @@ export function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
     (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
     ? "message"
     : "comment";
+}
+
+/** The method of the request `request` makes (`sendAttempt`): a comment's edit is its `PATCH`,
+ *  and every other send a `POST`. Its write is made under that method (`HeldSends.send`), and its
+ *  composer says by it what a Retry of it does (`stoppedWriteNote`). */
+export function sendMethod(request: SentRequest): WriteMethod {
+  return request.edit === undefined ? "POST" : "PATCH";
 }
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
