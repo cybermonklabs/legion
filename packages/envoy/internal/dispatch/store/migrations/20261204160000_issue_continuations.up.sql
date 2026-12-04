@@ -1,4 +1,4 @@
--- 20261204012251_issue_continuations.up.sql
+-- 20261204160000_issue_continuations.up.sql
 --
 -- The kept lists of the continued /api/v2 issue lists (dispatch://INFRA-7641/spec, "The tables").
 -- A first page of GET /api/v2/issues or GET /api/v2/projects/{key}/issues sent with

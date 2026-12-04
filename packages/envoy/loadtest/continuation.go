@@ -68,7 +68,7 @@ const (
 	// continuationHealthzReads is how many reads of /healthz, each over a new connection, the
 	// check makes on each side of its walk.
 	continuationHealthzReads = 30
-	// headerTable and keysTable are the continuation tables (migration 20261204012251).
+	// headerTable and keysTable are the continuation tables (migration 20261204160000).
 	headerTable = "issue_continuations"
 	keysTable   = "issue_continuation_keys"
 	// continuationProjectName is the name of the list of one project (newContinuationProjectList).

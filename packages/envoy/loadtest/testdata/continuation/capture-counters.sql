@@ -39,7 +39,7 @@
 \o /dev/null
 set client_min_messages = warning;
 
-\ir ../../../internal/dispatch/store/migrations/20261204012251_issue_continuations.up.sql
+\ir ../../../internal/dispatch/store/migrations/20261204160000_issue_continuations.up.sql
 \ir ../../../internal/dispatch/store/migrations/0115_duty_passes.up.sql
 
 \set cid '7641c0de-0000-4000-8000-000000000011'
