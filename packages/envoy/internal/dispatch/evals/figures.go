@@ -473,9 +473,12 @@ func (g *figureGroup) dayFigure(day time.Time) ([]byte, int64, bool) {
 // foldEnds folds the group's stored figures of each end day from first through last, of evalID in
 // cut, as the figures walk folds them: the range of each of FigureLengths that ends on it, each
 // into ranged, and the day before it, into daily, each where it holds a row of the group
-// (figureEnds.keys of endsThrough).
-func (g *figureGroup) foldEnds(evalID string, cut figureCut, first, last time.Time, ranged func(rangeFigureRow), daily func(dayFigureRow)) {
-	endsThrough(first, last).keys(evalID, cut, func(key rangeFigureKey) {
+// (figureEnds.keys of endsThrough). The fold runs in Go, which no cancel ends, so it checks ctx
+// between end days, before each end day's ranges and before the day rows (keys), and at a cancel
+// it stops and answers ctx's error: a person's write's cancel of a rebuild's run (stageFigures)
+// stops the fold of an eval of a cut before its next end day.
+func (g *figureGroup) foldEnds(ctx context.Context, evalID string, cut figureCut, first, last time.Time, ranged func(rangeFigureRow), daily func(dayFigureRow)) error {
+	return endsThrough(first, last).keys(ctx, evalID, cut, func(key rangeFigureKey) {
 		if figures, oldest, held := g.rangeFigure(key.days, key.end); held {
 			ranged(rangeFigureRow{rangeFigureKey: key, key: g.key, figures: figures, oldest: oldest})
 		}
@@ -535,16 +538,41 @@ func (f figureEnds) holds(end time.Time) bool {
 // keys calls ranged with the key of each range f names of evalID in cut, for each of its end days
 // in day order the range of each of FigureLengths that ends on it, and then daily with the key of
 // each of its days, in day order: what a fold of f folds of one eval's group of rows
-// (figureGroup.foldEnds, figurePlan.addEnds).
-func (f figureEnds) keys(evalID string, cut figureCut, ranged func(rangeFigureKey), daily func(dayFigureKey)) {
+// (figureGroup.foldEnds, figurePlan.addEnds). It checks ctx for a cancel (endCheck) before each end
+// day's ranges and before the days, and at a cancel stops and answers ctx's error, so the fold
+// whose keys it names stops between two end days; it answers nil where no cancel came.
+func (f figureEnds) keys(ctx context.Context, evalID string, cut figureCut, ranged func(rangeFigureKey), daily func(dayFigureKey)) error {
 	for end := range f.endDays() {
+		if err := endCheck(ctx, cut, evalID, end, f.last); err != nil {
+			return err
+		}
 		for _, n := range FigureLengths {
 			ranged(rangeFigureKey{repo: cut.repo, days: n, end: end, eval: evalID, deployRepo: cut.deployRepo})
 		}
 	}
+	if err := endCheck(ctx, cut, evalID, time.Time{}, f.last); err != nil {
+		return err
+	}
 	for day := f.days.From; day.Before(f.days.To); day = day.AddDate(0, 0, 1) {
 		daily(dayFigureKey{repo: cut.repo, day: day, eval: evalID, deployRepo: cut.deployRepo})
 	}
+	return nil
+}
+
+// foldEndHook, nil in production, is called by figureEnds.keys in the context it checks just
+// before each of its checks for a cancel (endCheck), with the cut, the eval, the end day whose
+// ranges it names next, the zero time before it names the days, and the last of its end days
+// (refold_runs_test.go).
+var foldEndHook func(ctx context.Context, cut figureCut, evalID string, end, last time.Time)
+
+// endCheck is keys' check of ctx for a cancel before the ranges of end, of evalID in cut, an end
+// day of those through last, or before the days where end is the zero time: ctx's error, nil where
+// no cancel has come.
+func endCheck(ctx context.Context, cut figureCut, evalID string, end, last time.Time) error {
+	if foldEndHook != nil {
+		foldEndHook(ctx, cut, evalID, end, last)
+	}
+	return ctx.Err()
 }
 
 // rows is the days whose rows f's folds read: every day one of its ranges spans, and its days.
@@ -1141,9 +1169,10 @@ func (p *figurePlan) add(group *figureGroup, key figureGroupKey, days []time.Tim
 }
 
 // addEnds adds to p each range and day that ends names of group, the rows of evalID in cut
-// (figureEnds.keys), to fold.
+// (figureEnds.keys), to fold. A plan folds nothing, so no cancel stops it: keys checks a context no
+// cancel ends, and answers nil.
 func (p *figurePlan) addEnds(group *figureGroup, evalID string, cut figureCut, ends figureEnds) {
-	ends.keys(evalID, cut, func(key rangeFigureKey) {
+	_ = ends.keys(context.Background(), evalID, cut, func(key rangeFigureKey) {
 		p.ranges = append(p.ranges, rangeTarget{rangeFigureRow: rangeFigureRow{rangeFigureKey: key, key: group.key}, group: group})
 	}, func(key dayFigureKey) {
 		p.days = append(p.days, dayTarget{dayFigureRow: dayFigureRow{dayFigureKey: key, key: group.key}, group: group})

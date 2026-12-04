@@ -25,7 +25,8 @@ import (
 // eval of its project (recordMovedRefolds), each folded in runs of up to the pass's batch of end
 // days, with no time budget and none of them of the gap's batch, each run under the watch of a
 // person's write (rebuildBatch), which stops a run's fold of a cut before its next eval
-// (stageFigures), at most one gap of them a pass (refresh.gap).
+// (stageFigures) and an eval's fold before its next end day (figureGroup.foldEnds), at most one gap
+// of them a pass (refresh.gap).
 
 // refoldRunsBatch is the batch of the schedule the checks of the refold runs' size and bound give a
 // pass: small, so the end days of one record are more than one run.
@@ -725,6 +726,109 @@ func TestAPersonsWriteDuringACutsFoldStopsTheRunBeforeTheCutsNextEval(t *testing
 		arrival, cancelled, len(after), after, rolledBack, len(queued))
 	if len(failures) > 0 {
 		t.Fatalf("%d checks of a person's write during a cut's fold hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
+	}
+}
+
+// endFold is one call of foldEndHook: the cut, the eval, the end day whose ranges the fold folds
+// next (the zero time before its day rows), the last of its end days, and whether the work's
+// context was done as it was called.
+type endFold struct {
+	cut       figureCut
+	eval      string
+	end, last time.Time
+	done      bool
+}
+
+func (f endFold) String() string {
+	next := "its day rows"
+	if !f.end.IsZero() {
+		next = "the end day " + f.end.Format(time.DateOnly)
+	}
+	return fmt.Sprintf("%s of %s, whose end days run through %s, of the cut %q (deploy repository %q), context done %t",
+		next, f.eval, f.last.Format(time.DateOnly), f.cut.repo, f.cut.deployRepo, f.done)
+}
+
+// TestAPersonsWriteDuringAnEvalsFoldStopsItBeforeItsNextEndDay (the check between end days): over
+// the rebuild of EVAL held at its flip (holdRefoldRebuild), a default move's refold record of EVAL
+// queues its end days. The next pass's first refold run folds them, and as its fold of an eval of a
+// cut is about to fold the ranges of an end day before the last of the eval's end days
+// (foldEndHook), a person's write arrives, and the hook waits for the watch to cancel the run's
+// context. The fold then folds no end day after the cancel, nor the eval's day rows: the hook is
+// called for none, the eval's next end day among them. The pass ends yielded with the rebuild
+// building, it logs one line that it rolled a refold run back, at its fold of a cut, and every end
+// day of the run stands queued. The passes after it fold the end days and flip. It logs the folds
+// it compared, and fails where the write arrived at no end day with another after it. Red where
+// the fold of an eval checks for a cancel before it alone (endCheck answers no cancel): the fold
+// goes on through the eval's end days after the cancel. Not parallel: it sets foldEndHook, which
+// every fold of an eval calls, and reads the default logger's records.
+func TestAPersonsWriteDuringAnEvalsFoldStopsItBeforeItsNextEndDay(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "end-cancel-build", 0)
+	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
+	r.writes = NewPersonWrites()
+	guard := testwait.Context(t)
+	var arrival *endFold
+	var after []endFold
+	cancelled := false
+	foldEndHook = func(ctx context.Context, cut figureCut, evalID string, end, last time.Time) {
+		if watchOf(ctx) == nil {
+			return
+		}
+		one := endFold{cut: cut, eval: evalID, end: end, last: last, done: ctx.Err() != nil}
+		switch {
+		case arrival != nil:
+			after = append(after, one)
+			return
+		case end.IsZero() || !end.Before(last):
+			return
+		}
+		arrival = &one
+		r.writes.Note(delivery.SettingsChannel)("")
+		select {
+		case <-ctx.Done():
+			cancelled = true
+		case <-guard.Done():
+		}
+	}
+	t.Cleanup(func() { foldEndHook = nil })
+	seen := len(recorder.Records())
+	report, _ := r.pass(t)
+	foldEndHook = nil
+	if arrival == nil {
+		t.Fatal("the pass's refold run folded no end day of an eval before the last of the eval's end days, and the check needs a person's write as it begins one")
+	}
+	var failures []string
+	if !cancelled {
+		failures = append(failures, "the run's context was not done after the person's write arrived at "+arrival.String()+", before the eval's next end day")
+	}
+	if len(after) > 0 {
+		failures = append(failures, fmt.Sprintf("the fold went on %d times after the cancel, the first to %s", len(after), after[0]))
+	}
+	rolledBack := logLines(recorder.Records()[seen:], batchRolledBack)
+	if len(rolledBack) != 1 || rolledBack[0]["batch"].String() != batchRefold || rolledBack[0]["check_walk"].String() != r.project ||
+		rolledBack[0]["statement"].String() != "its fold of a cut" {
+		failures = append(failures, fmt.Sprintf("the pass logged the batches rolled back %v; want one, a refold run of %s at its fold of a cut", rolledBack, r.project))
+	}
+	if left := len(r.queuedEnds(t, rb)); left != len(queued) {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left %d end days queued, of the %d queued", left, len(queued)))
+	}
+	if !report.yielded || r.count(t, rebuildsBuilding) != 1 {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left yielded %t and %d rebuilds building; want true and 1",
+			report.yielded, r.count(t, rebuildsBuilding)))
+	}
+	for passes := 1; r.count(t, rebuildsFlipped) == 0; passes++ {
+		if passes > 10 {
+			failures = append(failures, "10 passes after the cancel left the rebuild unflipped")
+			break
+		}
+		r.pass(t)
+	}
+	t.Logf("compared the write's arrival at %s, the context done before the next end day %t, %d folds after the cancel (%v), the lines of the batches rolled back (%v) and %d queued end days",
+		arrival, cancelled, len(after), after, rolledBack, len(queued))
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of a person's write during an eval's fold hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
 	}
 }
 

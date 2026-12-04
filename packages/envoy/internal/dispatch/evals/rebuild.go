@@ -1214,8 +1214,9 @@ var foldEvalHook func(ctx context.Context, cut figureCut, evals []string, index 
 // written over the write's. Of a batch of the rebuild (rebuildBatch: a batch of a figures walk, or
 // a check run or refold run), the transaction is the batch's last, so it makes the batch's check
 // before the commit (writeWatch.beforeCommit), and the fold of its cuts stops at a person's write's
-// cancel before each cut and before each eval's fold of a cut: a cancel that arrives while a cut is
-// folded stops it before the cut's next eval.
+// cancel before each cut, before each eval's fold of a cut, and in that fold before each end day's
+// ranges and before its day rows (figureGroup.foldEnds): a cancel that arrives while an eval of a
+// cut is folded stops the fold before its next end day.
 func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, eval string, first, last time.Time, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()
 	pool := r.store.database.Pool
@@ -1269,8 +1270,9 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, e
 			return err
 		}
 		// The fold of a cut, every eval of it over every end day of the batch, runs in Go, which no
-		// cancel ends, so it stops for a person's write's cancel before each eval's fold, as the
-		// loop does before each cut.
+		// cancel ends, so it stops for a person's write's cancel before each eval's fold, and that
+		// fold before each of its end days and before its day rows (foldEnds), as the loop does
+		// before each cut.
 		folding := slices.Sorted(maps.Keys(groups))
 		for index, evalID := range folding {
 			if err := ctx.Err(); err != nil {
@@ -1279,8 +1281,10 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project, e
 			if foldEvalHook != nil {
 				foldEvalHook(ctx, cut, folding, index)
 			}
-			groups[evalID].foldEnds(evalID, cut, first, last, func(row rangeFigureRow) { built[row.rangeFigureKey] = row },
-				func(row dayFigureRow) { builtDays[row.dayFigureKey] = row })
+			if err := groups[evalID].foldEnds(ctx, evalID, cut, first, last, func(row rangeFigureRow) { built[row.rangeFigureKey] = row },
+				func(row dayFigureRow) { builtDays[row.dayFigureKey] = row }); err != nil {
+				return err
+			}
 		}
 	}
 	var ranges []stagedRange
