@@ -416,7 +416,9 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue needs no label: it runs under its tree once the root is admitted. Taking the label
+A child issue under a parent of its own project needs no label: it runs under its tree once the
+root is admitted. An issue under a parent of another project is the top of a tree of its own, and
+runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
@@ -450,8 +452,9 @@ wait on you is no reason for the controller to label or admit anything: a root y
 handed to Legion takes its place through the waiting line.
 
 A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent. An approval on a root
-that has a parent, and one that Dispatch carries in your name from an earlier one, do not queue it.
+whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
+project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
+in your name from an earlier one, do not queue it.
 Such an approval, a request for changes, and an answer or a reply on one of its asks go to the
 controller, which reads the decision. If the controller parked the root for a hold of its own, which
 it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
@@ -647,9 +650,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
 - **An implementer that completes with no pull request** is refused (`HANDOFF_NO_PULL_REQUEST`)
-  until one is open on its branch, and the daemon's read of that issue tells its architect
-  `pull-request-missing`, once per handoff commit, so an issue never waits in `implementing`
-  unnoticed.
+  until one is open on its branch, and so is one whose completion names another commit than the
+  open pull request's head. A completion the daemon held while GitHub could not be read moves its
+  issue only once the pull request stands at the completion's commit. The daemon tells its
+  architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
+  request, and each time the pull request opens or reopens, or its head moves, at a head other
+  than the completion's commit, so an issue never waits in `implementing` unnoticed.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
@@ -691,7 +697,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   writes the words to each role the hook names, between its own
   header — the hook and the move — and its own counts of the moves back, and posts
   `Legion hook <name> fired at <N> moves back: <from> to <to>. Prompted: <role>, <role>.` on the
-  issue. It gates nothing: the phase the move opened starts its worker whether a hook fired or
+  issue, which ends `Task: <id>.` for an issue with a plan, whose counts are the task's. It gates
+  nothing: the phase the move opened starts its worker whether a hook fired or
   not, and a role that reads the words answers in its own turn. A deployment that writes no
   `hooks:` key runs one shipped hook, which prompts the implementer, the tester and the reviewer
   every fifth move back of any kind to say what is in their way.

@@ -195,12 +195,53 @@ const (
 	RefusedName
 )
 
-// LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
-// carries the label: the one kind of issue whose label's setter the prepare stage and the boot
-// listing read (LabelSetter), and admission then judges, so the two sides test one predicate.
+// LabelledTriageRoot says whether the fact shows, in triage and carrying the label, a root (no
+// Dispatch parent) or an issue at the top of a tree of its own (a parent of another project:
+// topOfATree): the one kind of issue whose label's setter the prepare stage and the boot listing
+// read (LabelSetter), and admission then judges, so the two sides test one predicate.
 func (i DispatchIssue) LabelledTriageRoot() bool {
-	return i.Status == "triage" && i.Parent == "" && i.HandedOver
+	return i.Status == "triage" && topOfATree(i.Key, i.Parent) && i.HandedOver
 }
+
+// topOfATree says whether the issue keyed key, under the Dispatch parent parent ("" for none),
+// stands at the top of a tree for a person's handover: it is a root, with no parent, or it is at
+// the top of a tree of its own, its parent of another project than the issue's own
+// (claim.KeyOfProject), whose own daemon runs that parent's tree. An issue under a parent of its
+// own project is a child, which runs in its tree.
+func topOfATree(key, parent string) bool {
+	return parent == "" || !claim.KeyOfProject(claim.ProjectOfKey(key), parent)
+}
+
+// UnderParentOfItsProject says whether the issue stands under a Dispatch parent of its own project
+// (claim.KeyOfProject), which makes it a child that runs in that parent's tree: the one rule of
+// topOfATree, read from the other side. An issue with no parent, or with a parent of another
+// project, which is at the top of a tree of its own, is not.
+func (i DispatchIssue) UnderParentOfItsProject() bool {
+	return !topOfATree(i.Key, i.Parent)
+}
+
+// AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
+// todo, handed to Legion or under a parent of its own project (UnderParentOfItsProject), which
+// makes it a child of that parent's tree. An unlabelled todo issue under a parent of another
+// project is at the top of a tree of its own, which nothing records until its own label hands it
+// over. The daemon's preparation of an event and of its boot listing read an unrecorded issue's
+// repository and its view in Dispatch only for such an event.
+func (i DispatchIssue) AdmissionBound() bool {
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
+}
+
+// QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
+// not record it), is a root the waiting line may hold under an unreleased child of an ancestor's
+// tree (the ancestry hold): a labelled todo under a Dispatch parent, unrecorded or recorded as a
+// root. Its preparation reads its Dispatch parent chain (Ancestry) for such a fact alone.
+func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
+	return i.Status == "todo" && i.HandedOver && i.Parent != "" &&
+		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
+}
+
+// ParentKey is the key a Dispatch parent names, as Dispatch's issue and listing and the record
+// hold one (nil for none), "" for none.
+func ParentKey(parent *string) string { return deref(parent) }
 
 // LabelSetByPerson says whether a person set the label (LabelSetter), by the one rule the daemon
 // has for who is a person (dispatch.Actor.Person): a session's or Dispatch's own label is not,
@@ -531,18 +572,23 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
-// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
-// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
-// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
-// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
-// one predicate.
+// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
+// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
+// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
+// approval queues the issue as the person's handover unless its tree is live or its status changed
+// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
+// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
+// the read side and the deciding side test one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	parent := ""
+	if view.Parent != nil {
+		parent = *view.Parent
+	}
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -898,6 +944,21 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
+// SignalDeadline is the moment a signal that admission by signals reads would cross its limit with
+// no event, applied as a synthetic fact and never decoded from an event: the one admission pass
+// that a project's one timer asks for at the next such moment. At is that moment. Admission
+// promotes on it as on every fact that is not a Dispatch issue, as a pass of kind deadline
+// (signals.PassDeadline), which starts below P0 where a tick's pass does not; the workflow engine
+// and the blockers mirror do nothing for it. It carries nothing else, since the pass reads the
+// whole project and the signals as its caller supplies them (admit.Admission.UseSignals).
+//
+// No live code emits it: the daemon registers no timer in this version.
+type SignalDeadline struct {
+	At time.Time
+}
+
+func (SignalDeadline) namedIssue() (string, bool) { return "", false }
+
 // P0BoundChanged is a change of the project's P0 bound while the daemon runs (dispatch://INFRA-5636
 // C3), applied as a synthetic fact by the P0 bound routes (api's changeP0Bound) and never decoded
 // from an event. Change is the change as the store records it: a set to a number
@@ -931,25 +992,36 @@ type PullRequestOpened struct {
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
+	// ForCompletion is whether this opened stands for the read of GitHub an implementer's
+	// completion of implementing made, which the completion route (api's implementationPullRequest)
+	// applies ahead of that completion in the same request; OpenedRead, which builds that opened,
+	// marks it. The completion decides the issue then, so the opened tells the architect nothing of
+	// a completion held at another head than the pull request's (workflow's
+	// heldImplementationReady); it still moves the issue on one held at its head. False for the
+	// webhook's opened and the daemon's per-issue read.
+	ForCompletion bool
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// OpenedRead is the PullRequestOpened a read of GitHub that found pull open on branch of repo
-// stands for, as its webhook would have carried it - its base, which the reads of the merge state
-// follow on before any of them has answered, and a reopen when recorded is the same pull request -
-// and the event id, under source "github", it is applied under: the project, the
-// repository and number, what the read observed, the head and GitHub's updated_at, and what the
-// workflow decides an opened by beside it, the issue's generation and its pull request record as
-// the read found it (nil for none: its number, state and clock). The id holds no read time and no
-// boot, so the same observation applied twice against the same record is one fact (ApplyFact
-// answers the second Duplicate, and Applied finds it before), whichever reader applies it - the
-// daemon's per-issue read or the implementer's completion - while a pull request that changed since,
-// or a record that changed since (a new generation removes a closed one the opened was declined
-// against), makes a new one.
+// OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
+// pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
+// webhook would have carried it - its base, which the reads of the merge state follow on before
+// any of them has answered, and a reopen when recorded is the same pull request - and the event
+// id, under source "github", it is applied under: the project, the repository and number, what the
+// read observed, the head and GitHub's updated_at, and what the workflow decides an opened by
+// beside it, the issue's generation and its pull request record as the read found it (nil for
+// none: its number, state and clock). It marks the opened for the completion
+// (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
+// issue. The id holds no read time and no boot, so the same observation applied twice against
+// the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
+// before), as a completion sent again makes it, while a pull request that changed since, or a
+// record that changed since (a new generation removes a closed one the opened was declined
+// against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
+// each read's own (daemon's issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
 	fact := PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number, ForCompletion: true}
 	against := "none"
 	if recorded != nil {
 		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
@@ -1196,6 +1268,13 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // head (workflow's mergeability): a read is one round trip to GitHub, a push can land during it,
 // and a verdict about another head's tree says nothing about this one.
 //
+// BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
+// /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It
+// decides nothing and is recorded nowhere; the engine logs it with the read (workflow's
+// MergeStateReadLine), so the log names the base of each read. It is the
+// commit the answer names and no more: GitHub does not say it is the base commit its
+// mergeability was computed against (record.ConflictRead).
+//
 // ReadAt is the moment the reader had GitHub's answer in hand, taken from the reader's own clock
 // rather than from the clock of whoever applies the fact: the engine takes no clock of its own, so
 // what it records is the time of the read rather than the time of the apply, and its tests stay
@@ -1220,6 +1299,7 @@ type PullRequestMergeability struct {
 	Repo       string
 	Number     int
 	Base       string
+	BaseSHA    string
 	HeadSHA    string
 	Mergeable  record.Mergeability
 	MergeState record.MergeState
@@ -1384,6 +1464,12 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
+	// Task is the task of the issue's plan the completion is of: the task of the step the claim's
+	// agent runs (record.Issue.StepOfAgent), else of the step the latest phases row naming the
+	// claim runs, else the task that merges (api's completingTask); "" for an issue with no plan
+	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
+	// of that task (workflow's completionScope).
+	Task string
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names
@@ -1400,6 +1486,15 @@ type HandoffComplete struct {
 	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
 	// stand on.
 	Commit string
+	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
+	// an implementer completing implementing (api's implementationPullRequest: a repository the
+	// record cannot name, a failed token mint or a failed read), so that only the record says where
+	// that pull request stands. The workflow then moves the issue on a pull request the record
+	// holds open only at Commit, and holds the completion otherwise (workflow's handoff). A
+	// completion the route read GitHub for found its pull request open at Commit, a push the
+	// record's head can lag, or found none open with the record holding it merged, and it moves
+	// on the record as it stands.
+	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
 	// the issue, the phase's word, this version and the claim's session before it applied the fact.
@@ -1448,6 +1543,11 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
+	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
+	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
+	// no plan rows, which holds no task: a move of it that names one is refused (TaskOfNoPlan).
+	Task string
 	// PhaseEntry is, for a phase worker's move, the entry of the requester's phases row its claim
 	// serves (supervise.Claim.ServingEntry, the entry of the task its turn is on), which the route
 	// sets for a phase worker's grant alone (api's phaseBackward): the move is the decision of a
@@ -1478,12 +1578,19 @@ const (
 // (api's phaseRetry): its claim and the issue's generation its route read, which the workflow
 // judges again under the fact lock (ArchitectRequest). The operator's retry of a held claim
 // (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither.
+//
+// Task is the task of the issue's plan the decision is of, "" where it names none: the held task
+// of a plan whose other tasks may run on (workflow's heldScope). A decision that names none is of
+// the one held task; with two or more held it is refused (TaskRequired), and a named task that is
+// not held is refused too (TaskNotAtPhase). Of a run with no plan rows it is the decision on the
+// issue's hold as before, and a decision that names a task is refused (TaskOfNoPlan).
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Task       string
 }
 
 func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
@@ -1510,12 +1617,17 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // SignOff records the architect's post-production-check approval: the claim of the architect, and
 // the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// fact lock (ArchitectRequest, EnteredRequest). Task is the task of the issue's plan it accepts,
+// "" for none named: a sign-off that names none is of the one task at accepting, refused
+// TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
+// refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Task       string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -1607,7 +1719,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange, or StartedBeforePlans for an issue that ran before Legion took plans),
+// (plan.RunningChange; MergeMovedFromRunningTask; or StartedBeforePlans for an issue that ran before
+// Legion took plans),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -1988,7 +2101,7 @@ type ClaimReady struct {
 	// process ended (supervise.RelaunchSentence), while the claim's record of it is untold
 	// (supervise.EndedWork.Tells); "" otherwise. A record that still tells is one of the claim's
 	// current session's processes, since abandoning a session ends the record of its process
-	// (supervise's forgetSession). The first source alone sets it, from the claim its ready wrote
+	// (supervise's forgetStored). The first source alone sets it, from the claim its ready wrote
 	// (the daemon's applyTerminal): an architect's catch-up opens with it (workflow's
 	// QueueCatchUp), because the first turn of a relaunched architect can be that catch-up's
 	// rather than its prompt's. The catch-up's copy tells nothing: the record is told by the
@@ -2314,14 +2427,29 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
-// of the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), or one that moves the merge away from a running task
+// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
+// the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+}
+
+// MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
+// merge away from task, the task that merges (the one task no task needs), while task runs or is
+// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
+// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
+// it first, so it starts again on the plan that version gives.
+func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
+	named := "task " + needers[0]
+	if len(needers) > 1 {
+		named = "tasks " + strings.Join(needers, ", ")
+	}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
+		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -2503,6 +2631,35 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
+// TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task
+// where tasks, two or more tasks of its plan in id order, each stand at at, the act the call
+// answers: the call does not say which of them it is of, so it changed nothing.
+func TaskRequired(issue string, tasks []string, at phase.Phase) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_REQUIRED", Message: fmt.Sprintf(
+		"tasks %s of %s each stand at %s: name the task with task.", strings.Join(tasks, ", "), issue, at)}
+}
+
+// TaskNotAtPhase is the 409 TASK_NOT_AT_PHASE refusal of an owner's call on issue that names task,
+// which stands at stands, the phase its own place derives, and not at at, the act the call
+// answers; stands is "" for a task the issue's plan does not hold. It changed nothing.
+func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
+	if stands == "" {
+		return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+			"the plan of %s holds no task %s, so it stands at no %s.", issue, task, at)}
+	}
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
+}
+
+// TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
+// issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
+// stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
+// back). A call that names no task acts on the issue. It changed nothing.
+func TaskOfNoPlan(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
+}
+
 // RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
 // architect's retry or escalation, the operator's restart — where the issue is held because task
 // was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
@@ -2595,6 +2752,18 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 // fact's lock, so a worker reads the same words from either.
 func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)}
+}
+
+// NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
+// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
+// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
+// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
+// its own read (workflow's completionScope). The completion completes no phase, whatever phase
+// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
+// the role may well work.
+func NoStepOfPlan(role claim.Role, issue string) *Refusal {
+	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
+		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,

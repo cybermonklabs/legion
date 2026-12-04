@@ -1,10 +1,10 @@
 ---
 title: Admission and workflow
 parent: daemon
-paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
+paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase, packages/daemon/internal/signals]
 ---
-This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
-`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
+This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, the Go Dispatch client and the definitions of the admission signals:
+`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
@@ -16,6 +16,23 @@ A task that names no steps and no sub-owner walks the project's default steps (`
 The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
+
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
+Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
+Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
+The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
+It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
+It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
+The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
+The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
+The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
+The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
+The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
+`internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
+It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
+An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
+The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
@@ -105,6 +122,8 @@ The workflow tells a change only where the told standing moves (`putGateTold`, o
 An opening that a verdict gives with no new approval answers a root's wait as an approval does (`answerVerdictOpening`) and is told with today's kinds, naming the approval the row holds and no actor; news follows a rise of the approved version, never a verdict alone (`newsDue`).
 A step open on an ancestor's approval follows Dispatch's verdict on the ancestor's document, not on the root's own: the root's own verdict moves nothing for it, and `workflow`'s `ancestorVerdictEndsBasis` closes it (`endOpenBasis`, told as `basis-ended`) when an `artifact.digest` of the basis version or a later one, or a read of the ancestor's document, shows the ancestor's approval not standing, marked after the approval the basis rests on, so a late or replayed fill of the basis version, or a read taken before that approval, ends nothing.
 A step pending on an ancestor's request opens on a person's approval of the basis version that Dispatch reports standing (`judgeBasisRead`), and an `artifact.digest` of the basis document is a cue that reads it again (`pendingBasisCue`), as is a fact that settles the root's own row and leaves the step pending (`applyArtifact`), so an approval of the request that the fill window held back opens the step then.
+An ancestor of another project sends this daemon no event, since the intake drops every event of another project's issue: at each controller tick `internal/daemon`'s `queueBasisSeedsOfOtherProjects` queues one seed for each step of the project that rests on, or waits on, such an ancestor (`record.Store.GatesOnBasisOfOtherProjects`), a pending-basis seed for a step that waits and a gate seed for a step that stands open, so a pending step opens, and a changes request reaches the root's architect, within one controller wake interval.
+It queues none for a step that a seed of its kind still in the outbox reads (`record.Store.QueuedSeedSteps`), and none for a root out of the workflow or whose tree lingers (`record.Stopped`).
 A carried copy takes only what opens it (`copyTakes`): an approval, a digest or a read that shows the approval standing, at the copy's version or a later one.
 
 Before each start the gate holds, once the record shows the gate open, the outbox reads Dispatch (`designGateStandsInDispatch`): each member's first phase (`firstPhaseStart`, through `startNewsOf`), each merger start, and each held message that would wake a released merger (`mergerWaitsForTheDesignGate`, which `deliverHeld` reads too).
@@ -129,6 +148,8 @@ Every daemon read of one issue goes through `IssueRow`, which reads the issue's 
 On a 4xx that says the read is not served (each 4xx but a 404 `ISSUE_NOT_FOUND`, a 408 and a 429: a 400 `QUERY_KEY_UNKNOWN` from a Dispatch older than the `exclude` key, a router's 404, a proxy's codeless 4xx, a 401 or a 403), it reads the `/api/v2` detail, then the `/api/v1` detail, and the answer of the last read decides; a 404 `ISSUE_NOT_FOUND`, a 5xx, a 408, a 429, a transport failure or a deadline is returned as it is.
 Before each of those detail reads it logs one Warn line, `Dispatch does not serve the issue row read; reading the issue's whole detail`, with the issue, the refusal and the next read, to the logger its `Logs` option names (the daemon's own, through `daemonDispatchClient`), else `slog.Default()`.
 It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
+The client lists an issue's children in every project (`ListChildren`, `GET /api/v1/issues?parent=KEY` with no project): the controller tick lists them for each started parent and each root whose first phase waits on its children (`readObserved`), and reads each child of another project, so the children-first hold and `awaiting_children` count such a child (`record.ChildOpen`, any status but `done` and `icebox` for a child no record holds) within one wake interval.
+It writes the status of an acceptance with `refuse_open_foreign_children` under an `Idempotency-Key` (`SetAcceptanceStatus`), and reads Dispatch's `409 FOREIGN_CHILD_OPEN`, and the parent status rule's `409 PARENT_STATUS_CONFLICT` where Dispatch runs that rule and the refusal lists a child, as the children that hold the write (`ForeignChildrenOpen`).
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).

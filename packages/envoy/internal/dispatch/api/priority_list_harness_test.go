@@ -17,18 +17,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The harness the listing's tests of dispatch://INFRA-5609 share: the request that reads back
-// the listing statement it sent, a server whose one connection runs every statement under a
-// forced plan, and that statement's plan and counts on that connection. Its four readers are
-// TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
+// The harness the listing's tests share: the request that reads back the listing statement it
+// sent, a server whose one connection runs every statement under a forced plan, and that
+// statement's plan and counts on that connection. Its readers are the seven tests
+// TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
+// listingStatements are the sixteen statement texts the issue listings send: the four listIssues
 // sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
+// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the
+// four, each of them as walked and as read from priority_members (the stored texts, which the
+// server sends once the fill is done, and only for a request that names an `advances` key).
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
+	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
+	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -210,7 +218,8 @@ func (p forcedPlan) warm(t *testing.T, target string, began time.Time, budget ti
 }
 
 // statementPrefix is statement's text up to its first parameter or constant: a `$` before a digit,
-// a quote, or a digit that starts a number rather than continuing a name (`t1`).
+// a quote, a digit that starts a number rather than continuing a name (`t1`), or a standalone
+// `true` or `false`, which pg_stat_statements numbers as it numbers a parameter.
 func statementPrefix(statement string) string {
 	for at := range len(statement) {
 		switch c := statement[at]; {
@@ -218,15 +227,35 @@ func statementPrefix(statement string) string {
 			return statement[:at]
 		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
 			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0:
-			before := statement[at-1]
-			if before != '_' && !(before >= '0' && before <= '9') &&
-				!(before >= 'a' && before <= 'z') && !(before >= 'A' && before <= 'Z') {
-				return statement[:at]
-			}
+		case c >= '0' && c <= '9' && at > 0 && !identifierByte(statement[at-1]):
+			return statement[:at]
+		case strings.HasPrefix(statement[at:], "true") && standalone(statement, at, at+len("true")),
+			strings.HasPrefix(statement[at:], "false") && standalone(statement, at, at+len("false")):
+			return statement[:at]
 		}
 	}
 	return statement
+}
+
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
+// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
+// standalone `true` or `false`, but not those letters inside a longer name.
+func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct{ statement, want string }{
+		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
+		{"select a from t where b = 'x'", "select a from t where b = "},
+		{"select a from t limit 5", "select a from t limit "},
+		{"select true as named from t", "select "},
+		{"select m.key, false from m", "select m.key, "},
+		{"select (true)", "select ("},
+		{"select a from t where not b = true", "select a from t where not b = "},
+		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
+	} {
+		if got := statementPrefix(check.statement); got != check.want {
+			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
+		}
+	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as

@@ -390,6 +390,13 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
+	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
+	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
+	// task's phase and hold (TaskStanding) and keeps the issue's own standing in three cases. It has
+	// no column, and PutIssue refuses a copy that names one, which the workflow writes as the
+	// issue, in the phase each of its tasks derives (workflow's putScope).
+	ViewTask string
 	// ObservedStepRole is the step role the issue's last write recorded (issues.observed_step_role:
 	// the role of the step the issue's task stands at where the issue stands at step, held or not,
 	// whatever state the task is in, as pods.StepRoleSQL reads it from the plan rows; empty at every
@@ -618,10 +625,13 @@ type DeclaredExperiment struct {
 }
 
 // HandedOff is an issue whose implementer recorded its handoff, with the commit the handoff
-// recorded (PhaseRow.HandoffCommit).
+// recorded (PhaseRow.HandoffCommit) and the task of the issue's plan whose implementer's step
+// recorded it: "" for a run with no plan rows and for a plan of one task, whose implementer's row
+// now is read (Store.HandedOffWithoutOpenOrMergedPullRequest).
 type HandedOff struct {
 	Issue  Issue
 	Commit string
+	Task   string
 }
 
 // RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
@@ -634,11 +644,19 @@ type RepoNote struct {
 	PostedAt     time.Time
 }
 
-// Hold is a held issue's hold: the phase it left, and why it is held when the hold has a reason.
-// An issue whose phase is not held has none, so ending a hold (Issue.Hold = nil) ends its reason.
+// Hold is a held issue's hold: the phase it left, why it is held when the hold has a reason, and
+// when it began where the record holds that (Since). An issue whose phase is not held has none, so
+// ending a hold (Issue.Hold = nil) ends its reason.
+//
+// Since is read from issue_holds, which each of the engine's four moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
+// parent's hold before its retro and the move of a task that leaves the issue held for another
+// task's hold. PutIssue never writes it: a hold that began before the release that keeps the time,
+// and one a test writes by hand, carries none.
 type Hold struct {
 	From   phase.Phase
 	Reason HoldReason
+	Since  *time.Time
 }
 
 // HoldReason is why a held issue is held.
@@ -660,6 +678,153 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // workflow, or an open Dispatch child of it (workflow's acceptanceHeld, dispatch://INFRA-3320 R8).
 // From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
+
+// TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
+// and whose state is state: at itself, and for a held task held from at for its hold's reason
+// (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
+// (HoldTaskStopped). It is the one reading of a task's own standing: the copy of an issue read for
+// one task (Issue.ViewTask) starts from it, and stands where StandingOfTask puts it, which keeps
+// the issue's own standing in three cases; and the derivation of an issue's phase from its tasks
+// ranks it (workflow's issuePhaseOfTasks).
+func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
+	switch state {
+	case TaskHeld:
+		return phase.Held, &Hold{From: at, Reason: reason}
+	case TaskStopped:
+		return phase.Held, &Hold{From: at, Reason: HoldTaskStopped}
+	}
+	return at, nil
+}
+
+// StandingOfTask is where the copy of issue read for task alone, a task of stored, the plan of
+// issue's run, stands, task's place on line, the line of phases it walks (Line), deriving its
+// phase (PhaseAt): the task's own phase and hold (TaskStanding), with three readings of the issue's
+// own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place), hold
+// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), and of the other tasks of
+// stored their state alone.
+//   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
+//     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
+//     alone beside its running task, which RunningOf reads as that step held; and in
+//     awaiting_children where the issue waits there holding the start of that phase of that task
+//     (heldStartOf), its task at the place of that start (workflow's awaitChildren). Where the
+//     tasks hold starts of their own, a running task that holds none stands at its own place while
+//     its issue waits on another task's start.
+//   - A root that waits on a person before its first step stands in awaiting_person over the
+//     admitted of a task at no act.
+//   - A task waiting at no act while no other task of the plan has started stands where the issue
+//     stands: plan rows written while the issue already stood in a step, before any move named a
+//     place (the workflow reads such a task's place off that phase, Walk.PlaceOf). A task that
+//     waits while another task has run, done among them, stands at admitted, so no step of it
+//     stands before its start: no run of it is opened (workflow's OpenUncountedRuns) or ended
+//     before its first step.
+//
+// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's, and a done or
+// left task in done. It is the one rule of where a task stands: the workflow's copy of an issue
+// read for one task (workflow's scopeStanding) and the completion route's position of a task of a
+// plan of several (api's handoffPosition) each read it.
+func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
+	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
+	switch {
+	case task.State == TaskRunning && issueStandsAt(issue, task, stored) == at:
+		return issue.Phase, issue.Hold
+	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
+		return issue.Phase, issue.Hold
+	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
+		return issue.Phase, issue.Hold
+	}
+	return at, hold
+}
+
+// HeldTask is a task of an issue's plan whose copy stands held (HeldTasks): its id, the phase its
+// hold is from, the role of its step there (roleAt over the step at its place, the role a retry
+// of it starts, which is never the architect's at admitted: no hold is from admitted), and
+// whether it is stopped, whose hold its stop is.
+type HeldTask struct {
+	Task    string
+	From    phase.Phase
+	Role    claim.Role
+	Stopped bool
+}
+
+// HeldTasks is each task of stored, the plan of issue's run, in task id order, whose copy stands
+// held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
+// before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
+// decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
+// of (api's heldTaskOfRole). None where stored is nil.
+func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
+	if stored == nil {
+		return nil
+	}
+	merging, _ := stored.MergingTask()
+	var held []HeldTask
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		at, hold := StandingOfTask(issue, stored, task, Line(steps, task.Task == merging))
+		if at != phase.Held || hold == nil {
+			continue
+		}
+		var stepRole claim.Role
+		if task.Place.Kind == PlaceStep && task.Place.Position >= 1 && task.Place.Position <= len(steps) {
+			stepRole = claim.Role(steps[task.Place.Position-1].Role)
+		}
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Stopped: task.State == TaskStopped})
+	}
+	return held
+}
+
+// issueStandsAt is the phase of the step issue stands at for task, of stored: where it is held,
+// the phase the hold is from (StandsAt), and where it waits in awaiting_children, the phase of the
+// start the wait holds of that task (heldStartOf), where the task stands (workflow's
+// awaitChildren), "" for a task whose start it holds none of.
+func issueStandsAt(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
+	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
+		return heldStartOf(issue, task, stored)
+	}
+	return StandsAt(issue)
+}
+
+// heldStartOf is the phase of the start that issue's wait on its children holds of task, of
+// stored, the plan of issue's run: the task's own start (PlanTask.HeldStart), "" for a task that
+// holds none, where the plan's tasks hold starts of their own (StoredPlan.HoldsStarts), which a
+// parent of several tasks writes (workflow's waitsByTask); and the issue's start
+// (ChildrenWait.Start) where none does, which is the wait of a plan of one task and a wait the
+// release before wrote, read as before tasks held starts of their own. issue waits in
+// awaiting_children.
+func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
+	if stored.HoldsStarts() {
+		return task.HeldStart.Start
+	}
+	return issue.ChildrenWait.Start
+}
+
+// StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
+// held by issue's wait on its open Dispatch children: issue waits in awaiting_children holding a
+// wait (the gate issueStandsAt uses), and the phase of the start that wait holds of task
+// (heldStartOf) is at. Where stored is non-nil, only a running task of stored holds a start, as
+// StandingOfTask reads it; a task the plan does not hold, a task that is not running and the empty
+// phase are never held. Where stored is nil, a run with no plan rows, ChildrenWait.Start is held.
+func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.Phase) bool {
+	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || at == "" {
+		return false
+	}
+	var row PlanTask
+	if stored != nil {
+		var ok bool
+		row, ok = stored.TaskOf(task)
+		if !ok || row.State != TaskRunning {
+			return false
+		}
+	}
+	return heldStartOf(issue, row, stored) == at
+}
+
+// otherTaskStarted says whether a task of stored other than task has left its wait: running,
+// held, stopped, done or left.
+func otherTaskStarted(stored *StoredPlan, task string) bool {
+	return slices.ContainsFunc(stored.Tasks, func(row PlanTask) bool {
+		return row.Task != task && row.State != TaskWaiting
+	})
+}
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
 // (Ask, the ask's id), or the closed design gate at a spec version (GateVersion) on the document
@@ -771,6 +936,28 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+}
+
+// HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
+// issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
+// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
+// of that one task. The task stands running at the place of Start through the wait. The issue keeps
+// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
+// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
+// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
+// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
+// none.
+type HeldStart struct {
+	Start  phase.Phase
+	Task   string
+	Reason string
+}
+
+// Wait is the wait of the task whose start h is, for a return that sends it (workflow's
+// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
+// children it was on, which issue, the issue's own wait, keeps for every task of it.
+func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -896,7 +1083,10 @@ func (i Issue) WorkingPhase() phase.Phase {
 }
 
 // RunningStep is one running step of an issue (Issue.Running): the step at the place of one
-// running task of its run, while the issue stands at a step (standsAtStep).
+// running task of its run whose start was delivered, so that it waits for nothing
+// (PlanTask.StepWait), while the issue stands at a step (standsAtStep). A step whose start waits
+// for its agent is no running step: the task is running and stands at that step, nothing of the
+// step has started, and no reader that gives work reaches it.
 //
 // Task and Place are the task and where it stands. Phase is the phase of that place: at a step the
 // phase its role runs as (plan.RunsAs, as the walk's line reads it, plan.Line), retro at the
@@ -905,11 +1095,12 @@ func (i Issue) WorkingPhase() phase.Phase {
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
 // implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
 // work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
+// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
-// hold (Issue.Hold), which holds each step the issue runs.
+// hold (Issue.Hold), which holds each step the issue runs, or its own task's: Held says the step's
+// task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that step alone.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -920,16 +1111,19 @@ type RunningStep struct {
 	Role  claim.Role
 	Phase phase.Phase
 	Agent claim.Agent
+	Held  bool
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
 // (pods.RunningColumn, pods.DecodeRunning): none where the issue stands at no step
 // (standsAtStep: at admitted, awaiting_person, awaiting_children, verifying and done, whatever
 // place its task keeps); where planned, one for each of rows, in their order, which is the tasks'
-// id order; and where the run has no plan rows, the one step of the task default it walks on
-// today's line (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its
-// hold is from while it is held) and that phase's place on the line (PlaceOn), with the role of
-// that phase.
+// id order, and which hold no step that waits for its agent (PlanTask.StepWait); and where the run
+// has no plan rows, the one step of the task default it walks on today's line (plan.DefaultTask,
+// phase.Order), at the phase it works (WorkingPhase, the phase its hold is from while it is held)
+// and that phase's place on the line (PlaceOn), with the role of that phase. A step of plan rows is
+// Held while its own task is held (TaskHeld): a held task stands at its place as the running task
+// of a held issue does, so its step reads as that step read.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
 	if !standsAtStep(at) {
@@ -945,25 +1139,34 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	}
 	var steps []RunningStep
 	for _, row := range rows {
-		steps = append(steps, stepOfRow(row))
+		step := stepOfRow(row)
+		step.Held = row.Held
+		steps = append(steps, step)
 	}
 	return steps
 }
 
 // standsAtStep says whether an issue that works p (WorkingPhase) stands at a step of its task, and
-// so has running steps: a step phase of today's line, its retro or its merge (phase.Order), and a
+// so has running steps: p is one of stepPhases.
+func standsAtStep(p phase.Phase) bool {
+	return slices.Contains(stepPhases, p)
+}
+
+// stepPhases is every phase in which an issue that works it (WorkingPhase) stands at a step of its
+// task (standsAtStep): a step phase of today's line, its retro or its merge (phase.Order), and a
 // step of a role the deployment defines (phase.Step). An issue at admitted has not started its
 // task, one at awaiting_person or awaiting_children waits with no step of its own under way, one
 // at verifying waits for its close after its merge, a phase no role works (phase.RoleFor), and one
-// at done has left its task.
-func standsAtStep(p phase.Phase) bool {
-	return p == phase.Step || slices.Contains(phase.Order, p)
-}
+// at done has left its task. The one statement that cannot call standsAtStep, the start's list of
+// the tasks handed off with no pull request (handedOffTasksSQL), reads this same list written into
+// its text (issueStandsAtStepSQL), so the two cannot drift.
+var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says. It is the one reading of a row: the running steps (RunningOf) and the step a
-// stop ended (Postgres.StoppedStep) each read it.
+// says. It is the one reading of a row: the running steps (RunningOf), the step a stop ended
+// (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
+// it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -1092,6 +1295,25 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
 }
 
+// TakesWork says whether step, a running step of the issue, takes work: no step does while the
+// issue is held, whose hold holds each step it runs, and of the others each one that is not held
+// by its own task (RunningStep.Held) and whose role is not the architect does, since the
+// architect's steps (the owner's acceptance) are its own turn rather than a worker's.
+func (i Issue) TakesWork(step RunningStep) bool {
+	return i.Hold == nil && !step.Held && step.Role != claim.RoleArchitect
+}
+
+// FirstOpenStep is the first of the issue's steps that take work (TakesWork), in task id order,
+// and false where none does, with no slice built.
+func (i Issue) FirstOpenStep() (RunningStep, bool) {
+	for _, step := range i.Running {
+		if i.TakesWork(step) {
+			return step, true
+		}
+	}
+	return RunningStep{}, false
+}
+
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the
 // issue's row lock, so their sequence is the order they commit in. The time is the start of the
@@ -1164,7 +1386,9 @@ func (m EventMark) ID() int64 {
 	return 0
 }
 
-// PhaseRow is the durable part of a role's work on an issue; live claim facts are joined for state.
+// PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
+// retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
+// facts are joined for state.
 type PhaseRow struct {
 	Issue string
 	Role  claim.Role
@@ -1344,7 +1568,7 @@ type PhaseRow struct {
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
 	// the four fields above in the same transaction (workflow's start and enter): the phase a
 	// transition left, awaiting_children for the return from a wait on the children, and held for
-	// the release of a hold that raises one (workflow's restartTask and StartHeldRetro). It is
+	// the release of a hold that raises one (workflow's startAtFirstStep and StartHeldRetro). It is
 	// "" where no move raised the entry: the promotion's start of a mid-phase worker a re-admitted
 	// tree brings back, which hands the role the phase it already stands in, and every row a
 	// daemon upgraded in place found. Like the entry it is never reset: ClearGeneration leaves it
@@ -1361,14 +1585,17 @@ type PhaseRow struct {
 	// Given is the last task a phase worker was given for an entry, with that entry and the
 	// issue's generation it was given in (GivenTask); its one reader reads it through GivenFor.
 	Given GivenTask
-	// StepTask and StepPlace are the step this role's row runs, for an issue with plan rows: the
-	// plan's task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro
-	// on the implementer's row and for the merge on the merger's row, written by the start that
-	// raises the entry (workflow's enter). A role runs at most one step of an issue, so the row's
-	// handoff, completion, entry and decision above are the facts of that step's run. An issue with
-	// no plan rows keeps "" and 0, and so does every row the release before the column wrote. A new
-	// generation clears both with the entry's task (ClearGeneration), since the task ids belong to
-	// one generation's plan; a carried hand-over keeps its rows, and the step with them.
+	// StepTask and StepPlace are the step this row runs, for an issue with plan rows: the plan's
+	// task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro on the
+	// implementer's row and for the merge on the merger's row, written by the start that raises the
+	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
+	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
+	// and each row's handoff, completion, entry and decision above are the facts of its step's run
+	// (PhaseRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
+	// each role, and so does every row the release before the column wrote. A new generation folds
+	// the rows of each role into the one PhaseRowOf picks and clears both fields with the entry's
+	// task (ClearGeneration), since the task ids belong to one generation's plan; a carried
+	// hand-over keeps its rows, and the step with them.
 	StepTask  string
 	StepPlace int
 }
@@ -1420,16 +1647,17 @@ func (p PhaseRow) GivenFor(generation uint64) (string, bool) {
 	return p.Given.Task, true
 }
 
-// Completed says whether the role completed its current phase: its completion reported a commit
-// or named a handoff record, both of which clearing the handoff at the next phase's start
-// (workflow's clearHandoff) and a new generation (Store.ClearGeneration) empty.
+// Completed says whether the role completed the phase of this row's run: its completion reported a
+// commit or named a handoff record, both of which clearing the handoff when the role starts its
+// next phase on this row (workflow's clearHandoff) and a new generation (Store.ClearGeneration)
+// empty. A later step of the role starts on a row of its own, so this row keeps its step's report.
 func (p PhaseRow) Completed() bool {
 	return p.HandoffCommit != "" || p.HandoffRecord != ""
 }
 
-// PhaseRole names one row of the phases record: the issue and the role whose row it is, which
-// together are that row's key. It is how a batched read of many issues' rows answers
-// (Store.PhaseEntries).
+// PhaseRole names one role of an issue in the phases record: the row a batched read of many
+// issues' rows answers for it (Store.PhaseEntries) is the role's row now, the one PhaseRowOf
+// picks, since the run of each step a role runs keeps a row of its own.
 type PhaseRole struct {
 	Issue string
 	Role  claim.Role
@@ -2795,6 +3023,12 @@ type Slot struct {
 	Issue      string
 	Index      int
 	AdmittedAt time.Time
+	// WaitsSince is when the holder began to wait on another issue while it keeps the slot
+	// (blockers.KeptWaits), and nil while it waits on none or where the record holds no such
+	// time. The admission pass writes it when the holder's waits go from none to some and clears
+	// it when they end (Store.MarkSlotWait), on a row of slot_waits that goes with the slot's.
+	// PutSlot never writes it.
+	WaitsSince *time.Time
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty
@@ -2821,6 +3055,10 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
+	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
+	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	AwaitsPodSince *time.Time
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
@@ -2849,6 +3087,17 @@ type Handover struct {
 	Tree       string
 	Generation uint64
 	Cancelled  bool
+}
+
+// HandOverHolds says whether a hand-over's status write (HandOverStatusRow, write) still holds its
+// fence over the records read in one transaction: the child issue still in the tree its hand-over
+// record names, that record (handover) uncancelled and of the tree and linger the write names, and
+// the tree's root lingering at that generation. A record the read found none of (nil) holds
+// nothing. The daemon's executor reads it before the write; intake enforces the durable fence
+// again when the write's event arrives.
+func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
+	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
+		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
 }
 
 // ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
@@ -2980,7 +3229,9 @@ type Store interface {
 	// prepared before a correction writes no old repository back. CorrectIssueRepository is what
 	// moves an issue onto another repository, and this release's rename pass writes a configured
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
-	// dispatch://INFRA-3532's own change removes.
+	// dispatch://INFRA-3532's own change removes. It refuses a copy read for one task of the
+	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
+	// as the issue (workflow's putScope).
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
 	// issue keeps it.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
@@ -2995,6 +3246,15 @@ type Store interface {
 	// unrecorded key matches no row and writes nothing, which is what a fact of an issue the
 	// daemon does not run must do.
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
+	// replacing the time of any hold before it. It is the one writer of that row, and its callers
+	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
+	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
+	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
+	// held in held does not call it, so the hold keeps the moment it began. PutIssue names the row
+	// nowhere, so no copy of an issue read before the hold can write its time away.
+	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkTreeStalledTold records at as the movement the daemon has told root's tree stopped
 	// for (Issue.TreeStalledToldAt), the one writer of that column: the admission pass hands it
 	// the tree's newest movement in the transaction that queues the notice, and PutIssue names
@@ -3040,15 +3300,23 @@ type Store interface {
 	// note belongs to rather than FillIssueRepository or NameIssueRepository, whose records carry
 	// no repository to change.
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
-	// HandedOffWithoutOpenOrMergedPullRequest is every record of the Dispatch project key project in
-	// implementing, named on its repository as GitHub spells it, whose implementer has recorded its
-	// handoff and which has no open or merged pull request recorded, by key, each with its
-	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
-	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
-	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect. The handoff is read off the implementer's row now, as PhaseRowOf picks it (the
-	// highest entry, then the later step), so rows that hold several of the role list an issue once,
-	// at that row's commit.
+	// HandedOffWithoutOpenOrMergedPullRequest is every record of the Dispatch project key project,
+	// named on its repository as GitHub spells it, whose implementer has recorded its handoff while
+	// its work waits in implementing with no open or merged pull request recorded for it, by key and
+	// then by task, each with its implementer's handoff commit: an issue, or a task of it, whose
+	// completion waits for an open pull request record, which the daemon's start reads GitHub for and
+	// tells the architect of when GitHub lists none on its branch. A merged record waits for none: a
+	// completion moves on it, and its merge told the architect. For a run with no plan rows and a
+	// plan of one task, the issue stands in implementing and is listed once, with no task, at the
+	// commit of the implementer's row now, as PhaseRowOf picks it (the highest entry, then the later
+	// step), with every pull request of the issue. For a plan of several tasks, each task that runs
+	// unheld at its implementer's step, which waits for no agent, while the issue stands at a step
+	// (standsAtStep: an issue in awaiting_children has no running step), is listed with its id, at the
+	// commit of that step's row (StepRowOf: the row of the task's step, else the role's row of no
+	// step), with the pull requests of its branch, or every pull request of the issue for a task that
+	// holds no branch of its own: another task's implementer's row can stand above that row, where
+	// that task's implementer started since, so the row now would list the task at another task's
+	// commit, or not at all.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
@@ -3090,15 +3358,15 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	// DispatchChildren is every mirrored issue of the Dispatch project key project whose parent is
-	// one of parents, grouped by parent and in key order within each group; a parent with no
-	// children has no entry, and no parents reads nothing. A later step reads it to decide whether
-	// a parent's own first phase waits for a child of its own that is still open.
-	DispatchChildren(ctx context.Context, tx pgx.Tx, project string, parents []string) (map[string][]DispatchIssueRow, error)
-	// HasDispatchChildren is whether the mirror holds an issue of the Dispatch project key project
-	// whose parent is parent, of any status: one row's existence, read without the rows
-	// themselves (DispatchChildren reads them).
-	HasDispatchChildren(ctx context.Context, tx pgx.Tx, project, parent string) (bool, error)
+	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
+	// parents, grouped by parent and in key order within each group; a parent with no children has
+	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
+	// own first phase waits for a child of its own that is still open.
+	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
+	// HasDispatchChildren is whether the mirror holds an issue, of any Dispatch project, whose
+	// parent is parent, of any status: one row's existence, read without the rows themselves
+	// (DispatchChildren reads them).
+	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is
@@ -3137,7 +3405,13 @@ type Store interface {
 	// row the record does not hold is absent from the answer, which reads as the zero entry: a
 	// role no transition has ever handed work on.
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
+	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
+	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
+	// that row rather than a second row beside it. A row of that step standing beside the row of no
+	// step fails the move on the primary key.
+	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
 	// its settled heads with it, for a fact's handling that may write the record back or weighs a
@@ -3314,6 +3588,16 @@ type Store interface {
 	// converts. A claim on no issue — the project's own controller holds one — is left out by the
 	// query, since it stands in no tree and the measure could place it nowhere.
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
+	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
+	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
+	// such an issue, with the oldest start of its role the outbox holds and the wake of a
+	// released pod coming back for it, and each role of such an issue the outbox holds a start
+	// of that no claim of the project is on. It is what the admission pass reads for the slots
+	// reading of the tick notice, and what the daemon's state source reads for its projection,
+	// so the two read a holder's roles through one statement. The slots are the ones the
+	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
+	// ProjectClaims takes it.
+	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
@@ -3458,13 +3742,15 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), and each role's handoff, review rounds, verdict and summary. Each role keeps
-	// its claim and the handoff it last named, so a commit an earlier generation reported is never
-	// new again. It answers each issue whose gate rows it deleted, once, in key order, and queues
-	// nothing: the set Dispatch holds for such an issue is the one those rows recorded, so the
-	// caller queues the empty set's publication for each, in tx, through its own store, which is
-	// the one that wakes the issue's board lane on commit (workflow.Engine.ClearGeneration, the
-	// daemon's projectRecords). issue is the record as tx holds it.
+	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
+	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
+	// into its row now (PhaseRowOf). Each role keeps its claim and the handoff it last named, so a
+	// commit an earlier generation reported is never new again. It answers each issue whose gate
+	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
+	// issue is the one those rows recorded, so the caller queues the empty set's publication for
+	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
+	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
+	// tx holds it.
 	//
 	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
 	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
@@ -3475,7 +3761,7 @@ type Store interface {
 	// person's word again. A person who requested changes and then approved the latest version as
 	// their hand-over would send the new architect, or the controller, to revise the spec they
 	// approved. Which rows forget deletes, and which it leaves, is the forget's own rule
-	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropQueuedChanges). forget is required, so
+	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropOutboxRows). forget is required, so
 	// no clear can skip it: a nil forget is refused before anything is written. The workflow
 	// passes a forget that asks what every start, catch-up and delivery asks, through
 	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
@@ -3635,9 +3921,10 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
-	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
-	// branch. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
+	// held start, its step's wait and what its start kept for after that wait, and every name from
+	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no held
+	// start, no step wait and no kept start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3649,11 +3936,34 @@ type Store interface {
 	// StoppedStep is the step the stop of issue's task ended while its stop holds the issue, read
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask), and
-	// clears a stop's reason.
+	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
+	// (HoldTask), clears a stop's reason and ends a hold's reason, the task's held start, its
+	// step's wait and what its start kept for after that wait.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, the
+	// task's held start, its step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
+	// failed claim, HoldEscalated or HoldForChildren.
+	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
+	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
+	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// SetStepWait writes what the step at a running task's place waits for, since at;
+	// StepWaitNone with a nil at ends its wait.
+	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
+	// its agent, kept for the start after the wait.
+	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
+	// longest first (by the moment its wait began, then by task id).
+	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)
+	// IssuesWithAgentWaiters is each of keys whose run holds a step that waits for its agent, in
+	// one query for all of keys.
+	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
+	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
+	// state.
+	SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of
@@ -3697,6 +4007,17 @@ type Store interface {
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
 	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
+	// done whose basis, standing or pending, is an issue of another project (the text of its key
+	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
+	// daemon never hears, since it drops every event of another project's issue, so the controller
+	// tick reads each again. A step whose basis has ended is not among them.
+	GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error)
+	// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
+	// still in the outbox reads, whether it is due, running or waiting out its backoff: a seed
+	// queued for a step is the read another one would make, so the controller tick queues none
+	// beside it. A gate seed written before a deployment named steps reads the spec step.
+	QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error)
 	// GatesRestingOn is every gate that rests on one of ancestors in this generation
 	// (DesignGate.RestsOnIssue), in issue and then step order, of every tree: each a basis on
 	// such an ancestor opened at some point, and each whose basis names one now, standing or
@@ -3821,6 +4142,13 @@ type Store interface {
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
+	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
+	// slot (Slot.WaitsSince). Where waits is true it writes at on a row of slot_waits, and only
+	// where no row stands, so the wait keeps the moment it began; where waits is false it deletes
+	// the row. Its one caller is the admission pass (admit's markSlotWaits), which calls it for
+	// each holder whose waits went from none to some or from some to none. A slot given back
+	// takes its row with it.
+	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 	// ReleaseSlotForWait takes issue's slot away because it waits on another issue and records
 	// that it did, in one statement: the row is deleted and Issue.ReleasedForWaitAt set to at, so
 	// no pass can ever read a row gone with no mark, which would say the issue never started, or
@@ -3990,6 +4318,17 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+	// issue's pod, built before the deployment defined them or, for a start on a task's own branch,
+	// by a daemon whose shim cannot adopt that branch (its awaits_pod_since is set,
+	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPodSince is those starts of each issue of project, each role once for each
+	// claim ("" for none) and task branch ("" for none) its waiting starts name, in the order of the
+	// oldest row of each, each with when its wait began (WaitingStart): the oldest awaits_pod_since
+	// of its start rows that wait, the moment by the daemon's clock that the first try of the wait
+	// ended (RetryOutbox).
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
@@ -4024,7 +4363,7 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4084,12 +4423,19 @@ type Store interface {
 	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
 	// finds nothing to delete.
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-	// DropQueuedChanges deletes each outbox row of rows, a row a runner has leased included: the
-	// changes requests a clear's forget found that the person's approval followed (KeptForget,
-	// QueuedChanges), whose gates the clear then deletes. A runner mid-attempt reads its lease in
-	// the snapshot it asks the gates in (OutboxLeased), so it finishes such a row unpublished, and
-	// its finish then finds nothing to delete.
-	DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error
+	// DropSetBacksOver deletes every set-back of issue (ReassertStatusRow) that undoes status, a
+	// row the runner has leased included: a sign-off that is taken drops, in its own transaction,
+	// the set-back of retro its route queued before its write, and any other set-back of a retro,
+	// which the acceptance now stands for. A runner mid-attempt reads the record under the issue's
+	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
+	// overAcceptance).
+	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
+	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
+	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds
+	// nothing to delete. Every other executor runs its payload and fences only at its finish, so a
+	// row of another kind deleted under its lease would still act.
+	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
 	// which checkWakeDue cannot fence by the wake the check records. The workflow drops them where it
@@ -4097,7 +4443,7 @@ type Store interface {
 	// is dropped too; its fact is the one applying, and its finish then finds nothing to delete.
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
-	// another transaction deleted it while the runner held it (DropCatchUps, DropQueuedChanges).
+	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
@@ -4128,6 +4474,36 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+}
+
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
+// that wait began: the oldest awaits_pod_since of the rows that wait with that role, slot and
+// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Slot is the slot of the
+// claim the row names (claim.Token.Slot), a name no role need have (`implementer-2`), and the
+// role's own where the row names no claim, so a reader asks the pod for the slot the launch would
+// run in; Branch is the start's task branch (SuperviseRequest.Branch), "" for the issue's own.
+type WaitingStart struct {
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
+	Since  time.Time
+}
+
+// StartSlot is the slot a start acts on, the one rule the record resolves it by: the slot of the
+// claim its row names (claim.Token.Slot) where it names one, else the role's own (claim.Agent of
+// role) where it names none. A named claim that names no slot is malformed and is an error, which
+// the row decoder refuses at enqueue (validateOutboxPayload), so a persisted row's claim always
+// resolves; a reader never takes a malformed claim as none.
+func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
+	if named == "" {
+		return claim.Agent(role), nil
+	}
+	slot, ok := named.Slot()
+	if !ok {
+		return "", fmt.Errorf("the claim %q a start names has no slot", named)
+	}
+	return slot, nil
 }
 
 // RoleRunKey identifies one role's run of an issue generation.
@@ -4418,11 +4794,16 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
 // the zero row where the record holds no row of that role: a role no transition has ever handed
 // work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
-// row by its issue and its role, so the rows the record reads hold one row of each role, and that
-// row is the one picked. Rows that hold several of one role read the same way at every reader: the
-// highest entry, and of rows level on one entry the later step, by task and then place (rowAbove).
-// The statements that pick a role's row among many issues' rows state the same order
-// (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
+// row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
+// each step it ran and the implementer one for its retro beside them, and a step's start raises
+// its entry above every row of its role: the row with the highest entry is the row of the step the
+// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
+// role works there, and need not be after the task moves on: a move back out of the retro to a
+// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
+// retro's row. Rows level on one entry, which only a release before that rule wrote, are told
+// apart by their step, the later first, by task and then place (rowAbove). The statements that
+// pick a role's row among many issues' rows, and the fold of a new generation, state the same
+// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	if i := PhaseRowIndex(rows, role); i >= 0 {
 		return rows[i]
