@@ -606,17 +606,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	if d.natsURL != "" {
-		// The scratch process inherits no NATS or Envoy settings. Use its explicit overrides,
-		// taking the last value of a duplicate name as os/exec does.
-		environment := func(name string) (string, bool) {
-			for i := len(d.env) - 1; i >= 0; i-- {
-				if key, value, ok := strings.Cut(d.env[i], "="); ok && key == name {
-					return value, true
-				}
-			}
-			return "", false
-		}
-		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environment}); err != nil {
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
 	}

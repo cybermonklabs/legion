@@ -22,9 +22,9 @@ type Settings struct {
 // the server's configuration and closing the client before returning. Close waits for the keeper
 // to end, so the fixture leaves no client to change the stream during the test.
 //
-// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream
-// (INFRA-7371 R1). It is public so packages/daemon can call it through its module's replace:
-// Go's internal-package rule keeps that module from importing internal/bus/bustest.
+// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
+// It is public so packages/daemon can call it through its module's replace: Go's
+// internal-package rule keeps that module from importing internal/bus/bustest.
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	opts := make([]bus.ConnectOption, 0, 3)
 	if s.Replicas != 0 {

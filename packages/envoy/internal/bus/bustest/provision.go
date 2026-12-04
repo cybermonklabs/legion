@@ -14,8 +14,7 @@ import (
 // ProvisionStream stands in for the provisioning step in a Go test. It calls the same
 // testnatsstream.Provision that natsd uses, fails the test on a refusal and returns the deployed
 // configuration. It leaves no client connected to repair a change the test makes later.
-// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream
-// (INFRA-7371 R1).
+// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
 	config, err := testnatsstream.Provision(urls, s)

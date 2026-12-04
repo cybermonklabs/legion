@@ -138,8 +138,8 @@ type edgeLiveRig struct {
 // newEdgeLiveRig starts a server whose users are the edge listener's, holding edge (natsgrant.Edge
 // unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost) and the edge
 // session's observer, which reads the session's relay subject and answers its frames as the
-// relay socket would. Dispatch's user creates the stream, as Dispatch's server does, and every
-// listener bucket. The broker says the edge session's token is a named token of the edge's project.
+// relay socket would. Dispatch's user provisions the stream for the test, and every listener
+// bucket. The broker says the edge session's token is a named token of the edge's project.
 func newEdgeLiveRig(t *testing.T, edge natsgrant.Permissions) *edgeLiveRig {
 	t.Helper()
 	return newEdgeLiveRigWithBuckets(t, edge, bus.ListenerBuckets())

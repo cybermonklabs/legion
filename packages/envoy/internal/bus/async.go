@@ -383,9 +383,13 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
-// expectNotificationStream is the Nats-Expected-Stream option every window send carries, built
-// once: it names only Stream, so no send needs a closure of its own.
-var expectNotificationStream = nats.ExpectStream(Stream)
+// expectNotificationStream is the Nats-Expected-Stream option every window send carries, and
+// noMsgIDSendOptions the whole option list of a send with no Nats-Msg-Id. Both are built once, so
+// such a send allocates no options, as before the header.
+var (
+	expectNotificationStream = nats.ExpectStream(Stream)
+	noMsgIDSendOptions       = []nats.PubOpt{expectNotificationStream}
+)
 
 // sendJetStream publishes data, an envelope's encoding, on subject and requires Stream to store
 // it. When msgID is not empty, it sets Nats-Msg-Id. It returns what waits for the acknowledgement
@@ -393,10 +397,9 @@ var expectNotificationStream = nats.ExpectStream(Stream)
 // connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
 func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
-	options := make([]nats.PubOpt, 0, 2)
-	options = append(options, expectNotificationStream)
+	options := noMsgIDSendOptions
 	if msgID != "" {
-		options = append(options, nats.MsgId(msgID))
+		options = []nats.PubOpt{expectNotificationStream, nats.MsgId(msgID)}
 	}
 	// The refusal signal is taken before the message goes out, so a violation of this send closes
 	// it whenever it is recorded (acknowledged).

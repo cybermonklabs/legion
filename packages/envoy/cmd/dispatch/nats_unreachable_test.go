@@ -45,8 +45,7 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 // webhook sweeper's first pass runs and says why it swept nothing. Once the server answers, every
 // client connects with no restart: `nats` reads true, `missing_streams` is empty, an issue written
 // afterwards has its event on the stream, the announcement of the stamped build is on it, both
-// delivery intakes bind their durables, and an agent view relays a session's frame. Before
-// INFRA-555 the boot exited on the first failed connect.
+// delivery intakes bind their durables, and an agent view relays a session's frame.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
