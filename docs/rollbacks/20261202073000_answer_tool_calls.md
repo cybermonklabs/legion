@@ -36,7 +36,8 @@ Before you start an older image without the answer loop, stop the listener from 
    If the command fails or does not print that line, do not start the older image.
 
 2. Run the ways back in descending version order for the versions the database recorded and the rollback goes past.
-   If the database recorded `20261203093000`, first run this [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before you start the older image.
+   If the database recorded `20261203110224`, first run the [claim session agent rollback](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+   If the database recorded `20261203093000`, next run this [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before you start the older image.
    Use the connection procedure in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand).
    This is the rollback transaction in the header of `20261203093000_outbox_kind_agent_message.up.sql`.
 
