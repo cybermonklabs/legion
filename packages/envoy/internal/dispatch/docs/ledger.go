@@ -1308,7 +1308,7 @@ func (l *Ledger) noteAppended() {
 // into is one that loaded, or is loading, while the write ran, and advancing that room here is
 // the only thing that keeps it at the head across this window - a room still loading has no
 // document for ygo to hand out, so the version goes to the record its load leaves the instance
-// (tookResidentVersion, roomLoad). They are not one for a write whose room was replaced since its
+// (takeResidentVersions, roomLoad). They are not one for a write whose room was replaced since its
 // fork either, where the fork's cursor is the gone instance's. A room that loaded at or past
 // these versions takes nothing in - advanceRoomCursor only advances by the version that follows
 // the one it stands at - and the publish records them again on the room it reaches
@@ -1338,12 +1338,7 @@ func (l *Ledger) takeRoomCursors() roomCursorMarks {
 		} else {
 			marks.advance(write.point.cursor, write.versions)
 		}
-		if len(write.versions) > 0 {
-			marks.markResident(l.service, artifactID)
-		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
+		l.service.takeResidentVersions(&marks, artifactID, write.versions)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
@@ -1356,7 +1351,7 @@ func (l *Ledger) takeRoomCursors() roomCursorMarks {
 // roomCursorMarks is what one commit moves of the room instances' records before it commits
 // (takeRoomCursors, commitSettlement), each part as it stood before the commit first moved it: the
 // cursors it advanced, and the record of each load under way whose instance had not started when
-// the commit took its versions in on that record (roomLoad.took). A commit that a step refused
+// the commit took its versions in on that record (roomLoad.takeMarked). A commit that a step refused
 // before its COMMIT sets them back (setBack) before its transaction rolls back, and then fails the
 // room of each load that had started its instance by then (failStarted).
 type roomCursorMarks struct {
@@ -1397,26 +1392,6 @@ func (marks *roomCursorMarks) mark(cursor *roomCursor) {
 	}
 	through, above := cursor.held()
 	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
-}
-
-// markResident marks what Service.tookResidentVersion moves for room, before it moves it: the
-// cursor of the instance resident now, and of the instance the room's load has started, or, for a
-// load that has started none, how many versions its record holds.
-func (marks *roomCursorMarks) markResident(s *Service, room string) {
-	if loading, ok := s.roomLoads.Load(room); ok {
-		load := loading.(*roomLoad)
-		load.mu.Lock()
-		instance, appended := load.instance, len(load.appended)
-		load.mu.Unlock()
-		if instance != nil {
-			marks.mark(&instance.cursor)
-		} else {
-			marks.loads = append(marks.loads, roomLoadMark{room: room, load: load, appended: appended})
-		}
-	}
-	if live := s.srv.GetDoc(room); live != nil {
-		marks.mark(s.cursorOf(live))
-	}
 }
 
 // moved reports whether the commit moved anything a refusal would set back.

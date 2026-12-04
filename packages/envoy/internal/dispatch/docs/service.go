@@ -445,6 +445,11 @@ type Service struct {
 	// the room in the window the lock's next holder takes - the window the commit's cursors must
 	// already be set back for (roomCursorMarks.setBack).
 	afterRefusedCommit func(room string)
+	// afterResidentLookup runs once a commit has looked up the room's load and its resident
+	// document and before it marks and records its versions on what it found
+	// (takeResidentVersions). Nil outside tests; tests use it to begin a room's load in that
+	// window.
+	afterResidentLookup func(room string)
 	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
 	// is to store under the state's lock and released that lock, and before it measures them on
 	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
