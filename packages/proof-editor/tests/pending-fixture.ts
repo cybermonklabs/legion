@@ -1,6 +1,15 @@
+/**
+ * What the pending-edit store's suites build their documents, frames and stores with: this
+ * package's (`pending-edits.test.ts`, `pending-sync.test.ts`) and Dispatch's web suites of the
+ * transport, which read it through `@legion/proof-editor/testing`. A file that opens a store
+ * through it runs over an IndexedDB of its runner's (`./fake-indexeddb.ts` here, the web app's
+ * test setup there).
+ */
+
 import * as Y from "yjs";
 
-import { openPendingEdits, type PendingEdits, type PendingKey } from "./pending-edits";
+import { openPendingEdits, type PendingEdits, type PendingKey } from "../src/pending-edits";
+import { type PendingState, type PendingSync, startPendingSync } from "../src/pending-sync";
 
 // The frames a Hocuspocus peer exchanges: the document name, a message tag, then the message.
 // Built by hand here so the expected bytes never come from the code under test.
@@ -59,6 +68,70 @@ export async function storeFor(artifact: string, clientId: number): Promise<Pend
 /** The keys a document's rows hold, read through a store of a client that wrote none. */
 export async function rowsOf(artifact: string): Promise<PendingKey[]> {
   return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
+}
+
+/** Stands in for the provider: updates it applies from the server carry it as their origin. */
+export const SERVER = { server: true };
+
+const startedSyncs: PendingSync[] = [];
+
+/** Destroys every sync `scripted` started; a test file runs it after each test. */
+export function destroySyncs(): void {
+  for (const sync of startedSyncs.splice(0)) {
+    sync.destroy();
+  }
+}
+
+export interface Scripted {
+  artifact: string;
+  doc: Y.Doc;
+  states: PendingState[];
+  sync: PendingSync;
+  /** Types `text` at the end of the document's paragraph, as a local edit, and returns its update. */
+  type(text: string): Uint8Array;
+}
+
+/**
+ * A `startPendingSync` over a fresh document and its store. `wrapStore` stands in for the store
+ * with one that changes how it behaves, given the real store of the document's client.
+ */
+export async function scripted(
+  artifact = artifactId(),
+  seed?: Uint8Array,
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
+): Promise<Scripted> {
+  const doc = new Y.Doc();
+  if (seed !== undefined) {
+    Y.applyUpdate(doc, seed, SERVER);
+  }
+  const store = wrapStore(await storeFor(artifact, doc.clientID));
+  const states: PendingState[] = [];
+  const sync = startPendingSync({
+    doc,
+    onChange: (state) => states.push(state),
+    remoteOrigin: SERVER,
+    store: Promise.resolve(store),
+  });
+  startedSyncs.push(sync);
+  return {
+    artifact,
+    doc,
+    states,
+    sync,
+    type(text) {
+      let emitted: Uint8Array | undefined;
+      const capture = (update: Uint8Array) => {
+        emitted = update;
+      };
+      doc.on("update", capture);
+      typeInto(doc, text);
+      doc.off("update", capture);
+      if (emitted === undefined) {
+        throw new Error("a local edit emits an update");
+      }
+      return emitted;
+    },
+  };
 }
 
 /**

@@ -1,7 +1,5 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
-import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState } from "@milkdown/kit/prose/state";
-import { EditorView } from "@milkdown/kit/prose/view";
+import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {
   onlineManager,
   QueryClient,

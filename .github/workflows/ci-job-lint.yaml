@@ -247,6 +247,16 @@ jobs:
       - name: Check the whole tree with Biome
         run: .github/scripts/check-biome-tree.sh
 
+      # The AST half of the editor import rule, which Biome does not see: the step above holds
+      # `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
+      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
+      # and every other import of the editor stack outside features/doc/editor.ts, as
+      # packages/dispatch's `bun run lint` does. The pull request that makes this step a duplicate
+      # deletes it: INFRA-7727, which adds `bun run lint` to dispatch-ui, or INFRA-7726, which moves
+      # the rule into dependency-cruiser (dispatch://INFRA-7710/comment/956c4d9a-c462-4b59-a52d-f989e7b121a3).
+      - name: Refuse an editor library imported in the dashboard outside its editor widget module
+        run: bun packages/dispatch/web/scripts/check-editor-imports.ts
+
       # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
       # floor, so a live proof that starts one, and a script or page that installs one, must name
       # one the floor takes. The test scans every tracked shell script and every tracked text file

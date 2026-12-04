@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { Schema } from "prosemirror-model";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";

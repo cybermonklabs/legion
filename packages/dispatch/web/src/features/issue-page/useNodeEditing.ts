@@ -1,4 +1,4 @@
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";

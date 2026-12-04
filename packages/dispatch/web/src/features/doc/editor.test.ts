@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
-import * as Y from "yjs";
+import { bindRemoteMarks } from "@legion/proof-editor/roots";
+import { Y } from "@legion/proof-editor/testing";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { bindRemoteMarks, createEditor, editorAttributes, type StoredMark } from "./editor";
+import { createEditor, editorAttributes, type StoredMark } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

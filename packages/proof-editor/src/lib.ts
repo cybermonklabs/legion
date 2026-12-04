@@ -176,6 +176,23 @@ export type {
   TypedBlockCommands,
   TypedBlockMenuItem,
 } from './typed-block-commands';
+export { DOMSerializer, type Fragment, type ProseMirrorNode } from './display';
+export { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@milkdown/kit/prose/state';
+export type { EditorView, NodeView, NodeViewConstructor, ViewMutationRecord } from '@milkdown/kit/prose/view';
+export type { Doc as YDoc } from 'yjs';
+export { bindRemoteMarks, type RemoteMarksTarget } from './roots';
+export { createProofDoc } from './proof-doc';
+export { holdEditsToBlock } from './block-edit-hold';
+export {
+  AnchoredBlockView,
+  askBlockEditingPlugin,
+  editingAskBlockPos,
+  readingsInOpenAsks,
+  readingsInOpenAsksPlugin,
+  type AnchoredBlock,
+  type AnchoredBlockHost,
+  type AskStateOf,
+} from './typed-block-views';
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the

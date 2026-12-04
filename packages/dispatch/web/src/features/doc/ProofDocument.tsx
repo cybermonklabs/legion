@@ -1,6 +1,9 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
+import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -61,14 +64,11 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
-import type { AnchoredBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
-import type { ConnectionState, DocumentConnection } from "./connection";
-import { colorForLogin } from "./connection";
+import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
-import { bindRemoteMarks } from "./editor";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -78,10 +78,8 @@ import {
   selectionBarKindFor,
 } from "./marks";
 import { NameVersionDialog } from "./NameVersionDialog";
-import type { PendingState } from "./pending-sync";
 import { createPendingWaiter } from "./pending-waiter";
 import { refocusWhenSettled } from "./refocus-when-settled";
-import { FRAGMENT_NAME } from "./roots";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
@@ -939,8 +937,9 @@ export function ProofDocument({
           async (error: unknown) => {
             if (isArtifactNotFound(error)) {
               try {
+                // The transport this admission is loading beside the read (`loadTransport`).
                 const { deletePendingEdits } = await importWhenOnline(
-                  () => import("./pending-edits")
+                  () => import("@legion/proof-editor/transport")
                 );
                 await deletePendingEdits(artifact.id);
               } catch (deleteError) {

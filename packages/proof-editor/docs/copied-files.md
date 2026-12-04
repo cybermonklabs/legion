@@ -103,6 +103,10 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `src/lib-headless.ts` builds its schema through `createProofSchema` from `./proof-schema.js` instead of calling `Editor.make()`, and re-exports `SoftBreaks` and `RawHtml` from `./markdown-policies.js`.
     `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepUnselectedAskBlocks` from `./ask-content-plugin`, and re-exports the shared display types and values (`BlockAttributeKind`, `BlockAttributeSchema`, `BlockMark`, `BlockSchema`, `BlockTypeSchema`, `BlockWidget`, `ChangeDecorations`, `DocumentJSON`, `DocumentMarkJSON`, `EditorReferences`, `HostBlockRenderer`, `OfferedReference`, `QuoteAnchor`, `ReferenceCandidate`, `ReferenceTarget`, `TextDecoration`, `BLOCK_ID_ATTR`, `BLOCK_ID_DOM_ATTR`, `blockIdOf`, `isIdentifiedBlock`, `quoteAnchor`) from `./display`.
 
+34. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
+    `src/lib.ts` re-exports `DOMSerializer`, `Fragment` and `ProseMirrorNode` from `./display`, `Plugin`, `PluginKey`, `TextSelection`, `EditorState` and `Transaction` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
+    It re-exports legion's own `bindRemoteMarks` and `RemoteMarksTarget` from `./roots` (the entry `./roots` serves them too), `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

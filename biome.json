@@ -135,6 +135,16 @@
         "!packages/proof-editor/src/nested-links.ts",
         "!packages/proof-editor/src/whole-addresses.ts",
         "!packages/proof-editor/src/without-empty-texts.ts",
+        "!packages/proof-editor/src/sync-wire.mjs",
+        "!packages/proof-editor/src/sync-wire.d.ts",
+        "!packages/proof-editor/src/roots.ts",
+        "!packages/proof-editor/src/pending-edits.ts",
+        "!packages/proof-editor/src/pending-sync.ts",
+        "!packages/proof-editor/src/transport.ts",
+        "!packages/proof-editor/src/block-edit-hold.ts",
+        "!packages/proof-editor/src/typed-block-views.ts",
+        "!packages/proof-editor/src/proof-doc.ts",
+        "!packages/proof-editor/src/testing.ts",
         "!packages/proof-editor/src/tests/block-ids-cost.test.ts",
         "!packages/proof-editor/src/tests/reference-links-import.test.ts"
       ],
@@ -185,6 +195,23 @@
                     "group": ["**/refs/page-routes", "./page-routes"],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
+                  },
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
@@ -251,6 +278,23 @@
                       "**/ui/**"
                     ],
                     "message": "A logic module (features/*/logic/) imports no component, theme class or ui module: it gives data and behaviour to a page, and the page renders them."
+                  },
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
@@ -295,7 +339,26 @@
                     ],
                     "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
                   }
-                }
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
+                  }
+                ]
               }
             }
           }
@@ -369,6 +432,23 @@
                   {
                     "group": ["**/*Page", "**/*Page/**"],
                     "message": "A ui module (features/*/ui/) imports no page: only app.tsx imports a page."
+                  },
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
@@ -383,7 +463,97 @@
         "packages/dispatch/web/src/features/refs/SessionName.tsx",
         "packages/dispatch/web/src/features/refs/routes.ts"
       ],
-      "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@testing-library/dom": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  },
+                  "@testing-library/react": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  }
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/features/doc/editor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@legion/contracts": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
+                  },
+                  "@legion/contracts/actor-label": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                  },
+                  "@testing-library/dom": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  },
+                  "@testing-library/react": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  }
+                },
+                "patterns": [
+                  {
+                    "group": ["**/refs/page-routes", "./page-routes"],
+                    "importNamePattern": "AGENT_LIVE_PATH",
+                    "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

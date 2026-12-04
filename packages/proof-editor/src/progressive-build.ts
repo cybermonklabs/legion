@@ -446,7 +446,7 @@ export async function buildTheDocumentInBatches({
    *  The write carries `tr`'s own `addToHistory` as the Yjs transaction's meta, as
    *  y-prosemirror's typed path does (`sync-plugin.js`, the plugin view's `update`); the
    *  `transact` inside `updateYFragment` joins this one, so meta and origin are one transaction.
-   *  Dispatch's pending store (`pending-sync.ts`) and y-prosemirror's undo manager read that
+   *  The pending-edit store (`./pending-sync.ts`) and y-prosemirror's undo manager read that
    *  meta: without it a reader's edit made during the build reads as the editor's repair, and
    *  the pending store does not keep it. */
   const writeTheReadersEdits = (tr: Transaction): void => {

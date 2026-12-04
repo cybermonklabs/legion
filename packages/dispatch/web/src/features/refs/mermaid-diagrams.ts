@@ -66,12 +66,12 @@
  * code and is replaced when the worker answers, unless the body re-painted or unmounted first, so
  * a diagram's first draw moves the content below it once.
  */
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type MermaidDrawing,
   mermaidSvgElement,
   showMermaidSvg,
 } from "@legion/proof-editor/mermaid";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import { dangerText } from "../../theme/shell-classes";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";

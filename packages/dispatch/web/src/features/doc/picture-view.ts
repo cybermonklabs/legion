@@ -1,6 +1,11 @@
-import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
+import {
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ProseMirrorNode,
+  TextSelection,
+} from "@legion/proof-editor";
 
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";

@@ -5,16 +5,16 @@ import type {
   EditorReferences,
   ReferenceInsertion,
 } from "@legion/proof-editor";
-import { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import { Awareness, Y } from "@legion/proof-editor/testing";
+import type {
+  ConnectionCallbacks,
+  ConnectionStatus,
+  DocumentConnection,
+  PendingState,
+} from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
-import type {
-  ConnectDocument,
-  ConnectionCallbacks,
-  ConnectionState,
-  DocumentConnection,
-} from "../features/doc/connection";
+import type { ConnectDocument } from "../features/doc/connection";
 import {
   type CreateEditor,
   type EditorConstruction,
@@ -23,7 +23,6 @@ import {
   editorAttributes,
   type StoredMark,
 } from "../features/doc/editor";
-import type { PendingState } from "../features/doc/pending-sync";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {
@@ -89,7 +88,7 @@ export interface FakeDocumentRuntime {
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
   runtime: DocumentRuntimeValue;
-  status(state: ConnectionState): void;
+  status(state: ConnectionStatus): void;
   sync(): void;
   text: string;
 }

@@ -7,16 +7,16 @@ import {
   wordsFormatting,
   wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import type {
   Attrs,
   DOMOutputSpec,
   DOMSerializer,
   Mark,
-  Node as ProseMirrorNode,
+  ProseMirrorNode,
   Schema,
-} from "prosemirror-model";
+} from "@legion/proof-editor/display";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
+import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";

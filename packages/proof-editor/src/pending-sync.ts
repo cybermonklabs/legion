@@ -4,10 +4,9 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { changesOnlyDerived } from "./derived-attributes";
 import type { PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { FRAGMENT_NAME, MARKS_MAP_NAME } from "./roots";
-import { readField } from "./sync-frame";
+import { changesOnlyDerived, readField } from "./sync-wire";
 
 export interface PendingState {
   /** Rows this document holds across every tab in this browser. */
@@ -300,10 +299,10 @@ export function startPendingSync({
         // IndexedDB runs transactions whose scopes overlap in the order they were created, so
         // this count reads a document that has yet to hold that row, and on a document with
         // nothing else pending it reads none pending. Whoever waits for this browser's edits to
-        // reach the server (`pending-waiter.ts`) would be answered by it while the row it waits
-        // for is still being written, so there is no report to give here: the row's own write
-        // asks for a fresh one as soon as it settles, whether the store takes the row or
-        // refuses it (`record`).
+        // reach the server (Dispatch's `features/doc/pending-waiter.ts`) would be answered by it
+        // while the row it waits for is still being written, so there is no report to give here:
+        // the row's own write asks for a fresh one as soon as it settles, whether the store takes
+        // the row or refuses it (`record`).
         if (countedThrough !== recordedThrough) continue;
         const state: PendingState = {
           count,

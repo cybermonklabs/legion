@@ -1,4 +1,4 @@
-import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
+import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ReactNode,
   type RefObject,

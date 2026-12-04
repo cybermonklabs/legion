@@ -1556,7 +1556,7 @@ lower one moving the read back included, is stopped. The editor's own stamps as 
 document - a heading's id, an ordered list item's label, which Milkdown derives from the text and
 no rendering carries - are dropped without failing the row: the guard reads each frame against the
 server's document as the page was sent it and drops one that changes only those
-(`changesOnlyDerived`, web/src/features/doc/derived-attributes.ts, the classifier the editor's own
+(`changesOnlyDerived`, packages/proof-editor/src/sync-wire.mjs, the classifier the editor's own
 pending-edit store reads). The first run of the guard stopped an update of 34 to 54 bytes that each
 of four documents sent as it loaded, with no person typing (job 137537803811).
 

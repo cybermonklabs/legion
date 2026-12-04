@@ -1,13 +1,15 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import * as Y from "yjs";
 
-import { quietConsoleError } from "../../__tests__/act-warnings";
 import {
   deletePendingEdits,
   openPendingEdits,
   type PendingEdits,
   type PendingKey,
-} from "./pending-edits";
+} from "../src/pending-edits";
+import { withFakeIndexedDB } from "./fake-indexeddb";
+
+withFakeIndexedDB();
 
 // Each test names its own artifact, and its rows are deleted after it: fake-indexeddb keeps one
 // database for the whole test process, and a rerun of this file names the same artifacts again.
@@ -213,7 +215,7 @@ test("an IndexedDB that throws on open leaves the browser keeping no edits, and 
       throw new DOMException("The user denied permission.", "SecurityError");
     },
   };
-  const logged = quietConsoleError();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: refusing });
   try {
     expect(await openPendingEdits(artifactId(), 1)).toBeUndefined();

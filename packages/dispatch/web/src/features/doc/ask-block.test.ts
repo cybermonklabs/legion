@@ -1,16 +1,20 @@
 import { beforeAll, expect, test } from "bun:test";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
-import { DOMSerializer, Schema } from "prosemirror-model";
-
-import type { BlockTypeSchema } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
-} from "./ask-block";
+} from "@legion/proof-editor";
+import {
+  DOMSerializer,
+  EditorState,
+  type EditorView,
+  Schema,
+  TextSelection,
+} from "@legion/proof-editor/testing";
+
+import type { BlockTypeSchema } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   askBlockFacts,
   recordsAnswerState,

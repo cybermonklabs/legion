@@ -4,7 +4,7 @@ import {
   askOpeners,
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
-import type { DOMOutputSpec, Node as ProseMirrorNode } from "prosemirror-model";
+import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";

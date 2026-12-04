@@ -4,8 +4,8 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-// happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
-// this in-memory one, which keeps IndexedDB's transaction ordering.
+// happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
+// `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";

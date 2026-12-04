@@ -9,10 +9,16 @@ import {
   test,
 } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
-import { macBaseKeymap } from "@milkdown/kit/prose/commands";
-import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import { EditorView } from "@milkdown/kit/prose/view";
+import { bindRemoteMarks } from "@legion/proof-editor/roots";
+import {
+  EditorState,
+  EditorView,
+  macBaseKeymap,
+  prosemirrorJSONToYXmlFragment,
+  Schema,
+  TextSelection,
+  Y,
+} from "@legion/proof-editor/testing";
 import {
   focusManager,
   QueryClient,
@@ -24,8 +30,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
 
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -53,7 +57,7 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
-import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
+import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";

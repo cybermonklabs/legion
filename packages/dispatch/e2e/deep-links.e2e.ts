@@ -385,7 +385,7 @@ test("a document link followed while the page before it is still downloading its
     // link. WebKit and Firefox cancel that download as the navigation starts, and the page must
     // not answer the failed chunk by reloading itself over the navigation. The first page's
     // download stays held until the link is followed, and the next page downloads its own.
-    const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+    const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
     await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
     const held = await transportCode.held;
 
