@@ -154,27 +154,35 @@ func anchorBlocksNotGiven(table, stateAt, stateAfter string) string {
 }
 
 // CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of
-// one post at cut (decision 17). Each is the number of post_body_history rows that the post had
-// at the cut, for the post whose row the alias p names: one row for each edit or delete event of
-// the post that began at or after the time post_body_history began and at or before the cut. So
-// the history at the cut is the first rows, as many as this number. An edit made before the
-// history began wrote no row, and it does not count. The post's row is read under the viewer's
-// row security, and its events through an owner-run function given the row's id alone
-// (dispatch_comment_rewrites_at, dispatch_message_rewrites_at; plan D6, form F2), which reads
-// events_comment_state or events_message_state as the owner.
-func CommentHistoryRowsAtCut(cut Cut) string {
-	return postRewritesAt("dispatch_comment_rewrites_at", "p", cut.Literal())
+// one post at the cut cut (a timestamptz literal or parameter; decision 17). Each is the number of
+// post_body_history rows that the post had at the cut, for the post whose row the alias p names:
+// one row for each edit or delete event of the post that began at or after the time
+// post_body_history began and at or before the cut. So the history at the cut is the first rows,
+// as many as this number. An edit made before the history began wrote no row, and it does not
+// count. The post's row is read under the viewer's row security, and its events through an
+// owner-run function given the row's id alone (dispatch_comment_rewrites_at,
+// dispatch_message_rewrites_at; plan D6, form F2), which reads events_comment_state or
+// events_message_state as the owner and tests the cut itself, so the binding at the cut reads no
+// events shadow in its place (Bind).
+func CommentHistoryRowsAtCut(cut string) string {
+	return postRewritesAt("dispatch_comment_rewrites_at", "p", cut)
 }
 
-func MessageHistoryRowsAtCut(cut Cut) string {
-	return postRewritesAt("dispatch_message_rewrites_at", "p", cut.Literal())
+// MessageHistoryRowsAtCut is CommentHistoryRowsAtCut for a message.
+func MessageHistoryRowsAtCut(cut string) string {
+	return postRewritesAt("dispatch_message_rewrites_at", "p", cut)
 }
 
 // postRewritesAt is the number of the edit and delete events of the post whose row the alias post
 // names that began at or after post_body_history began and at or before cut, read by rewritesAt
 // (dispatch_comment_rewrites_at or dispatch_message_rewrites_at). The statement reads the time
 // post_body_history began (postHistoryBegan) and passes it, so the lookup's migration names no
-// schema_migrations, which a store migrated into another schema does not hold.
+// schema_migrations, which a store migrated into another schema does not hold. The lookup reads
+// the post's state events in a subquery of their own that names the post's id and its state types
+// alone, and tests the type and the times outside it, so only the post's own index serves the
+// read: a comparison of created_at with the time the history began, or with the cut, beside the
+// post's id can read as the cheaper scan through events_created_at, every event between the
+// history's start and the cut for each post (migration 20261203222830).
 func postRewritesAt(rewritesAt, post, cut string) string {
 	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `, ` + postHistoryBegan + `) r)`
 }
@@ -200,10 +208,18 @@ func postRewritesAt(rewritesAt, post, cut string) string {
 // Each read of the comment's events is a lateral join of one row through an owner-run function
 // given the comment's id alone (plan D6, form F2: dispatch_comment_created_at,
 // dispatch_comment_state_at, dispatch_comment_rewrite_after), which reads events_comment_state for
-// that comment as the owner; the comment's row is read under the viewer's row security.
-// PostgreSQL keeps no statistics of payload->>'id' (a partial index's expression gives the table
-// none), so it took a comment to have hundreds of events; an EXISTS of the creating event, which
-// it planned as a semi-join, it then read as a hash of every comment.created.
+// that comment as the owner; the comment's row is read under the viewer's row security. Each
+// function names the comment's id and its types alone inside a subquery of its own, and tests the
+// time, orders and limits outside it (migration 20261203222830). PostgreSQL keeps no statistics of
+// payload->>'id' (a partial index's expression gives the table none), so it takes a comment to
+// have hundreds of events: an EXISTS of the creating event, which it planned as a semi-join, it
+// then read as a hash of every comment.created, and a comparison of created_at with the cut beside
+// the comment's id can read as the cheaper scan through events_created_at, every event on one side
+// of the cut for each comment. A read of a comment's first edit after the cut names its state types
+// in that subquery and tests the edit and delete types outside it: the edit and delete types alone
+// imply the predicate of events_post_text_changes, the index of every post's text changes in event
+// id order, which a read that named them beside the order by id and the limit could walk in id
+// order to the end for a comment with no edit after the cut.
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -235,6 +251,35 @@ func commentsShadow(cut string) string {
 	cross join lateral public.dispatch_comment_state_at(c.id::text, ` + cut + `) p
 	left join lateral public.dispatch_comment_rewrite_after(c.id::text, ` + cut + `) f on true
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", "dispatch_comment_rewrites_at", cut) + ` as body) b`
+}
+
+// CommentUnchangedAfter is the SQL test that nothing the comments shadow reads from the events of
+// the comment whose present row the alias comment names changed after the cut cut (a timestamptz
+// literal): every state event of the comment (commentStateTypes) began at or before the cut, and
+// one of them creates it (comment.created or comment.answered), which the shadow requires of a
+// comment at the cut. It is false for a comment with no state event, which the shadow holds at no
+// cut.
+//
+// Those are all the inputs the shadow reads of one comment beside its row. With no state event
+// after the cut, the newest state event at the cut (p) is the comment's newest of all, so each
+// column the shadow takes from a payload is that event's; no edit or delete is after the cut (f,
+// the edit and delete types being state types), so the body at the cut is the row's
+// (postBodyAtCut) and neither post_body_history, the history's start in schema_migrations nor the
+// count of earlier edits is read; and every other column is the row's own. That newest payload is
+// not the whole present row: two writes change a comment's anchor with no event
+// (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
+// that takes columns of the present row in place of the shadow's where this holds says why each
+// column it takes is the newest payload's (api's searchAsOfRowThen).
+//
+// The present row is read under the viewer's row security, and its state events through
+// dispatch_comment_unchanged_after, an owner-run function given the row's id alone (plan D6, form
+// F2), which reads events_comment_state as the owner, one probe of the comment's id, where the
+// shadow reads that index three times, and once more for the body that an edit after the cut
+// replaced. It tests each event's time with bool_and, never as max(created_at) against the cut:
+// PostgreSQL answers a max alone from events_created_at, read from the newest event of the whole
+// log down until one of the post's.
+func CommentUnchangedAfter(comment, cut string) string {
+	return `coalesce((select u.unchanged from public.dispatch_comment_unchanged_after(` + comment + `.id::text, ` + cut + `) u), false)`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -276,6 +321,26 @@ func messagesShadow(cut string) string {
 	left join lateral public.dispatch_message_rewrite_after(m.id::text, ` + cut + `) f on true
 	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", "dispatch_message_rewrites_at", cut) + ` as body) b
 	where m.created_at <= ` + cut
+}
+
+// MessageUnchangedAfter is the SQL test that the message whose present row the alias message
+// names read the same at the cut cut (a timestamptz literal) as the messages shadow reads it then:
+// its row was made at or before the cut, the shadow's own test of a message at the cut, and no
+// state event of it (messageStateTypes) began after the cut. A message with no state event
+// passes as the shadow gives it, from its row.
+//
+// Those are all the inputs the shadow reads of one message beside its row. With no state event
+// after the cut, the newest state event at the cut (p) is the message's newest of all, so
+// edited_at is that event's; no edit or delete is after the cut (f, the edit and delete types
+// being state types), so the body at the cut is the row's (postBodyAtCut) and post_body_history is
+// not read; and every other column is the row's own. The present row is read under the viewer's
+// row security, and its state events through dispatch_message_unchanged_after, an owner-run
+// function given the row's id alone (plan D6, form F2), which reads events_message_state as the
+// owner, one probe of the message's id, and tests their times with bool_and
+// (CommentUnchangedAfter says why).
+func MessageUnchangedAfter(message, cut string) string {
+	return `(` + message + `.created_at <= ` + cut + ` and coalesce((select u.unchanged from public.dispatch_message_unchanged_after(` +
+		message + `.id::text, ` + cut + `) u), true))`
 }
 
 // commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose

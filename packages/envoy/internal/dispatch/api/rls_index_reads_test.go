@@ -448,6 +448,18 @@ const (
 	groupDDocumentsRead = `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`
 )
 
+// The reads at groupACut that the search at a cut and the reads of an ask's events at a cut make
+// through owner lookups of their own: an ask's events (asof.AskEventsAtCut), and the tests of a
+// window's ask, comment and message that read the item's present row by its id under row security
+// (asof.AskUnchangedAfter, asof.CommentUnchangedAfter, asof.MessageUnchangedAfter).
+var (
+	groupDCutLiteral       = asof.CutAt(groupACut).Literal()
+	groupDAskEventsRead    = `select e.id, e.type from ` + asof.AskEventsAtCut("$1::text[]", groupDCutLiteral)
+	groupDAskUnchanged     = `select ` + asof.AskUnchangedAfter("k", groupDCutLiteral) + ` from public.asks k where k.id = $1::uuid`
+	groupDCommentUnchanged = `select ` + asof.CommentUnchangedAfter("c", groupDCutLiteral) + ` from public.comments c where c.id = $1::uuid`
+	groupDMessageUnchanged = `select ` + asof.MessageUnchangedAfter("m", groupDCutLiteral) + ` from public.messages m where m.id = $1::uuid`
+)
+
 // The EXPLAINs of groups D and E shared by more than one index: refs.Edges into the document
 // groupDDocument, which reads graph_edges itself at a document's end, and refs.BacklinkCounts'
 // count of its edges.
@@ -627,15 +639,13 @@ var indexDisposition = map[string]indexUse{
 	// (F3). The reads at a past time (asof's shadows) are the statements of asof's
 	// TestTheShadowsUseTheirIndexes, each named by the lookup it reads the index through.
 	"events_ask_payload_id": {group: "D", readers: []indexReader{
-		{at: "api/inbox_queries.go const inboxAskEditsStatement (loadInboxAskEdits)", form: indexFormOwnerLookup,
-			explain: withLookup(groupDStatement(inboxAskEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
+		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askAnswersStatement, []string{groupCAsk}), "dispatch_ask_answered_events", []string{groupCAsk})},
-		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_opened_by_session_at", form: indexFormOwnerLookup,
-			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_opened_by_session_at", groupCAsk, groupACut)},
 		// The session answers read of group A's step: answer_events reads the ask.answered events
 		// of the asks its own events name through an owner-run lookup function.
-		{at: "sessionanswers/sessionanswers.go const itemSources", form: indexFormOwnerLookup,
+		{at: "sessionanswers/sessionanswers.go const presentAnswerEvents", form: indexFormOwnerLookup,
 			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAAnsweredEventRows), statement: sessionAnswersAnswerEvents,
 				arguments: []any{[]string{groupAAsk}}, viewer: groupAViewer,
 				candidates: "dispatch_ask_answered_events", candidateArguments: []any{[]string{groupAAsk}}}},
@@ -650,6 +660,8 @@ var indexDisposition = map[string]indexUse{
 				candidates: "dispatch_ask_edit_events", candidateArguments: []any{groupCAsk}}},
 	}},
 	"events_ask_state": {group: "D", readers: []indexReader{
+		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_opened_by_session_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_opened_by_session_at", groupCAsk, groupACut)},
 		{at: "asof/shadows_asks.go asksShadow, through dispatch_ask_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDAsksRead, groupCIssue), "dispatch_ask_state_at", groupCAsk, groupACut)},
 		{at: "asof/shadows_asks.go asksShadow, through dispatch_ask_handed_back_at", form: indexFormOwnerLookup,
@@ -658,6 +670,10 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.AsksWordingUnknownStatement, []string{groupCAsk}, groupACut), "dispatch_ask_state_after", groupCAsk, groupASince)},
 		{at: "asof/shadows_asks.go var AskAnchorBlocksNotGivenStatement, through dispatch_ask_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(asof.AskAnchorBlocksNotGivenStatement, []string{groupCAsk}, groupACut), "dispatch_ask_state_at", groupCAsk, groupACut)},
+		{at: "asof/shadows_asks.go AskEventsAtCut, through dispatch_ask_events_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDAskEventsRead, []string{groupCAsk}), "dispatch_ask_events_at", groupCAsk, groupACut)},
+		{at: "asof/shadows_asks.go AskUnchangedAfter, through dispatch_ask_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDAskUnchanged, groupCAsk), "dispatch_ask_unchanged_after", groupCAsk, groupACut)},
 	}},
 	"events_comment_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go commentsShadow, through dispatch_comment_state_at", form: indexFormOwnerLookup,
@@ -670,10 +686,14 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.CommentAnchorBlocksNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_state_at", groupCComment, groupACut)},
 		{at: "asof/shadows_posts.go var CommentBodiesNotGivenStatement, through dispatch_comment_rewrite_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(asof.CommentBodiesNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_rewrite_after", groupCComment, groupASince)},
+		{at: "asof/shadows_posts.go CommentUnchangedAfter, through dispatch_comment_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDCommentUnchanged, groupCComment), "dispatch_comment_unchanged_after", groupCComment, groupACut)},
 	}},
 	"events_message_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go messagesShadow, through dispatch_message_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDMessagesRead, groupCIssue), "dispatch_message_state_at", groupCMessage, groupACut)},
+		{at: "asof/shadows_posts.go MessageUnchangedAfter, through dispatch_message_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDMessageUnchanged, groupCMessage), "dispatch_message_unchanged_after", groupCMessage, groupACut)},
 	}},
 	"events_ask_follower": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_follows_at", form: indexFormOwnerLookup,

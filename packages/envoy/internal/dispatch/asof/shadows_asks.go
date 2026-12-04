@@ -13,11 +13,40 @@ var askStateTypes = []string{
 // AskStateTypes are the event types the asks shadow reads an ask's state from. The predicate of
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, and so do the owner lookups that read it (dispatch_ask_state_at,
-// dispatch_ask_state_after, migration 20261129182417), so that the planner can prove that the
-// index serves those reads: a change here needs a new index and new lookups. That predicate also
-// holds created_at is not null, so each read of the index compares created_at with the cut, as
-// those lookups do.
+// dispatch_ask_state_after, dispatch_ask_events_at, dispatch_ask_unchanged_after, migrations
+// 20261129182417 and 20261203222830), so that the planner can prove that the index serves those
+// reads: a change here needs a new index and new lookups. That predicate also holds created_at is
+// not null, so each read of the index compares created_at, as those lookups do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
+
+// AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
+// expression ids holds, at the cut cut (a timestamptz literal or parameter): the ask's state
+// events (askStateTypes) at or before the cut, aliased e, with their id, type, created_at, payload
+// and actor. A read of some of the types, such as an ask's edits, its answers or its opening
+// event, tests the types outside it, with its other tests, its order, its grouping and any
+// distinct on. Each id is read once, as a test of payload->>'id' = any(ids) reads each event once
+// however many times ids holds its ask.
+//
+// It reads the row of each ask by its id under the viewer's row security (asks_pkey), so an id
+// that is no uuid, or that names no ask the viewer reads, names no event, and that row's events
+// through dispatch_ask_events_at, an owner-run function given the row's id alone (plan D6, form
+// F2): the payload's ->> is not leakproof, so row security would leave the request role no index
+// for it, and the function reads events_ask_state as the owner, keyed by the ask's id at every
+// cut. The id is cast in a lateral subquery of its own, which `offset 0` keeps a column, so the
+// join of asks on it is a uuid_eq over a value already computed, which is leakproof and keeps
+// asks_pkey (plan D6, form F1). The function reads the ask's state events in a subquery of its own
+// that names the ask's id and its state types alone, and tests the cut outside that subquery:
+// beside the ask's id, a test of the time can be planned near the start of the log through
+// events_created_at, every event before the cut, or through another index by created_at. The from
+// item names public.asks by its schema, so that the binding at a cut (Bind) reads no shadow in its
+// place. It serves a read at a cut alone (api's askEventsSource says why).
+func AskEventsAtCut(ids, cut string) string {
+	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
+		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
+		cross join lateral (select case when pg_input_is_valid(u.id, 'uuid') then u.id::uuid end as uuid offset 0) u_id
+		join public.asks k on k.id = u_id.uuid
+		cross join lateral public.dispatch_ask_events_at(k.id::text, ` + cut + `) ev) e`
+}
 
 // AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
 // the asks whose ids $1 holds (text[]), it answers the id of each ask whose wording at the cut $2
@@ -191,6 +220,36 @@ func asksShadow(cut string) string {
 		null::text as node_address
 	from public.asks a
 	cross join lateral public.dispatch_ask_state_at(a.id::text, ` + cut + `) s`
+}
+
+// AskUnchangedAfter is the SQL test that the newest state event (askStateTypes) of the ask whose
+// present row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the
+// ask has a state event at or before the cut, which the asks shadow requires of an ask at the
+// cut, and none after it. It is false for an ask with no state event, which the shadow holds at no
+// cut. Where it holds, the newest state event at the cut (s) is the ask's newest of all, so each
+// column the shadow takes from a payload is that event's, and each other column the row's own,
+// but handed_back_reply_id, which the shadow reads from the ask's thread as its newest hand-back
+// recorded it.
+//
+// It does not make the whole present row the ask at the cut: the row keeps an answer that the
+// shadow lays aside with the node's state (answer and resolution), the restore of a decided
+// wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
+// migration filled in approvals with no event. A reader that takes columns of the present row in
+// place of the shadow's where this holds says why each column it takes is the newest payload's
+// (api's searchAsOfRowThen).
+//
+// The present row is read under the viewer's row security, and its state events through
+// dispatch_ask_unchanged_after, an owner-run function given the row's id alone (plan D6, form F2),
+// which reads events_ask_state as the owner, one probe of the ask's id, and tests their times with
+// bool_and (CommentUnchangedAfter says why). Its condition holds `e.created_at > '-infinity'`, true
+// of every event: a comparison of created_at in the where clause is what proves the index's
+// predicate `created_at is not null` to the planner (migration 20261120004316). With
+// `created_at is not null` written in its place, PostgreSQL 18.7 dropped that test of a column that
+// is not null and read all of events for each ask; and a probe that compared created_at with the
+// cut itself, for an event after it, was read through events_created_at, every event after the
+// cut for each ask.
+func AskUnchangedAfter(ask, cut string) string {
+	return `coalesce((select u.unchanged from public.dispatch_ask_unchanged_after(` + ask + `.id::text, ` + cut + `) u), false)`
 }
 
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at

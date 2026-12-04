@@ -1162,27 +1162,45 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
 // oldest first, so a reader can see each version the question went through. It reads them through
-// loadInboxAskEdits, given askID, the ask's canonical id, alone: the ask is read under row
-// security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup given the
-// ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is not
-// leakproof, so under row security no index serves a read of events by the id in their payload,
-// and the request role read events_ask_payload_id whole.
+// loadAskEditsByAsk, given askID, the ask's canonical id, alone: at the present the ask is read
+// under row security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup
+// given the ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is
+// not leakproof, so under row security no index serves a read of events by the id in their
+// payload, and the request role read events_ask_payload_id whole.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	edits, err := s.loadInboxAskEdits(ctx, q, []string{askID})
+	edits, err := s.loadAskEditsByAsk(ctx, q, []string{askID})
 	if err != nil {
 		return nil, err
 	}
 	return edits[askID], nil
 }
 
+// askEventsSource is where a read at a cut of the edits or the answers of the asks whose ids $1
+// holds (text[]) reads their events, aliased e, and whether ctx carries a cut. At the cut that ctx
+// carries it is asof.AskEventsAtCut, which holds those asks' events alone, each ask read under row
+// security and its events through events_ask_state by an owner lookup given the ask's id. At the
+// present each read keeps its own statement (askEditsStatement, askAnswersStatement), whose owner
+// lookups read events_ask_payload_id: only a read at a cut may take events_ask_state (migration
+// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
+func askEventsSource(ctx context.Context) (from string, atCut bool) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return "", false
+	}
+	return asof.AskEventsAtCut("$1::text[]", cut.Literal()), true
+}
+
 // answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
 // and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; filter narrows the events further. loadAskAnswers and listMyAnswers share it.
-func answerEventsQuery(columns, filter string) string {
+// the select list; from is the events it reads, aliased e, and filter narrows them further:
+// `events e` and the person's answer events for listMyAnswers (myAnswersStatement), `events e`
+// and the listed asks' answer events for loadAskAnswersByAsk at the present (askAnswersFilter),
+// and askEventsSource's events and true for loadAskAnswersByAsk at a cut.
+func answerEventsQuery(columns, from, filter string) string {
 	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
-		from events e
+		from ` + from + `
 		where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
 		  and e.actor->>'id' = e.payload->'answer'->>'user' and ` + filter + `
 		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
@@ -1195,18 +1213,19 @@ const askAnswersFilter = `e.id in (
 			select found.id from public.dispatch_ask_answered_events(
 				array(select k.id::text from asks k where k.id = any($1::text[]::uuid[]))) found)`
 
-// askAnswersStatement is loadAskAnswersByAsk's read.
-var askAnswersStatement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, askAnswersFilter)
+// askAnswersStatement is loadAskAnswersByAsk's read at the present.
+var askAnswersStatement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, `events e`, askAnswersFilter)
 
 // loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
 // events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
 //
-// The asks are read under row security, and their ask.answered events through
+// At the present the asks are read under row security, and their ask.answered events through
 // dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (plan D6, form
 // F2, migration 20261129015910), which reads events_ask_payload_id as the owner; each event it
-// answers is read by its id under row security (askAnswersFilter).
+// answers is read by its id under row security (askAnswersFilter). At a cut it reads the events
+// askEventsSource gives.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
@@ -1215,7 +1234,11 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	rows, err := q.Query(ctx, askAnswersStatement, askIDs)
+	statement := askAnswersStatement
+	if from, atCut := askEventsSource(ctx); atCut {
+		statement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, from, `true`)
+	}
+	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}

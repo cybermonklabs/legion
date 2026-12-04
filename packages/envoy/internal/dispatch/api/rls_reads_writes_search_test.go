@@ -2701,6 +2701,105 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 		})
 	})
+
+	// The reads of an ask's events at a cut (asof.AskEventsAtCut: an ask's edits and answers, the
+	// asks' opening events, a copied ask's history and a session's answers at a cut) read each ask
+	// by its id under the viewer's row security before its events: an id of an ask of a project
+	// the viewer does not see names no event, as an id no ask holds names none, and an ask the
+	// viewer sees names its events at the cut.
+	t.Run("an_asks_events_at_a_cut_hold_no_hidden_ask", func(t *testing.T) {
+		cut := asof.CutAt(databaseNow(t, w.database.Pool).UTC())
+		events := `select count(*) from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal())
+		for _, read := range []struct {
+			who    string
+			viewer model.Viewer
+			ask    string
+			some   bool
+		}{
+			{"bob, of HUSH's ask,", bobSees, hush.ask, false},
+			{"bob, of an ask nobody holds,", bobSees, missingUUID(), false},
+			{"bob, of OPEN's ask,", bobSees, open.ask, true},
+			{"alice, of HUSH's ask,", aliceSees, hush.ask, true},
+		} {
+			if got := countAs(t, read.viewer, events, []string{read.ask}); (got > 0) != read.some {
+				t.Errorf("%s reads %d of its events at a cut of now, want some: %t", read.who, got, read.some)
+			}
+		}
+	})
+
+	// A search at a past time, naming no project and naming one, of keywords and of meaning. The
+	// cut is taken first and the keyword index of past text filled after it, so the fill has
+	// reached the cut (textversions.FillToHorizon); then OPEN's and HUSH's issues each take a
+	// remark, so each issue's updated_at passes the cut and each meaning arm at the cut reads the
+	// issue from the viewer's issues shadow (asof.IssueUnchangedAfter), where it reads each item
+	// that did not change from its present row under the viewer's row security (searchAsOfRowThen).
+	// A search naming one project runs the meaning statement that walks every project's windows
+	// while the fill of embeddings.project_key runs, and the one that walks that project's windows
+	// alone once it is done (meaningStatementAtACut), so each is run. bob, who does not see HUSH,
+	// gets no hit of HUSH or VEIL naming no project, and naming HUSH the answer a project nobody
+	// holds gets; alice, who sees HUSH, gets HUSH's issue either way. This row is the function's
+	// last, so the remarks and the fill's mark change no other row's world.
+	t.Run("a_search_at_a_cut_answers_a_hidden_project_as_a_missing_one", func(t *testing.T) {
+		at := databaseNow(t, w.database.Pool).UTC()
+		fillTextVersionsPast(t, w.database, asof.CutAt(at))
+		for _, project := range []string{rlsOpen, rlsHush} {
+			createThreadComment(t, w.handler, w.content[project].issue, map[string]any{"body": "A remark after the cut."}, rlsOwner)
+		}
+		cut := url.QueryEscape(at.Format(time.RFC3339Nano))
+		alice := w.browser(rlsOwner)
+		search := func(t *testing.T, who string, send rlsSend, target string) (*httptest.ResponseRecorder, model.SearchResponse) {
+			t.Helper()
+			response := send(t, http.MethodGet, target, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's search %s: status=%d body=%s", who, target, response.Code, cutBody(response.Body.String()))
+			}
+			return response, decodeBody[model.SearchResponse](t, response)
+		}
+		for _, filled := range []bool{false, true} {
+			if filled {
+				if _, err := w.database.Pool.Exec(ctx, `update embeddings_project_key_backfill set done = true`); err != nil {
+					t.Fatalf("mark the fill of embeddings.project_key done: %v", err)
+				}
+			}
+			for _, query := range []struct {
+				name, words string
+				meaning     bool
+			}{{"keywords", rlsCommonWord, false}, {"meaning", rlsMeaningQuery, true}} {
+				t.Run(fmt.Sprintf("%s, project_key fill done %t", query.name, filled), func(t *testing.T) {
+					target := func(project string) string {
+						target := "/api/v1/search/results?q=" + url.QueryEscape(query.words) + "&limit=50&as_of=" + cut
+						if project != "" {
+							target += "&project=" + project
+						}
+						return target
+					}
+					every, found := search(t, "bob", bob, target(""))
+					if query.meaning && found.Degraded != "" {
+						t.Fatalf("bob's meaning search at the cut answered degraded %q: the meaning leg did not run", found.Degraded)
+					}
+					requireNothingHidden(t, "bob's search at the cut naming no project", every.Body.String(), hidden)
+					requireHolds(t, "bob's search at the cut naming no project", every.Body.String(), open.issue)
+
+					_, hushed := search(t, "bob", bob, target(rlsHush))
+					_, missing := search(t, "bob", bob, target(rlsMissingProject))
+					if !slices.EqualFunc(hushed.Results, missing.Results, func(a, b model.SearchResult) bool { return a.ID == b.ID && a.Kind == b.Kind }) ||
+						hushed.Total != missing.Total || hushed.Degraded != missing.Degraded {
+						t.Errorf("bob's search at the cut naming HUSH answers %d results of %d (degraded %q), naming %s %d of %d (degraded %q): want one answer",
+							len(hushed.Results), hushed.Total, hushed.Degraded, rlsMissingProject, len(missing.Results), missing.Total, missing.Degraded)
+					}
+
+					for _, project := range []string{"", rlsHush} {
+						named := "no project"
+						if project != "" {
+							named = project
+						}
+						seen, _ := search(t, "alice", alice, target(project))
+						requireHolds(t, "alice's search at the cut naming "+named, seen.Body.String(), hush.issue)
+					}
+				})
+			}
+		}
+	})
 }
 
 // embeddingsWaiter is a backend of database's own database that waits for a lock on embeddings,
