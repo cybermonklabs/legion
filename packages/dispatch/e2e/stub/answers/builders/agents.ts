@@ -22,3 +22,14 @@ export const putMeAgentState = defineBuilder(
     unread_replies: 0,
   }
 );
+
+/** `GET /api/v1/agents`: the sessions the deployment knows, none by default. */
+export const agents = defineBuilder(
+  {
+    name: "agents",
+    route: "/api/v1/agents",
+    method: "GET",
+    status: 200,
+  },
+  []
+);

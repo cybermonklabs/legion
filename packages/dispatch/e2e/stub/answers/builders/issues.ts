@@ -1,5 +1,7 @@
-/** Builders for issue list and issue detail answers. */
-import { defineBuilder } from "../answer";
+/** Builders for issue list and issue detail answers, and the reads an issue page makes beside
+ *  them. */
+import { defineBuilder, defineTextBuilder } from "../answer";
+import type { AnswerBody } from "../contract";
 
 export const issuesList = defineBuilder(
   {
@@ -9,6 +11,223 @@ export const issuesList = defineBuilder(
     status: 200,
   },
   []
+);
+
+/** One row of `GET /api/v1/issues`. */
+export type IssueSummaryRow = Extract<
+  AnswerBody<"/api/v1/issues", "GET", 200>,
+  readonly unknown[]
+>[number];
+
+/** One row of an issue list: by default a triage issue of `CORE` assigned to `alice`, with no
+ *  label, ask, child or task. */
+export function issueSummary(overrides: Partial<IssueSummaryRow> = {}): IssueSummaryRow {
+  return {
+    key: "CORE-1",
+    title: "Ship the release",
+    status: "triage",
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    rank: "U",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    advances: [],
+    advances_revision: 0,
+    assignee: "alice",
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    due_date: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    created_by: { kind: "user", id: "alice", proven: true },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    closed_at: null,
+    last_seq: 1,
+    primary_artifact_id: "00000000-0000-4000-8000-000000000201",
+    open_asks: 0,
+    progress: { tasks: null, children: null },
+    ...overrides,
+  };
+}
+
+/** An issue as `GET /api/v1/issues/{key}` answers it: by default a triage issue with no spec,
+ *  ask, child or comment. */
+export const issueDetail = defineTextBuilder(
+  {
+    name: "issueDetail",
+    route: "/api/v1/issues/{key}",
+    method: "GET",
+    status: 200,
+  },
+  {
+    key: "CORE-1",
+    project: "CORE",
+    number: 1,
+    title: "Ship the release",
+    status: "triage",
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    rank: "U",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    advances: [],
+    advances_revision: 0,
+    assignee: "alice",
+    claim: null,
+    components: {
+      mode: "inherit",
+      ids: [],
+      unknown: [],
+      reason: null,
+      inherited_from: null,
+    },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    due_date: null,
+    created_by: { kind: "user", id: "alice", proven: true },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "",
+    verification_artifact_id: "",
+    plan_artifact_id: "",
+    decisions_artifact_id: "",
+    last_seq: 1,
+    blocks: [],
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    holder_state: null,
+    last_seen: null,
+    takeable_at: null,
+    progress: { tasks: null, children: null },
+    artifacts: [],
+    open_asks: [],
+    children: [],
+    design_gates: [],
+    referenced_by_count: 0,
+  }
+);
+
+/** The refusal of `GET /api/v1/issues/{key}` for a key no issue has. */
+export const issueNotFound = defineBuilder(
+  {
+    name: "issueNotFound",
+    route: "/api/v1/issues/{key}",
+    method: "GET",
+    status: 404,
+  },
+  {
+    code: "NOT_FOUND",
+    error: "not found",
+  }
+);
+
+export const issueCoverage = defineBuilder(
+  {
+    name: "issueCoverage",
+    route: "/api/v1/issues/{key}/coverage",
+    method: "GET",
+    status: 200,
+  },
+  {
+    issue: "CORE-1",
+    spec_artifact_id: "00000000-0000-4000-8000-000000000201",
+    has_plan: false,
+    requirements: [],
+    gaps: ["the spec marks no requirements"],
+  }
+);
+
+export const issueDecisions = defineBuilder(
+  {
+    name: "issueDecisions",
+    route: "/api/v1/issues/{key}/decisions",
+    method: "GET",
+    status: 200,
+  },
+  {
+    document: null,
+    open_questions: [],
+    decisions: [],
+  }
+);
+
+export const issueEvents = defineBuilder(
+  {
+    name: "issueEvents",
+    route: "/api/v1/issues/{key}/events",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+export const issueHandoffs = defineBuilder(
+  {
+    name: "issueHandoffs",
+    route: "/api/v1/issues/{key}/handoffs",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+export const issueMessages = defineBuilder(
+  {
+    name: "issueMessages",
+    route: "/api/v1/issues/{key}/messages",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+export const issueSubscribers = defineBuilder(
+  {
+    name: "issueSubscribers",
+    route: "/api/v1/issues/{key}/subscribers",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+export const issueCollaborators = defineBuilder(
+  {
+    name: "issueCollaborators",
+    route: "/api/v1/issues/{key}/collaborators",
+    method: "GET",
+    status: 200,
+  },
+  {
+    issue_key: "CORE-1",
+    people: [{ kind: "user", login: "alice", reasons: ["assignee"], last_at: null }],
+    agents: [],
+    legion_registry: "ok",
+  }
+);
+
+/** The caller's own state on each issue it holds one for, by key; empty by default. */
+export const meState = defineBuilder(
+  {
+    name: "meState",
+    route: "/api/v1/me/state",
+    method: "GET",
+    status: 200,
+  },
+  {}
 );
 
 export const putMeIssueState = defineBuilder(

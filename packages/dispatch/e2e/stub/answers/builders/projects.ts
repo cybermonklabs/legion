@@ -26,3 +26,14 @@ export const priorities = defineBuilder(
       "No priority is live now, so the list is empty. Write one, then say which work advances it.",
   }
 );
+
+/** `GET /api/v1/projects/{key}/architecture-sources`: none by default. */
+export const architectureSources = defineBuilder(
+  {
+    name: "architectureSources",
+    route: "/api/v1/projects/{key}/architecture-sources",
+    method: "GET",
+    status: 200,
+  },
+  []
+);

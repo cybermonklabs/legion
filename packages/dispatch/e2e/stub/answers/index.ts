@@ -13,6 +13,7 @@ export * from "./builders/inbox";
 export * from "./builders/issues";
 export * from "./builders/live";
 export * from "./builders/projects";
+export * from "./builders/references";
 export * from "./builders/shell";
 export * from "./builders/whoami";
 export * from "./contract";

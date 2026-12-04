@@ -12,6 +12,43 @@ export const issueComments = defineBuilder(
   []
 );
 
+/** `GET /api/v1/comments/{id}`: one comment with its replies, by default a reader's unanchored
+ *  comment with none. */
+export const commentThread = defineTextBuilder(
+  {
+    name: "commentThread",
+    route: "/api/v1/comments/{id}",
+    method: "GET",
+    status: 200,
+  },
+  {
+    comment: {
+      id: "00000000-0000-4000-8000-000000000101",
+      issue_key: "CORE-1",
+      artifact_id: null,
+      author: { kind: "user", id: "alice", proven: true },
+      ...textWithTree("body", "readback-comment-body"),
+      anchor: null,
+      reply_to: null,
+      answers: null,
+      ask_id: null,
+      turn: null,
+      resolved: false,
+      resolved_by: null,
+      resolved_at: null,
+      edited_at: null,
+      deleted_at: null,
+      deleted_by: null,
+      suggestion: null,
+      created_at: "2026-01-01T00:00:00Z",
+      mentions: [],
+      deliveries: [],
+      reply_block: null,
+    },
+    replies: [],
+  }
+);
+
 export const createIssueComment = defineTextBuilder(
   {
     name: "createIssueComment",

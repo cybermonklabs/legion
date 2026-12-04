@@ -1,12 +1,18 @@
-/** Inventory entries for `e2e/smoke.stub.e2e.ts`: the signed-in reader's empty Inbox. */
-import { meAgentsState } from "../builders/agents";
+/** Inventory entries for `e2e/smoke.stub.e2e.ts`: the signed-in reader's empty Inbox.
+ *
+ *  Every request here is sent as `alice` and names no id of a state, so the shell's reads of every
+ *  page (whoami, the credential requests, the pinned issues, the agents' state, the reply counts
+ *  and the priorities) serve rows of any state (plan D4, inventory test row 8). */
+import { agents, meAgentsState } from "../builders/agents";
 import { credentialRequests } from "../builders/credentials";
 import { inbox, meReplies } from "../builders/inbox";
-import { issuesList } from "../builders/issues";
+import { issuesList, meState } from "../builders/issues";
 import { priorities, projects } from "../builders/projects";
 import { whoami } from "../builders/whoami";
 import { smokeState } from "../states/smoke";
 import { defineHttpEntry, type InventoryEntry } from "../types";
+
+const alice = { kind: "user", login: "alice" } as const;
 
 export const smokeWhoami = defineHttpEntry(smokeState, {
   id: "smoke-whoami",
@@ -16,10 +22,10 @@ export const smokeWhoami = defineHttpEntry(smokeState, {
     { kind: "value", pointer: "/login" },
   ],
   minted: ["/event_head"],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/auth/whoami",
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -28,10 +34,10 @@ export const smokeInbox = defineHttpEntry(smokeState, {
   answer: () => inbox(),
   compare: [{ kind: "length", pointer: "" }],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/inbox",
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -40,11 +46,11 @@ export const smokeCredentialRequests = defineHttpEntry(smokeState, {
   answer: () => credentialRequests(),
   compare: [{ kind: "length", pointer: "/pending" }],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/credential-requests",
     query: { approver: "me" },
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -53,11 +59,11 @@ export const smokePinnedIssues = defineHttpEntry(smokeState, {
   answer: () => issuesList(),
   compare: [{ kind: "length", pointer: "" }],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/issues",
     query: { pinned: "true" },
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -66,10 +72,10 @@ export const smokeMeAgentsState = defineHttpEntry(smokeState, {
   answer: () => meAgentsState(),
   compare: [{ kind: "value", pointer: "" }],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/me/agents/state",
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -82,11 +88,11 @@ export const smokeMeRepliesCount = defineHttpEntry(smokeState, {
     { kind: "value", pointer: "/limit" },
   ],
   minted: ["/as_of"],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/me/replies",
     query: { kind: "reply,agent", limit: "1" },
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -98,11 +104,11 @@ export const smokeMeRepliesInbox = defineHttpEntry(smokeState, {
     { kind: "value", pointer: "/total" },
   ],
   minted: ["/as_of"],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/me/replies",
     query: { kind: "reply,agent", state: "inbox" },
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -114,11 +120,11 @@ export const smokePrioritiesSummary = defineHttpEntry(smokeState, {
     { kind: "present", pointer: "/empty" },
   ],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/priorities",
     query: { summary: "true" },
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
   }),
 });
 
@@ -127,10 +133,36 @@ export const smokeProjects = defineHttpEntry(smokeState, {
   answer: () => projects(),
   compare: [{ kind: "length", pointer: "" }],
   minted: [],
-  request: (ids) => ({
+  request: () => ({
     method: "GET",
     path: "/api/v1/projects",
-    principal: { kind: "user", login: ids.person },
+    principal: alice,
+  }),
+});
+
+/** The sidebar's list of sessions, which every page after the Inbox reads. */
+export const smokeAgents = defineHttpEntry(smokeState, {
+  id: "smoke-agents",
+  answer: () => agents(),
+  compare: [{ kind: "length", pointer: "" }],
+  minted: [],
+  request: () => ({
+    method: "GET",
+    path: "/api/v1/agents",
+    principal: alice,
+  }),
+});
+
+/** The reader's own state of every issue: none held, which the issue and project pages read. */
+export const smokeMeState = defineHttpEntry(smokeState, {
+  id: "smoke-me-state",
+  answer: () => meState(),
+  compare: [{ kind: "value", pointer: "" }],
+  minted: [],
+  request: () => ({
+    method: "GET",
+    path: "/api/v1/me/state",
+    principal: alice,
   }),
 });
 
@@ -144,4 +176,6 @@ export const smokeInventory: readonly InventoryEntry[] = [
   smokeMeRepliesInbox,
   smokePrioritiesSummary,
   smokeProjects,
+  smokeAgents,
+  smokeMeState,
 ];

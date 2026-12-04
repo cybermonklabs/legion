@@ -30,5 +30,55 @@
     "name": "readback-ask-question",
     "markdown": "Ship the read-back guard?",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "theme-spec",
+    "markdown": "Decide the rollout plan.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "theme-spec-excerpt",
+    "markdown": "Decide the rollout plan.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "theme-ask-question",
+    "markdown": "Ship this week?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "theme-comment-body",
+    "markdown": "See [the plan](https://example.com/plan).",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "theme-note-body",
+    "markdown": "left a note",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "polish-ask-question",
+    "markdown": "Which option should ship?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "polish-option-ship",
+    "markdown": "Ship",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "polish-option-hold",
+    "markdown": "Hold",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "nav-badge-question",
+    "markdown": "Which colour?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-comment-body",
+    "markdown": "Open this review item.",
+    "reading": "DisplayBody"
   }
 ]

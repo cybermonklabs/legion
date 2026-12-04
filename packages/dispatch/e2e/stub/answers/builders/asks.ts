@@ -1,5 +1,63 @@
-/** Builders for ask write answers. */
-import { defineBuilder } from "../answer";
+/** Builders for asks: one ask with its thread, an issue's asks, and ask writes. */
+import { defineBuilder, defineTextBuilder } from "../answer";
+import { textWithTree } from "../trees";
+
+/** `GET /api/v1/asks/{id}`: by default an open question with an empty thread. */
+export const askThread = defineTextBuilder(
+  {
+    name: "askThread",
+    route: "/api/v1/asks/{id}",
+    method: "GET",
+    status: 200,
+  },
+  {
+    ask: {
+      id: "00000000-0000-4000-8000-000000000301",
+      issue_key: "CORE-1",
+      artifact_id: null,
+      block_id: null,
+      author: { kind: "session", id: "e2e-seed" },
+      kind: "question",
+      ...textWithTree("question", "readback-ask-question"),
+      multiple: false,
+      urgency: "med",
+      anchor: null,
+      state: "open",
+      opened_event_id: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      referenced_by_count: 0,
+      revision: 1,
+      edited_at: null,
+      asked_of: null,
+      asked_of_by: null,
+      asked_of_at: null,
+      waiting_on: "human",
+      waiting_on_person: "alice",
+      options: [],
+      answer: null,
+    },
+    replies: [],
+    edits: [],
+    answers: [],
+    followers: [],
+    claimant: null,
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+  }
+);
+
+/** `GET /api/v1/issues/{key}/asks`: an issue's asks, none by default. */
+export const issueAsks = defineBuilder(
+  {
+    name: "issueAsks",
+    route: "/api/v1/issues/{key}/asks",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
 
 export const snoozeAsk = defineBuilder(
   {

@@ -36,6 +36,96 @@
       ]
     }
   },
+  "layout-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "Open this review item.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Open this review item."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "nav-badge-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which colour?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which colour?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "polish-ask-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which option should ship?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which option should ship?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "polish-option-hold": {
+    "reading": "DisplayLatest",
+    "markdown": "Hold",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hold"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "polish-option-ship": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "proof-citing-comment": {
     "reading": "DisplayBody",
     "markdown": "Follows dispatch://{{citedKey}}.",
@@ -592,6 +682,112 @@
                   ]
                 }
               ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "theme-ask-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship this week?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship this week?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "theme-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "See [the plan](https://example.com/plan).",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "text",
+              "text": "the plan",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com/plan"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "theme-note-body": {
+    "reading": "DisplayBody",
+    "markdown": "left a note",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "left a note"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "theme-spec": {
+    "reading": "DisplayLatest",
+    "markdown": "Decide the rollout plan.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Decide the rollout plan."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "theme-spec-excerpt": {
+    "reading": "DisplayLatest",
+    "markdown": "Decide the rollout plan.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Decide the rollout plan."
             }
           ]
         }
