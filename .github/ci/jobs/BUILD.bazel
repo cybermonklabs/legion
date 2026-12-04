@@ -361,10 +361,20 @@ filegroup(
 filegroup(
     name = "pg_connection_ceiling",
     srcs = [
+        ":postgres_service_settings",
         "//.github/scripts:pg-connection-ceiling.sh",
-        "//.github/scripts:postgres-service-settings.sh",
         "//:go_work",
         "//packages/envoy:pg_connections_go_srcs",
+    ],
+)
+
+# .github/scripts/postgres-service-settings.sh (fetches a workflow revision it lacks through
+# .github/scripts/fetch-depth-if-shallow.sh).
+filegroup(
+    name = "postgres_service_settings",
+    srcs = [
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:postgres-service-settings.sh",
     ],
 )
 
@@ -412,8 +422,8 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        ":postgres_service_settings",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:postgres-service-settings.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -628,9 +638,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":postgres_service_settings",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
-        "//.github/scripts:postgres-service-settings.sh",
         "//packages/daemon:go.mod",
     ],
 )
@@ -737,7 +747,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        "//.github/scripts:postgres-service-settings.sh",
+        ":postgres_service_settings",
     ],
 )
 
@@ -980,7 +990,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        "//.github/scripts:postgres-service-settings.sh",
+        ":postgres_service_settings",
     ],
 )
 
