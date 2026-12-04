@@ -151,7 +151,7 @@ interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
-  readonly hasEarlier: boolean | (() => boolean);
+  readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
 }
 
@@ -605,11 +605,11 @@ export class AgentStreamPublisher {
 
   /** Attach a session's reader. `hasEarlier` says whether the source may hold turns outside
    *  the ring, such as before a compaction or while the native tail has not been restored.
-   *  A predicate is checked on each replay and page without replacing the cursor's signer. */
+   *  The predicate is checked on each replay and page without replacing the cursor's signer. */
   attachHistory<M, Body>(
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
-    hasEarlier: boolean | (() => boolean) = false
+    hasEarlier: () => boolean = () => false
   ): void {
     // This closure keeps the host's metadata and body types paired without making the ring generic.
     const history: AttachedHistory = {
@@ -636,8 +636,7 @@ export class AgentStreamPublisher {
   }
 
   #needsTranscript(history: AttachedHistory): boolean {
-    const { hasEarlier } = history;
-    return this.#historyEvicted || (typeof hasEarlier === "function" ? hasEarlier() : hasEarlier);
+    return this.#historyEvicted || history.hasEarlier();
   }
 
   /** Set the replay's stable identity before restoring turns. A replacement also tells mounted

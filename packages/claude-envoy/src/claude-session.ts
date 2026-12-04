@@ -1,5 +1,7 @@
+import type { Dirent } from "node:fs"
 import { readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 
 export interface ClaudeSessionEnvironment {
   readonly ENVOY_SESSION_ID?: string | undefined
@@ -45,6 +47,27 @@ export function isNativeClaudeSessionId(sessionId: string): boolean {
   return /^[\w-]+$/.test(sessionId)
 }
 
+/** Read a project directory or a path within it. Skip other entries, including symlinks
+ *  confirmed to point to a regular file after ENOTDIR. A caller that ignores all read errors
+ *  need not confirm the symlink's target. */
+export function readClaudeProject<T>(
+  projects: string,
+  entry: Dirent,
+  read: (project: string) => Promise<T>,
+  confirmFileLink = true,
+): Promise<T | undefined> | undefined {
+  const directory = entry.isDirectory()
+  if (!directory && !entry.isSymbolicLink()) return undefined
+  const project = join(projects, entry.name)
+  const result = read(project)
+  if (directory || !confirmFileLink) return result
+  return result.catch(async (error: unknown) => {
+    if (!hasErrnoCode(error, "ENOTDIR")) throw error
+    if ((await stat(project).catch(() => undefined))?.isFile()) return undefined
+    throw error
+  })
+}
+
 /** Locate the native transcript. Strict readers distinguish a failed search from a fresh session. */
 export async function findClaudeTranscript(
   configDir: string,
@@ -59,26 +82,23 @@ export async function findClaudeTranscript(
       return []
     },
   )
+  const filename = `${sessionId}.jsonl`
+  const readTranscript = async (project: string): Promise<string | undefined> => {
+    const path = join(project, filename)
+    if ((await stat(path)).isFile()) return path
+    if (strict) throw new Error("the native transcript is not a regular file")
+    return undefined
+  }
   let failure: unknown
-  for (const directory of directories) {
-    if (!directory.isDirectory() && !directory.isSymbolicLink()) continue
-    const project = join(projects, directory.name)
-    const path = join(project, `${sessionId}.jsonl`)
+  for (const entry of directories) {
+    const transcript = readClaudeProject(projects, entry, readTranscript, strict)
+    if (transcript === undefined) continue
     try {
-      const entry = await stat(path)
-      if (entry.isFile()) return path
-      if (strict) failure ??= new Error("the native transcript is not a regular file")
+      const path = await transcript
+      if (path !== undefined) return path
     } catch (error) {
       const cause = error as NodeJS.ErrnoException
       if (!strict || cause.code === "ENOENT") continue
-      // A projects child may be a symlink to a file rather than a project directory.
-      if (
-        cause.code === "ENOTDIR" &&
-        directory.isSymbolicLink() &&
-        (await stat(project).catch(() => undefined))?.isFile()
-      ) {
-        continue
-      }
       failure ??= cause
     }
   }

@@ -3213,6 +3213,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           transcriptBranchId(branch, historyStart) ?? resetId ?? `session:${session}`;
       }
       ring.setConversation(agentStreamFramesSubject(session), conversationId, replace);
+      const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
       ring.attachHistory(
         session,
         {
@@ -3233,7 +3234,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             };
           },
         },
-        transcriptMayHaveHistory(branch, historyStart, liveStart)
+        () => hasEarlier
       );
     }
     restoredAgentStreams.set(session, position);

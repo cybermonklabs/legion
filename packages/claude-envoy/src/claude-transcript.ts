@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { AGENT_STREAM_LIMITS } from "@legion/contracts"
-import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
@@ -15,7 +15,11 @@ import {
   partOf,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage, isCommandBookkeeping } from "./claude-rows"
-import { findClaudeTranscript, isNativeClaudeSessionId } from "./claude-session"
+import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+
+/** The transcript-read warning before the error detail. */
+export const TRANSCRIPT_READ_FAILED =
+  "the live view could not read this Claude session's transcript"
 
 interface TranscriptOptions {
   readonly configDir: string
@@ -710,19 +714,14 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
   if (candidates.size === 0) return
 
   for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-    const project = join(projects, entry.name)
     try {
+      const listing = readClaudeProject<string[]>(projects, entry, readdir)
+      if (listing === undefined) continue
+      const names = await listing
+      if (names === undefined) continue
       // Even a non-regular entry with the exact native filename makes absence uncertain.
-      for (const name of await readdir(project)) candidates.delete(name)
-    } catch (error) {
-      if (
-        hasErrnoCode(error, "ENOTDIR") &&
-        entry.isSymbolicLink() &&
-        (await stat(project).catch(() => undefined))?.isFile()
-      ) {
-        continue
-      }
+      for (const name of names) candidates.delete(name)
+    } catch {
       // A partial scan cannot prove that any remaining candidate has no native owner.
       return
     }
@@ -809,9 +808,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   }
 
   const warnRead = (error: unknown): undefined => {
-    options.warn(
-      `the live view could not read this Claude session's transcript — ${messageFor(error)}`,
-    )
+    options.warn(`${TRANSCRIPT_READ_FAILED} — ${messageFor(error)}`)
     return undefined
   }
 

@@ -9,6 +9,7 @@ import {
   agentStreamControlSubject,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"
 import {
   CLEARED,
@@ -341,9 +342,7 @@ test("a failed native restore cursor pages earlier turns without another replay 
     transcript: { configDir, sessionId: SESSION },
   })
   const readFailures = () =>
-    live.warnings.filter((warning) =>
-      warning.includes("could not read this Claude session's transcript"),
-    ).length
+    live.warnings.filter((warning) => warning.startsWith(TRANSCRIPT_READ_FAILED)).length
   try {
     live.mod.push(prompt("current", liveText))
     await settle()

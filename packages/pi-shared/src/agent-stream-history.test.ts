@@ -225,7 +225,7 @@ test("history prefers retained live content, fills from the transcript, and reac
         return materializedHistory(transcript);
       },
     },
-    true
+    () => true
   );
   stream.record(SUBJECT, bookend, false);
   for (let at = 4; at <= 14; at += 1) {
@@ -344,7 +344,7 @@ test("indexed history reads bodies only until the page reaches its byte budget",
         return assistant(at, "字".repeat(partChars));
       }),
   };
-  stream.attachHistory(SESSION, { read: () => transcript }, true);
+  stream.attachHistory(SESSION, { read: () => transcript }, () => true);
   stream.restore([assistant(historyMessages + 1, "live")]);
   stream.noteViewer();
 
@@ -370,7 +370,7 @@ test("a page whose bodies are being read cannot reply after the conversation is 
       }),
   };
   const source = { read: () => transcript };
-  stream.attachHistory(SESSION, source, true);
+  stream.attachHistory(SESSION, source, () => true);
   stream.restore([assistant(2, "anchor")]);
   stream.noteViewer();
   const before = stream.replay(SESSION).earlier;
@@ -379,7 +379,7 @@ test("a page whose bodies are being read cannot reply after the conversation is 
   const page = stream.history(SESSION, before);
   await reading.promise;
   stream.resetConversation();
-  stream.attachHistory(SESSION, source, true);
+  stream.attachHistory(SESSION, source, () => true);
   release.resolve();
   expect(await page).toBeUndefined();
 });
