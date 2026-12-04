@@ -34,13 +34,14 @@ const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 // The listeners the answers were captured from: every answer of the listener at
 // capturedListener, which confirms a role message before it answers, and the receipt_timeout of
 // the older listener at capturedReceiptListener, which waited for its holder's receipt and which
-// Publish still reads (the 504 with ReasonReceiptTimeout), and the two lapsed-holder 404s of the
-// listener at capturedEpochListener, which names the lapsed holder's epoch (holder_epoch) and the
-// moment of the grant that wrote its claim (claimed_at).
+// Publish still reads (the 504 with ReasonReceiptTimeout), and the two 200s and the two
+// lapsed-holder 404s of the listener at capturedEpochListener, which names the epoch of the claim
+// of the holder it names (holder_epoch), and on a lapsed holder's 404 the moment of the grant that
+// wrote that claim (claimed_at).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
-	capturedEpochListener   = "0bdf1e8475c6e5afae05aadeb98c6021bd01b981"
+	capturedEpochListener   = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
 )
 
 // capturedNamed is the value of a body member that holds some non-empty string, the session a
@@ -96,10 +97,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 421, errorHas: "is not a host this listener serves"},
 	"413-body": {listener: capturedListener, reading: readMessageRefused,
 		status: 413, errorHas: "body too large"},
-	"200-holder": {listener: capturedListener, reading: readHolder,
-		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": nil}},
-	"200-duplicate": {listener: capturedListener, reading: readHolder,
-		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": true}},
+	"200-holder": {listener: capturedEpochListener, reading: readHolder,
+		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": nil, "holder_epoch": capturedEpoch}},
+	"200-duplicate": {listener: capturedEpochListener, reading: readHolder,
+		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": true, "holder_epoch": capturedEpoch}},
 	"404-unclaimed": {listener: capturedListener, reading: readNoHolder,
 		status: 404, fields: map[string]any{"reason": "unclaimed"}},
 	"404-lapsed-unresponsive": {listener: capturedEpochListener, reading: readUnresponsive,
