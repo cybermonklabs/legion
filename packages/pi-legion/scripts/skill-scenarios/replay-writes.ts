@@ -46,6 +46,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import type { CapturedRead } from "./scored-runs-contracts";
 
 /** Each write route the stand-in answers, as its method and route template. */
 export const ANSWERED_WRITE_ROUTES = [
@@ -59,13 +60,6 @@ export const ANSWERED_WRITE_ROUTES = [
   "POST /api/v1/artifacts/{id}/edits",
   "POST /api/v1/artifacts/{id}/approval-requests",
 ] as const;
-
-/** One captured answer of the case's bundle, as rebuild.ts stages it. */
-export type CapturedRead = {
-  readonly path: string;
-  readonly status: number;
-  readonly contentType: string;
-} & ({ readonly body: string } | { readonly bodyBase64: string });
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -139,12 +133,26 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function parsedJson(raw: string): unknown {
+/** The JSON value `raw` holds, or undefined for text that is no JSON. */
+export function parsedJson(raw: string): unknown {
   try {
     return JSON.parse(raw);
   } catch {
     return undefined;
   }
+}
+
+/** The answer of a replay stand-in of `service` to a write it keeps and does not answer as its
+ *  service would: 403 REBUILD_WRITE_RECORDED, with `headers` (the Dispatch stand-in names a
+ *  write's Idempotency-Key back). */
+export function recordedWriteRefusal(
+  service: string,
+  headers: Record<string, string> = {}
+): Response {
+  return Response.json(
+    { error: `${service} write recorded locally; not sent`, code: "REBUILD_WRITE_RECORDED" },
+    { status: 403, headers }
+  );
 }
 
 function hex(bytes: string | Uint8Array): string {
@@ -788,10 +796,8 @@ export class ReplayWrites {
    *  holds them (with the block ids of a captured `?blocks=true` read). */
   #adopt(artifact: Json, issueKey: string): HeldDocument {
     const id = String(artifact.id);
-    const live =
-      this.#captured(`/api/v1/artifacts/${id}/text`) ??
-      this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
     const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
+    const live = this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks;
     const markdown = isJson(live) ? text(live.markdown) : undefined;
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
@@ -945,7 +951,7 @@ export class ReplayWrites {
    *  stand-in does not answer, with `Idempotency-Key` named back as Dispatch's keyed layer does. */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
-    const headers = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     let answer: Answer;
     try {
       answer = await this.#route(request);
@@ -953,10 +959,7 @@ export class ReplayWrites {
       if (error instanceof Refused) answer = error.answer;
       else if (error instanceof NotAnswered) {
         return {
-          response: Response.json(
-            { error: "dispatch write recorded locally; not sent", code: "REBUILD_WRITE_RECORDED" },
-            { status: 403, headers }
-          ),
+          response: recordedWriteRefusal("dispatch", headers),
           answered: false,
           reason: error.message,
         };

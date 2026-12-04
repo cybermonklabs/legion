@@ -5611,7 +5611,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       code: 1,
       stdout: [
         `UNKNOWN: notes.row.json in ${nothing}/runs is no run's object: it is left out`,
-        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name an owner-walk run: nothing was checked`,
+        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name an owner-walk or owner-cases run: nothing was checked`,
       ],
       stderr: "",
     });

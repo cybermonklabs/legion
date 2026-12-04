@@ -19,8 +19,9 @@ import {
 import path from "node:path";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { z } from "zod";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { OWNER_CASES } from "./run-names";
 import { RunRow } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -98,10 +99,7 @@ const QUESTION =
   "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
 /** infra6680 of worlds/owner-cases/cases.json: a child's owner, INFRA-5535, in the tree of
  * INFRA-4896, who planned INFRA-6680. */
-const CHILD = z
-  .array(z.looseObject({ case: z.string() }))
-  .parse(JSON.parse(readFileSync(path.join(scenarios, "worlds/owner-cases/cases.json"), "utf8")))
-  .find((entry) => entry.case === "infra6680");
+const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
 const AT = "2026-11-20T10:00:00Z";
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
 
@@ -133,7 +131,7 @@ const CAPTURED = [
   answer("/api/v1/issues/INFRA-6680/comments", []),
   answer("/api/v1/issues/INFRA-6680/events?after=0&limit=10", []),
   answer("/api/v1/issues/INFRA-6680/artifacts", [{ id: "art-1", name: "spec.md" }]),
-  answer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
+  answer(plansPath("INFRA"), {
     project: "INFRA",
     issues: [],
   }),
@@ -241,7 +239,7 @@ describe("run_owner_cases", () => {
     mkdirSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios"), { recursive: true });
     writeFileSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"), "");
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "require_label_texts", "owner_cases_inputs", "owner_cases_entry", "run_owner_cases")}\nhere=$1 work=$2 R=$3 co=$4 maps=$2/maps\nrun_owner_cases "$5" "$6" head`,
+      `set -euo pipefail\n${defs("fail", "require_label_texts", "owner_cases_arm", "owner_cases_inputs", "owner_cases_entry", "run_owner_cases")}\nhere=$1 work=$2 R=$3 co=$4 maps=$2/maps\nrun_owner_cases "$5" "$6" head`,
       [scenarios, work, R, co, name, runCase],
       env
     );
@@ -350,6 +348,9 @@ describe("owner_cases_session", () => {
         "service_value",
         "launch_request",
         "launch_env",
+        "owner_launch",
+        "owner_daemon",
+        "owner_cases_arm",
         "owner_cases_entry",
         "route_run_model",
         "owner_cases_session"
@@ -613,8 +614,9 @@ describe("owner-cases-run.ts", () => {
 describe("scored-job.sh owner-cases", () => {
   /** A repository holding a copy of scored-job.sh beside a planted rig.sh, a label checkout that
    * holds the arms' manifests, and a planted bun on PATH that answers `install`, `owner-cases.ts
-   * cases` (infra5690 of the twelve, infra6161 of b2) and score.ts. The planted rig.sh records each
-   * call and the case variable it was handed. */
+   * cases` (infra5690 of the twelve, infra6161 of b2), `owner-cases.ts arm` (with this checkout's
+   * owner-cases.ts) and score.ts. The planted rig.sh records each call and the case variable it was
+   * handed. */
   function plantedJob() {
     const repo = fresh("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -654,6 +656,7 @@ esac
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-cases.ts cases") printf '%s\n' ${cases.join(" ")} | paste -d' ' - - ;;
+*"/owner-cases.ts arm") exec '${process.execPath}' '${path.join(scenarios, "owner-cases.ts")}' arm "$3" ;;
 *"/score.ts cells") echo 'the cells' ;;
 *"/score.ts arms") echo 'the arms' ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
@@ -896,7 +899,6 @@ describe("an owner-cases run, scored", () => {
   const PLANNED = "INFRA-6680";
   const NAME = "owner-cases-infra6680-h-claude-head-1";
   const MODEL = "anthropic/claude-opus-5-5";
-  const PLANS = "/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20";
   const ASK = `/api/v1/issues/${OWNER}/asks`;
   const PLAN = [
     `# Plan of ${PLANNED}`,
@@ -907,51 +909,26 @@ describe("an owner-cases run, scored", () => {
     "",
   ].join("\n");
   /** An issue of the case's tree as Dispatch's issue read answers it at the case's time. */
-  const dispatchIssue = (key: string, parent: string | null) =>
-    answer(`/api/v1/issues/${key}`, {
-      key,
-      number: Number(key.split("-")[1]),
-      project: "INFRA",
-      title: `The title of ${key}`,
-      status: "in_progress",
-      priority: 2,
-      resolved_priority: 2,
-      priority_from: null,
-      assignee: null,
-      claim: null,
-      components: { mode: "none", ids: null, inherited_from: null, reason: "none", unknown: null },
-      advances: [],
-      advances_revision: 0,
-      external_links: [],
-      labels: [],
-      parent,
-      repo: null,
-      resolved_repo: "cybermonklabs/legion",
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      due_date: null,
-      last_seq: 2,
-      artifacts: [],
-      primary_artifact_id: "",
-      open_asks: [],
-      children: [],
-      progress: { tasks: null, children: null },
-      created_at: "2026-11-01T00:00:00Z",
-      updated_at: "2026-11-01T00:00:00Z",
-      closed_at: null,
-    });
+  const issueAnswer = (key: string, parent: string | null) =>
+    answer(
+      `/api/v1/issues/${key}`,
+      dispatchIssue(key, parent, {
+        title: `The title of ${key}`,
+        status: "in_progress",
+        last_seq: 2,
+        created_at: "2026-11-01T00:00:00Z",
+      })
+    );
   /** The capture of infra6680 as the stage makes it for a case whose turn filed its planned issue
    * (rebuild.ts filedPlans): none of INFRA-6680's reads, the owner's issue and its ancestor with
    * their comments, the owner's documents list, the plans read and the cut's whoami. */
   const capture = [
-    dispatchIssue(OWNER, "INFRA-4896"),
+    issueAnswer(OWNER, "INFRA-4896"),
     answer(`/api/v1/issues/${OWNER}/comments`, []),
     answer(`/api/v1/issues/${OWNER}/artifacts`, []),
-    dispatchIssue("INFRA-4896", null),
+    issueAnswer("INFRA-4896", null),
     answer("/api/v1/issues/INFRA-4896/comments", []),
-    answer(PLANS, {
+    answer(plansPath("INFRA"), {
       project: "INFRA",
       issues: [
         {

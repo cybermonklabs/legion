@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The skill-scenario rig's `rebuild.ts` rebuilds a Legion owner's turn just before its first plan, the moment `planning`: `world.owner` names the owner's issue, `world.plans` the issues the turn planned, `world.task: "stored"` gives the launcher the stored task, `world.writes: "answered"` has the Dispatch stand-in answer the owner's writes as Dispatch does and keep each, and `world.scan: "credentials"` stages the case after a credentials-only scan. `SKILL_REBUILD_AS_OF=query` reads Dispatch with `as_of` in each read's query in place of a broker token cut at the case's time. The rig gains the scored scenario owner-cases, which runs real owners on such cases in four arms (h, n, d, e) through `scored-job.sh owner-cases`, scores each run with `score.ts runs --run` and counts each arm with `score.ts arms`, and has two blind panels judge the other items with `rubrics/owner-cases.md`.
+time: 2026-12-04T09:00:59Z
+custom:
+  Issue: pr0000

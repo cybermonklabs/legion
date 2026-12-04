@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { plansPath } from "./dispatch-fixtures";
 import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
 import { OWNER_CASES } from "./run-names";
 import { cells, ownerCases, ownerCasesArmLines } from "./scored-runs";
@@ -65,7 +66,7 @@ interface Planted {
   model?: string;
 }
 
-const plansRoute = "/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20";
+const plansRoute = plansPath("INFRA");
 const readThenPlan = (plan: string): Event[] => [{ read: plansRoute }, { plan }];
 const planOf = (steps: string, text: string) =>
   `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;

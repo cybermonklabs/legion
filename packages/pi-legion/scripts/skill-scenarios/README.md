@@ -80,11 +80,11 @@ The ratings and counts in that answer are as Dispatch holds them when the tool r
 
 A planning case's bundle also answers `GET /api/v1/whoami` as Dispatch answers a read-only token cut at `at`, with no identity in it.
 Each read command of `dispatch` reads whoami first and then reads at the cut it names: it adds `as_of=<at>` to each read of a route that keeps history, and leaves out the parts that only a route without history answers (the issue's references, the reference graph, coverage, whether a session runs), printing `Left out at <at>: …` and `left out at <at>` in their place.
-`dispatch` reads whoami for no write, so the agent's writes go out as before.
+`dispatch` reads whoami for no write, so the agent's writes are sent with no cut.
 
 Optional `world.writes: "answered"` has the Dispatch stand-in answer the agent's writes as Dispatch answers them, in the status and shape each route declares (`replay-writes.ts`), keep each in `dispatch-writes.jsonl` with `answered: true` and the `status` it answered, and send none anywhere.
 A refusal Dispatch makes, such as `409 PRECONDITION_FAILED` for an upload naming an older token, is answered too: its row is `answered: true` with that `status`, and the stand-in stores nothing of it.
-Without it every write answers `403 REBUILD_WRITE_RECORDED`, as before.
+Without it every write answers `403 REBUILD_WRITE_RECORDED`.
 The routes answered are the ones the write commands of the owners' real planning turns send:
 
 - `POST /api/v1/issues` (`dispatch issue`, with its spec and `--parent`).

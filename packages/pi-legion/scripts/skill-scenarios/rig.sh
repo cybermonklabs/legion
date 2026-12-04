@@ -2766,18 +2766,31 @@ launch_env() {
   jq -r '.env | to_entries[] | "\(.key)=\(.value)"' "$1"
 }
 
-# owner_launch DAEMON_URL [GUIDANCE] composes the owner's launch through the label's composer and
-# runtime. The request, answer and pane can name the batch's NATS URL, including a credential, so
-# each is owner-only: the request through owner_only; the answer under umask 077, because the label
-# removes and recreates it; the pane through base_env, whose appends keep its mode.
+# owner_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes the
+# owner's launch through the label's composer and runtime (launch_request's request, of
+# $R/texts/world-request.json and world-answer.json unless they are given) and adds its pane
+# variables to $R/pane.env. The request, answer and pane can name the batch's NATS URL, including a
+# credential, so each is owner-only: the request through owner_only; the answer under umask 077,
+# because the label removes and recreates it; the pane through base_env, whose appends keep its
+# mode.
 owner_launch() {
-  launch_request "$R/texts/world-request.json" "$R/texts/world-answer.json" "$1" "${2:-}" | owner_only "$R/texts/launch-request.json"
+  launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
+    owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
-    echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
-  } >>"$R/pane.env"
+}
+
+# owner_daemon PROJECT OWNER REPOSITORY BRANCH PHASE ARG... makes the run's boot secret, owner-only
+# in $R/secrets, and starts the daemon stand-in (daemon-standin.ts) on it, holding the architect's
+# claim on OWNER's issue of PROJECT on REPOSITORY's BRANCH at PHASE, with daemon-standin.ts's
+# further ARGs; it waits for the stand-in to listen and sets port, its caller's, to its port.
+owner_daemon() {
+  mkdir -p "$R/secrets"
+  chmod 0700 "$R/secrets"
+  (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$1" "$2" architect "${@:3}"
+  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
@@ -2803,9 +2816,7 @@ pod_standins() {
 # label's built-from the map holds (<work>/maps/built-from/NAME).
 scored_session() {
   local fixture=$R/fixture.json texts=$R/texts owner tree_root phase port guidance='' file i
-  mkdir -p "$texts" "$R/state" "$R/secrets"
-  chmod 0700 "$R/secrets"
-  (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
+  mkdir -p "$texts" "$R/state"
   owner=$(jq -r .owner "$fixture")
   # The world's root issue; never `root`, which names this checkout for every helper below.
   tree_root=$(jq -r '.issues[] | select(.part == "root") | .key' "$fixture")
@@ -2818,11 +2829,9 @@ scored_session() {
   # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
   # through the proxy. Its project is the project's token, lower case, as the daemon's
   # claim.ProjectToken makes it from the Dispatch project.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${owner_walk_project,,}" "$owner" architect \
+  owner_daemon "${owner_walk_project,,}" "$owner" \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "$phase" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer.
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
     --plans "$R/plans-answer.json" "$owner_walk_project"
@@ -2836,6 +2845,10 @@ scored_session() {
     bun "$here/owner-walk.ts" guidance "$R/world.json" "$guidance" || fail "owner-walk.ts guidance failed"
   fi
   owner_launch "http://127.0.0.1:$port" "$guidance"
+  {
+    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
+    echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
+  } >>"$R/pane.env"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   # The model stand-in, for a label whose model line names it.
   route_run_model "$1"
@@ -2902,11 +2915,20 @@ owner_cases_entry() {
     fail "worlds/owner-cases/cases.json holds no case $1"
 }
 
+# owner_cases_arm ARM sets arm_label, arm_guidance and arm_question to what owner-cases.ts ARMS gives
+# the arm ARM (`owner-cases.ts arm`): its label, and yes or no for the plan guidance file and for
+# the question after the plan.
+owner_cases_arm() {
+  local facts
+  facts=$(bun "$here/owner-cases.ts" arm "$1") || fail "owner-cases.ts arm $1 failed"
+  read -r arm_label arm_guidance arm_question <<<"$facts"
+}
+
 # owner_cases_inputs RUN_CASE fails, naming what is missing, unless a run of RUN_CASE
 # (<case>-<arm>-<family>) has what it takes from outside the rig: its case's staged bundle,
-# $SKILL_SCENARIOS_OWNER_CASES_BUNDLES/<case>.json, and, for arms h and d, the plan guidance file
-# SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names. batch-scored reads it before any service starts, and
-# each run again.
+# $SKILL_SCENARIOS_OWNER_CASES_BUNDLES/<case>.json, and, for an arm given the guidance
+# (owner_cases_arm), the plan guidance file SKILL_SCENARIOS_OWNER_CASES_GUIDANCE names.
+# batch-scored reads it before any service starts, and each run again.
 owner_cases_inputs() {
   local kase arm bundles=${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-} guidance=${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}
   IFS=- read -r kase arm _ <<<"$1"
@@ -2914,34 +2936,31 @@ owner_cases_inputs() {
     fail "SKILL_SCENARIOS_OWNER_CASES_BUNDLES is unset: name the directory of the cases' staged bundles, <case>.json each, as rebuild.ts stage stages one"
   [ -f "$bundles/$kase.json" ] ||
     fail "the directory of staged bundles $bundles holds no $kase.json, the staged case of $kase"
-  case $arm in
-  h | d)
+  owner_cases_arm "$arm"
+  if [ "$arm_guidance" = yes ]; then
     [ -n "$guidance" ] && [ -f "$guidance" ] ||
       fail "arm $arm runs with the deployment's plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '$guidance')"
-    ;;
-  esac
+  fi
 }
 
 # run_owner_cases NAME RUN_CASE LABEL: an owner-cases run NAME of RUN_CASE (<case>-<arm>-<family>)
-# under LABEL (the header's "An owner-cases run"). It checks the run's inputs (owner_cases_inputs),
-# records the sha256 of an h or d run's guidance file in the run's built-from as `plan-guidance
-# <sha256>`, copies the case's staged bundle into a file of its own outside the run's directory,
-# and hands it to owner-cases-run.ts, which rebuilds the case into $R/case, starts the owner's
-# session in it (`rig.sh owner-cases-session`), and writes case.json and captured-reads.json once
-# that session ends. A failure prints its own reason, which this leaves the last line that names
-# one (owner-cases-run.ts's header).
+# under LABEL (the header's "An owner-cases run"). It checks the run's inputs (owner_cases_inputs,
+# which sets the arm's facts, owner_cases_arm), records the sha256 of the guidance file of an arm
+# given it in the run's built-from as `plan-guidance <sha256>`, copies the case's staged bundle into
+# a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
+# the case into $R/case, starts the owner's session in it (`rig.sh owner-cases-session`), and
+# writes case.json and captured-reads.json once that session ends. A failure prints its own reason,
+# which this leaves the last line that names one (owner-cases-run.ts's header).
 run_owner_cases() {
   local name=$1 run_case=$2 kase arm family entry guidance bundle status=0
   require_label_texts "$co" "$3"
   owner_cases_inputs "$run_case"
   IFS=- read -r kase arm family <<<"$run_case"
   entry=$(owner_cases_entry "$kase")
-  case $arm in
-  h | d)
+  if [ "$arm_guidance" = yes ]; then
     guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
     printf 'plan-guidance %s\n' "$(sha256sum <"$guidance" | cut -d' ' -f1)" >>"$maps/built-from/$name"
-    ;;
-  esac
+  fi
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
   bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
@@ -2990,43 +3009,38 @@ route_run_model() {
 #     reads the replay's Dispatch with no token file;
 #   - the launch, through the label's composer: the claim (texts/claim.json, as launch_request reads
 #     a world), no notice, the case's checkout as the workspace, the replay's gh, first on the
-#     pane's PATH, and for arms h and d SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
+#     pane's PATH, and for an arm given the guidance (owner_cases_arm)
+#     SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
 #     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
 #     directory, where the replay's gh stand-in keeps its record;
-#   - the turns, in the case's checkout: task.txt, the stored task, then for arms h and n
-#     questions.txt, owner-cases.ts's question.
+#   - the turns, in the case's checkout: task.txt, the stored task, then for an arm asked the
+#     question (owner_cases_arm) questions.txt, owner-cases.ts's question.
 owner_cases_session() {
   local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=()
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
   IFS=- read -r kase arm _ <<<"$2"
+  owner_cases_arm "$arm"
   entry=$(owner_cases_entry "$kase")
   owner=$(jq -r .owner <<<"$entry")
   tree=$(jq -r .tree <<<"$entry")
   kind=$(jq -r .kind <<<"$entry")
   project=${owner%-*}
-  mkdir -p "$texts" "$R/state" "$R/secrets"
-  chmod 0700 "$R/secrets"
-  (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
+  mkdir -p "$texts" "$R/state"
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]' >"$texts/issues.json"
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${project,,}" "$owner" architect \
-    "$owner_cases_repo" "$owner_cases_branch" "$phase" --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
+  owner_daemon "${project,,}" "$owner" "$owner_cases_repo" "$owner_cases_branch" "$phase" \
+    --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch"
   base_env
   standins
   pod_standins
   jq -n --arg project "$project" --arg owner "$owner" --arg tree "$tree" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
     '{project: $project, repository: $repository, defaultBranch: $branch, subject: $owner, role: "architect", issues: [{key: $owner, tree: $tree}]}' >"$texts/claim.json"
   echo '{"notices": []}' >"$texts/notices.json"
-  case $arm in h | d) guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE") ;; esac
-  launch_request "$texts/claim.json" "$texts/notices.json" "http://127.0.0.1:$port" "$guidance" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH" |
-    owner_only "$texts/launch-request.json"
-  (umask 077 && label_texts launch "$texts/launch-request.json" "$texts/launch-answer.json")
-  launch_env "$texts/launch-answer.json" >>"$R/pane.env"
+  [ "$arm_guidance" != yes ] || guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
+  owner_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
   {
     echo "DISPATCH_URL=$dispatch"
     echo "DISPATCH_TOKEN=local"
@@ -3036,12 +3050,10 @@ owner_cases_session() {
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   route_run_model "$name"
   cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
-  case $arm in
-  h | n)
+  if [ "$arm_question" = yes ]; then
     bun "$here/owner-cases.ts" question "$arm" >"$R/questions.txt" || fail "owner-cases.ts question $arm failed"
     thens=("$R/questions.txt")
-    ;;
-  esac
+  fi
   rpc_cwd=$checkout
   launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
 }
@@ -3267,14 +3279,15 @@ scored_count() {
 # gateway_429_count LABEL CASE prints how many runs of the owner-cases CASE under LABEL that hold a
 # row (its launches) ended a turn on a gateway 429: the model error their transcript's first failed
 # turn ended on, Oh My Pi's own record of a request its retries could not get past, is a 429
-# (owner-cases-run.ts gateway-429, which reads it as score.ts's modelFailure does).
+# (owner-cases-run.ts gateway-429 --count, which reads it as transcript.ts's modelFailure does),
+# read in one process for all of them.
 gateway_429_count() {
-  local dir n=0
+  local dir dirs=()
   for dir in "$maps/runs/owner-cases-$2-$1-"*; do
     [[ ${dir##*/} =~ ^owner-cases-$2-$1-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    [ -z "$(bun "$here/owner-cases-run.ts" gateway-429 "$dir")" ] || n=$((n + 1))
+    dirs+=("$dir")
   done
-  printf '%s\n' "$n"
+  bun "$here/owner-cases-run.ts" gateway-429 --count "${dirs[@]}"
 }
 
 # score_scored_run NAME scores the scored scenario's run NAME (`score.ts runs --run`), which
@@ -3316,15 +3329,12 @@ name_gateway_429() {
 # owner-cases run's rig error names a gateway 429 its transcript ended on (name_gateway_429). Then
 # it stores the run, scored or not (store_scored_run).
 scored_attempt() {
-  local name=$1-$3-$2-$4 err status=0
+  local name=$1-$3-$2-$4 err status=0 case_var=SKILL_SCENARIOS_OWNER_WALK_CASE
+  [ "$1" != owner-cases ] || case_var=SKILL_SCENARIOS_OWNER_CASES_CASE
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
-  if [ "$1" = owner-cases ]; then
-    SKILL_SCENARIOS_OWNER_CASES_CASE=$3 bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
-  else
-    SKILL_SCENARIOS_OWNER_WALK_CASE=$3 bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
-  fi
+  env "$case_var=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
   cat "$err" >&2
   if [ "$status" = 0 ]; then
     score_scored_run "$name"
@@ -3347,7 +3357,7 @@ scored_index=0
 # among its launches. An owner-cases cell's UNKNOWN line also names how many of its launches ended on
 # a gateway 429 (gateway_429_count).
 batch_scored_cell() {
-  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir most=$((3 * $4)) cap="three times its count"
+  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir most=$((3 * $4)) cap="three times its count" limited=''
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
     cap="SKILL_SCENARIOS_LAUNCHES"
@@ -3358,11 +3368,8 @@ batch_scored_cell() {
   done
   while [ "$(scored_count "$scenario" "$label" "$case")" -lt "$count" ]; do
     if [ "$launches" -ge "$most" ]; then
-      if [ "$scenario" = owner-cases ]; then
-        echo "UNKNOWN: $scenario $label $case: $(scored_count "$scenario" "$label" "$case") scored runs of $count after $launches launches, $cap; $(gateway_429_count "$label" "$case") of the $launches launches ended on a gateway 429"
-      else
-        echo "UNKNOWN: $scenario $label $case: $(scored_count "$scenario" "$label" "$case") scored runs of $count after $launches launches, $cap"
-      fi
+      [ "$scenario" != owner-cases ] || limited="; $(gateway_429_count "$label" "$case") of the $launches launches ended on a gateway 429"
+      echo "UNKNOWN: $scenario $label $case: $(scored_count "$scenario" "$label" "$case") scored runs of $count after $launches launches, $cap$limited"
       return 0
     fi
     launches=$((launches + 1))
@@ -3707,7 +3714,7 @@ cmd_check_stored() {
     return 1
   fi
   if [ ${#named[@]} = 0 ]; then
-    echo "UNKNOWN: neither the Job's logs nor $dir/runs name an owner-walk run: nothing was checked"
+    echo "UNKNOWN: neither the Job's logs nor $dir/runs name an owner-walk or owner-cases run: nothing was checked"
     return 1
   fi
   for run in "${!named[@]}"; do
@@ -3965,17 +3972,17 @@ cmd_cell() {
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:
 # its launches (its runs that hold a row), how many of them ended on a gateway 429
-# (owner-cases-run.ts gateway-429), its scored runs and rig errors, and COUNT, the scored runs it
+# (gateway_429_count), its scored runs (scored_count) and rig errors, and COUNT, the scored runs it
 # takes; UNKNOWN when it holds fewer, else that its runs are counted in its arm's cells.
 owner_cases_cell() {
-  local dir launches=0 counted=0 limited=0 arm verdict
+  local dir launches=0 counted limited arm verdict
   IFS=- read -r _ arm _ <<<"$2"
   for dir in "$maps/runs/owner-cases-$2-$1-"*; do
     [[ ${dir##*/} =~ ^owner-cases-$2-$1-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
     launches=$((launches + 1))
-    [ "$(jq -r .outcome "$dir/row.json")" != scored ] || counted=$((counted + 1))
-    [ -z "$(bun "$here/owner-cases-run.ts" gateway-429 "$dir")" ] || limited=$((limited + 1))
   done
+  counted=$(scored_count owner-cases "$1" "$2")
+  limited=$(gateway_429_count "$1" "$2")
   verdict="verdict counted, in arm $arm's cells (score.ts arms)"
   [ "$counted" -ge "$3" ] || verdict="verdict UNKNOWN: $counted scored runs of $3"
   printf 'cell owner-cases %s %s: %s launches, %s of them ended on a gateway 429; %s scored, %s rig errors, count %s; %s\n' \
