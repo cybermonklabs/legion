@@ -7,12 +7,14 @@ import (
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
 // transaction that is about to delete the document's own row (api.removeArtifact): the refs rows
-// written from it, the rows it owes the re-index queues, and the backoff its own mentions were
-// deferred under (ClearExcerptBackoff). None of them carries a foreign key to artifacts(id), so
-// each would outlive the document. Every one of them is keyed by the document's uuid
-// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id),
-// and a document minted later at the same reference key is a new uuid, so it inherits none of
-// them: a row left here would sit unread rather than reach anybody.
+// written from it, the rows it owes the re-index queues, the backoff its own mentions were
+// deferred under (ClearExcerptBackoff), and the version its mentions' excerpts were last checked
+// at (reference_excerpt_freshness). None of them carries a foreign key to artifacts(id), so each
+// would outlive the document. Every one of them is keyed by the document's uuid (refs.from_id,
+// refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id,
+// reference_excerpt_freshness.artifact_id), and a document minted later at the same reference key
+// is a new uuid, so it inherits none of them: a row left here would sit unread rather than reach
+// anybody.
 //
 // What points AT the document is left where it stands: a removal is refused while another node
 // cites the document or a block of it (DocumentIsCited), and that test is read in this same
@@ -38,7 +40,13 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
 	}
-	return ClearExcerptBackoff(ctx, q, artifactID)
+	if err := ClearExcerptBackoff(ctx, q, artifactID); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `delete from reference_excerpt_freshness where artifact_id = $1::uuid`, artifactID); err != nil {
+		return fmt.Errorf("delete the excerpt freshness of the removed document %s: %w", artifactID, err)
+	}
+	return nil
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
