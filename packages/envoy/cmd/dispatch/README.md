@@ -6189,7 +6189,7 @@ Only `Dispatch-As-Of` does.
 
 **The error of a cut.**
 Nothing records when a transaction committed.
-So the cut compares the time at which the transaction of each record began: `events.created_at`, and the `created_at` of each append-only table, each the `now()` of the transaction that wrote the row.
+So the cut compares the time at which the transaction of each record began: `events.created_at`, and the `created_at` of each table whose rows are only inserted, never updated into a past state (`createdByTheCut`), each the `now()` of the transaction that wrote the row; the check-result retention deletes rows of two of them, `check_results` and `check_result_retractions`, and a read at a cut before such a delete leaves those rows out.
 Dispatch answers a cut at or before the database's `now()` whatever transactions are still open, so a write that began before the cut and committed after it reads as made at its start.
 A priority tuple's `at` is its handler's clock, a time later than the start of its transaction, so its error is the length of that transaction.
 Three measurements of production (INFRA-4620's plan, 2026-11-19) bound the error of a cut by the length of one write transaction.

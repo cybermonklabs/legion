@@ -2344,8 +2344,10 @@ type CommitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool
 	// Complete is whether Heads is every pull request GitHub names for the commit: every page
-	// answered 200, the last one held fewer than 100, within commitPullPages, GitHub did not
-	// answer 422, and each pull request was attributed. A complete read of one page (Pages 1) is
+	// answered 200, the last one held fewer than 100, within commitPullPages, and GitHub did not
+	// answer 422. It speaks of the list, not of each row's attribution: an attribution that fails
+	// ends the read with its error, and one that is incomplete is recorded on its head row
+	// (AttributionComplete) while the read stays Complete. A complete read of one page (Pages 1) is
 	// the one answer that proves no other pull request holds the commit, which the check-result
 	// retention deletes on (api/results_retention.go). A read of more pages stores what it names
 	// and proves no absence: GitHub numbers the pages, so a pull request that closes between two
