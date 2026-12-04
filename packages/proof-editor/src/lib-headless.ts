@@ -32,7 +32,7 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkStringify from 'remark-stringify';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
-import { unified } from 'unified';
+import { unified, type PluggableList } from 'unified';
 
 import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext.js';
 import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter.js';
@@ -170,6 +170,50 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
   };
 }
 
+/**
+ * The app's markdown parse chain, in its order, up to the soft-break policy: the browser editor's
+ * GFM features (tables, task lists, strikethrough, autolinks, ...), plus proof span and
+ * dispatchAsk span parsing. `createHeadlessProof`'s `buildParser` builds each parser from it,
+ * installing `remarkRawHtmlAsText` only under `rawHtml === 'text'`, then the soft-break policy and
+ * the read-only or typed-block plugins. `tests/going-answer-no-link.test.ts` parses with it, so
+ * the ground truth of Dispatch's answer filter is the app's own parse and not a copy of its list.
+ */
+export const APP_PARSE_PLUGINS: PluggableList = [
+  remarkParse,
+  [remarkFrontmatter, ['yaml']],
+  remarkGfm,
+  // Right after remark-gfm, whose two readers of bare addresses may start an email or a URL
+  // inside a `dispatch://` address: each such link is text again, so the address is whole
+  // (./whole-addresses.ts), as Go's reader keeps it.
+  remarkKeepAddressesWhole,
+  remarkContainerDirectives,
+  remarkStrictHtmlFlow,
+  remarkProofMarks,
+  remarkDispatchMarks,
+  // `buildParser` installs this one only under `rawHtml === 'text'`.
+  // Before `remarkHtmlBlockParagraphs`, and after the mark plugins for the same reason it is:
+  // under this policy an HTML comment draws as nothing, so its node goes before the wrap that
+  // would otherwise leave an empty paragraph standing where the comment was. It is also before
+  // the directive steps below, so raw HTML inside a typed block or a refused directive's
+  // content is read the same way as raw HTML beside it.
+  remarkRawHtmlAsText,
+  // After the mark plugins, whose own block-level span is a pair of HTML blocks until they
+  // have read it, and before the typed-block transforms, which check a block's content
+  // against its rule: a block of HTML becomes a paragraph holding the same text, which the
+  // schema has a node for.
+  remarkHtmlBlockParagraphs,
+  // Reference-style links and images (`[text][id]` with `[id]: url` elsewhere in the body)
+  // become the inline link or image their definition describes, and the definitions render
+  // as nothing, as CommonMark reads them; the schema has no node for an unresolved reference,
+  // so without this the parse throws and the whole body falls back to its literal source.
+  // The live editor's commonmark preset installs the same plugin on its own import parser.
+  remarkInlineLinks,
+  // After remark-inline-links, so a reference-style link inside a label is already the link
+  // this splits out: a link inside a link label is hoisted beside the runs around it, each of
+  // them wrapped in a copy of the label's link, which is the tree Go's reader reads.
+  remarkHoistNestedLinks,
+];
+
 export async function createHeadlessProof(options: HeadlessProofOptions = {}): Promise<HeadlessProofEditor> {
   const editor = Editor.make();
   const ctx = editor.ctx;
@@ -234,49 +278,17 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   // (./ask-content.ts).
   relaxAskContentCheck(schema);
 
-  // Match the browser editor's GFM features (tables, task lists, strikethrough,
-  // autolinks, ...), plus proof span and dispatchAsk span parsing. The schema and plugin list
-  // above are policy-independent and built once; only the soft-break and raw-HTML transforms
-  // differ, so a parser per pair of policies is built the first time that pair is parsed with
-  // and reused.
+  // Each parser is `APP_PARSE_PLUGINS`, without `remarkRawHtmlAsText` unless `rawHtml` is `'text'`,
+  // then the soft-break policy and the typed-block plugins. The schema and plugin list above are
+  // policy-independent and built once; only the soft-break and raw-HTML transforms differ, so a
+  // parser per pair of policies is built the first time that pair is parsed with and reused.
   const buildParser = (
     softBreaks: SoftBreaks,
     rawHtml: RawHtml,
   ): ((markdown: string) => ProseMirrorNode) => {
-    const parseProcessor = unified()
-      .use(remarkParse)
-      .use(remarkFrontmatter, ['yaml'])
-      .use(remarkGfm)
-      // Right after remark-gfm, whose two readers of bare addresses may start an email or a URL
-      // inside a `dispatch://` address: each such link is text again, so the address is whole
-      // (./whole-addresses.ts), as Go's reader keeps it.
-      .use(remarkKeepAddressesWhole)
-      .use(remarkContainerDirectives)
-      .use(remarkStrictHtmlFlow)
-      .use(remarkProofMarks)
-      .use(remarkDispatchMarks);
-    // Before `remarkHtmlBlockParagraphs`, and after the mark plugins for the same reason it is:
-    // under this policy an HTML comment draws as nothing, so its node goes before the wrap that
-    // would otherwise leave an empty paragraph standing where the comment was. It is also before
-    // the directive steps below, so raw HTML inside a typed block or a refused directive's
-    // content is read the same way as raw HTML beside it.
-    if (rawHtml === 'text') parseProcessor.use(remarkRawHtmlAsText);
-    parseProcessor
-      // After the mark plugins, whose own block-level span is a pair of HTML blocks until they
-      // have read it, and before the typed-block transforms, which check a block's content
-      // against its rule: a block of HTML becomes a paragraph holding the same text, which the
-      // schema has a node for.
-      .use(remarkHtmlBlockParagraphs)
-      // Reference-style links and images (`[text][id]` with `[id]: url` elsewhere in the body)
-      // become the inline link or image their definition describes, and the definitions render
-      // as nothing, as CommonMark reads them; the schema has no node for an unresolved reference,
-      // so without this the parse throws and the whole body falls back to its literal source.
-      // The live editor's commonmark preset installs the same plugin on its own import parser.
-      .use(remarkInlineLinks)
-      // After remark-inline-links, so a reference-style link inside a label is already the link
-      // this splits out: a link inside a link label is hoisted beside the runs around it, each of
-      // them wrapped in a copy of the label's link, which is the tree Go's reader reads.
-      .use(remarkHoistNestedLinks);
+    const parseProcessor = unified().use(
+      rawHtml === 'text' ? APP_PARSE_PLUGINS : APP_PARSE_PLUGINS.filter((plugin) => plugin !== remarkRawHtmlAsText),
+    );
     // remark leaves a soft break as a "\n" inside its text node; the policy either joins the
     // lines with a space or splits them around a `break` node, which the commonmark preset's
     // hardbreak parser takes.

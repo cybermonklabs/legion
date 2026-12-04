@@ -1,0 +1,129 @@
+// The fixed-wait rule of packages/dispatch (R2 of INFRA-7719): each wait whose length is a clock's
+// and not the state the test needs. `biome/fixed-waits.json` holds it alone, and the census rule
+// `fixed-waits` (e2e/tools/census/rules/fixed-waits.ts) runs that config over the census's files
+// and compares each diagnostic with its allow-list, so the root biome.json does not load it.
+//
+// A diagnostic's span is the whole wait: the call, or the whole `new Promise(...)`. A wait is
+//   - `waitForTimeout(ms)`: Playwright's, on any receiver, bare, or as `x["waitForTimeout"](ms)`;
+//   - `Bun.sleep(ms)` and `Bun.sleepSync(ms)`;
+//   - a call of `setTimeout` from `node:timers/promises` (or `timers/promises`) under the name
+//     the file imports it as: named, aliased (`setTimeout as sleep`), or through a namespace or
+//     default import (`timers.setTimeout(ms)`);
+//   - a `new Promise(...)`, generic or not, whose executor calls `setTimeout` anywhere in it;
+//   - `setTimeout(resolve, ms)` (or `window.setTimeout`, `globalThis.setTimeout`) whose first
+//     argument is a resolver that `Promise.withResolvers()` binds in a scope around the call: a
+//     destructured name (`resolve`, or `done` of `resolve: done`) or the `resolve` of the whole
+//     result (`tick.resolve`).
+// A `setTimeout` inside a `new Promise` is the `new Promise`'s, so it is not reported again.
+//
+// GritQL in Biome 2.5.15 matches each node on its own, so a pattern that reads the file's imports
+// from every call scans the file once per call; the import forms start at the import instead and
+// report every call of the name it binds, which a pattern definition's own variables allow.
+
+engine biome(1.0)
+language js(typescript, jsx)
+
+predicate fixed_wait($wait) {
+  register_diagnostic(span=$wait, message="no-fixed-wait: a fixed wait. Wait for the state itself: a web-first assertion, expect.poll, an event or a fake clock.")
+}
+
+pattern timers_module() {
+  or {
+    `"node:timers/promises"`,
+    `"timers/promises"`
+  }
+}
+
+pattern in_promise() { within JsNewExpression(callee=`Promise`) }
+
+pattern scope() {
+  or {
+    JsFunctionBody(),
+    JsBlockStatement(),
+    JsModule(),
+    JsScript()
+  }
+}
+
+// Each call of `$local`, the name a named import gives `setTimeout`.
+pattern calls_of($local) {
+  `$callee($...)` as $call where {
+    $callee <: $local,
+    not and { $callee <: `setTimeout`, $call <: in_promise() },
+    fixed_wait($call)
+  }
+}
+
+// Each `$space.setTimeout(...)`, `$space` the name a namespace or default import binds.
+pattern timers_of($space) {
+  `$object.setTimeout($...)` as $call where {
+    $object <: $space,
+    not $call <: in_promise(),
+    fixed_wait($call)
+  }
+}
+
+// A declaration in `$scope` itself (not in a function or block inside it) that binds `$resolver`
+// to a resolver of `Promise.withResolvers()`.
+pattern declares_resolver($resolver, $scope) {
+  JsVariableDeclarator(id=$binding, initializer=JsInitializerClause(expression=JsCallExpression(callee=`Promise.withResolvers`))) as $declarator where {
+    $resolver <: or {
+      JsIdentifierExpression() as $name where {
+        $binding <: contains JsIdentifierBinding() as $bound where { $bound <: $name }
+      },
+      `$holder.resolve` where { $binding <: $holder }
+    },
+    $declarator <: within scope() as $own,
+    $own <: $scope
+  }
+}
+
+or {
+  JsCallExpression(callee=$callee, arguments=$arguments) as $wait where {
+    or {
+      $callee <: or {
+        `$_.waitForTimeout`,
+        `waitForTimeout`,
+        `$_["waitForTimeout"]`,
+        `Bun.sleep`,
+        `Bun.sleepSync`
+      },
+      and {
+        $callee <: or {
+          `setTimeout`,
+          `window.setTimeout`,
+          `globalThis.setTimeout`
+        },
+        $arguments <: JsCallArguments(args=[$resolver, $_]),
+        $resolver <: or {
+          JsIdentifierExpression(),
+          `$_.resolve`
+        },
+        not $wait <: in_promise(),
+        $wait <: within scope() as $scope where {
+          $scope <: contains declares_resolver($resolver, $scope)
+        }
+      }
+    },
+    fixed_wait($wait)
+  },
+  JsNewExpression(callee=`Promise`, arguments=$args) as $wait where {
+    $args <: contains or {
+      `setTimeout($...)`,
+      `$_.setTimeout($...)`
+    },
+    fixed_wait($wait)
+  },
+  `import { $names } from $source` where {
+    $source <: timers_module(),
+    $names <: contains or {
+      `setTimeout as $local`,
+      `setTimeout` as $local
+    },
+    $program <: contains calls_of($local)
+  },
+  or {
+    `import * as $space from $source`,
+    `import $space from $source`
+  } where { $source <: timers_module(), $program <: contains timers_of($space) }
+}

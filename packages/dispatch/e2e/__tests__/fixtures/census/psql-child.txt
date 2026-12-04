@@ -1,0 +1,57 @@
+Job: the planted inputs of the psql-child rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted psql child where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under, which decides whether the rule reads them as code or as a
+shell file. Its lines run to the next such line.
+
+=== R-P1 packages/dispatch/e2e/statements.ts
+import { spawn } from "bun";
+
+export function run(sql: string) {
+  return spawn(["psql", "-c", sql]);
+}
+=== R-P2 packages/dispatch/e2e/statements.ts
+export function run() {
+  return Bun.spawn({ cmd: ["/usr/bin/psql"] });
+}
+=== R-P3 packages/dispatch/e2e/acceptance/answer.sh
+#!/usr/bin/env bash
+psql "$url" -c 'select 1'
+=== R-P3 packages/dispatch/e2e/acceptance/server-answer.sh
+#!/usr/bin/env bash
+psql_server_answer() {
+  env -u PGHOSTADDR PGCONNECT_TIMEOUT=10 \
+    psql -XAtqw --dbname="$1" -c 'select current_database(), inet_server_port()' \
+    </dev/null 2>/dev/null
+}
+=== R-P3 packages/dispatch/e2e/acceptance/lib-answer.sh
+#!/usr/bin/env bash
+answer="$(env -u PGHOSTADDR -u PGSERVICE psql "$database_url" -Atqc "$sql" 2>"$work/psql")" ||
+  fail "$section" "$what" "psql: $(<"$work/psql")"
+=== R-P4 packages/dispatch/e2e/acceptance/needs.sh
+#!/usr/bin/env bash
+# psql "$url" -c 'select 1'
+require_commands curl jq psql
+=== R-P5 packages/dispatch/e2e/dump.ts
+import { spawn } from "bun";
+
+export function dump() {
+  return spawn(["pg_dump"]);
+}
+=== R-P6 packages/dispatch/e2e/statements.ts
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export async function run(args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("psql", args);
+  return stdout;
+}
+=== R-P7 packages/dispatch/e2e/statements.ts
+import { $ } from "bun";
+
+export async function run(url: string): Promise<string> {
+  return $`env -u PGHOSTADDR psql ${url} -Atc ${"select 1"}`.text();
+}

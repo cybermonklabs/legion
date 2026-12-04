@@ -28,7 +28,7 @@
 
 import { afterAll, afterEach, beforeAll, it, setDefaultTimeout, test } from "bun:test";
 
-import { minimumReasonWords } from "../../fixed-waits";
+import { minimumReasonWords } from "../../reason-comments";
 import { rowLimit as boundedBy, eventually, runBounded, whether } from "../bounded-subprocess";
 
 /** A `rowLimit` of this file's own, so the control below calls one the rule must refuse. */

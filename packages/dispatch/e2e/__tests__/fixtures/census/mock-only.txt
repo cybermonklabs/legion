@@ -1,0 +1,104 @@
+Job: the planted inputs of the mock-only rows of census-rules.test.ts, kept in a text file so that
+no census rule counts a planted test where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-M1 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title saves", async () => {
+  const save = mock(async () => undefined);
+  await save("CORE-1", { title: "x" });
+  expect(save).toHaveBeenCalledWith("CORE-1", { title: "x" });
+});
+=== R-M2 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the title saves and shows", async () => {
+  const save = mock(async () => undefined);
+  await save("CORE-1", { title: "x" });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("x")).toBeInTheDocument();
+});
+=== R-M3 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+import { waitFor } from "@testing-library/react";
+
+test("the title saves once", async () => {
+  const save = mock(async () => undefined);
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  await waitFor(() => {
+    expect(save).toHaveBeenLastCalledWith("CORE-1", { title: "x" });
+  });
+});
+=== R-M4 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("an unchanged title sends nothing", () => {
+  const save = mock(async () => undefined);
+  expect(save).not.toHaveBeenCalled();
+});
+=== R-M5 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { mock, test } from "bun:test";
+
+test("the title renders", () => {
+  const save = mock(async () => undefined);
+  void save;
+});
+=== R-M6 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+const save = mock(async (_title: string) => undefined);
+
+test.each(["x", "y"])("the title %s saves", async (title) => {
+  await save(title);
+  expect(save).toHaveBeenCalledWith(title);
+});
+=== R-M7 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { describe, expect, mock, test } from "bun:test";
+
+describe("the header", () => {
+  test("the title saves", () => {
+    const save = mock(() => undefined);
+    save();
+    expect(save).toHaveBeenCalled();
+  });
+});
+
+describe("the rail", () => {
+  test("the title saves", () => {
+    const save = mock(() => undefined);
+    save();
+    expect(save).toHaveBeenCalled();
+  });
+});
+=== R-M8 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { describe, expect, mock, test } from "bun:test";
+
+describe("the header", () => {
+  test("the title saves", () => {
+    const save = mock(() => undefined);
+    save();
+    expect(save).toHaveBeenCalled();
+  });
+
+  test("the title saves", () => {
+    const save = mock(() => undefined);
+    save();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+});
+=== R-M9 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+function expectSaved(save: ReturnType<typeof mock>) {
+  expect(save).toHaveBeenCalledTimes(1);
+}
+
+test("the title saves", () => {
+  const save = mock(() => undefined);
+  save();
+  expectSaved(save);
+});

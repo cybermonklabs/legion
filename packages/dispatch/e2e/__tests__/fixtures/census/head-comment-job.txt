@@ -1,0 +1,67 @@
+Job: the planted inputs of the head-comment-job rows of census-rules.test.ts, kept in a text file
+so that no census rule reads a planted head comment as a module of the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under, which decides whether the rule reads them at all and whether
+as code or as a shell file. Its lines run to the next such line.
+
+=== R-H1 packages/dispatch/e2e/__tests__/harness-start.test.ts
+/** Job: bun test cannot tell which harness children outlive a run, so these rows name them. */
+
+import { expect, test } from "bun:test";
+
+test("the harness starts", () => {
+  expect(1).toBe(1);
+});
+=== R-H1 packages/dispatch/e2e/tools/lane-times.ts
+#!/usr/bin/env bun
+"use strict";
+
+// What this tool is for.
+//
+// Job: Playwright and bun test print no time for each lane of CI, so this tool sums
+// them from the logs it is handed.
+
+import { readFileSync } from "node:fs";
+
+export const lanes = readFileSync("lanes.txt", "utf8");
+=== R-H2 packages/dispatch/e2e/__tests__/harness-start.test.ts
+import { expect, test } from "bun:test";
+
+/** Job: bun test cannot tell which harness children outlive a run, so these rows name them. */
+
+test("the harness starts", () => {
+  expect(1).toBe(1);
+});
+=== R-H3 packages/dispatch/e2e/__tests__/harness-start.test.ts
+/** Job: these rows name harness children.
+ *
+ *  The rest of this comment says how they do it, at length, but in a paragraph of its own.
+ */
+
+import { expect, test } from "bun:test";
+
+test("the harness starts", () => {
+  expect(1).toBe(1);
+});
+=== R-H4 packages/dispatch/e2e/tools/lane-times.ts
+import { readFileSync } from "node:fs";
+
+export const lanes = readFileSync("lanes.txt", "utf8");
+=== R-H5 packages/dispatch/e2e/tools/lane-times.sh
+#!/usr/bin/env bash
+# Job: Playwright and bun test print no time for each lane of CI, so this script sums
+# them from the logs it is handed.
+set -euo pipefail
+=== R-H6 packages/dispatch/e2e/rows-reporter.ts
+/** A reporter that prints each row's result as it ends. */
+
+import type { Reporter, TestCase } from "@playwright/test/reporter";
+
+export default class RowsReporter implements Reporter {
+  onTestEnd(test: TestCase): void {
+    process.stdout.write(`${test.title}\n`);
+  }
+}
+=== R-H7 packages/dispatch/e2e/foo.ts
+export const foo = 1;

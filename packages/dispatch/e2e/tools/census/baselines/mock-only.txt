@@ -1,0 +1,75 @@
+packages/dispatch/web/src/__tests__/ask-card.test.tsx	AskCard copies its dispatch:// reference under its issue, else under the owning document
+packages/dispatch/web/src/__tests__/sidebar.test.ts	sidebar never requests the full issue list
+packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	Enter sends while the session is mid-turn
+packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents keeps an issue-attached legacy reply on its issue message route
+packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents loads only open issues when an optional picker is opened
+packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents sends without an issue through the agent message route
+packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	a reply inherits the mode of the exchange's newest attempt even within one millisecond
+packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	a reply to an Aside-only agent after a refused Send goes as an Aside
+packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	a refused mark is sent once and then left alone, however often the row re-renders
+packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	opening a broadcast marks the recipient's answers read by id, and only the session's own
+packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx	the Not architectural… form on an Unassigned row PATCHes none with the reason
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	Ctrl+Enter sends while Enter, whitespace, and IME composition leave the draft intact
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command on a plain legacy reply stays verbatim and sends no delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command overrides a targeted legacy reply's inherited delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a comment that names nobody preserves /btw and omits delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a direct-session reply inherits its thread delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a legacy targeted-message reply keeps the message endpoint while a comment reply stays a comment
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	editing a comment patches only its body and never creates a delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	opening the picker refetches the live agents
+packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	reads the agents list once for the whole list, not once per pending row
+packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	Deny on a box-approve request posts the code
+packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the credential request's state write	#6606
+packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the v1 approve route
+packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx	the reply control sends no agents read until the reader reaches it
+packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a custom range applies its whole UTC days
+packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a preset calls back with that preset
+packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	clicking Approve posts an approved review and refreshes the issue and inbox
+packages/dispatch/web/src/features/going/ConversationView.test.tsx	Copy of an answer gives each time in it as the words it shows, never its link	#3924
+packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx	opening the ask's @ picker reads the registry again, so a session started since the last poll is offered
+packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	the people are read on the first open and then kept, never on a render
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	an unchanged old Inbox cache does not refetch every thread on remount
+packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item names the waiting lead document while the second is still being read
+packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item shows no approval state while the second document is still being read
+packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx	a value set elsewhere for Add's last entry shuts its open menu, so Add comes back with its menu closed
+packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx	a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing
+packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx	a focused row under the view row that stays is placed below it, and one below it is left
+packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx	a focused row under the view row that stays is placed the step it is given below it
+packages/dispatch/web/src/features/issue-page/focus-keeper.test.tsx	a press is over at %s, and done hears where the focus was as it began
+packages/dispatch/web/src/features/issue-page/focus-keeper.test.tsx	a press is still under way after %s
+packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions
+packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	with no drawer beside %s, a focus past 30 s reads the margin's asks, comments and decisions again
+packages/dispatch/web/src/features/issue-page/row-references.test.ts	a text's fifth list of keys evicts the slot asked longest ago, and keeps one just asked again
+packages/dispatch/web/src/features/issue-page/row-references.test.ts	the 65th set of keys forgets the first 64, counted from a table the row starts empty
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage copies the issue key on click, its reference on a modifier click, and the Spec's reference at the shown version
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage does not mount an image as the hidden Spec document
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage does not save after a label is toggled off and back on
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage opens the issue's collaborators at their own address	#2813
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage reads no document's text on the Spec filter, nor an image's when it opens	#2813
+packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	a title below the floor and a dialog with no project ask nothing
+packages/dispatch/web/src/features/issue/RepoControl.test.tsx	RepoControl sends null for an emptied box
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage does not retry an empty title draft after a failed save
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage does not retry an invalid route draft after a failed save
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage drains a title draft after a different issue write settles
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores a same-task duplicate status save
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores a same-task duplicate title save
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores same-task duplicate route saves
+packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage retries a failed drained title before sending the queued route
+packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	every status writer of the page asks > the issues table's New epic, over an issue in work, before its create
+packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	Composer posts a document ask and comment to the artifact routes
+packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	edit Composer saves the text in the field at Save time, not the text of the last render
+packages/dispatch/web/src/features/margin/ThreadCard.test.tsx	a document-owned comment thread posts its inline reply to the artifact route
+packages/dispatch/web/src/features/priorities/IssuePriorityLine.test.tsx	a close writes the revision the draft was drawn from, though the issue was read again while it was open
+packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl shows an issue's title and status from its summary, without the full issue read
+packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl trims terminal punctuation before resolving a GitHub reference
+packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl unfurls a dispatch ask reference with the question, reading no issue
+packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl unfurls a dispatch comment reference with its own words, reading no issue
+packages/dispatch/web/src/features/refs/question-map-load.test.tsx	a window focus 31 s after the page loaded reads no question map
+packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering a block of a comment or message warms its graph read alone, no summary of a document
+packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering a project document warms its summary and the version it pins
+packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an ask, a comment or a message warms its own read and nothing of its issue or document
+packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue warms the full issue and its spec text, which the hover card shows
+packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue's document warms its issue summary and its text, not the full issue
+packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx	offers words that matched nothing as a new issue and writes nothing until it is pressed
+packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	waits one minute before checking for another deployment on focus
+packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	warms the headless Markdown renderer once after the first paint
