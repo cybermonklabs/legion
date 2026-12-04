@@ -103,8 +103,8 @@ const PREVIEW_STYLE = "svg{max-width:100%;height:auto;display:block}";
 type CachedDrawing = Exclude<MermaidDrawing, { unavailable: true }>;
 
 const drawings = new Map<string, CachedDrawing>();
-/** An opened disclosure keeps its state while mounted. Remember it by source for a later mount,
- *  bounded by `CACHE_LIMIT`: the oldest opening goes first. */
+/** Remember an opened disclosure by source so it draws open again on a later replacement.
+ *  Bounded by `CACHE_LIMIT`, the drawings' limit: the oldest opening goes first. */
 const opened = new Map<string, true>();
 /** Resolves each pending `mermaidDrawsSettled` promise; run once nothing waits for the worker. */
 const settledWaiters: (() => void)[] = [];
@@ -262,7 +262,12 @@ export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
  *  opened disclosure is remembered and read back on a later paint of the same source. */
-function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+function drawBlock(
+  pre: HTMLPreElement,
+  drawn: MermaidDrawing,
+  key: string,
+  preservePaintedNodes: boolean
+): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
   const figure = document.createElement("figure");
@@ -297,8 +302,10 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     figure.append(status);
     details.open = true;
   }
-  drawnSources.set(figure, pre);
-  drawnBlocks.add(pre);
+  if (preservePaintedNodes) {
+    drawnSources.set(figure, pre);
+    drawnBlocks.add(pre);
+  }
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
@@ -346,9 +353,10 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
 }
 
 /**
- * Draws each undrawn mermaid code block `element` holds (painted from `parsed`, the parse of
- * `markdown`) except the one whose fence is still open, through `requestMermaidDrawing`. `openFence`
- * is that check's answer where the parse worker already made it with the parse
+ * Draws each mermaid code block `element` holds (painted from `parsed`, the parse of `markdown`)
+ * except the one whose fence is still open, through `requestMermaidDrawing`. A preserving paint
+ * skips figures already drawn. `openFence` is the fence check's answer where the parse worker
+ * already made it with the parse
  * (`markdown-parse.worker.ts`); where it is `undefined` the check runs here, with `reparse`, which
  * parses with the engine and soft-break policy that produced `parsed`, and only when the body ends
  * in a mermaid block. A block whose source is cached draws now; every other one when the worker
@@ -360,7 +368,8 @@ export function drawMermaidDiagrams(
   parsed: ProseMirrorNode,
   markdown: string,
   reparse: Reparse,
-  openFence?: boolean
+  openFence?: boolean,
+  preservePaintedNodes = false
 ): () => void {
   const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
@@ -368,9 +377,11 @@ export function drawMermaidDiagrams(
   }
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
-    if (drawnBlocks.has(pre)) continue;
+    if (preservePaintedNodes && drawnBlocks.has(pre)) continue;
     cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) =>
+        drawBlock(pre, drawn, key, preservePaintedNodes)
+      )
     );
   }
   return () => {

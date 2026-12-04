@@ -337,6 +337,8 @@ describe("Mermaid diagrams", () => {
     await warmMarkdownRenderer();
     const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: First")} />);
     const gone = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")} />);
+    // Each superseded code block stays in an element of its own, the one the re-paint replaced
+    // and the one the unmount removed; only the cancel keeps a late draw from wrapping it.
     const first = view.container.querySelector("pre");
     const gonePre = gone.container.querySelector("pre");
     try {
@@ -346,10 +348,12 @@ describe("Mermaid diagrams", () => {
       gone.unmount();
       view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")} />);
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
-      // The rerender may reuse the first <pre>. Check which source drew instead.
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Second");
-      // Neither earlier source reaches the worker, and the unmounted block stays undrawn.
+      // The unmount and the re-paint cancelled both earlier draws in one task, and the cancel's
+      // microtask dropped both sources before the worker posted `ready`, so neither was ever
+      // sent, and nothing drew either code block.
       expect(FakeWorker.sent).toEqual(["sequenceDiagram\n  Carol->>Dave: Second"]);
+      expect(first?.closest("figure")).toBeNull();
       expect(gonePre?.closest("figure")).toBeNull();
       expect(FakeWorker.created).toHaveLength(1);
     } finally {
@@ -391,9 +395,12 @@ describe("Mermaid diagrams", () => {
     await user.click(summary);
   };
 
-  test("a source a reader opened stays open when surrounding text changes", async () => {
+  // A body is painted whole: a turn streaming above a diagram, an edit landing, a new decision
+  // card all build its disclosure anew. A reader reading the source of one keeps it.
+  test("a source a reader opened is open again after the body is painted anew", async () => {
     await warmMarkdownRenderer();
-    const user = userEvent.setup();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Kept");
     const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
     try {
@@ -402,8 +409,36 @@ describe("Mermaid diagrams", () => {
       expect(first?.open).toBe(false);
       await clickTheSummary(user, figuresIn(view.container)[0]);
       expect(first?.open).toBe(true);
+      // A whole task of the page's own timers, so a `toggle` queued as the HTML specification
+      // queues it has run by the repaint below; the ordering has a case of its own below.
+      await tick(10);
 
       view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+      const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).not.toBe(first);
+      expect(repainted?.open).toBe(true);
+      expect(view.container).toHaveTextContent("Lead, and more of it:");
+    } finally {
+      realClock();
+      view.unmount();
+    }
+  });
+
+  test("a source a reader opened stays open when surrounding text changes", async () => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Retained");
+    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} preservePaintedNodes />);
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      const first = disclosureIn(figuresIn(view.container)[0]);
+      expect(first?.open).toBe(false);
+      await clickTheSummary(user, figuresIn(view.container)[0]);
+      expect(first?.open).toBe(true);
+
+      view.rerender(
+        <MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} preservePaintedNodes />
+      );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).toBe(first);
       expect(repainted?.open).toBe(true);
@@ -505,7 +540,7 @@ describe("Mermaid diagrams", () => {
       await clickTheSummary(user, figuresIn(view.container)[1]);
       expect(openIn(view.container)).toEqual([true, false]);
       await tick(10);
-      view.rerender(<MarkdownBody key="fresh" markdown={beside} />);
+      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${beside}`} />);
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(openIn(view.container)).toEqual([true, true]);
     } finally {
@@ -514,8 +549,9 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The memory holds 32 sources. On the next mount the oldest opening is gone, but the
-  // other 32 sources still open as the reader left them.
+  // The memory is bounded by the drawings' own limit, 32, and is not exported, so the bound is
+  // read through the drawn result: with a 33rd source opened, the first of the 33 is the one the
+  // next paint draws closed again, and every later one is still the reader's.
   test("the thirty-third source a reader opens costs the first its place, and no other", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
@@ -533,7 +569,7 @@ describe("Mermaid diagrams", () => {
       // A task, as above, so every opening is written down whenever the head runs `toggle`.
       await tick(10);
 
-      view.rerender(<MarkdownBody key="fresh" markdown={body} />);
+      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${body}`} />);
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(33));
       expect(openIn(view.container)).toEqual(sources.map((_, index) => index > 0));
     } finally {
@@ -542,9 +578,22 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A new mount in the summary's click task must see the opening before the queued `toggle`.
-  // Call the DOM click method so `act()` does not postpone the mount until dispatch ends.
-  test("a source the reader opens is open when its body mounts inside their click", async () => {
+  // Recorded from the summary's `click` as well as from `toggle`, because the HTML
+  // specification queues `toggle` as a task: a repaint inside the reader's own click task - the
+  // live view painting a streaming turn anew, a decision card arriving - can read the memory
+  // before that task has written it, and draw the disclosure closed. That is measured, not
+  // feared: the label row of `e2e/mermaid.e2e.ts` failed exactly that way once in 100 repeats
+  // on Firefox at the head that recorded from `toggle` alone, the source hidden for the whole
+  // 15 s expect timeout after the reader's click.
+  //
+  // The repaint has to run inside the click for this case to read the click's own record, which
+  // is why it is driven from a listener on the summary and the click is the DOM method rather
+  // than `clickTheSummary`: a press user-event sends runs inside `act()`, which holds a
+  // `rerender` until the whole dispatch is over. The module's listener was registered first, so
+  // it runs first, and happy-dom flips the `details` only once the click reaches it, so the
+  // repaint below reads what the click wrote and nothing else. Drop the `click` listener from
+  // `drawBlock` and this case alone fails, `Expected: true, Received: false`.
+  test("a source the reader opens is open in a body painted anew inside their own click", async () => {
     await warmMarkdownRenderer();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Same task");
     const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
@@ -554,10 +603,11 @@ describe("Mermaid diagrams", () => {
       const summary = first?.querySelector("summary");
       if (summary == null) throw new Error("The drawn block has no Mermaid source summary.");
       summary.addEventListener("click", () => {
-        view.rerender(<MarkdownBody key="fresh" markdown={diagram} />);
+        view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
       });
       summary.click();
       const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
     } finally {
       view.unmount();
@@ -568,7 +618,7 @@ describe("Mermaid diagrams", () => {
   // code makes - an editor opening a block's source, a browser's keyboard activation where it
   // sends no click - reaches the memory through `toggle` alone, which is why that listener
   // stays beside the click's.
-  test("a source opened without a click is open when its body mounts again", async () => {
+  test("a source the code opens, with no click of the reader's, is open in a body painted anew", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Opened by the code");
@@ -582,8 +632,9 @@ describe("Mermaid diagrams", () => {
       // A task, as above, so the opening is written down whenever the head runs `toggle`.
       await tick(10);
 
-      view.rerender(<MarkdownBody key="fresh" markdown={diagram} />);
+      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
       const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
     } finally {
       realClock();
