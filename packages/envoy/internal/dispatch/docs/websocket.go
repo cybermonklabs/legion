@@ -827,13 +827,48 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // An unbounded apply can fail after parking bytes, so its error does not skip the durable append.
 // An update carrying the history a rebuild replaced is refused before the apply, which then never
 // runs (refuseRetiredClients).
+// An update that reaches the hook once its socket's request context has ended is refused first,
+// and neither the apply nor the durable append runs (refuseClosedSocket). ygo drops a message
+// whose first frame arrives after the close. It reads whole a message whose first frame came
+// before the close, though, so such a message reaches this hook during the closing handshake.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	if refusal := refuseClosedSocket(info.Context); refusal != nil {
+		return refusal
+	}
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
 	err := apply()
 	s.storeParked(info.Room)
 	return err
+}
+
+// refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
+// has ended, and nil while that context is live. Dispatch ends the context only to close the
+// socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
+// schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// whileCallerResolves cancels it with no cause once that credential stops resolving for any other
+// reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
+// Each of these closes decides that the page writes nothing more, so an update that arrives after
+// it must not land.
+// The refusal is a *websocket.PeerClose with the code and reason of the cause's CloseCode. Those
+// are the code and reason of the close frame ygo sends for that cause (causeClose in the pinned
+// fork's provider/websocket/server.go). ygo closes a peer it refuses with the PeerClose's code, so
+// a refusal that comes before the cause's own close frame puts the same code on the wire, never
+// 4205. A cause with no CloseCode is the refusal itself, and ygo closes the peer with 4205 for it.
+// A nil context refuses nothing: only a direct call from outside ygo passes one.
+func refuseClosedSocket(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	cause := context.Cause(ctx)
+	var closer interface{ CloseCode() (int, string) }
+	if !errors.As(cause, &closer) {
+		return cause
+	}
+	code, reason := closer.CloseCode()
+	return &websocket.PeerClose{Code: code, Reason: reason}
 }
 
 // observeRoomUpdates drains replica's log and arms the settlement the drained updates owe. It runs
