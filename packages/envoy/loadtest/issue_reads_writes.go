@@ -497,10 +497,11 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 		}
 		var checks, tasks []string
 		for index, r := range c.Requirements {
-			// A serving block names the requirement by the issue's spec, the reference form
-			// coverage counts (servingBlockCounts: block_refs of kind serves to the primary's
-			// requirement blocks), never by the document's slug.
-			serves := "dispatch://" + c.Issue + "/spec#b-r" + strconv.Itoa(index+1)
+			// A serving block names the requirement by the spec's own reference key, the node id
+			// the block index holds its blocks under (text.TargetID): KEY/<slug>, the seeded slug
+			// being the spec's placeholder. dispatch://KEY/spec names KEY/spec, which only a
+			// document of slug spec holds, so the server refuses it here (pmdoc.CheckBlockPointers).
+			serves := "dispatch://" + c.Issue + "/" + specRef.name + "#b-r" + strconv.Itoa(index+1)
 			for n := range r.Checks {
 				checks = append(checks, fmt.Sprintf(":::check{#k%d-%d serves=%q surface=\"cli\" run=\"go test ./...\"}\nThe check %d of requirement %d.\n:::", index+1, n+1, serves, n+1, index+1))
 			}
