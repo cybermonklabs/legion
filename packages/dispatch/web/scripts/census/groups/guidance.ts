@@ -1,15 +1,14 @@
 /**
- * The census group `guidance` (dispatch://INFRA-7735/spec#b-guidance-census, R3): it fails on
- * prose that a change would have to edit by hand.
+ * The census group `guidance`: it fails on prose that a change would have to edit by hand.
  *
  * It reads packages/dispatch/README.md, packages/dispatch/AGENTS.md,
  * packages/dispatch/e2e/playwright.config.ts and each tracked file that names
  * packages/dispatch/README.md (`git grep -l -F` at the repository root). It has a hit for:
  *
  * 1. Each heading of README.md (`#` to `######`, outside a code fence) whose text is the name of
- *    a section that moved out of README.md (R1).
- * 2. A comment share of playwright.config.ts above 25% (R2). A comment line is a line whose first
- *    text after spaces and tabs is `//`, `/*` or `*`.
+ *    a section that moved out of README.md.
+ * 2. A comment share of playwright.config.ts above 25%. A comment line is a line whose first text
+ *    after spaces and tabs is `//`, `/*` or `*`.
  * 3. Each citation of a section that README.md does not hold. A citation is each occurrence of
  *    `packages/dispatch/README.md` in a citing file. Where `#` follows it at once it is a link,
  *    and its section is the anchor after the `#`. Else the text after it is joined with the next
@@ -29,7 +28,7 @@ const README = "packages/dispatch/README.md";
 const AGENTS = "packages/dispatch/AGENTS.md";
 const CONFIG = "packages/dispatch/e2e/playwright.config.ts";
 
-/** The sections that moved out of README.md (R1). */
+/** The sections that moved out of README.md. */
 const MOVED_SECTIONS = [
   "End-to-end tests",
   "What a spec costs the browser lane",
@@ -38,7 +37,7 @@ const MOVED_SECTIONS = [
   "Projects",
 ];
 
-/** The names a line of AGENTS.md may not hold: the shared lists, and the client (R3). */
+/** The names a line of AGENTS.md may not hold: the shared lists, and the client. */
 const LIST_NAMES = [
   "SCOPE_ORDER",
   "SCOPE_LABELS",
@@ -48,7 +47,7 @@ const LIST_NAMES = [
   "api/client.ts",
 ];
 
-/** The most of playwright.config.ts's lines that may be comment lines (R2). */
+/** The most of playwright.config.ts's lines that may be comment lines. */
 const MAX_COMMENT_SHARE = 0.25;
 
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;

@@ -1,6 +1,6 @@
 /**
- * The census group `scripts` (dispatch://INFRA-7735/spec#b-script-places, R4): each script of
- * packages/dispatch and packages/proof-editor has a place.
+ * The census group `scripts`: each script of packages/dispatch and packages/proof-editor has
+ * a place.
  *
  * The items are each tracked file of the two packages with a directory named `scripts` or `tools`
  * in its path, and each key of `scripts` in their two package.json files. The group prints each
@@ -217,7 +217,11 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
       } else if (char === "$" || char === "`" || ((char === "<" || char === ">") && next === "(")) {
         literal = false;
         skipExpansion();
-      } else if (/[\s;&|()<>]/.test(char)) {
+      } else if (/[ \t\r\n;&|()<>]/.test(char)) {
+        // A word ends only where the loop below moves on: at a space, a tab, a carriage return, a
+        // newline, `;&|()`, or a `<` or `>`, which it reads as a redirect. Bash ends a word at no
+        // other character, so a form feed, a vertical tab, a no-break space or a byte-order mark is
+        // part of the word.
         break;
       } else {
         text += char;

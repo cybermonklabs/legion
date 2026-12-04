@@ -1,5 +1,5 @@
 /**
- * The census runner (dispatch://INFRA-7726, "The census and the ratchets").
+ * The census runner.
  *
  * `bun web/scripts/census/census.ts [--group <name>]...`, which `bun run census:structure` runs in
  * packages/dispatch. Each file `<name>.ts` of `groups/`, beside this file, is one group: its
