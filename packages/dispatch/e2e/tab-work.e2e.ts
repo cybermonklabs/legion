@@ -790,14 +790,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     });
 
   const observer = await openObserver(browser, api.baseUrl);
-  // The server answers a subscribe at once, so a minute with no `events_start` is a refusal the
-  // observer did not see, and the row ends rather than waiting out its hours.
-  await Promise.race([
-    observer.started,
-    sleep(60_000).then(() => {
-      throw new Error("the observer's events view sent no events_start in 60 s");
-    }),
-  ]);
+  // The wait bounds how long the observer's events view takes to send `events_start`. The server
+  // answers a subscribe at once, so a minute with no `events_start` is a refusal the observer did
+  // not see, and the row ends rather than waiting out its hours.
+  const noEventsStart = sleep(60_000).then(() => {
+    throw new Error("the observer's events view sent no events_start in 60 s");
+  });
+  await Promise.race([observer.started, noEventsStart]);
   const context: BrowserContext = await asUser(browser, subjects.reader, {
     viewport: { height: 900, width: TAB_WORK_WIDTH },
   });
@@ -826,14 +825,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // its main thread for about 80 s, so that poll fails before the page answers once.
     for (const step of entry.steps) {
       if (step === "open-issue-details") {
-        // Details is clicked only where it is shut: the reader's choice is read as the header
-        // mounts.
         const button = issueDetailsButton(page);
         await expect(button, `the ${name} page's Details button`).toHaveAttribute(
           "aria-expanded",
           /^(true|false)$/u,
           { timeout: LOAD_TIMEOUT_MS }
         );
+        // Details is clicked only where it is shut. The wait above held `aria-expanded` to `true`
+        // or `false`, which the header sets from the reader's choice as it mounts, and that choice
+        // does not change after, so this one read is of a settled state.
         if ((await button.getAttribute("aria-expanded", { timeout: LOAD_TIMEOUT_MS })) === "false")
           await button.click({ timeout: LOAD_TIMEOUT_MS });
         await expect(
