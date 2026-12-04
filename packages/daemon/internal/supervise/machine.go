@@ -2215,10 +2215,6 @@ type Machine struct {
 	// A new take and letGo clear the mark. A running verdict clears the death's mark, but keeps
 	// a numbered task's cut if another decision took it back (reportedProcess).
 	cutTurnOf string
-	// deathJudgedUncutTake is the gone verdict's finding that the awaiting take had not
-	// started its turn. A later stream close alone cannot change that finding. A restart
-	// or a rebuild drops the flag: the new machine cannot tell whether the turn ran unseen.
-	deathJudgedUncutTake bool
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
 	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
@@ -2594,7 +2590,6 @@ func (m *Machine) build(c Claim, sameProcess bool) {
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
-	m.deathJudgedUncutTake = false
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
@@ -5414,9 +5409,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // relaunch's let-go, whether it runs in this decision or at a wake's turn. Recorded again, the
 // record would read the launch's activity anew, and a read the store refused where the
 // decision's did not would make a record of a death that cut off no work: one that tells, and
-// wakes a role that held nothing to tell it its process died (queueRelaunch). The one exception
-// is a take the death kept: such a report adds only its out-of-memory mark, and the let-go that
-// gives the take back records the cut where its turn ran or may have run unseen (recordDeathCut).
+// wakes a role that held nothing to tell it its process died (queueRelaunch).
 //
 // This is the judgement that the agent behind the claim's Envoy session has ended, so it is where
 // the session's clean stop is sent (sessionGone): a connection closing is not — a daemon restart
@@ -5455,18 +5448,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		if err := m.interrupted(ctx, why, observation.OutOfMemory); err != nil {
 			return err
 		}
-	} else {
-		if m.held == nil && m.takeAwaitsTurn() && !m.cutsTurn() && !m.turnMayHaveRunUnseen() {
-			m.deathJudgedUncutTake = true
-		} else {
-			// interruptedTake leaves a take kept by a charged death to letGo.
-			if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
-				return err
-			}
-		}
-		if observation.OutOfMemory {
-			m.claim.EndedWork.DeathOutOfMemory = true
-		}
+	} else if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
+		return err
 	}
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
@@ -5541,13 +5524,13 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // the relaunch the sweep's next report of the death would raise (died's charged branch), raised
 // without waiting for that report, under the outcome died names for the same end (endOutcome), so
 // the two raise one relaunch the same way (relaunchDeath, relaunchAfterFailure). What the death
-// ended was recorded and its session stopped by the daemon that judged it, and its charge is
-// written. This charges no death and stops no session. A take the death kept goes back
-// when the relaunch lets the process go. That write records the cut if the take's turn ran
-// or may have run unseen (recordDeathCut). A later report decides nothing while the relaunch
-// waits (judge, launchWaits), or is fenced off once it has run (fence). The replay runs only
-// over the decided end, which a running verdict clears along with the waiting relaunch
-// (judge, dropOutlivedRelaunch).
+// ended was recorded, its task taken back and its session stopped by the daemon that judged it,
+// and its charge is written: so this charges no death, takes nothing back and stops nothing, and
+// the report that comes later decides nothing while the relaunch waits (judge, launchWaits), or is
+// fenced off once it has run (fence). Its let-go records nothing either: the replay runs only
+// over the decided end, which nothing clears before that let-go but a verdict finding the process
+// running, which drops the waiting relaunch with it (judge, dropOutlivedRelaunch), so recordEnd
+// returns over the charge, and the let-go's cause is noEnd.
 //
 // An end from outside the pod decides its process the same way and charges nothing
 // (endedFromOutside), and the claim's record of what that end ended says so: it is of the launch
@@ -6166,17 +6149,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.setTurnUnseen(m.turnMayHaveRunUnseen())
 	}
 	m.recordEnd(ctx, cause, "", false, false, false)
-	oom := m.goneDeath.OutOfMemory || m.claim.EndedWork.DeathOutOfMemory
-	m.claim.EndedWork.DeathOutOfMemory = false
-	if m.deathKeptTake() {
-		// clearTake also cuts a turn that may have run unseen.
-		cutTurn := m.cutsTurn() || m.takesTurnRan()
-		if _, cut := m.clearTake(m.claim.Pending, "the process is let go after its death", cutTurn, oom); cut {
-			m.recordDeathCut()
-		}
-		m.carryTakeBack(true)
-	}
-	m.deathJudgedUncutTake = false
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -6202,6 +6174,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.closedAt = time.Time{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
+	if m.keepsTakeBookkeeping() {
+		m.claim.EndedWork.TookBack = ""
+	}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	after := afterRecord{forgetProcess: true}
@@ -6466,9 +6441,8 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 	case ProcessRuns:
 		ended := &m.claim.EndedWork
 		judged := ended.Died && ended.Generation == m.claim.Generation
-		cleared = m.claim.DeathCharged || judged || ended.DeathOutOfMemory
+		cleared = m.claim.DeathCharged || judged || m.deathTookBackPending()
 		m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
-		m.deathJudgedUncutTake = false
 		// A task an earlier false death took back keeps its mark where this death took nothing
 		// back: the death's record carried it (recordEnd).
 		sentAgain := ended.SentAgain
@@ -6476,16 +6450,19 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 			// A numbered task can already be cut and untaken before the death, or a report
 			// bound may take it back after the death's own write failed. Only the death's
 			// take-back writes TookBack. Without an earlier record, the push path reads
-			// TaskTurn, Interrupted, and the cleared ConfirmedAt instead.
+			// TaskTurn, Interrupted, and the cleared ConfirmedAt instead. A numbered
+			// task can go back uncut with the marks of an earlier cut still on it.
 			taken := p.ID == ended.TookBack
 			if p.Number == 0 && ended.Earlier == nil {
 				taken = ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
 			}
-			if taken {
+			if taken && (p.Number == 0 || ended.TaskTurn) {
 				p.Interrupted, p.OutOfMemory, delivery = false, false, true
 				if ended.TookBackEarlierTask {
 					p.Interrupted, p.OutOfMemory = true, ended.TookBackEarlierOutOfMemory
 				}
+			}
+			if taken {
 				sentAgain = p.ID
 			}
 		}
@@ -6504,14 +6481,15 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 				ended.Died, ended.Outlived, ended.Turn, ended.TaskTurn = false, true, false, false
 				ended.Background, ended.Kinds, ended.Reported = false, nil, false
 				ended.Told, ended.ToldBy = true, ""
-				if m.keepsTakeBookkeeping() {
-					ended.TookBack = ""
-				}
+			}
+			if m.keepsTakeBookkeeping() {
+				ended.TookBack = ""
 			}
 			ended.SentAgain = sentAgain
+		} else if cleared && m.deathTookBackPending() {
+			ended.SentAgain, ended.TookBack = ended.TookBack, ""
 		}
 		if cleared {
-			ended.DeathOutOfMemory = false
 			p := m.claim.Pending
 			keepsCut := !delivery && p != nil && p.Number != 0 && !p.taken() && p.Interrupted && p.ID == m.cutTurnOf
 			if !keepsCut {

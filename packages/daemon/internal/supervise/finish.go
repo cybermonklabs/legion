@@ -18,7 +18,6 @@ import (
 func (m *Machine) startTakesTurn(ctx context.Context) error {
 	p := m.claim.Pending
 	p.TurnStarted = true
-	m.deathJudgedUncutTake = false
 	return m.putTakeAndClaim(ctx)
 }
 

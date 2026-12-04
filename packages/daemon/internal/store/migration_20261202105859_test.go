@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +13,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 )
 
 const taskNumbersVersion = 20261202105859
@@ -67,32 +72,123 @@ func TestTaskNumberSurvivesAStoreRestartWithEveryColumn(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), want)
 }
 
-func TestDeathOutOfMemorySurvivesAStoreRestart(t *testing.T) {
+func TestEndedWorkTakeMarkersSurviveAStoreRestart(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.DeathCharged = true
 	for _, tc := range []struct {
-		name, cause string
+		name string
+		end  supervise.EndedWork
 	}{
-		{"without a cause", ""},
-		{"with a cause", "the roles container reached its memory limit"},
+		{"took back", supervise.EndedWork{TookBack: "outbox:71"}},
+		{"sent again", supervise.EndedWork{SentAgain: "outbox:71"}},
+		{"zero", supervise.EndedWork{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want.EndedWork = supervise.EndedWork{Cause: tc.cause, DeathOutOfMemory: true}
+			want.EndedWork = tc.end
 			if err := st.PutClaim(t.Context(), want); err != nil {
 				t.Fatal(err)
 			}
 			reopened := reopenStore(t, st)
-			got, found, err := reopened.ReadClaim(t.Context(), want.Token)
-			if err != nil || !found {
-				t.Fatalf("ReadClaim = found %t, err %v", found, err)
+			got := onlyClaim(t, reopened).EndedWork
+			if got.TookBack != tc.end.TookBack || got.SentAgain != tc.end.SentAgain || got.Cause != "" || got.Tells() {
+				t.Errorf("stored end = %+v; want only the markers in %+v", got, tc.end)
 			}
-			if e := got.EndedWork; e.Cause != tc.cause || !e.DeathOutOfMemory || e.Tells() != (tc.cause != "") {
-				t.Fatalf("stored end = %+v; want cause %q, out-of-memory mark and no telling without a cause", e, tc.cause)
+			var null bool
+			if err := reopened.pool.QueryRow(t.Context(), `select ended_work is null from claims where token = $1`, want.Token).Scan(&null); err != nil {
+				t.Fatal(err)
+			}
+			if zero := tc.end.TookBack == "" && tc.end.SentAgain == ""; null != zero {
+				t.Errorf("ended_work is SQL NULL = %t; want %t", null, zero)
 			}
 		})
 	}
+}
+
+func TestEndedWorkUntypedFalseDeathRetakesAfterAStoreRestart(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	const contract = 24
+	c.State, c.PluginContract, c.Budgets = supervise.StateReady, contract, supervise.Budgets{}
+	c.TaskWritten, c.TaskTaken, c.TaskTakeState = 1, 1, supervise.TakeAccepted
+	p := supervise.Delivery{ID: "outbox:71", Number: 1, Generation: c.Generation,
+		Task: "Implement the change.", TakenText: "Implement the change.", QueuedAt: at(1), ConfirmedAt: at(2)}
+	values := supervisetest.NewTaskValues()
+	epoch, revision, err := values.Write(ctx, c.Token, p.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.TaskWrittenRevision = supervise.TaskRevision{Epoch: epoch, Revision: revision}
+	c.TaskSeenRevision = c.TaskWrittenRevision
+	if err := st.PutClaimAndDelivery(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	conns, conn := fake.NewConns(), fake.NewConn()
+	conns.Register(c.Token, conn)
+	deps := supervise.Deps{
+		Runtime: fake.NewRuntime(), Conns: conns, TaskValues: values, Clock: supervise.RealClock{},
+		PluginContract: contract, TaskTakeContract: contract, RefreshGate: supervise.NewRefreshGate(0),
+		Limits: supervise.Limits{LaunchFailures: 10, PromptFailures: 10, PromptRetires: 10},
+		Timeouts: supervise.Timeouts{Boot: time.Hour, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour,
+			LaunchBackoff: time.Hour, RegistrationIntervals: 1},
+	}
+	start := func(st *Store) *supervise.Machine {
+		t.Helper()
+		deps.Store = deathRelaunchRefusedStore{st}
+		m, err := supervise.NewMachine(ctx, deps, onlyClaim(t, st))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Handle(ctx, supervise.StreamHello{Claim: c.Token, Generation: c.Generation, BacklogWhole: true}); err != nil {
+			t.Fatal(err)
+		}
+		m.Wait()
+		if err := m.Handle(ctx, supervise.StreamTurnAnswered{Claim: c.Token, Ask: conn.LastAsk()}); err != nil {
+			t.Fatal(err)
+		}
+		m.Wait()
+		return m
+	}
+	m := start(st)
+	observe := func(kind runtime.ObservationKind) error {
+		return m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Kind: kind, Locator: *c.Locator, At: time.Now(),
+		}})
+	}
+	if err := observe(runtime.Gone); !errors.Is(err, errDeathRelaunchRefused) {
+		t.Fatalf("gone verdict returned %v; want the relaunch refused", err)
+	}
+	if end := onlyClaim(t, st).EndedWork; end.Cause != "" || end.TookBack != p.ID {
+		t.Errorf("stored death = %+v; want only TookBack=%q", end, p.ID)
+	}
+	if err := observe(runtime.Alive); err != nil {
+		t.Fatal(err)
+	}
+	st = reopenStore(t, st)
+	if end := onlyClaim(t, st).EndedWork; end.Cause != "" || end.TookBack != "" || end.SentAgain != p.ID {
+		t.Errorf("reopened claim has end %+v; want only SentAgain=%q", end, p.ID)
+	}
+	m = start(st)
+	value, ok := values.Value(c.Token)
+	if !ok {
+		t.Fatal("after the running verdict and restart there is no task value")
+	}
+	answer, err := m.Take(ctx, supervise.RequestTake{Claim: c.Token, Generation: c.Generation, Session: c.Session,
+		Number: value.Number, Revision: supervise.TaskRevision{Epoch: value.Epoch, Revision: value.Revision}})
+	if err != nil || answer.Outcome != supervise.TakeOutcomeAccepted ||
+		!strings.Contains(answer.Text, "because the daemon wrongly read your process as ended") {
+		t.Fatalf("retake answered %+v, %v; want an accepted take with the sent-again sentence", answer, err)
+	}
+}
+
+var errDeathRelaunchRefused = errors.New("test refuses the death's relaunch")
+
+type deathRelaunchRefusedStore struct{ *Store }
+
+func (deathRelaunchRefusedStore) CheckLaunch(context.Context, supervise.Claim) error {
+	return errDeathRelaunchRefused
 }
 
 func TestMigrationTaskNumbersAddsTheTakeColumnsAndFillsOnlyTurnStarted(t *testing.T) {

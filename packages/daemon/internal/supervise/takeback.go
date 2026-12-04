@@ -58,7 +58,7 @@ func (m *Machine) takeBackInMemory(cause string) (claimMoved bool) {
 		return false
 	}
 	m.disarm(TimerFinish)
-	claimMoved, cut := m.clearTake(p, cause, false, ordinaryEnd)
+	claimMoved, cut := m.clearTake(p, cause)
 	if cut {
 		m.cutTurnOf = p.ID
 	}
@@ -157,7 +157,7 @@ func (m *Machine) untell(c *Claim, p *Delivery) bool {
 func (m *Machine) takeBackUnstarted(ctx context.Context, cause string) (bool, error) {
 	switch p := m.claim.Pending; {
 	case m.takeAwaitsTurn():
-		m.clearTake(p, cause, false, ordinaryEnd)
+		m.clearTake(p, cause)
 		return true, nil
 	case p != nil && p.awaitsStart():
 		_, err := m.makeOwedFinish(ctx)
@@ -168,15 +168,15 @@ func (m *Machine) takeBackUnstarted(ctx context.Context, cause string) (bool, er
 
 // clearTake gives back what a take recorded (giveBackTake), clears the take (dropTake) and logs
 // why. Its caller supplies the write: takeBackInMemory keeps the process; takeBackUnstarted
-// and letGo return the take while letting the process go. A running turn or one that may
-// have run unseen goes back cut. The write ends the credit for the news the take carried.
+// returns the take after letting the process go. A turn that may have run unseen goes back cut.
+// The write ends the credit for the news the take carried.
 // The answers say whether the claim changed and whether the take went back cut.
-func (m *Machine) clearTake(p *Delivery, cause string, cutTurn, outOfMemory bool) (claimMoved, cut bool) {
+func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 	if p == nil {
 		return false, false
 	}
 	claimMoved = m.giveBackTake(&m.claim, p)
-	cut = m.dropTake(p, cutTurn, outOfMemory)
+	cut = m.dropTake(p, false, ordinaryEnd)
 	m.log.Info(takenBackLine, "task", p.Number, "cause", cause)
 	return claimMoved, cut
 }
@@ -220,13 +220,9 @@ func (m *Machine) putTakeAndClaim(ctx context.Context) error {
 // interruptedTake takes a numbered task back without rotating its delivery ID.
 // A process end or a missed report can call it. Neither changes the pending row
 // until the write succeeds. Only a death marks its own take-back for a running verdict.
-// A charged death that kept its take leaves the give-back to letGo.
 func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory, died bool) (string, error) {
 	p := m.claim.Pending
 	if p == nil || !p.taken() {
-		return "", nil
-	}
-	if m.deathKeptTake() {
 		return "", nil
 	}
 	if owed, err := m.makeOwedFinish(ctx); owed {

@@ -1045,6 +1045,13 @@ func (m *Machine) claimHold() string {
 	return m.stateHold()
 }
 
+// deathTookBackPending reports whether a death's own take-back returned the pending numbered
+// task and neither letGo nor a running verdict has ended that death yet.
+func (m *Machine) deathTookBackPending() bool {
+	p := m.claim.Pending
+	return p != nil && p.Number != 0 && m.claim.EndedWork.TookBack == p.ID
+}
+
 // stateHold is claimHold beneath the project's pause: the hold the claim's own state and memory put
 // on a take of its task, whether or not the project is paused. The turn-start wait reads it where
 // work waits behind a take a report put back (secondWaitNow): the pause holds the take, and the
@@ -1062,7 +1069,7 @@ func (m *Machine) stateHold() string {
 		return HoldSuspension
 	case m.launchWaits():
 		return HoldLaunchWaits
-	case m.processGone:
+	case m.processGone || m.claim.DeathCharged || m.deathTookBackPending():
 		return HoldProcessGone
 	case m.claim.answeredOpenRound():
 		return HoldUpdateRound
