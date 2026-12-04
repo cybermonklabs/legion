@@ -55,7 +55,7 @@ var sweepUncompared = []sweepUncomparedField{
 	{"/**/since", "the event a page or a subscription resumes after (events_start, the relay's cursor): " + sweepPositionsResidual},
 	{"/**/after", "the event a page of a log reads after: " + sweepPositionsResidual},
 	{"/**/before", "the event a page of a log reads before: " + sweepPositionsResidual},
-	{"/**/as_of", "the time of the read the v2 asks page and Inbox thread reads answer at: the moment of the read, not of any row"},
+	{"/**/as_of", "the time the v2 asks page, Inbox threads and access answers were read: the moment of the read, not of any row"},
 	{"/**/computed_at", "the time of the read the delivery measures, pipeline, timeline and legion board reads stamp from the wall clock: the moment of the read, not of any row"},
 	{"/**/last_used_at", "the time the caller's personal token was last presented (GET /api/v1/me/agent-tokens, GET /api/v2/me/agent-tokens): Postgres now() on the request's own authentication, not a row of any project"},
 	{"/**/took_ms", "how long the search's own work took (search's answer, both versions): a time of the read's own work"},
@@ -178,6 +178,8 @@ var sweepNoMarker = func() map[string]string {
 		constants  = "constants of the server (limits.go, the document package's block schema, the going catalogue): no row"
 		caller     = "the caller itself, resolved from its credential (whoami): identity, no project's content"
 		people     = "the people table (people), a class of no policy: identity, no project's content"
+		groups     = "deployment access groups, without the projects that list them (access.ListGroups)"
+		members    = "deployment identities, without their project grants (access.ListMembers)"
 		tokens     = "the caller's own personal tokens (agent_tokens), a class of no policy: identity, no project's content"
 		broker     = "the secrets broker's answer, which the route relays (agentSecretsRelay): Dispatch stores no row of it"
 		machinery  = "the server's machinery (dashboard_builds, ci_reconcile_passes), a class of no policy: no project's content"
@@ -202,6 +204,10 @@ var sweepNoMarker = func() map[string]string {
 		"GET /api/v2/me":                         caller,
 		"GET /api/v1/users":                      people,
 		"GET /api/v2/users":                      people,
+		"GET /api/v1/access-groups":              groups,
+		"GET /api/v2/access-groups":              groups,
+		"GET /api/v1/members":                    members,
+		"GET /api/v2/members":                    members,
 		"GET /api/v1/me/agent-tokens":            tokens,
 		"GET /api/v2/me/agent-tokens":            tokens,
 		"GET /api/v1/credential-grants":          broker,
@@ -355,13 +361,19 @@ func sweepDigestStatement(tables []string, filtered bool) string {
 	return strings.Join(parts, "\nunion all\n")
 }
 
-// sweepContentTables is each table of store.RowSecurityClasses whose class holds content of a
-// project: every class but no policy, no privilege and the listener's answer, in order.
+// sweepContentTables is each table whose class holds content of a project, plus the identity and
+// token tables for which the sweep exercises writes that target TGT's access.
 func sweepContentTables() []string {
 	var tables []string
 	for table, classed := range store.RowSecurityClasses {
 		switch classed.Class {
-		case store.RowSecurityNone, store.RowSecurityNoPrivilege, store.RowSecurityListenerAnswer:
+		case store.RowSecurityNone:
+			switch table {
+			case "people", "agent_tokens", "agent_read_tokens":
+				tables = append(tables, table)
+			}
+			continue
+		case store.RowSecurityNoPrivilege, store.RowSecurityListenerAnswer:
 			continue
 		}
 		tables = append(tables, table)

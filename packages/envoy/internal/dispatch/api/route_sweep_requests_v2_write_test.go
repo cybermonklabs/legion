@@ -3,8 +3,8 @@ package api
 // route_sweep_requests_v2_write_test.go is the /api/v2 write family of the sweep's request
 // builders (sweepRequests): every mutating /api/v2 mount, driven from TestV2RouteTour's step setups
 // (tourSteps) with the tour steered at the sweep world's private project TGT, hidden session
-// sweepTargetSession and repository sweepTargetRepo, plus the four writes mounted at both versions
-// (sweepBothVersionWrites).
+// sweepTargetSession and repository sweepTargetRepo. Access writes use fresh targets that leave
+// TGT hidden from the readers (sweepAccessWrites).
 
 import (
 	"bytes"
@@ -130,7 +130,7 @@ func sweepExpandPath(t *testing.T, pattern string, values map[string]string, que
 }
 
 // sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: each v2 write
-// tourSteps drives, plus the four writes mounted at both versions (sweepBothVersionWrites).
+// tourSteps drives, plus sweepBothVersionWrites and sweepAccessWrites.
 func sweepV2WriteRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	chosen := map[string]tourStep{}
@@ -161,6 +161,9 @@ func sweepV2WriteRequests() map[string]sweepRequest {
 		requests[mount] = sweepTourWrite(step)
 	}
 	for mount, req := range sweepBothVersionWrites(apiV2) {
+		requests[mount] = req
+	}
+	for mount, req := range sweepAccessWrites(apiV2) {
 		requests[mount] = req
 	}
 	return requests

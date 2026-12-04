@@ -40,6 +40,8 @@ var hiddenRowsIndependent = func() map[string]string {
 		caller    = "whoami (issue_assignee.go) answers the caller resolved from the request credential and reads no row"
 		broker    = "agentSecretsRelay relays to Deps.AgentSecretsURL; Dispatch stores no row of its answer"
 		people    = "listUsers / listUsersV2 (issue_assignee.go, v2_misc.go) read people (store.RowSecurityNone), identity seeded in sweep-visible and unchanged by the hidden rows"
+		groups    = "access.ListGroups reads deployment groups and members, not the projects that list them"
+		members   = "access.ListMembers reads deployment identities, not their project grants"
 		builds    = "getDashboardBuilds reads dashboard_builds (store.RowSecurityNone), server machinery holding no fixture row"
 		reconcile = "listCIReconcilePasses reads ci_reconcile_passes (store.RowSecurityNone), server machinery holding no fixture row"
 		delivery  = "getDeliverySettings (delivery.GetSettings) reads the single delivery_settings row (store.RowSecurityNone), a deployment setting unchanged by the hidden rows"
@@ -71,6 +73,10 @@ var hiddenRowsIndependent = func() map[string]string {
 		"GET /api/v2/me/signins":                 broker,
 		"GET /api/v1/users":                      people,
 		"GET /api/v2/users":                      people,
+		"GET /api/v1/access-groups":              groups,
+		"GET /api/v2/access-groups":              groups,
+		"GET /api/v1/members":                    members,
+		"GET /api/v2/members":                    members,
 		"GET /api/v1/dashboard/builds":           builds,
 		"GET /api/v2/dashboard-builds":           builds,
 		"GET /api/v1/ci-reconcile/passes":        reconcile,

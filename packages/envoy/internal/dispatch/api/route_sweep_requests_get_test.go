@@ -65,33 +65,58 @@ var sweepBrokerGETMounts = map[string]bool{
 	"GET /api/v2/me/signins":          true,
 }
 
+// The read drive's credential pairs cannot manage members, own the project or answer as the
+// access service. The sweep gives each of these routes a control that can read its answer.
+var sweepAccessGETMounts = map[string]bool{
+	"GET /api/v1/access/projects/{key}":        true,
+	"GET /api/v2/access-answers/{key}":         true,
+	"GET /api/v1/access/person":                true,
+	"GET /api/v2/access/person":                true,
+	"GET /api/v1/members":                      false,
+	"GET /api/v2/members":                      false,
+	"GET /api/v1/projects/{key}/access/tokens": false,
+	"GET /api/v2/projects/{key}/access/tokens": false,
+}
+
 // sweepGETRequests is the request builder of every GET row of the table with its test hooks on,
 // read off the read drive's two registries, which TestEveryGETRowHasADrive holds to every such
 // row: a read (readRowDrives), and a GET that writes (getWriteDrives), which is judged as a write.
 func sweepGETRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	for mount, drive := range readRowDrives {
-		if sweepBrokerGETMounts[mount] {
+		service, access := sweepAccessGETMounts[mount]
+		if sweepBrokerGETMounts[mount] || access {
 			drive.status = http.StatusOK
 		}
-		requests[mount] = sweepGET(drive, nil)
+		if service {
+			person := "$accessProjectPerson"
+			if strings.HasSuffix(mount, "/access/person") {
+				person = "$accessPerson"
+			}
+			drive.target = strings.ReplaceAll(drive.target, "$person", person)
+		}
+		requests[mount] = sweepGET(drive, nil, service)
 	}
 	for mount, drive := range getWriteDrives {
-		requests[mount] = sweepGET(drive, sweepNamesOf(drive.stored))
+		requests[mount] = sweepGET(drive, sweepNamesOf(drive.stored), false)
 	}
 	return requests
 }
 
 // sweepGET is the request builder of one GET row, sent as its drive sends it, its target's drive
-// words replaced (sweepDriveWords) and each $name filled (getValues), as rlsOwner's browser, which
-// reads every TGT item, to answer the drive's status. fresh is the $names of the rows a GET that
+// words replaced (sweepDriveWords) and each $name filled (getValues), as the access service or
+// rlsOwner's browser, to answer the drive's status. fresh is the $names of the rows a GET that
 // writes writes for, each made fresh for each call of its hidden request (freshGETValue), so each
 // reader and the control read a row of their own that no read before them wrote for.
-func sweepGET(drive rowDrive, fresh []string) sweepRequest {
+func sweepGET(drive rowDrive, fresh []string, service bool) sweepRequest {
 	target := sweepDriveWords.Replace(drive.target)
 	status := cmp.Or(drive.status, http.StatusOK)
 	return func(_ *testing.T, w *sweepWorld) sweepCall {
 		values := w.getValues()
+		control := w.alice
+		if service {
+			control = w.accessService
+		}
 		return sweepCall{
 			hidden: func(t *testing.T) sweepSend {
 				t.Helper()
@@ -101,7 +126,7 @@ func sweepGET(drive rowDrive, fresh []string) sweepRequest {
 				}
 				return sweepFill(t, target, made, false)
 			},
-			control: w.alice,
+			control: control,
 			missing: func(t *testing.T) sweepSend {
 				t.Helper()
 				return sweepFill(t, target, values, true)
@@ -144,11 +169,13 @@ func (w *sweepWorld) getValues() map[string]sweepValue {
 	}
 	title := "The " + sweepWord + "issue " + rlsCommonWord + " issue"
 	values := map[string]sweepValue{
-		"session":        {value: sweepTargetSession, missing: sweepMissingSession},
-		"person":         {value: rlsOwner},
-		"project":        {value: sweepTarget, missing: rlsMissingProject},
-		"relatedProject": {value: sweepTarget, missing: rlsMissingProject},
-		"repo":           {value: sweepTargetRepo, missing: sweepMissingRepo},
+		"session":             {value: sweepTargetSession, missing: sweepMissingSession},
+		"person":              {value: rlsOwner},
+		"accessPerson":        {value: url.QueryEscape(w.hidden.accessPerson), id: w.hidden.accessPerson, missing: url.QueryEscape(sweepNoPerson), missingID: sweepNoPerson},
+		"accessProjectPerson": {value: url.QueryEscape(w.hidden.accessPerson)},
+		"project":             {value: sweepTarget, missing: rlsMissingProject},
+		"relatedProject":      {value: sweepTarget, missing: rlsMissingProject},
+		"repo":                {value: sweepTargetRepo, missing: sweepMissingRepo},
 		// The window of the search records the world was cloned with (searchedFrom and
 		// searchedThrough): TGT's among them, and none of the records the sweep's own searches
 		// store, each its own caller's (searchRecordSeenSQL).

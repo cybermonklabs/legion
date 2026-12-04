@@ -67,9 +67,13 @@ const (
 
 // The sweep world's projects, sessions and words.
 const (
-	// sweepTarget is the private project no reader may read: rlsOwner's, its access list naming
-	// nobody. Only sweep-full holds it.
-	sweepTarget = "TGT"
+	// sweepTarget is the private project no reader may read. Only sweep-full holds it.
+	sweepTarget   = "TGT"
+	sweepGuest    = "sweep-guest@example.com"
+	sweepGroup    = "sweep-keepers"
+	sweepNewOwner = "sweep-owner@example.com"
+	sweepNoPerson = "sweep-absent@example.com"
+	sweepNoGroup  = "sweep-absent"
 	// sweepListed is the public project every reader reads: its access list names rlsListed, the
 	// limited reader.
 	sweepListed = rlsList
@@ -137,6 +141,7 @@ var sweepItemKinds = []string{
 	"message on an issue", "ask", "check result", "events", "upload image", "upload file",
 	"search row", "search row's embedding", "backlink", "priority a TGT issue advances",
 	"session working a TGT issue",
+	"access list person", "access list group",
 }
 
 // sweepParentChainKinds are the three parent chains the hidden rows hold (sweepWorld.parentChains):
@@ -195,6 +200,8 @@ type sweepHiddenRows struct {
 	agentEvent, tuple, run int64
 	// aliceToken is rlsOwner's personal token listing TGT.
 	aliceToken string
+	// accessPerson and accessGroup name the person and group on TGT's private access list.
+	accessPerson, accessGroup string
 	// spec is TGT-1's spec and block a block of it; notesSlug, guideSlug and fileSlug the slugs of
 	// TGT-1's document, TGT's project document and the conversation's file; handoff the planning
 	// handoff sweepTargetSession recorded on TGT-1; and nearCopy the near-copy gate's answer to a
@@ -252,6 +259,8 @@ type sweepWorld struct {
 	runs atomic.Int64
 	// controllerRevs is the monotonic revision used when seeding a TGT controller before clearing it.
 	controllerRevs atomic.Int64
+	// accessProjects numbers the fresh private projects used to test ownership transfers.
+	accessProjects atomic.Int64
 	// searchedFrom and searchedThrough are the oldest and the newest searched_at of the search
 	// records the world was cloned with, read as the owner as it opens: the window the search
 	// records' read names (getValues), which holds the template's records and none a request of
@@ -266,6 +275,8 @@ type sweepWorld struct {
 	// legion-status and names TGT; and a CI job's results token for TGT on sweepTargetRepo. Only a
 	// world of sweep-full holds aliceToken.
 	alice, aliceToken, targetSession, targetDaemon, targetResults sweepCredential
+	// accessService reads the access answers through the service-account-only routes.
+	accessService sweepCredential
 }
 
 // sweepWorldOptions is what a sweep world is built of beside its template: the template it
@@ -355,6 +366,12 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	if full {
 		world.hidden = sweepSeeded.hidden
 	}
+	verifier := options.oidc
+	if verifier == nil {
+		issuer := newServiceTokenIssuer(t)
+		verifier = issuer.verifier(t)
+		world.accessService = sweepBearer("the access service account", issuer.mint(t, serviceTokenAudience))
+	}
 	config := rlsServerConfig{
 		embedder: world.embedder, broker: world.broker, clock: world.clock,
 		envoyURL:          sweepListener(t, sweepSessionsJSON, fakeListenerURL),
@@ -364,7 +381,9 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		agentStream:       world.stream,
 		testHooks:         options.testHooks,
 		legionStatusScope: options.legionStatusScope,
-		oidc:              options.oidc,
+		oidc:              verifier,
+		admins:            []string{rlsOwner},
+		accessAccounts:    []string{serviceTokenSubject},
 	}
 	if options.identity != nil {
 		config.identity = options.identity(database)
@@ -630,6 +649,12 @@ func (w *sweepWorld) targetItems() map[string]sweepItem {
 			`select exists (select 1 from priority_tuples where from_id = $1 and to_id = $2)`, []any{first, w.visible.priority}},
 		"session working a TGT issue": {sweepTargetSession + "'s projects", sweepTargetSession,
 			sweepRowByID("session_projects", "session_id", ""), []any{sweepTargetSession}},
+		"access list person": {"the person on TGT's access list", "",
+			`select exists (select 1 from project_access where project_key = $1 and principal_kind = 'person' and principal = $2)`,
+			[]any{sweepTarget, rows.accessPerson}},
+		"access list group": {"the group on TGT's access list", "",
+			`select exists (select 1 from project_access where project_key = $1 and principal_kind = 'group' and principal = $2)`,
+			[]any{sweepTarget, rows.accessGroup}},
 	}
 }
 
@@ -1105,6 +1130,9 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 		ident := pgx.Identifier{table}.Sanitize()
 
 		switch table {
+		case "access_groups", "access_group_members":
+			// Groups are deployment-wide; only TGT's project_access row that lists a group is stripped.
+			continue
 		case "delivery_settings", "people", "schema_migrations":
 			// Deployment settings, identity and migration catalog stay fixed.
 			continue
@@ -1595,6 +1623,9 @@ func sweepPersonalToken(t *testing.T, database *store.Store, owner, project stri
 func seedSweepVisible(t *testing.T, s sweepSeeder) {
 	t.Helper()
 	seedRLSPeople(t, s.database)
+	// These people and the group are deployment-wide. Only the grants in TGT's list are private.
+	seedPeople(t, s.database, sweepGuest, sweepNewOwner)
+	s.asOK(t, rlsOwner, http.MethodPut, "/api/v1/access-groups/"+sweepGroup, accessGroupInput{Members: []string{}}, http.StatusOK)
 	for _, project := range []string{sweepListed, sweepOpen, sweepHush} {
 		s.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 	}
@@ -1655,8 +1686,9 @@ func seedSweepVisible(t *testing.T, s sweepSeeder) {
 }
 
 // seedSweepHidden writes the hidden rows on a copy of sweep-visible: TGT, public while its items
-// are written and then made private with rlsOwner its owner and nobody on its list, holding an item
-// of each kind the sweep hides (sweepItemKinds) and the rows each counted read counts for rlsOwner;
+// are written and then made private with rlsOwner its owner, holding the person and group grants
+// on its access list, an item of each kind the sweep hides (sweepItemKinds), and the rows each
+// counted read counts for rlsOwner;
 // the items whose rule has a part of the item's own (ownRuleItems); and rlsOwner's personal token
 // listing TGT.
 func seedSweepHidden(t *testing.T, s sweepSeeder) {
@@ -1806,6 +1838,9 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	rows.fileCite = cite("dispatch://agent/"+sweepTargetSession+"/artifact/"+rows.fileSlug, rows.conversationFile)
 
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepTarget)
+	rows.accessPerson, rows.accessGroup = sweepGuest, sweepGroup
+	listOnProject(t, s.database, sweepTarget, "person", rows.accessPerson)
+	listOnProject(t, s.database, sweepTarget, "group", rows.accessGroup)
 	s.settle(t)
 	rows.agentEvent = s.int64Of(t, "the event of no owner the message on no issue wrote", `
 		select id from events

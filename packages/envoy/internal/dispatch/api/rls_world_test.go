@@ -146,6 +146,11 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// admins is Deps.Admins, the people who manage members (DISPATCH_ADMINS); nil is none.
+	admins []string
+	// accessAccounts is Deps.AccessAccounts, the verified service accounts that read the access
+	// answers (DISPATCH_ACCESS_ACCOUNTS); nil is none.
+	accessAccounts []string
 	// clock is Deps.Clock, the clock the server's timers and nows run on; nil is clock.Real().
 	clock clock.Clock
 	// agentSecretsURL points Deps' broker relay at a fake secrets broker (newTourSecretsBroker),
@@ -260,6 +265,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.Admins, input.AccessAccounts = config.admins, config.accessAccounts
 	input.SearchHedgeAfter = config.searchHedgeAfter
 	input.MergeWindowRepos = config.mergeWindowRepos
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}

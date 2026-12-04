@@ -1,9 +1,8 @@
 package api
 
 // route_sweep_requests_v1_write_test.go is the /api/v1 write family of the sweep's request
-// builders (sweepRequests): the 71 /api/v1 writes reused from sessionActorWrites, the remaining 41
-// /api/v1 writes (reusing w.tour helpers, the fake secrets broker and the CI results token), for
-// all 112 mutating /api/v1 mounts.
+// builders (sweepRequests): every mutating /api/v1 mount, reusing sessionActorWrites, the
+// route tour's helpers and the fake secrets broker.
 
 import (
 	"cmp"
@@ -43,6 +42,9 @@ func sweepV1WriteRequests() map[string]sweepRequest {
 		requests[mount] = req
 	}
 	for mount, req := range sweepV1ExtraWrites() {
+		requests[mount] = req
+	}
+	for mount, req := range sweepAccessWrites(apiV1) {
 		requests[mount] = req
 	}
 	return requests

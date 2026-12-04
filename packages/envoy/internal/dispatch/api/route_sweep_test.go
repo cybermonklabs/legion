@@ -160,6 +160,7 @@ var sweepClassRules = map[store.RowSecurityClass]sweepClassRule{
 		"it holds no item of its own"},
 	store.RowSecurityProjectCounters: {none: "counts of items, no item: a row of project '' passes every open reader, and only a " +
 		"limited reader is refused it"},
+	store.RowSecurityFastPath:    {none: "the fast path admits all rows to an open viewer when no project is private, and otherwise admits no row"},
 	store.RowSecurityNoPrivilege: {none: "no request reads it: dispatch_app holds no privilege on it"},
 	store.RowSecurityNone:        {none: "no policy: machinery or identity, no content of a project"},
 }
@@ -390,6 +391,7 @@ func sweepInventory(t *testing.T) {
 	}{
 		{"alice", world.alice}, {"aliceToken", world.aliceToken}, {"targetSession", world.targetSession},
 		{"targetDaemon", world.targetDaemon}, {"targetResults", world.targetResults},
+		{"accessService", world.accessService},
 	} {
 		if control.credential.present == nil {
 			t.Errorf("the world holds no control credential %s", control.name)
