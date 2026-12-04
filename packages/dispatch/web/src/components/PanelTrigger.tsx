@@ -30,10 +30,15 @@ export interface PanelTriggerProps {
   readonly control?: ControlName;
   /** Said after the label as `Columns · 2`, the way `MultiSelect`'s trigger counts a selection. */
   readonly count?: number;
+  /** For a caller keeping a test id that a browser row already names, written on the trigger. */
+  readonly "data-testid"?: string;
   /** Whether opening moves the focus into the panel, as every press that opens one does. A page
    *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
    *  focus starts where the page starts (the Board). Read as the panel opens. */
   readonly focusOnOpen?: boolean;
+  /** The words the trigger shows on hover, as its `title`, where its label names it: unlike
+   *  `title`, they name neither the trigger nor its panel. */
+  readonly hint?: string;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
@@ -46,6 +51,9 @@ export interface PanelTriggerProps {
   /** The panel's accessible name where the label is no string - an icon beside words - and no
    *  `title` names it. */
   readonly panelLabel?: string;
+  /** The row around the trigger that its panel stands clear of too, for a trigger in a taller
+   *  row (`AnchoredPanel`'s `clearOf`). */
+  readonly placeClearOf?: () => Element | null;
   /** Whether a press on the trigger while its panel is open closes it as a choice inside does,
    *  with the focus back on the trigger (the close `children` is handed), for a host that keeps
    *  a pointer press from moving the focus (the new issue page's view chooser, whose row calls
@@ -89,12 +97,15 @@ export function PanelTrigger({
   children,
   control = CONTROL.panelTrigger,
   count,
+  "data-testid": testId,
   focusOnOpen,
+  hint,
   label,
   onOpenChange,
   open,
   openOnArrow = false,
   panelLabel,
+  placeClearOf,
   pressClosesToTrigger = false,
   size = "comfortable",
   stacked = false,
@@ -130,6 +141,7 @@ export function PanelTrigger({
         aria-label={title}
         className={triggerClassName ?? ownTrigger}
         data-control={control}
+        data-testid={testId}
         onClick={open ? pressWhileOpen : press.onClick}
         onKeyDown={
           openOnArrow && !open
@@ -145,7 +157,7 @@ export function PanelTrigger({
             : undefined
         }
         ref={trigger}
-        title={title}
+        title={title ?? hint}
         type="button"
       >
         {label}
@@ -156,6 +168,7 @@ export function PanelTrigger({
           align={align}
           anchorRef={trigger}
           className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          clearOf={placeClearOf}
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -231,6 +231,78 @@ test("a menu a choice ends opens on the taken choice, and a choice or a press of
     ).not.toBeInTheDocument();
     expect(trigger, "a press of the taken choice left the focus off the trigger").toHaveFocus();
   } finally {
+    view.unmount();
+  }
+});
+
+// What a host gives the trigger and the panel: a test id and hover words on the trigger, the words
+// naming neither the trigger nor the menu; in a menu a choice ends, the place a choice hands the
+// focus to after the menu closes (`focusAfterChoice`), while Escape still gives it back to the
+// trigger; and the row around the trigger, which the menu stands clear of (`placeClearOf`).
+test("a host's test id, hover words, place after a choice and row to stand clear of reach the trigger and the menu", async () => {
+  const user = userEvent.setup();
+  function Placed() {
+    const [open, setOpen] = useState(false);
+    const [sort, setSort] = useState(SORT.value);
+    return (
+      <div data-testid="row">
+        <DisplayMenu
+          closeOnChoice
+          data-testid="sort-menu"
+          focusAfterChoice={() => document.getElementById("after")?.focus()}
+          label="View"
+          onOpenChange={setOpen}
+          open={open}
+          placeClearOf={() => document.querySelector('[data-testid="row"]')}
+          sections={[{ ...SORT, onChange: setSort, value: sort }]}
+          triggerHint="How the list is ordered."
+        />
+        <input aria-label="After" id="after" />
+      </div>
+    );
+  }
+  const view = render(<Placed />);
+  const trigger = screen.getByTestId("sort-menu");
+  const row = screen.getByTestId("row");
+  const rect = (top: number, bottom: number): DOMRect => ({
+    bottom,
+    height: bottom - top,
+    left: 20,
+    right: 120,
+    toJSON: () => ({}),
+    top,
+    width: 100,
+    x: 20,
+    y: top,
+  });
+  // The trigger is 28 px tall in a row of 50, which ends 12 px under it.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this === trigger ? rect(100, 128) : this === row ? rect(90, 140) : rect(0, 0);
+  });
+  try {
+    expect(screen.getByRole("button", { name: "View" }), "the hover words named the trigger").toBe(
+      trigger
+    );
+    expect(trigger).toHaveAttribute("title", "How the list is ordered.");
+
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "View" }).style.top, "the menu covered the row").toBe(
+      "144px"
+    );
+    await user.keyboard("{Escape}");
+    expect(trigger, "Escape left the focus off the trigger").toHaveFocus();
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("radio", { name: "Newest first" }));
+    expect(screen.queryByRole("dialog"), "a choice left the menu open").not.toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "After" }),
+      "a choice left the focus off the host's place"
+    ).toHaveFocus();
+  } finally {
+    boxes.mockRestore();
     view.unmount();
   }
 });

@@ -14,9 +14,10 @@ import {
 } from "./RunControls";
 
 // The mode control (design v3, state 12): a small text button at the left of the box that names
-// the mode the next run takes, and its menu of the three modes, each with one line on what it is
-// for and no model and no number. It is a menu button: the keys move in its menu, a choice puts
-// the cursor back in the box, and Escape closes the menu alone, never the bar around it.
+// the mode the next run takes, and the shared display menu of the three modes, each with one line
+// on what it is for and no model and no number. A choice ends the menu: the arrows choose in it,
+// a choice puts the cursor back in the box, and Escape closes the menu alone, never the bar around
+// it.
 
 /** The box row as the bar and the panel draw it, inside a dialog that records each key it hears,
  *  as the bar's dialog closes on Escape. */
@@ -46,59 +47,52 @@ test("the mode control names the mode at the left of the box, and its menu says 
   expect(row.firstElementChild).toBe(screen.getByTestId("going-level"));
   const button = screen.getByTestId("going-level-button");
   expect(button).toHaveTextContent("Standard ▾");
-  expect(button).toHaveAttribute("aria-haspopup", "menu");
+  expect(button).toHaveAttribute("aria-haspopup", "dialog");
   expect(button.getAttribute("title")).toContain("A change applies from the next message.");
 
   await user.click(button);
-  const menu = screen.getByRole("menu", { name: "Mode" });
-  const items = within(menu).getAllByRole("menuitemradio");
-  expect(items.map((item) => item.textContent?.replace("✓", ""))).toEqual([
+  const menu = screen.getByRole("dialog", { name: "Mode" });
+  const modes = within(menu).getAllByRole("radio") as HTMLInputElement[];
+  expect(modes.map((mode) => mode.closest("label")?.textContent)).toEqual([
     "Fast — quick lookups",
     "Standard — most questions",
     "Deep — big changes and reports; can take minutes",
   ]);
-  expect(items.map((item) => item.getAttribute("aria-checked"))).toEqual([
-    "false",
-    "true",
-    "false",
-  ]);
+  expect(modes.map((mode) => mode.checked)).toEqual([false, true, false]);
   // The menu opens with the focus on the mode that is on.
-  expect(items[1]).toHaveFocus();
+  expect(modes[1]).toHaveFocus();
 
   // A choice sets the mode the next run takes, and puts the cursor back in the box.
-  await user.click(within(menu).getByRole("menuitemradio", { name: /^Deep/ }));
+  await user.click(within(menu).getByRole("radio", { name: /^Deep/ }));
   expect(goingState().level).toBe("deep");
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Mode" })).toBeNull();
   expect(button).toHaveTextContent("Deep ▾");
   expect(screen.getByRole("textbox", { name: "Ask the command bar" })).toHaveFocus();
 });
 
-test("the keys move in the mode menu, and Escape closes it without closing the bar", async () => {
+test("the arrows choose in the mode menu, and Escape closes it without closing the bar", async () => {
   const user = userEvent.setup();
   const heard = renderRow();
   const button = screen.getByTestId("going-level-button");
   button.focus();
 
-  // Down opens the menu on the mode that is on; Down and Up move in it, wrapping.
+  // Down opens the menu on the mode that is on; Escape closes it on the button, and the bar
+  // around it hears nothing.
   await user.keyboard("{ArrowDown}");
-  expect(screen.getByRole("menuitemradio", { name: /^Standard/ })).toHaveFocus();
-  await user.keyboard("{ArrowDown}");
-  expect(screen.getByRole("menuitemradio", { name: /^Deep/ })).toHaveFocus();
-  await user.keyboard("{ArrowDown}");
-  expect(screen.getByRole("menuitemradio", { name: /^Fast/ })).toHaveFocus();
+  expect(screen.getByRole("radio", { name: /^Standard/ })).toHaveFocus();
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Mode" })).toBeNull();
   expect(button).toHaveFocus();
   expect(heard).not.toContain("Escape");
   expect(goingState().level).toBe("standard");
 
-  // Enter on a mode chooses it.
+  // Up in the open menu chooses the mode above the one on, as in any radio group, and the choice
+  // puts the cursor back in the box.
   await user.keyboard("{Enter}");
+  expect(screen.getByRole("radio", { name: /^Standard/ })).toHaveFocus();
   await user.keyboard("{ArrowUp}");
-  expect(screen.getByRole("menuitemradio", { name: /^Fast/ })).toHaveFocus();
-  await user.keyboard("{Enter}");
   expect(goingState().level).toBe("fast");
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Mode" })).toBeNull();
   expect(screen.getByRole("textbox", { name: "Ask the command bar" })).toHaveFocus();
 });
 
@@ -121,21 +115,21 @@ test("the mode menu opens a few pixels under the whole box row, never over the b
     y: top,
   });
   // The button is 28 px tall and the box, and so the row, 38: the row ends 3 px under the button.
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return this === button ? rect(100, 128) : this === row ? rect(95, 133) : rect(0, 0);
   });
   try {
     await user.click(button);
-    expect(screen.getByRole("menu", { name: "Mode" }).style.top).toBe("137px");
+    expect(screen.getByRole("dialog", { name: "Mode" }).style.top).toBe("137px");
   } finally {
     boxes.mockRestore();
   }
 });
 
 // The mode button keeps one width whatever the mode is called, so the box beside it never moves
-// when the mode changes (design v3, state 12), and the focused mode is filled and ringed in the
+// when the mode changes (design v3, state 12), and the menu's focused mode is ringed in the
 // page's blue, never the browser's black outline.
 test("the mode button keeps one width, and the menu's focused mode wears the page's ring", async () => {
   const user = userEvent.setup();
@@ -143,9 +137,9 @@ test("the mode button keeps one width, and the menu's focused mode wears the pag
   const button = screen.getByTestId("going-level-button");
   expect(button.className.split(" ")).toContain("w-20");
   await user.click(button);
-  for (const item of screen.getAllByRole("menuitemradio")) {
-    expect(item.className.split(" ")).toEqual(
-      expect.arrayContaining(["outline-none", "focus-visible:ring-2", "focus:bg-slate-100"])
+  for (const mode of within(screen.getByRole("dialog", { name: "Mode" })).getAllByRole("radio")) {
+    expect(mode.className.split(" ")).toEqual(
+      expect.arrayContaining(["outline-none", "focus-visible:ring-2"])
     );
   }
 });

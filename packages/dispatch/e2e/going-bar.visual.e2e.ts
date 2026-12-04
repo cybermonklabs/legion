@@ -1142,9 +1142,9 @@ const barRows: readonly BarRow[] = [
       const level = bar(page).getByTestId("going-level-button");
       await level.focus();
       await level.press("Enter");
-      // The menu opens on the mode that is on, Standard; Fast is the row above it.
+      // The menu opens on the mode that is on, Standard; Up chooses Fast, the mode above it, as in
+      // any radio group, and the choice closes the menu.
       await page.keyboard.press("ArrowUp");
-      await page.keyboard.press("Enter");
       await expect(level).toHaveText(/^Fast/);
       await askIntoTheBar(page, bounded);
       await expect(newestRun(page)).toHaveAttribute("data-state", "stopped_bound", {
@@ -1342,9 +1342,9 @@ const barRows: readonly BarRow[] = [
       const level = bar(page).getByTestId("going-level-button");
       await level.focus();
       await level.press("Enter");
-      const menu = page.getByRole("menu", { name: "Mode" });
+      const menu = page.getByRole("dialog", { name: "Mode" });
       await expect(menu).toBeVisible();
-      await expect(menu.getByRole("menuitemradio", { checked: true })).toBeFocused();
+      await expect(menu.getByRole("radio", { checked: true })).toBeFocused();
       await shoot(page, "12-mode-menu");
       await page.keyboard.press("Escape");
       await expect(menu).toHaveCount(0);

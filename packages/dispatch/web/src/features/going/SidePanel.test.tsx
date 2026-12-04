@@ -287,7 +287,7 @@ test("the mode chosen in the panel's box is the level of the next run", async ()
   try {
     renderPanel();
     await user.click(screen.getByTestId("going-level-button"));
-    await user.click(screen.getByRole("menuitemradio", { name: /^Fast/ }));
+    await user.click(screen.getByRole("radio", { name: /^Fast/ }));
     const box = screen.getByRole("textbox", { name: "Ask the command bar" });
     expect(box).toHaveFocus();
     await user.keyboard(`${started.words}{Enter}`);

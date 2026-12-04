@@ -1,27 +1,17 @@
-import {
-  type CSSProperties,
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { GoingRun } from "../../api/types";
+import { DisplayMenu } from "../../components/DisplayMenu";
 import { pillClassName } from "../../components/Pill";
 import { PinIcon } from "../../components/PinButton";
 import {
   bgTransparent,
   focusWithinBorder,
-  surfaceMutedFocusBg,
   surfaceMutedHoverBg,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   borderDefault,
-  card,
-  focusVisibleRing,
   inputClasses,
   pressedButtonAccent,
   primaryButtonBg,
@@ -49,167 +39,60 @@ const LEVELS: readonly {
   { label: "Deep", level: "deep", use: "big changes and reports; can take minutes" },
 ];
 
-/** How far the open mode menu stands from its button, in pixels. */
-const MENU_GAP = 4;
-
-/** Where the open mode menu stands in the window: its left edge, and its foot or its top. */
-interface MenuPlace {
-  readonly left: number;
-  readonly top?: number;
-  readonly bottom?: number;
-}
-
-/** Where the mode menu of `button` opens: above it where more of the window is above it than
- *  below, as at the foot of the bar and of the panel, else below it, as at the top of the bar
- *  before Enter. It stands clear of the whole row the button is in (`row`), whose box is taller
- *  than the button, so the menu never covers a corner of the box beside it. The menu
- *  is fixed to the window, so the bar's frame, which cuts off what overflows it, never cuts it. */
-function menuPlace(button: HTMLElement, row: HTMLElement): MenuPlace {
-  const box = button.getBoundingClientRect();
-  const rowBox = row.getBoundingClientRect();
-  const top = Math.min(box.top, rowBox.top);
-  const bottom = Math.max(box.bottom, rowBox.bottom);
-  return top > window.innerHeight - bottom
-    ? { bottom: window.innerHeight - top + MENU_GAP, left: box.left }
-    : { left: box.left, top: bottom + MENU_GAP };
-}
-
 /**
  * The mode control (design v3, state 12): a small text button at the left of the box that names
- * how much work the next run may do, "Standard ▾", and its menu of the three modes, each with
- * one line on what it is for. A change applies from the next message, as the button's hover
- * says. It is a WAI-ARIA menu button: Enter, Space, Down and Up open the menu with the focus on
- * the mode that is on; Up and Down move in it, wrapping, and Home and End go to its ends; a
- * choice puts the cursor back in the box; Escape closes it and gives the focus back to the
- * button, and leaves the bar open; Tab closes it.
+ * how much work the next run may do, "Standard ▾", and the shared display menu of the three modes,
+ * each with one line on what it is for (`DisplayMenu`). A change applies from the next message,
+ * as the button's hover says. The menu is one pick that a choice ends (`closeOnChoice`): Enter,
+ * Space, Down and Up open it on the mode that is on, and the arrows choose in it as in any radio
+ * group; a choice puts the cursor back in the box (`focusConversationBox`), else leaves it on the
+ * button; Escape closes it and gives the focus back to the button, and leaves the bar and the
+ * panel open. The menu stands over the page, so the bar's frame, which cuts off what overflows
+ * it, never cuts it, and clear of the whole row the button is in, whose box is taller than the
+ * button, so it never covers a corner of the box beside it.
  */
 export function LevelControl(): ReactNode {
   const chosen = useGoingValue((of) => of.level);
-  const [menu, setMenu] = useState<MenuPlace>();
-  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const wrapper = useRef<HTMLDivElement>(null);
-  const menuId = useId();
-  const open = menu !== undefined;
   const named = LEVELS.find((one) => one.level === chosen)?.label ?? chosen;
-
-  useEffect(() => {
-    if (!open) return;
-    wrapper.current
-      ?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
-      ?.focus();
-    // A press outside the control, or a window that changes its size under the menu, closes it.
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && wrapper.current?.contains(event.target) === true) return;
-      setMenu(undefined);
-    };
-    const closeOnResize = () => setMenu(undefined);
-    document.addEventListener("pointerdown", closeOutside);
-    window.addEventListener("resize", closeOnResize);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      window.removeEventListener("resize", closeOnResize);
-    };
-  }, [open]);
-
-  const openMenu = () => {
-    if (button.current !== null) {
-      setMenu(menuPlace(button.current, wrapper.current?.parentElement ?? button.current));
-    }
-  };
-  const choose = (level: GoingRun["level"]) => {
-    setLevel(level);
-    setMenu(undefined);
-    if (!focusConversationBox()) button.current?.focus();
-  };
-  const walk = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") {
-      // The menu's own Escape: the bar's dialog and the panel never hear it.
-      event.preventDefault();
-      event.stopPropagation();
-      setMenu(undefined);
-      button.current?.focus();
-      return;
-    }
-    if (event.key === "Tab") {
-      // Tab moves on from the button, as the items take no tab stop of their own.
-      button.current?.focus();
-      setMenu(undefined);
-      return;
-    }
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
-    const at = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
-    const to =
-      at < 0
-        ? undefined
-        : event.key === "ArrowDown"
-          ? (at + 1) % items.length
-          : event.key === "ArrowUp"
-            ? (at - 1 + items.length) % items.length
-            : event.key === "Home"
-              ? 0
-              : event.key === "End"
-                ? items.length - 1
-                : undefined;
-    if (to === undefined) return;
-    event.preventDefault();
-    items[to]?.focus();
-  };
   return (
     <div className="shrink-0" data-testid="going-level" ref={wrapper}>
-      <button
-        aria-controls={open ? menuId : undefined}
-        aria-expanded={open}
-        aria-haspopup="menu"
+      <DisplayMenu
+        closeOnChoice
+        data-testid="going-level-button"
+        focusAfterChoice={focusConversationBox}
+        label="Mode"
+        onOpenChange={setOpen}
+        open={open}
+        openOnArrow
+        placeClearOf={() => wrapper.current?.parentElement ?? null}
+        sections={[
+          {
+            id: "level",
+            onChange: (value) => {
+              const level = LEVELS.find((one) => one.level === value)?.level;
+              if (level !== undefined) setLevel(level);
+            },
+            options: LEVELS.map(({ label, level, use }) => ({
+              detail: `— ${use}`,
+              label,
+              value: level,
+            })),
+            value: chosen,
+          },
+        ]}
+        trigger={
+          <>
+            {named} <span aria-hidden="true">▾</span>
+          </>
+        }
         // One width whatever the mode is named, so the box beside it never moves as the mode
         // changes (design v3, state 12), with the caret right after the label and the room left
         // after it, never across the button from a short label.
-        className={`inline-flex min-h-11 w-20 items-center justify-start gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${textSecondaryOnSurface} ${surfaceMutedHoverBg}`}
-        data-testid="going-level-button"
-        onClick={() => (open ? setMenu(undefined) : openMenu())}
-        // Down and Up open the menu as Enter and Space do.
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          event.preventDefault();
-          openMenu();
-        }}
-        ref={button}
-        title="How much work the next run may do. A change applies from the next message."
-        type="button"
-      >
-        {named} <span aria-hidden="true">▾</span>
-      </button>
-      {menu === undefined ? null : (
-        <div
-          aria-label="Mode"
-          className={`fixed z-50 w-max max-w-[calc(100vw-2rem)] rounded-lg border p-1 shadow-lg ${card} ${borderDefault}`}
-          id={menuId}
-          onKeyDown={walk}
-          role="menu"
-          style={menu}
-        >
-          {LEVELS.map(({ label, level, use }) => (
-            <button
-              aria-checked={level === chosen}
-              // The row the focus is on is filled and ringed in the page's blue, never the
-              // browser's own black outline.
-              className={`flex min-h-11 w-full items-baseline gap-2 rounded px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 sm:min-h-8 ${focusVisibleRing} ${textPrimaryOnSurface} ${surfaceMutedHoverBg} ${surfaceMutedFocusBg}`}
-              data-level={level}
-              key={level}
-              onClick={() => choose(level)}
-              role="menuitemradio"
-              tabIndex={-1}
-              type="button"
-            >
-              <span aria-hidden="true" className="w-3 shrink-0">
-                {level === chosen ? "✓" : ""}
-              </span>
-              <span>
-                <span className="font-medium">{label}</span> — {use}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+        triggerClassName={`inline-flex min-h-11 w-20 items-center justify-start gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${textSecondaryOnSurface} ${surfaceMutedHoverBg}`}
+        triggerHint="How much work the next run may do. A change applies from the next message."
+      />
     </div>
   );
 }
