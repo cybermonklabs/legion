@@ -4,14 +4,14 @@ Read this when a wake or the walk sends you a tree whose wait has a cause that s
 
 ## The key of each wait
 
-Each wait has a `<key>`, the same at every run but for the words that say what an issue delivers, and a `<cause>`, its wording today: what the tree waits on and what ends the wait, in plain words that do not repeat the key. Build the key exactly from `read_state`, and its words about what an issue delivers from that issue. A comment's second line matches `<key>` when it is the key word for word but for those words, or is exactly the key's older form, which a comment from before this form holds:
+Each wait has a `<key>`, the same at every run but for the words that say what an issue delivers or what an event is, and a `<cause>`, its wording today: what the tree waits on and what ends the wait, in plain words that do not repeat the key. Build the key exactly from `read_state` (an event's key from its reference, below), and its words about what an issue delivers from that issue. A comment's second line matches `<key>` when it is the key word for word but for those words, or is exactly the key's older form, which a comment from before this form holds:
 
 - an escalated hold: `Held in <heldFrom>: the issue that <what it delivers> (dispatch://<ISSUE>), whose <role> failed at <failure.at>.`, from `issues.<ISSUE>.heldFrom`, that phase's role and `issues.<ISSUE>.workers.<role>.claim.failure.at` (older: `held <ISSUE> in <heldFrom> (<role>) at <failure.at>`);
 - a failed root architect: `architect failed: <cause word> at <failure.at>`, from `issues.<KEY>.architect.failure`'s `cause` and `at`;
 - the owner of a root's acceptance that the daemon starts again at each failure: `The architect that owns the acceptance of the tree that <what its root delivers> (dispatch://<KEY>) fails at each start, in Legion's run <n> of that root.`, from `issues.<KEY>.generation` (older: `owner of <KEY>'s acceptance fails, generation <n>`): the restart clears `issues.<KEY>.architect.failure` and `failure.at` changes at each failure, so the key names neither;
-- an event outside Legion: `event: <the event>` (below).
+- an event outside Legion: `Waits on an event outside Legion: <the event, in plain words> (<its reference>).` (older: `event: <its reference>`) (below).
 
-With no `failure.at` (`<n>` is `issues.<ISSUE>.generation`), a hold's key ends `failed in Legion's run <n> of that issue.` in place of `failed at <failure.at>.`, and any other key, the older forms included, ends `generation <n>` in place of `at <failure.at>`. A tree with an escalated hold or a failed architect takes that key, never an `event:` one.
+With no `failure.at` (`<n>` is `issues.<ISSUE>.generation`), a hold's key ends `failed in Legion's run <n> of that issue.` in place of `failed at <failure.at>.`, and any other key, the older forms included, ends `generation <n>` in place of `at <failure.at>`. A tree with an escalated hold or a failed architect takes that key, never an event's.
 
 ## Ask
 
@@ -31,7 +31,7 @@ Set a root parked with that mark back to `todo` once its cause is gone or its ev
 
 ## A tree that waits on an event outside Legion
 
-A wait that a `blocked_by` link names gives its slot back by itself: there is nothing to ask. For any other event outside Legion (a deploy, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, key `event: <the event>`. The event is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on. Choose it at the first ask, and copy it from that ask's comment after.
+A wait that a `blocked_by` link names gives its slot back by itself: there is nothing to ask. For any other event outside Legion (a deploy, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, with an event's key. Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on. Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
 
 ## A root the plan defers
 

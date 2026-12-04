@@ -77,12 +77,11 @@ No person reads a child's spec: review every version of it and of its Verificati
 
 2. Approve or request changes, with a reason either way.
 
-3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
+3. Post one `dispatch comment` on the child whose first line is exactly this, `<verdict>` being `approved` or `changes requested`, and whose second line is `Verification document v<m>`;
    then tell the child's architect with `envoy_publish`:
 
    ```text
-   Spec review of <child key> v<n> by <parent key>: approved
-   Spec review of <child key> v<n> by <parent key>: changes requested
+   Spec review of version <n> of the spec of the child issue that <what it delivers> (dispatch://<child key>), by the architect of the parent issue that <what it delivers> (dispatch://<parent key>): <verdict>
    ```
 
 As the child's architect: tell the architect above you of each new version, naming each document and its version;
