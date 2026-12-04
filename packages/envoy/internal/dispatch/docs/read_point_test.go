@@ -120,50 +120,77 @@ func TestALaterOperationSeesTheEarlierOnes(t *testing.T) {
 }
 
 // TestALaterOperationOverABlockChangedSinceTheReadIsReleased is a new-behaviour test: a browser's
-// commit of paragraph B lands between a write's two operations, and the second operation, a
-// replace inside B, is released with errForkReleased, which errors.Is ErrServiceUnavailable - the
-// 503 a route serves - with nothing of the write committed. No commit changed the fragment's own
-// children here, so only the block guard can trip it.
+// commit of a block one of a write's two operations touched lands between them, and the second
+// operation, a replace inside paragraph B, is released with errForkReleased, which errors.Is
+// ErrServiceUnavailable - the 503 a route serves - with nothing of the write committed. Its rows
+// are a commit of paragraph B, the second operation's own block, and a commit of paragraph A, the
+// first operation's: the guard weighs every block the write touched, not the second operation's
+// alone. No commit changed the fragment's own children here, so only the block guard can trip it.
 //
 // At the base the write reads the document once and its second operation is written on that fork,
-// which the room's commit never reached, so the base takes the operation: it fails on this, its
-// first row, through the marker.
+// which the room's commit never reached, so the base takes the operation: each row fails through
+// the marker.
 func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 	t.Parallel()
-	service, artifactID := readPointWarmService(t, readPointProse)
-	versions := readPointVersions(t, service, artifactID)
+	for _, row := range []struct {
+		name string
+		// paragraph names the block the browser commits to, and find and with are what that
+		// commit replaces there: a phrase that paragraph alone holds, so the commit cannot
+		// land in a block this row does not name (readPointCommitOfOneParagraph).
+		paragraph, find, with string
+	}{
+		{
+			name:      "a browser edit of the block the second operation targets",
+			paragraph: "Bravo paragraph",
+			find:      "Bravo paragraph holds enough words to edit without touching its neighbours",
+			with:      "Bravo paragraph holds enough words to edit without touching the others",
+		},
+		{
+			name:      "a browser edit of the block the write's first operation touched",
+			paragraph: "Alpha paragraph",
+			find:      "Alpha paragraph holds enough words to edit without touching its neighbours",
+			with:      "Alpha paragraph holds enough words to edit without touching the others",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := readPointWarmService(t, readPointProse)
+			versions := readPointVersions(t, service, artifactID)
 
-	err := joinedWrite(service, func(ctx context.Context) error {
-		if err := readPointApply(ctx, service, artifactID,
-			readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds")...); err != nil {
-			return fmt.Errorf("the first operation: %w", err)
-		}
-		// The browser's commit of paragraph B, the block the second operation targets. It
-		// changes the tail of B, so the phrase the operation finds is in the write's own state
-		// either way and the release is the block's, not a quote the operation could not find.
-		editAsPeer(t, service, artifactID, replaceRun("without touching its neighbours", "without touching the others"))
-		if err := readPointApply(ctx, service, artifactID,
-			readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
-			return err
-		}
-		return errTookTheOperation
-	})
-	readPointRequireReleased(t, "the release of a later operation", "a browser edit of the second operation's block", err)
+			err := joinedWrite(service, func(ctx context.Context) error {
+				if err := readPointApply(ctx, service, artifactID,
+					readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds")...); err != nil {
+					return fmt.Errorf("the first operation: %w", err)
+				}
+				// The browser's commit of the row's paragraph. It changes that paragraph's
+				// tail, so the phrase each operation finds is in the write's own state either
+				// way and the release is the block's, not a quote an operation could not find.
+				editAsPeer(t, service, artifactID,
+					readPointCommitOfOneParagraph(t, service, artifactID, row.paragraph, row.find, row.with))
+				if err := readPointApply(ctx, service, artifactID,
+					readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
+					return err
+				}
+				return errTookTheOperation
+			})
+			readPointRequireReleased(t, "the release of a later operation", row.name, err)
 
-	if now := readPointVersions(t, service, artifactID); now != versions {
-		t.Errorf("the released write left version %d, want the document still at %d", now, versions)
-	}
-	readPointNotCredited(t, service, artifactID)
-	live := readPointLiveText(t, service, artifactID)
-	if !strings.Contains(live, "without touching the others") {
-		t.Errorf("the room renders\n%s\nwant the browser's edit in it", live)
-	}
-	if strings.Contains(live, "Alpha paragraph now holds") {
-		t.Errorf("the room renders\n%s\nwant nothing of the released write's first operation", live)
-	}
-	stored := storedMarkdown(t, service.store, artifactID)
-	if strings.Contains(stored, "Alpha paragraph now holds") {
-		t.Errorf("the stored document renders\n%s\nwant no row of the released write in it", stored)
+			if now := readPointVersions(t, service, artifactID); now != versions {
+				t.Errorf("the released write left version %d, want the document still at %d", now, versions)
+			}
+			readPointNotCredited(t, service, artifactID)
+			live := readPointLiveText(t, service, artifactID)
+			if !strings.Contains(live, row.with) {
+				t.Errorf("the room renders\n%s\nwant the browser's edit %q in it", live, row.with)
+			}
+			if strings.Contains(live, "Alpha paragraph now holds") {
+				t.Errorf("the room renders\n%s\nwant nothing of the released write's first operation", live)
+			}
+			stored := storedMarkdown(t, service.store, artifactID)
+			if strings.Contains(stored, "Alpha paragraph now holds") {
+				t.Errorf("the stored document renders\n%s\nwant no row of the released write in it", stored)
+			}
+		})
 	}
 }
 
@@ -583,22 +610,25 @@ func TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText(t *testing.T
 
 // TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened is a new-behaviour test: a browser
 // opens the document's room between a cold write's two operations and edits it. Where it edited
-// the block the second operation targets, and where both it and the operation change the
-// fragment's own children, the operation is released with errForkReleased and nothing of the
-// write commits; where it edited another paragraph the write commits, its version is the stored
-// state the write read with its own updates, and the room holds both edits, as the "after the
-// store read" case of TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits asserts.
+// the block the second operation targets, where it edited the block the write's first operation
+// touched, which the guard weighs too, and where both it and the operation change the fragment's
+// own children, the operation is released with errForkReleased and nothing of the write commits;
+// where it edited another paragraph the write commits, its version is the stored state the write
+// read with its own updates, and the room holds both edits, as the "after the store read" case of
+// TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits asserts.
 //
-// It fails at the base on its first row, through the marker: the base's cold write holds the fork
-// it read from the store, which the room that opened never reached, so it takes the operation.
-// The causes each release is logged and counted under are the head's own figures, which the
-// head-only tests read; this test holds the answers a caller gets.
+// It fails at the base on each released row, through the marker: the base's cold write holds the
+// fork it read from the store, which the room that opened never reached, so it takes the
+// operation. The causes each release is logged and counted under are the head's own figures,
+// which the head-only tests read; this test holds the answers a caller gets.
 func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// browse is what the browser that opened the room commits.
-		browse func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node
+		// browse is what the browser that opened the room commits, built against the room it
+		// opened: a commit of a phrase one paragraph alone holds
+		// (readPointCommitOfOneParagraph), or a paragraph appended, which replaces no phrase.
+		browse func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node
 		// second is the write's second operation.
 		second []model.EditOp
 		// released says the second operation meets a guard.
@@ -608,16 +638,29 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 	}{
 		{
 			name: "the browser edited the block the second operation targets",
-			browse: func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
-				return replaceRun("without touching its neighbours", "without touching the others")
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Bravo paragraph",
+					"Bravo paragraph holds enough words to edit without touching its neighbours",
+					"Bravo paragraph holds enough words to edit without touching the others")
 			},
 			second:   readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
 			released: true,
-			holds:    []string{"without touching the others"},
+			holds:    []string{"Bravo paragraph holds enough words to edit without touching the others"},
+		},
+		{
+			name: "the browser edited the block the write's first operation touched",
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Alpha paragraph",
+					"Alpha paragraph holds enough words to edit without touching its neighbours",
+					"Alpha paragraph holds enough words to edit without touching the others")
+			},
+			second:   readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
+			released: true,
+			holds:    []string{"Alpha paragraph holds enough words to edit without touching the others"},
 		},
 		{
 			name: "the browser inserted a paragraph and the second operation inserts a block",
-			browse: func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
+			browse: func(t *testing.T, _ *Service, _ string) func(*pmdoc.Node) *pmdoc.Node {
 				return appendBlocks(t, "Echo paragraph the browser typed into the room it opened.\n")
 			},
 			second:   []model.EditOp{{Op: "insert", After: "end", Markdown: "Foxtrot paragraph the agent inserted.\n"}},
@@ -626,8 +669,9 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 		},
 		{
 			name: "the browser edited another paragraph",
-			browse: func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
-				return replaceRun("Charlie paragraph holds", "Charlie paragraph as the browser holds")
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Charlie paragraph",
+					"Charlie paragraph holds", "Charlie paragraph as the browser holds")
 			},
 			second: readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
 			holds: []string{
@@ -643,7 +687,6 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 			closeDocumentRoom(t, service, artifactID)
 			state := readPointStoredState(t, service, artifactID)
 			versions := readPointVersions(t, service, artifactID)
-			browse := row.browse(t)
 
 			var version int
 			var updates [][]byte
@@ -658,7 +701,7 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 				// The browser opens the document's room, which takes no lock the cold write
 				// holds, and edits it.
 				readPointLoadRoom(t, service, artifactID)
-				editAsPeer(t, service, artifactID, browse)
+				editAsPeer(t, service, artifactID, row.browse(t, service, artifactID))
 				if err := readPointApply(ctx, service, artifactID, row.second...); err != nil {
 					return err
 				}
@@ -1466,26 +1509,45 @@ func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 // TestAReplacedRoomIsNotTheReadPoint is a new-behaviour test: a warm write's room is closed and
 // reloaded between its two operations, healthy, and the replacement room's commits bring it to
 // the commit position the read point stood at. A commit of that room to the second operation's
-// target releases the operation with errForkReleased and nothing committed; a disjoint one lets
-// the write commit, with its version and token excluding that edit.
+// target releases the operation with errForkReleased and nothing committed, as does one to the
+// block the write's first operation touched, which the guard weighs too; a disjoint one lets the
+// write commit, with its version and token excluding that edit.
 //
-// It fails at the base on its first row, through the marker: the base's write holds the fork it
-// read, which no commit of the replacement room reaches, so it takes the operation.
+// It fails at the base on each released row, through the marker: the base's write holds the fork
+// it read, which no commit of the replacement room reaches, so it takes the operation.
 func TestAReplacedRoomIsNotTheReadPoint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		browse   func(*pmdoc.Node) *pmdoc.Node
+		name string
+		// browse is the replacement room's commit, built against that room: a commit of a
+		// phrase one paragraph alone holds (readPointCommitOfOneParagraph).
+		browse   func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node
 		released bool
 	}{
 		{
-			name:     "a commit of the replacement room to the second operation's target",
-			browse:   replaceRun("without touching its neighbours", "without touching the others"),
+			name: "a commit of the replacement room to the second operation's target",
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Bravo paragraph",
+					"Bravo paragraph holds enough words to edit without touching its neighbours",
+					"Bravo paragraph holds enough words to edit without touching the others")
+			},
 			released: true,
 		},
 		{
-			name:   "a commit of the replacement room to another block",
-			browse: replaceRun("Charlie paragraph holds", "Charlie paragraph as the browser holds"),
+			name: "a commit of the replacement room to the block the write's first operation touched",
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Alpha paragraph",
+					"Alpha paragraph holds enough words to edit without touching its neighbours",
+					"Alpha paragraph holds enough words to edit without touching the others")
+			},
+			released: true,
+		},
+		{
+			name: "a commit of the replacement room to another block",
+			browse: func(t *testing.T, service *Service, artifactID string) func(*pmdoc.Node) *pmdoc.Node {
+				return readPointCommitOfOneParagraph(t, service, artifactID, "Charlie paragraph",
+					"Charlie paragraph holds", "Charlie paragraph as the browser holds")
+			},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1516,8 +1578,12 @@ func TestAReplacedRoomIsNotTheReadPoint(t *testing.T) {
 				// which the write's read point does not stand in.
 				closeDocumentRoom(t, service, artifactID)
 				readPointLoadRoom(t, service, artifactID)
+				// The commit is built on the replacement room before the fill, so the read it
+				// makes of that room stands nowhere between the fill and the row's own commit,
+				// which must be the one bringing the room to the read point's position.
+				browse := row.browse(t, service, artifactID)
 				readPointFillToPosition(t, service, artifactID, at)
-				editAsPeer(t, service, artifactID, row.browse)
+				editAsPeer(t, service, artifactID, browse)
 				if err := readPointApply(ctx, service, artifactID,
 					readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
 					return err

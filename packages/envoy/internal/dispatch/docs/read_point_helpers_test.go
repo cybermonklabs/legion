@@ -349,6 +349,33 @@ func readPointTextOf(node *pmdoc.Node) string {
 	return text.String()
 }
 
+// readPointCommitOfOneParagraph is a browser's commit of find to with, answered only where find
+// stands in exactly one top-level block of the document the service holds now (readPointTree,
+// which is the document the browser's peer copies) and that block is the one whose text holds
+// paragraph, the words naming the paragraph the row is about. Every paragraph of readPointProse
+// ends in the same words, so a commit named by a phrase more than one of them holds changes the
+// first of them, a block the row never names (replaceRun takes the first run holding its find);
+// a fixture change that spreads find over another paragraph is caught here, before the commit,
+// rather than leaving the row to prove something else.
+func readPointCommitOfOneParagraph(t *testing.T, service *Service, artifactID, paragraph, find, with string) func(*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
+	var holders []string
+	for _, block := range readPointTree(t, service, artifactID).Children {
+		if text := readPointTextOf(block); strings.Contains(text, find) {
+			holders = append(holders, text)
+		}
+	}
+	if len(holders) != 1 {
+		t.Fatalf("%d top-level blocks hold %q: %q; want the one block holding %q alone, which the row's commit changes",
+			len(holders), find, holders, paragraph)
+	}
+	if !strings.Contains(holders[0], paragraph) {
+		t.Fatalf("the one top-level block holding %q is %q, want the block holding %q, which the row's commit changes",
+			find, holders[0], paragraph)
+	}
+	return replaceRun(find, with)
+}
+
 // readPointAnswer is what this tree's own operations make of markdown: the whole render of the
 // tree they leave, or the refusal they give. It is the answer a parity row that names no replay
 // is held to, made by the test out of the document the row's write met.
