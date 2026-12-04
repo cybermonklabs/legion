@@ -4036,8 +4036,15 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case CompactEnded:
 		// The end of a compaction the claim no longer owns decides nothing, and it is answered
 		// rather than dropped: Machine.Compact reads what became of the compaction from this one
-		// answer, which is the only one made under the lock the claim moves behind.
+		// answer, which is the only one made under the lock the claim moves behind. Its only effect
+		// is on the handoff guard: Oh My Pi answered, so no handoff still runs in the session, and a
+		// take accepted over the dropped compaction (protectTake) needs no guard (compactEnded does
+		// the same for an end the claim owns). An unanswered end leaves the guard to its bound.
 		if !m.ownsCompaction(ev.Generation) {
+			if g := m.handoff; ev.Answered && g != nil && g.generation == ev.Generation {
+				m.cancelProtectedAsk()
+				m.handoff = nil
+			}
 			m.log.Warn("supervise: the compaction's end reached a claim that no longer holds it; the claim was not given back and sent nothing",
 				"generation", ev.Generation, "claimGeneration", m.claim.Generation, "state", m.claim.State)
 			return false, ErrCompactProcessGone

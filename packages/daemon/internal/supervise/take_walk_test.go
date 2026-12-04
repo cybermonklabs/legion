@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -112,7 +113,7 @@ const (
 	walkReplace           takeWalkEvent = "replace restored push row"
 	walkRetireAndEnd      takeWalkEvent = "retire restored push row, end compaction, queue numbered task"
 	walkCompactStart      takeWalkEvent = "start compaction"
-	walkCompactRefused    takeWalkEvent = "start compaction refused while a dropped handoff may still run"
+	walkCompactRefused    takeWalkEvent = "start compaction refused while an unanswered dropped handoff may still run"
 	walkCompactEnd        takeWalkEvent = "end compaction"
 	walkRestart           takeWalkEvent = "restart the daemon"
 	walkHeldStop          takeWalkEvent = "hold stop and suspension, report, end compaction"
@@ -148,6 +149,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 	deathOrder := rand.New(rand.NewPCG(seed, 1))
 	extraOrder := rand.New(rand.NewPCG(seed, 2))
 	deathAftermath := rand.New(rand.NewPCG(seed, 3))
+	handoffAnswer := rand.New(rand.NewPCG(seed, 4))
 	h := newBareTakeHarness(t)
 	h.manualTakes()
 	withWaits(&h.deps)
@@ -194,7 +196,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		}
 	})
 	var (
-		finish                     func(error)
+		finish                     func(error, bool)
 		running, sawTurn           bool
 		recoveredCompaction        bool
 		droppedHandoff             bool
@@ -205,7 +207,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		waitingDeath               *runtime.Observation
 		restartedAfterDeath        bool
 		lateStart                  bool
-		deathCut, deathRanTurn     bool
+		deathCut                   bool
 		sentAgain                  bool
 	)
 	check := func(e takeWalkEvent) {
@@ -264,7 +266,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				if !e.Died || e.Cause != endDied(death) || e.Death != death.Cause.Kind {
 					t.Errorf("end record = %+v; want the death's own cause %q", e, endDied(death))
 				}
-			case deathRanTurn:
+			case sawTurn:
 				if !e.Tells() || !e.Died || e.Cause != endDied(death) || e.Death != "" || e.Turn || e.Reported {
 					t.Errorf("end record = %+v; want an unreported death record with cause %q", e, endDied(death))
 				}
@@ -293,6 +295,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			switch e {
 			case walkRestart:
 				h.restart()
+				droppedHandoff = false
 				h.helloOf(true, false)
 				h.answerAsk(false)
 				h.wantRefused(HoldProcessGone)
@@ -448,7 +451,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		case walkRetireAndEnd:
 			retireFixturePhaseTask(h)
 			pushed = false
-			finish(nil)
+			finish(nil, true)
 			check(walkCompactEnd)
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			number = h.pending().Number
@@ -456,8 +459,8 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		case walkCompactStart:
 			// A compaction that starts over an accepted take awaiting its turn guards that take
 			// until its handoff answers (compactStart, protectTake). A false death that drops that
-			// compaction leaves the guard, and while the same take awaits its turn again,
-			// Machine.Compact refuses a second one before the guard's bound passes.
+			// compaction without an answer leaves the guard, and while the same take awaits its turn
+			// again, Machine.Compact refuses a second one before the guard's bound passes.
 			wantRefused := droppedHandoff && accepted && !taskRan
 			h.m.mu.Lock()
 			protected := h.m.protectedRecovery()
@@ -482,27 +485,38 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				break
 			}
 			compactOverTake = accepted && !taskRan
-			release, compacted := h.compactHeld()
-			t.Cleanup(release)
-			finish = func(want error) {
+			compactCtx, cancelCompact := context.WithCancel(h.ctx)
+			release := h.conn.HoldCompact()
+			compacted := make(chan error, 1)
+			go func() { compacted <- h.m.Compact(compactCtx, testCompactInstructions) }()
+			waitForCompacting(t, h.harness)
+			t.Cleanup(func() { cancelCompact(); release() })
+			finish = func(want error, answered bool) {
 				t.Helper()
-				release()
+				if !answered {
+					cancelCompact()
+				} else {
+					release()
+				}
 				if err := <-compacted; !errors.Is(err, want) {
 					t.Fatalf("compaction answered %v, want %v", err, want)
 				}
-				if !errors.Is(want, ErrCompactProcessGone) {
-					// An answered handoff ends the guard (compactEnded).
+				if !answered {
+					release()
+				}
+				if answered {
+					// An answered handoff ends the guard (compactEnded or fence).
 					droppedHandoff = false
 				}
 				finish = nil
 			}
 		case walkCompactEnd:
-			finish(nil)
+			finish(nil, true)
 		case walkRestart:
 			// The old handoff's answer goes to the old machine. Inspect the new machine
 			// before cleanup releases that answer to the harness's shared store.
 			finishOld := finish
-			t.Cleanup(func() { finishOld(nil) })
+			t.Cleanup(func() { finishOld(nil, true) })
 			h.restart()
 			wantStartAfterCompactionRestart(t, h)
 			return
@@ -516,7 +530,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			h.wantFinishedTask(number)
 			accepted, taskRan = false, false
 			check(e)
-			finish(ErrCompactSuspended)
+			finish(ErrCompactSuspended, true)
 			h.wantStoppedFrom(kept)
 			check(walkCompactEnd)
 			return
@@ -532,7 +546,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			h.conn.SetStreaming(false)
 			wantTurnEndClearsAnswerAdmission(t, h)
 			running = false
-			finish(nil)
+			finish(nil, true)
 			check(walkCompactEnd)
 			wantNextTakeStartsDuringCompaction(t, h)
 			return
@@ -562,7 +576,8 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				t.Fatal("the lifecycle check did not refuse the relaunch")
 			}
 			wantEnd(h.claim().EndedWork, generation)
-			finish(ErrCompactProcessGone)
+			answered := handoffAnswer.IntN(2) == 0
+			finish(ErrCompactProcessGone, answered)
 			h.store.fail("PutDelivery", nil)
 			refused.failing = false
 			h.conn.SetStreaming(running)
@@ -578,7 +593,9 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				accepted, sentAgain = false, true
 			}
 			recoveredCompaction = !running
-			droppedHandoff = droppedHandoff || compactOverTake
+			if !answered {
+				droppedHandoff = droppedHandoff || compactOverTake
+			}
 		case walkFalseDeathCut:
 			refused.failing = true
 			if err := h.handle(death()); err == nil {
@@ -645,7 +662,6 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				h.reconnectLater()
 				report.Observation.At = h.clock.Now()
 			}
-			deathRanTurn = sawTurn
 			refused.failing = true
 			if err := h.handle(report); err == nil {
 				t.Fatal("the lifecycle check did not refuse the relaunch")
@@ -674,7 +690,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				h.must(death())
 			}
 			if finish != nil {
-				finish(ErrCompactProcessGone)
+				finish(ErrCompactProcessGone, true)
 			}
 			for _, claim := range []Claim{h.claim(), h.store.load(h.token)} {
 				wantEnd(claim.EndedWork, generation)
@@ -729,7 +745,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				break
 			}
 			if finish != nil {
-				finish(nil)
+				finish(nil, true)
 				check(walkCompactEnd)
 			}
 			return
@@ -737,7 +753,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		check(e)
 	}
 	if finish != nil {
-		finish(nil)
+		finish(nil, true)
 		check(walkCompactEnd)
 	}
 	return

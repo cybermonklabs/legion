@@ -377,11 +377,22 @@ func wantTurnCutAfterTheIdleTake(h *takeHarness) {
 
 func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	t.Helper()
+	return takeAfterFalseCompactionDeathOf(t, nil)
+}
+
+// takeAfterFalseCompactionDeathOf is takeAfterFalseCompactionDeath where Oh My Pi's handoff answers
+// (unanswered nil) or fails under the frame with unanswered, as a transport failure does.
+func takeAfterFalseCompactionDeathOf(t *testing.T, unanswered error) (*takeHarness, taken) {
+	t.Helper()
 	h, sent := takenBeforeACompaction(t)
 	h.manualTakes()
 	locator := h.locator()
+	if unanswered != nil {
+		h.conn.FailCompact(unanswered)
+	}
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
+	h.conn.FailCompact(nil)
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
 	gone := RuntimeObservation{Observation: runtime.Observation{
@@ -403,6 +414,46 @@ func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	wantSays(t, h.mustTake(), sentAgainTask)
 
 	return h, sent
+}
+
+func TestAnAnsweredHandoffOfADroppedCompactionLeavesNoGuardOnTheRetake(t *testing.T) {
+	h, _ := takeAfterFalseCompactionDeath(t)
+
+	wantDue := h.clock.Now().Add(time.Minute)
+	h.m.mu.Lock()
+	protected := h.m.protectedRecovery()
+	due := h.m.laterOfHandoff(wantDue)
+	h.m.mu.Unlock()
+	if protected || !due.Equal(wantDue) {
+		t.Fatalf("retake guard: protected=%t, due=%s (want false, %s)", protected, due, wantDue)
+	}
+	release, compacted := h.compactHeld()
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatalf("second compaction answered %v, want it taken and ended", err)
+	}
+	if got := len(h.conn.Compactions()); got != 2 {
+		t.Fatalf("compactions asked = %d, want the first and the second", got)
+	}
+}
+
+func TestAnUnansweredHandoffOfADroppedCompactionKeepsTheGuardOnTheRetake(t *testing.T) {
+	h, _ := takeAfterFalseCompactionDeathOf(t, errBoom)
+
+	wantDue := h.clock.Now().Add(time.Minute)
+	h.m.mu.Lock()
+	protected := h.m.protectedRecovery()
+	due := h.m.laterOfHandoff(wantDue)
+	h.m.mu.Unlock()
+	if !protected || !due.After(wantDue) {
+		t.Fatalf("retake guard: protected=%t, due=%s (want true and after %s)", protected, due, wantDue)
+	}
+	if err := h.m.Compact(h.ctx, testCompactInstructions); !errors.Is(err, ErrCompactNotTaken) {
+		t.Fatalf("second compaction answered %v, want %v", err, ErrCompactNotTaken)
+	}
+	if got := len(h.conn.Compactions()); got != 1 {
+		t.Fatalf("compactions asked = %d, want only the first", got)
+	}
 }
 
 func wantTakeAfterDeath(h *takeHarness, sent taken, interrupted bool) {
