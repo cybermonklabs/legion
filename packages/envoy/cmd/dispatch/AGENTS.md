@@ -16,7 +16,9 @@ It also serves the web app's build, `packages/dispatch/web/dist`; the web app ha
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 
 - Two processes serve one database, and while a release rolls they are of two builds (README, "Running more than one process" and "Two builds at once").
-  Remove a route only in the release after the one that stops calling it, expand a migration in one release and contract it in the next (README, "Database migrations"), and keep state a later request needs in Postgres or a signed cookie, never in one process's memory.
+  Remove a route only in the release after the one that stops calling it.
+  Expand a migration in one release and contract it in the next (`../../internal/dispatch/store/README.md`).
+  Keep state a later request needs in Postgres or a signed cookie, never in one process's memory.
 
 - Leave `artifacts.ref_key` and the `search` columns to the triggers that fill them.
 

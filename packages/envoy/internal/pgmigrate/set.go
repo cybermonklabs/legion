@@ -1,17 +1,3 @@
-// Package pgmigrate holds what Envoy's two Postgres migration runners share: Dispatch's
-// (internal/dispatch/store) and the secrets broker's (internal/cipher/store). Both record an
-// applied migration by its version and its file's identity, its name and the sha256 of its text
-// (Identity), and apply every version they have not recorded, so both trust the set they embed to
-// give each version one file, and both run a migration's statements under locks that production's
-// reads and writes queue behind. Load refuses a set either runner would apply other than as
-// written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
-// embedded set with, makes every check of Load's but the parse of a non-transactional statement,
-// which ExecNonTransactional makes before it runs one; Reconcile refuses, before the runner applies
-// anything, a database whose version table records a version under an identity other than the
-// file's own and other than one the file replaces; Exec applies each migration with its lock waits
-// bounded by LockTimeout, and names the lock a migration gave up on and the sessions that held
-// it; Census reads, before a deployment applies the migrations a database has not, what they
-// would lock and the rows their own censuses count, and writes nothing.
 package pgmigrate
 
 import (
