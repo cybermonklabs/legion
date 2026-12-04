@@ -43,6 +43,7 @@ import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
+import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
@@ -54,7 +55,7 @@ import { remarkKeepAddressesWhole } from "./whole-addresses.js";
  * What raw HTML in the source becomes (`RawHtml` of ./lib-headless.ts says what each reads as).
  * `'text'` installs `remarkRawHtmlAsText`; `'refuse'` installs nothing.
  */
-export type RawHtmlPolicy = "refuse" | "text";
+type RawHtmlPolicy = RawHtml;
 
 /**
  * What a single newline inside a paragraph becomes. `'space'` and `'line'` are the headless
@@ -62,7 +63,7 @@ export type RawHtmlPolicy = "refuse" | "text";
  * remark keeps inside its text node: the live editor's shared parser, whose text/plain paste turns
  * each such line ending into a hard break (`withHardBreaks` in ./clipboard-paste.ts).
  */
-export type SoftBreakPolicy = "space" | "line" | "none";
+type SoftBreakPolicy = SoftBreaks | "none";
 
 /**
  * How a container directive is read against the block schema.
@@ -78,26 +79,52 @@ export type SoftBreakPolicy = "space" | "line" | "none";
  * `getSchema` answers the ProseMirror schema the parse builds with, which the content-rule check
  * reads; `milkdownRemarkPlugins` reads it from the editor when the policy gives none.
  */
-export interface TypedBlocksPolicy {
-  readonly mode: "strict" | "readOnly" | "live" | "none";
-  readonly blockSchema?: BlockSchema;
-  readonly getSchema?: () => Schema;
-}
+type TypedBlocksPolicy =
+  | { readonly mode: "none" }
+  | {
+      readonly mode: "readOnly";
+      readonly blockSchema?: BlockSchema;
+      readonly getSchema: () => Schema;
+    }
+  | {
+      readonly mode: "strict" | "live";
+      readonly blockSchema: BlockSchema;
+      readonly getSchema: () => Schema;
+    };
+
+type MilkdownTypedBlocksPolicy =
+  | { readonly mode: "none" }
+  | {
+      readonly mode: "readOnly";
+      readonly blockSchema?: BlockSchema;
+      readonly getSchema?: () => Schema;
+    }
+  | {
+      readonly mode: "strict" | "live";
+      readonly blockSchema: BlockSchema;
+      readonly getSchema?: () => Schema;
+    };
 
 /** The policy of one parse: the option of each plugin of the list that takes a mode. */
-export interface ParseRemarkOptions {
+interface ParseRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
 }
 
+interface MilkdownParseRemarkOptions {
+  readonly rawHtml: RawHtmlPolicy;
+  readonly softBreaks: SoftBreakPolicy;
+  readonly typedBlocks: MilkdownTypedBlocksPolicy;
+}
+
 /** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`). */
-export function remarkRawHtmlPolicy(options: { readonly rawHtml: RawHtmlPolicy }) {
+function remarkRawHtmlPolicy(options: { readonly rawHtml: RawHtmlPolicy }) {
   return options.rawHtml === "text" ? remarkRawHtmlAsText() : undefined;
 }
 
 /** remark plugin: the soft-break step of the list (`SoftBreakPolicy`). */
-export function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }) {
+function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }) {
   switch (options.softBreaks) {
     case "space":
       return remarkSoftBreakAsSpace();
@@ -108,38 +135,21 @@ export function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakP
   }
 }
 
-/** The block schema a typed-block mode reads directives against, which `'strict'` and `'live'`
- *  cannot do without. */
-function blockSchemaOf(options: TypedBlocksPolicy): BlockSchema {
-  if (options.blockSchema === undefined) {
-    throw new Error(`remarkTypedBlocksPolicy: mode "${options.mode}" needs a blockSchema`);
-  }
-  return options.blockSchema;
-}
-
-/** The ProseMirror schema getter every typed-block mode but `'none'` checks content with. */
-function schemaGetterOf(options: TypedBlocksPolicy): () => Schema {
-  if (options.getSchema === undefined) {
-    throw new Error(`remarkTypedBlocksPolicy: mode "${options.mode}" needs a getSchema`);
-  }
-  return options.getSchema;
-}
-
 /** remark plugin: the typed-block step of the list (`TypedBlocksPolicy`). */
-export function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
+function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
   switch (options.mode) {
     case "strict": {
-      const refuse = remarkTypedBlocks(blockSchemaOf(options));
-      const drawUnfit = remarkUnfitTypedBlocks(schemaGetterOf(options)());
+      const refuse = remarkTypedBlocks(options.blockSchema);
+      const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
         refuse(tree, file);
         drawUnfit(tree, file);
       };
     }
     case "readOnly":
-      return remarkReadOnlyDirectives(options.blockSchema, schemaGetterOf(options)());
+      return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
     case "live":
-      return remarkLiveTypedBlocks(blockSchemaOf(options), schemaGetterOf(options));
+      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema);
     case "none":
       return undefined;
   }
@@ -222,16 +232,17 @@ export function applySerializerRemarkPlugins<P extends RemarkProcessor>(processo
  * `getSchema` reads the editor's schema, which Milkdown builds after the remark processor; the
  * step reads it at its first parse.
  */
-export function milkdownRemarkPlugins(options: ParseRemarkOptions): MilkdownPlugin[] {
+export function milkdownRemarkPlugins(options: MilkdownParseRemarkOptions): MilkdownPlugin[] {
   let editor: Ctx | undefined;
   const editorSchema = (): Schema => {
     if (editor === undefined) throw new Error("milkdownRemarkPlugins: no editor has loaded them");
     return editor.get(schemaCtx);
   };
-  const policy: ParseRemarkOptions = {
-    ...options,
-    typedBlocks: { getSchema: editorSchema, ...options.typedBlocks },
-  };
+  const typedBlocks: TypedBlocksPolicy =
+    options.typedBlocks.mode === "none"
+      ? options.typedBlocks
+      : { ...options.typedBlocks, getSchema: options.typedBlocks.getSchema ?? editorSchema };
+  const policy: ParseRemarkOptions = { ...options, typedBlocks };
   return STEPS.flatMap((step) =>
     $remark(
       step.plugin.name,

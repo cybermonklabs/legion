@@ -29,10 +29,9 @@ import { $prose } from "@milkdown/kit/utils";
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
  * the caret's typed block and table cell whole, a paste onto table cells is a grid, and a pasted
- * soft line break is a hard break. These were the two `legion:` regions of a patch of
- * `@milkdown/plugin-clipboard` 7.22.1; that plugin stays installed, unpatched, for what it alone
- * does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted without a
- * slice, and the text a copy writes), and this one runs before it.
+ * soft line break is a hard break. `@milkdown/plugin-clipboard` stays installed, unpatched, for
+ * what it alone does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted
+ * without a slice, and the text a copy writes), and this plugin runs before it.
  *
  * It answers a paste at two places, in this order:
  *
@@ -67,7 +66,7 @@ function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
   }
 }
 
-//#region legion: a paste keeps typed blocks and table cells whole
+//#region a paste keeps typed blocks and table cells whole
 // A paste that would split the caret's isolating block (an ask's question, a callout) is flattened
 // into the caret's text, and so is one with the caret in a table cell's text. Flattened text takes
 // the caret's marks only when the paste is one unmarked line, as an unflattened paste does.
@@ -310,15 +309,14 @@ function pasteIntoTable(
 }
 //#endregion
 
-//#region legion: a pasted soft line break is a hard break
-// Milkdown's markdown parser keeps a soft line break as hardbreak{isInline: true}, which it draws as
-// a space and every markdown writer stores as a line break. A pasted "alpha\nbeta" keeps its line
-// break, so the plain-text parse makes each soft break a hard one, which the editor shows as the
-// break that is stored. A parser that leaves a soft break in its text, as a line ending, gives the
-// same hard break: the line ending and the spaces or tabs before it are what commonmark's
-// `remarkLineBreak` reads as one soft break. A code block's text and an inline code run keep their
-// line endings, which are their own text. No hard break carries a mark, as `withoutLeafMarks`
-// (./editor/schema/leaf-marks.ts) leaves every inline leaf of a parse.
+//#region a pasted soft line break is a hard break
+// The editor's shared markdown parser (./remark-plugins.ts, `softBreaks: "none"`) leaves a soft
+// line break as a line ending inside its text node. A pasted "alpha\nbeta" keeps its line break, so
+// the plain-text parse replaces each line ending (and the spaces or tabs before it) with a visible
+// hard break (`isInline: false`), which the editor shows as the break that is stored. A code
+// block's text and an inline code run keep their line endings, which are their own text. No hard
+// break carries a mark, as `withoutLeafMarks` (./editor/schema/leaf-marks.ts) leaves every inline
+// leaf of a parse.
 const LINE_ENDING = /[\t ]*(?:\r?\n|\r)/g;
 
 function textWithHardBreaks(node: ProseMirrorNode): ProseMirrorNode[] {
@@ -342,9 +340,7 @@ function textWithHardBreaks(node: ProseMirrorNode): ProseMirrorNode[] {
 function withHardBreaks(fragment: Fragment): Fragment {
   const children: ProseMirrorNode[] = [];
   fragment.forEach((node) => {
-    if (node.type.name === "hardbreak" && node.attrs.isInline) {
-      children.push(node.type.create({ ...node.attrs, isInline: false }));
-    } else if (node.isText) {
+    if (node.isText) {
       children.push(...textWithHardBreaks(node));
     } else {
       children.push(

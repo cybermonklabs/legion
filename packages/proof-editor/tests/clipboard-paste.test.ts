@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
+import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import {
   cellPositions,
@@ -12,7 +12,7 @@ import {
   pastePlainText,
   placeCaret,
   selectCells,
-  withDomGlobals,
+  tableRows,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -91,15 +91,6 @@ function positionAfter(view: EditorView, quote: string): number {
   return found;
 }
 
-/** Each top-level block of the document, as its type and text. */
-function topBlocks(view: EditorView): [string, string][] {
-  const blocks: [string, string][] = [];
-  view.state.doc.forEach((node) => {
-    blocks.push([node.type.name, node.textContent]);
-  });
-  return blocks;
-}
-
 test("pasting multi-paragraph text into an isolating typed block flattens it instead of splitting the block", async () => {
   // An ask holds its question's paragraphs and one options list after them, so a paragraph and a
   // list pasted into its question fit nowhere inside it. Pasted as they are, they would close the
@@ -110,7 +101,7 @@ test("pasting multi-paragraph text into an isolating typed block flattens it ins
       placeCaret(view, positionAfter(view, "Which here?"));
       withHTMLElementGlobal(() => pastePlainText(view, "one\n\n- x\n- y\n"));
 
-      expect(topBlocks(view)).toEqual([["ask", "Which here?one x yXY"]]);
+      expect(blocks(view.state.doc)).toEqual([["ask", "Which here?one x yXY"]]);
       const ask = view.state.doc.child(0);
       expect(ask.childCount).toBe(2);
       expect([ask.child(0).type.name, ask.child(0).textContent]).toEqual([
@@ -167,18 +158,10 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
       const last = cells.at(-1);
       if (first === undefined || last === undefined) throw new Error("the table holds no cells");
       selectCells(view, first.pos, last.pos);
-      withDomGlobals(["HTMLElement"], () =>
-        pasteClipboard(view, { html: "", text: "a\tb\nc\td\n" })
-      );
+      withHTMLElementGlobal(() => pasteClipboard(view, { html: "", text: "a\tb\nc\td\n" }));
 
-      const rows: string[][] = [];
-      view.state.doc.descendants((node) => {
-        if (!node.type.name.endsWith("_row")) return true;
-        rows.push(node.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
-        return false;
-      });
       // Each value lands in the cell under it, the header row's as header cells.
-      expect(rows).toEqual([
+      expect(tableRows(view.state.doc)).toEqual([
         ["table_header:a", "table_header:b"],
         ["table_cell:c", "table_cell:d"],
       ]);
@@ -203,7 +186,7 @@ test("pasting into a code block and pasting vscode-editor-data still delegate pa
     // No handler takes a paste into a code block, so ProseMirror inserts its text as it is.
     withHTMLElementGlobal(() => pasteHtml(view, "", "\n**not bold**\n- x"));
 
-    expect(topBlocks(view)).toEqual([["code_block", "old\n**not bold**\n- x"]]);
+    expect(blocks(view.state.doc)).toEqual([["code_block", "old\n**not bold**\n- x"]]);
   });
 
   await withMarksEditor("", ({ view }) => {
@@ -212,10 +195,10 @@ test("pasting into a code block and pasting vscode-editor-data still delegate pa
       handlePaste(view, vscodeCopy("typescript", code), Slice.empty)
     );
 
-    const blocks: Array<[string, unknown, string]> = [];
+    const nodes: Array<[string, unknown, string]> = [];
     view.state.doc.forEach((node) => {
-      blocks.push([node.type.name, node.attrs.language, node.textContent]);
+      nodes.push([node.type.name, node.attrs.language, node.textContent]);
     });
-    expect(blocks).toContainEqual(["code_block", "typescript", code]);
+    expect(nodes).toContainEqual(["code_block", "typescript", code]);
   });
 });

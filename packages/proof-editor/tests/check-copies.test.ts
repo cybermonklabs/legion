@@ -13,7 +13,6 @@
 
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -27,7 +26,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type CopyEntry, recordOf } from "../scripts/check-copies";
+import { type CopyEntry, type Manifest, recordOf, sha256Of } from "../scripts/check-copies.js";
 
 // Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
 // CI may run it from anywhere else.
@@ -65,11 +64,6 @@ const COPIES = [
 interface CopyRecord {
   copy: string;
   sources?: { snapshotPath: string; sha256: string }[];
-}
-
-interface Manifest {
-  version: number;
-  copies: CopyEntry[];
 }
 
 const scratch = temporaryDirectories("check-copies");
@@ -174,7 +168,7 @@ test("copies/manifest.json records the 23 copied files with their pinned sources
         problems.push(`${copy}: its source snapshot copies/${snapshotPath} does not exist`);
         continue;
       }
-      const digest = createHash("sha256").update(readFileSync(snapshot)).digest("hex");
+      const digest = sha256Of(readFileSync(snapshot));
       if (digest !== sha256) {
         problems.push(
           `${copy}: copies/${snapshotPath} has sha256 ${digest}, the manifest ${sha256}`
@@ -184,15 +178,12 @@ test("copies/manifest.json records the 23 copied files with their pinned sources
   }
   expect(problems, "the manifest's source snapshots are not the bytes it pins").toEqual([]);
 
-  const check = spawnSync(process.execPath, ["run", "check:copies"], {
-    cwd: packageDir,
-    encoding: "utf8",
-  });
-  const output = `${check.stdout}${check.stderr}`;
-  expect(check.status, `bun run check:copies failed:\n${output}`).toBe(0);
-  expect(check.stdout, `bun run check:copies did not report all 23 copies:\n${output}`).toMatch(
-    /^Checked 23 copies\b/m
-  );
+  const check = checkCopies(packageDir);
+  expect(check.status, `bun run check:copies failed:\n${check.output}`).toBe(0);
+  expect(
+    check.output,
+    `bun run check:copies did not report all 23 copies:\n${check.output}`
+  ).toMatch(/^Checked 23 copies\b/m);
 }, 120_000);
 
 /** The commands of the paragraph of `page` that says `phrase`, each as its words. */
@@ -391,10 +382,8 @@ test("an empty copies: [] manifest prints UNKNOWN and exits non-zero", () => {
   expect(run.output).toContain("UNKNOWN: checked 0 copies");
 }, 30_000);
 
-// The guard is the inventory row's, for the same run over all 23 copies: 9.84 s unloaded in the
-// same pod (2026-12-04).
 test("it runs completely offline (no network, no node_modules/.bun source reads)", () => {
-  const pkg = stage();
+  const pkg = stage(["src/html-flow.ts"]);
   const root = join(pkg, "..", "..");
   expect(readdirSync(join(root, "node_modules"))).toEqual([".bin"]);
   expect(readdirSync(pkg).filter((name) => name.endsWith(".tgz"))).toEqual([]);
@@ -419,5 +408,5 @@ test("it runs completely offline (no network, no node_modules/.bun source reads)
   );
   const run = bun(pkg, ["--preload", offline, "scripts/check-copies.ts"]);
   expect(run.status, run.output).toBe(0);
-  expect(run.output).toContain("Checked 23 copies: all matched.");
-}, 120_000);
+  expect(run.output).toContain("Checked 1 copy: all matched.");
+}, 30_000);

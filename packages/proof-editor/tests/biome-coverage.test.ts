@@ -154,10 +154,13 @@ test("biome check packages/proof-editor/src exits 0 and checks every tracked fil
   if (summary === null) {
     throw new Error(`UNKNOWN: biome check printed no "Checked <N> files in" summary:\n${output}`);
   }
-  const excluded = excludedByConfiguration(files);
-  expect(
-    Number(summary[1]),
-    `biome checked ${summary[1]} of the ${files.length} tracked files under ${SOURCE_DIR}; ` +
-      `biome.json leaves out ${excluded.length}:\n${excluded.join("\n")}\n${output}`
-  ).toBe(files.length);
+  const checked = Number(summary[1]);
+  if (checked !== files.length) {
+    const excluded = excludedByConfiguration(files);
+    expect(
+      checked,
+      `biome checked ${summary[1]} of the ${files.length} tracked files under ${SOURCE_DIR}; ` +
+        `biome.json leaves out ${excluded.length}:\n${excluded.join("\n")}\n${output}`
+    ).toBe(files.length);
+  }
 }, 120_000);

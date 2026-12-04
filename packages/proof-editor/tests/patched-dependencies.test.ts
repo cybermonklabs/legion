@@ -11,13 +11,13 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DOMParser, DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
 import { EditorState, type Transaction } from "@milkdown/kit/prose/state";
 import { fixTables } from "@milkdown/kit/prose/tables";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
-import { pasteHtml, placeCaret, withHTMLElementGlobal } from "./paste";
+import { pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
 
 // Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
 // CI may run it from anywhere else.
@@ -113,17 +113,6 @@ test("every editor and parser patch in root package.json is listed in docs/upstr
     `docs/upstream.md does not name the rows that hold ${problems.length} editor and parser patches`
   ).toEqual([]);
 });
-
-/** Each cell of each table row of `doc`, in document order, as its type and text. */
-function tableRows(doc: ProseMirrorNode): string[][] {
-  const rows: string[][] = [];
-  doc.descendants((node) => {
-    if (!node.type.name.endsWith("_row")) return true;
-    rows.push(node.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
-    return false;
-  });
-  return rows;
-}
 
 test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();

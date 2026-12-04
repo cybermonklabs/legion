@@ -1,5 +1,4 @@
-import type { ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -149,4 +148,15 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+/** Each cell of each table row of `doc`, in document order, as its type and text. */
+export function tableRows(doc: ProseMirrorNode): string[][] {
+  const rows: string[][] = [];
+  doc.descendants((node) => {
+    if (!node.type.name.endsWith("_row")) return true;
+    rows.push(node.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
+    return false;
+  });
+  return rows;
 }
