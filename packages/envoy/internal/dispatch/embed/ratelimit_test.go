@@ -39,8 +39,9 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 	return make([][]float32, len(texts)), nil
 }
 
-// Successive calls wait out the limiter's interval between them. The test runs in a synctest
-// bubble, the limiter built inside it, so the limiter's clock, its waits and the times
+// Successive calls wait out the limiter's interval between them, which starts at rateLimitFloor
+// and stays there while calls succeed, so each gap is held to at least the floor. The test runs in
+// a synctest bubble, the limiter built inside it, so the limiter's clock, its waits and the times
 // countingEmbedder records are the bubble's: each gap is measured on the clock the limiter waits
 // on, and the waits take no real time.
 func TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart(t *testing.T) {
@@ -59,8 +60,8 @@ func TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart(t *testing.
 		}
 		for i := 1; i < len(inner.calls); i++ {
 			gap := inner.calls[i].Sub(inner.calls[i-1])
-			if gap < 20*time.Millisecond {
-				t.Errorf("gap between call %d and %d = %v, want at least 20ms", i-1, i, gap)
+			if gap < rateLimitFloor {
+				t.Errorf("gap between call %d and %d = %v, want at least rateLimitFloor (%v)", i-1, i, gap, rateLimitFloor)
 			}
 		}
 	})

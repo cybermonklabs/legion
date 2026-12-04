@@ -56,6 +56,7 @@ import {
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
   EXCHANGE_CLIENT_ID,
+  FORM_APPROVE,
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
@@ -102,7 +103,7 @@ export function renewalAt(expiresAt: number, now: number, renewBeforeMs: number)
  *  can fall up to this much before that of the access token it was traded from. */
 export const EXPIRES_IN_STEP_MS = 1_000;
 
-/** One of the broker's access tokens as this client holds it. The five members here are the whole
+/** One of the broker's access tokens as this client holds it. These members are the whole
  *  of what a client reads out of an answer, as `testdata/wire.json`'s `expect.token` names them. */
 export interface BrokerToken {
   /** The token itself, presented as `Authorization: DPoP <token>` beside a proof of the key it is
@@ -117,6 +118,15 @@ export interface BrokerToken {
   readonly credentialId: string;
   /** When that credential lapses, null where the answer carries none. */
   readonly credentialExpiresAt: Date | null;
+  /** The space-separated OAuth scope the broker granted, empty if it granted none. */
+  readonly scope: string;
+  /** The box sign-in's approve request, or null if the answer carries none. */
+  readonly approveRequest: {
+    readonly state: string;
+    readonly code?: string;
+    readonly expiresAt?: string;
+    readonly verificationUri?: string;
+  } | null;
 }
 
 /**
@@ -267,6 +277,8 @@ export interface BrokerTokenClientOptions {
   /** The cut a read trade asks for ({@link FORM_AS_OF}): an RFC 3339 time, sent as written. Empty
    *  or absent sends no parameter. The broker refuses a cut beside any scope but `read`. */
   readonly asOf?: string | undefined;
+  /** Sends `approve=true` on a trade that opens a box sign-in's approve request. */
+  readonly approveRequest?: boolean;
   /**
    * The key the minted token is bound to, where it is not {@link key}: a read trade whose proof
    * key holds a launcher credential, as a person's box key and a device login's key do, sends a
@@ -317,6 +329,7 @@ export class BrokerTokenClient {
   readonly #launcherCredential: boolean;
   readonly #scope: string;
   readonly #asOf: string;
+  readonly #approveRequest: boolean;
   readonly #renewBeforeMs: number;
   readonly #now: () => number;
   readonly #attemptMs: number;
@@ -371,6 +384,7 @@ export class BrokerTokenClient {
     this.#launcherCredential = options.launcherCredential ?? true;
     this.#scope = options.scope ?? "";
     this.#asOf = options.asOf ?? "";
+    this.#approveRequest = options.approveRequest === true;
     this.#renewBeforeMs = options.renewBeforeMs ?? DEFAULT_RENEW_BEFORE_MS;
     this.#now = options.now ?? Date.now;
     this.#attemptMs = options.attemptMs ?? TRADE_ATTEMPT_MS;
@@ -743,7 +757,11 @@ export class BrokerTokenClient {
    * holder key beside it where it has one, answered as an access token (`#read`).
    */
   async #exchange(subject: SubjectToken, signal: AbortSignal | undefined): Promise<BrokerToken> {
-    const { endpoint, answered, raw } = await this.#grant(subject, signal, {});
+    const { endpoint, answered, raw } = await this.#grant(
+      subject,
+      signal,
+      this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}
+    );
     return this.#read(endpoint, answered, raw);
   }
 
@@ -923,6 +941,25 @@ export class BrokerTokenClient {
         );
       }
     }
+    const request = answered["approve_request"];
+    const approveRequest =
+      typeof request === "object" &&
+      request !== null &&
+      "state" in request &&
+      typeof request["state"] === "string"
+        ? {
+            state: request["state"],
+            ...("code" in request && typeof request["code"] === "string"
+              ? { code: request["code"] }
+              : {}),
+            ...("expires_at" in request && typeof request["expires_at"] === "string"
+              ? { expiresAt: request["expires_at"] }
+              : {}),
+            ...("verification_uri" in request && typeof request["verification_uri"] === "string"
+              ? { verificationUri: request["verification_uri"] }
+              : {}),
+          }
+        : null;
     return {
       // Lapsing on the real clock, which the held-secret registry forgets by.
       accessToken: holdSecret(answered.access_token, Date.now() + seconds * 1000),
@@ -930,6 +967,8 @@ export class BrokerTokenClient {
       expiresAt: new Date(this.#now() + seconds * 1000),
       credentialId: typeof answered["credential_id"] === "string" ? answered["credential_id"] : "",
       credentialExpiresAt,
+      scope: answered.scope ?? "",
+      approveRequest,
     };
   }
 

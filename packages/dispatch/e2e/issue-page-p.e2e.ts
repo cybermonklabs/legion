@@ -1,5 +1,5 @@
+import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
-import { statusGlyph } from "../web/src/features/issue-page/issue-status";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
@@ -16,6 +16,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -452,7 +453,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await assertPageFits(page);
       if (width === IPHONE_13.width) {
         // A dialog a header control opens keeps the page's floors at 390 px: 16 px type in its
-        // fields, so a phone does not zoom into them, and 44 px buttons (`web/src/styles.css`).
+        // fields, so a phone does not zoom into them, and, with touch on, 44 px buttons
+        // (`web/src/styles.css`). With a mouse its buttons take the size their own classes give
+        // them, so the iphone project reads the 44 px.
         await header.getByRole("button", { exact: true, name: "Request changes" }).click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
         await expect(requestChanges, "Request changes opened no dialog at 390 px").toBeVisible();
@@ -469,10 +472,12 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           heights.length,
           "the Request changes dialog draws no button at 390 px"
         ).toBeGreaterThan(0);
-        expect(
-          heights.filter((height) => height < 44),
-          "a button of the Request changes dialog is under 44 px at 390 px"
-        ).toEqual([]);
+        if (!desktopProject) {
+          expect(
+            heights.filter((height) => height < 44),
+            "a button of the Request changes dialog is under 44 px at 390 px with touch on"
+          ).toEqual([]);
+        }
         await page.keyboard.press("Escape");
         await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
       }
@@ -500,8 +505,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await actionsMenuDrop(page),
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
-      // From 761 px to 1279 px each action of the open menu keeps `main`'s 44 px floor, as a
-      // menu a header control opens does.
+      // From 761 px to 1279 px each action of the open menu is 44 px tall by its own classes
+      // (`IssueActionsMenu.tsx`'s `min-h-11`, `min-[1280px]:min-h-0`), with a mouse as with
+      // touch: the 44 px floor itself holds only where a pointer is coarse.
       if (width === 1024) {
         const actionHeights = await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
@@ -1508,12 +1514,15 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       await expect(editor, "Enter left the title's editor open").toHaveCount(0);
     }
 
-    // A focus the page gives back to Edit title opens no editor: Details, opened from its
-    // control while Edit title holds the focus, gives the focus back to Edit title as Escape
-    // closes it, and a key typed then is no part of the title.
+    // A focus the page gives back to Edit title opens no editor: Details, opened by `Shift+M`
+    // while Edit title holds the focus, puts the focus on its Close, so Escape, closing it, gives
+    // the focus back to Edit title, and a key typed then is no part of the title. Not by the
+    // Details control: its own open leaves the focus where it is (decision 584), so nothing would
+    // give the focus back, and the row would pass with a focus that opens the editor.
     await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
-    await header.getByTestId("issue-details-control").click();
-    await expect(details(page), "Details' control opened no Details").toBeVisible();
+    await page.keyboard.press("Shift+M");
+    await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
+    await expectFocusInDetails(page, "Shift+M left the focus on Edit title, so none is given back");
     await page.keyboard.press("Escape");
     await expect(details(page), "Escape left Details open").toBeHidden();
     // The drawer hands the focus back in the frames after it closes, as `closeDetails` waits
@@ -1618,6 +1627,7 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
     if (page instanceof HTMLElement) page.style.minHeight = "2000px";
     window.scrollTo(0, 0);
   });
+  await nextFrames(page);
 }
 
 // Row (9): the band, which holds the identity and the title, stays when the page scrolls. On

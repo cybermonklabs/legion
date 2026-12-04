@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -48,16 +49,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// sessionsProxyKey is what each pane's ANTHROPIC_API_KEY holds, where the profile's
+// `apiKey: ANTHROPIC_API_KEY` reads it (writeProfile): a placeholder, plainly not a key. The
+// counting proxy puts the model key in its place in each request it forwards, so no pane holds the
+// key, and a session that prints its environment shows none.
+const sessionsProxyKey = "legion-e2e-the-counting-proxy-holds-the-key"
+
 // sessionsModelProxy is the way every pane reaches the model: a reverse proxy in front of the
-// gateway that counts each model request it forwards, so a run can say how many calls it made. It
-// keeps nothing of a request: no header, no body.
+// gateway that adds the model key to each request it forwards and counts each model request it
+// forwards, so a run can say how many calls it made. It keeps nothing of a request: no header, no
+// body, and no copy of the key between requests.
 type sessionsModelProxy struct {
 	url   string
 	calls atomic.Int64
 }
 
-// newSessionsModelProxy starts the proxy for the test's life.
-func newSessionsModelProxy(t *testing.T, gateway string) *sessionsModelProxy {
+// newSessionsModelProxy starts the proxy in front of gateway for the test's life, with the key
+// keyFile holds. It reads keyFile at each request (modelKey), since the script can write a new key
+// into it while runs go on, and puts that key in place of sessionsProxyKey in the request's
+// X-Api-Key and Authorization: a value that is the placeholder alone, or an Authorization of
+// `Bearer ` and the placeholder. A header that does not hold the placeholder goes on as it came. A
+// request it reads no key for is answered 502, with a body that names the file and why, and goes
+// no further.
+func newSessionsModelProxy(t *testing.T, gateway, keyFile string) *sessionsModelProxy {
 	t.Helper()
 	target, err := url.Parse(gateway)
 	if err != nil {
@@ -68,6 +82,20 @@ func newSessionsModelProxy(t *testing.T, gateway string) *sessionsModelProxy {
 	// A turn streams its answer: each event goes on as it arrives.
 	forward.FlushInterval = -1
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		key, err := modelKey(keyFile)
+		if err != nil {
+			http.Error(w, "the counting proxy forwards no request without the model key: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if req.Header.Get("X-Api-Key") == sessionsProxyKey {
+			req.Header.Set("X-Api-Key", key)
+		}
+		switch req.Header.Get("Authorization") {
+		case sessionsProxyKey:
+			req.Header.Set("Authorization", key)
+		case "Bearer " + sessionsProxyKey:
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/messages") {
 			p.calls.Add(1)
 		}
@@ -238,9 +266,13 @@ func (r *sessionsRun) seed() {
 			}
 			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
+			title := member.title
+			if title == "" {
+				title = r.s.project
+			}
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,
-				Title: "Approved version news sessions", Phase: member.phase, Generation: 1, Status: status,
+				Title: title, Phase: member.phase, Generation: 1, Status: status,
 				DispatchStatus: status, Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}
 			if member.parent != "" {
@@ -253,10 +285,17 @@ func (r *sessionsRun) seed() {
 			}
 			if member.phase != phase.Admitted {
 				number++
-				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+				pr := record.PullRequest{
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
-				}); err != nil {
+				}
+				if member.number != 0 {
+					pr.Number = member.number
+				}
+				if member.head != "" {
+					pr.HeadSHA = member.head
+				}
+				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
 				}
 			}
@@ -590,8 +629,11 @@ func plainStartRefusal(name string, entry, given int64) string {
 }
 
 // boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, and waits for every seeded claim's pane
-// to report ready. The seed is checked before the daemon starts (standAtTheirEntries).
+// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
+// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
+// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
+// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
+// the boot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
@@ -602,18 +644,27 @@ func (r *sessionsRun) boot() {
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts before it builds the runtime (prompts.New, in the
-		// plan), and no pane starts before the runtime exists.
+		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
+		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
+		// before the runtime exists.
 		if r.arm == sessionsBase {
 			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
 				return nil, err
 			}
 		}
+		if r.beforePanes != nil {
+			if err := r.beforePanes(r.cfg.StateDir); err != nil {
+				return nil, err
+			}
+		}
 		return wired(ctx, listener, address, apps, repository, st, cached)
 	}
-	o.workflowTokens = &workflowTokenRecorder{}
+	o.workflowTokens = r.workflowTokens
+	if o.workflowTokens == nil {
+		o.workflowTokens = &workflowTokenRecorder{}
+	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
-	r.deadline = time.Now().Add(sessionsRunBound)
+	r.deadline = time.Now().Add(r.s.bound)
 	for _, member := range r.members {
 		for _, role := range member.roles {
 			r.awaitReady(r.token(member, role))
@@ -643,10 +694,12 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 }
 
 // writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base holds no
-// copy of fails the arm, since a pane reading it would run a prompt of neither commit.
+// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
+// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
+// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
+// exists but cannot be read, or any other stat error, fails the arm.
 func (s *sessionsLive) writeBasePrompts(stateDir string) error {
-	written, differ := 0, 0
+	written, differ, left := 0, 0, 0
 	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
 		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
 		to := filepath.Join(stateDir, "prompts", pair[1])
@@ -658,8 +711,18 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := os.Stat(filepath.Join(from, rel)); err != nil {
-				return fmt.Errorf("the snapshot holds %s, which the base commit's prompts hold no copy of: %w", path, err)
+			_, err = os.Stat(filepath.Join(from, rel))
+			if errors.Is(err, fs.ErrNotExist) {
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				left++
+				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
+					filepath.Join("prompts", pair[1], rel), s.baseCommit)
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("the snapshot holds %s, and the base commit's copy of it cannot be read: %w", path, err)
 			}
 			return nil
 		}); err != nil {
@@ -690,7 +753,7 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			return err
 		}
 	}
-	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's\n",
-		written, s.baseCommit, stateDir, differ)
+	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
+		written, s.baseCommit, stateDir, differ, left)
 	return nil
 }

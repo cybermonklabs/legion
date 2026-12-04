@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -196,6 +197,13 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 
 	reading, stopReading := context.WithCancel(ctx)
 	var readers sync.WaitGroup
+	// A failure below ends the row before it stops the readers. This cleanup stops them then,
+	// before the test's own cleanups put the boot schema back under them, so none reads or logs
+	// past the row. It waits as runInstaller's cleanup does, and for the same reason.
+	t.Cleanup(func() {
+		stopReading()
+		readers.Wait()
+	})
 	var versionsSeen sync.Map
 	tree, err := pmdoc.ParseRendering("Intro.\n")
 	if err != nil {
@@ -249,40 +257,33 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 		default:
 		}
 	}}
-	installing, stopInstalling := context.WithCancel(ctx)
-	var reinstalls sync.WaitGroup
-	reinstalls.Add(1)
-	go func() {
-		defer reinstalls.Done()
-		installer.Run(installing)
-	}()
-	for round := range 40 {
-		version := built - 1
-		if round%2 == 0 {
-			version = built
-			flip(built, "live")
-		} else {
-			flip(built-1, "gone")
+	runInstaller(t, ctx, installer, func() {
+		for round := range 40 {
+			version := built - 1
+			if round%2 == 0 {
+				version = built
+				flip(built, "live")
+			} else {
+				flip(built-1, "gone")
+			}
+			// What the hub's wake says: look again. A signal already buffered is folded into the
+			// one there, as Hub.Wake folds its own.
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			// Each flip is installed before the next is written, so the readers read through a
+			// reinstall every round however long one read of the store takes on a loaded machine;
+			// a fixed pause between flips let the installer read only one of them there. The flip
+			// moves what the process serves, so the read that installs it runs OnSwitch.
+			testwait.Receive(t, fmt.Sprintf("round %d: the installer's switch (OnSwitch) to version %d, which the round's flip wrote", round, version), switched)
+			if installed := pmdoc.SchemaVersion(); installed != version {
+				t.Fatalf("round %d: the installer switched to version %d, want version %d, which the round's flip wrote", round, installed, version)
+			}
 		}
-		// What the hub's wake says: look again. A signal already buffered is folded into the
-		// one there, as Hub.Wake folds its own.
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-		// Each flip is installed before the next is written, so the readers read through a
-		// reinstall every round however long one read of the store takes on a loaded machine;
-		// a fixed pause between flips let the installer read only one of them there. The flip
-		// moves what the process serves, so the read that installs it runs OnSwitch.
-		testwait.Receive(t, fmt.Sprintf("round %d: the installer's switch (OnSwitch) to version %d, which the round's flip wrote", round, version), switched)
-		if installed := pmdoc.SchemaVersion(); installed != version {
-			t.Fatalf("round %d: the installer switched to version %d, want version %d, which the round's flip wrote", round, installed, version)
-		}
-	}
-	stopInstalling()
-	reinstalls.Wait()
+	})
 	stopReading()
-	readers.Wait()
+	testwait.Returns(t, "the schema's readers to return once their context ended", readers.Wait)
 
 	var seen []int
 	versionsSeen.Range(func(version, _ any) bool {
@@ -311,13 +312,11 @@ func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Con
 	}
 	before := pmdoc.SchemaJSON()
 	const retry = 20 * time.Millisecond
-	running, stop := context.WithCancel(ctx)
-	defer stop()
-	unreachable := &unreachableStore{readRecord{end: stop}}
-	installer := &Installer{Store: unreachable, Retry: retry}
-	testwait.Returns(t, fmt.Sprintf("the end of the installer's run on a store that cannot be read, which the store makes at its read %d: "+
-		"an installer that does not read that store again never gets there", endingRead), func() { installer.Run(running) })
-	requireReadAgainAfter(t, "a store that cannot be read", unreachable.reads, retry)
+	fake := clocktest.New(time.Date(2026, time.November, 23, 0, 0, 0, 0, time.UTC))
+	unreachable := &unreachableStore{clock: fake, reads: make(chan time.Time, storeReadsKept)}
+	runInstaller(t, ctx, &Installer{Store: unreachable, Retry: retry, Clock: fake}, func() {
+		requireReadAgainAfter(t, "a store that cannot be read", fake, unreachable.reads, retry)
+	})
 	if string(pmdoc.SchemaJSON()) != string(before) {
 		t.Errorf("a read that failed changed the installed schema")
 	}
@@ -332,16 +331,14 @@ func requireARefusedValueKeepsTheValueAndIsReadAgain(t *testing.T, ctx context.C
 	t.Helper()
 	before := pmdoc.SchemaJSON()
 	setStoreVersion(t, ctx, pool, 0)
-	// OnSwitch runs on Run's goroutine, and the count is read once that goroutine has ended.
 	switches := 0
 	const retry = 20 * time.Millisecond
-	running, stop := context.WithCancel(ctx)
-	defer stop()
-	counted := &countedStore{readRecord: readRecord{end: stop}, pool: pool}
-	installer := &Installer{Store: counted, Retry: retry, OnSwitch: func() { switches++ }}
-	testwait.Returns(t, fmt.Sprintf("the end of the installer's run on a store whose schema fails validation, which the store makes at its read %d: "+
-		"an installer that does not read that store again never gets there", endingRead), func() { installer.Run(running) })
-	requireReadAgainAfter(t, "a store whose schema fails validation", counted.reads, retry)
+	fake := clocktest.New(time.Date(2026, time.November, 23, 0, 0, 0, 0, time.UTC))
+	counted := &countedStore{pool: pool, clock: fake, reads: make(chan time.Time, storeReadsKept)}
+	installer := &Installer{Store: counted, Retry: retry, Clock: fake, OnSwitch: func() { switches++ }}
+	runInstaller(t, ctx, installer, func() {
+		requireReadAgainAfter(t, "a store whose schema fails validation", fake, counted.reads, retry)
+	})
 	if string(pmdoc.SchemaJSON()) != string(before) {
 		t.Errorf("a schema that fails validation was installed")
 	}
@@ -351,19 +348,60 @@ func requireARefusedValueKeepsTheValueAndIsReadAgain(t *testing.T, ctx context.C
 	setStoreVersion(t, ctx, pool, built)
 }
 
-// requireReadAgainAfter holds reads, the moments an installer read a store it could not install
-// from, to a second read and more, each at least retry after the one before.
-func requireReadAgainAfter(t *testing.T, what string, reads []time.Time, retry time.Duration) {
+// runInstaller runs installer on a goroutine of its own while check runs, then ends its context
+// and waits through the shared wait for Run to return, so nothing it does lands after this.
+//
+// A check that fails ends the row before that. The cleanup this registers ends Run then and waits
+// for it to return, before the test's own cleanups put the boot schema back and drop the store.
+// That wait is no wait of testwait's: a wait of testwait's that gave up leaves the cleanups the
+// margin before the binary's deadline, where every wait of testwait's asks once and fails, so one
+// there would fail the row a second time and leave Run running. Run returns once the read of the
+// store it is in returns, a read under the context the cleanup ended, and go test's alarm ends a
+// wait for one that never does, printing every goroutine's stack.
+func runInstaller(t *testing.T, ctx context.Context, installer *Installer, check func()) {
 	t.Helper()
-	if len(reads) < 2 {
-		t.Errorf("%s was read %d times before the installer's run returned, at a %v retry, want it read again", what, len(reads), retry)
-	}
-	for index := 1; index < len(reads); index++ {
-		if gap := reads[index].Sub(reads[index-1]); gap < retry {
-			t.Errorf("read %d of %s came %v after the read before it, want at least the retry interval %v (%d reads before the run returned): a retry that does not wait reads that store as fast as it fails",
-				index+1, what, gap, retry, len(reads))
-			break
+	running, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		installer.Run(running)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+	check()
+	stop()
+	testwait.Receive(t, "the installer's Run to return once its context ended", done)
+}
+
+// readsAgain is how many times requireReadAgainAfter has an installer read a store again: about
+// as many as these rows held when they ran the installer on the wall clock, for 300 ms at a 20 ms
+// retry, each read again at least the retry interval after the one before.
+const readsAgain = 15
+
+// requireReadAgainAfter holds an installer that could not install from a store to reading it
+// again readsAgain times, each once retry has passed on its clock since the read before, and not
+// before: after each read the retry is armed for retry after that read, no read comes while the
+// retry is pending, and the next read comes once the clock reaches it. reads carries the moment
+// of each read on that clock.
+func requireReadAgainAfter(t *testing.T, what string, fake *clocktest.Fake, reads <-chan time.Time, retry time.Duration) {
+	t.Helper()
+	last := testwait.Receive(t, what+" to be read", reads)
+	for again := 1; again <= readsAgain; again++ {
+		fake.AwaitArmedAt(t, fmt.Sprintf("read %d of %d again of %s", again, readsAgain, what), last.Add(retry))
+		select {
+		case early := <-reads:
+			t.Fatalf("%s was read again %v after the read before it, before its retry interval %v (read %d of %d again): a retry that does not wait reads that store as fast as it fails",
+				what, early.Sub(last), retry, again, readsAgain)
+		default:
 		}
+		fake.Advance(retry)
+		next := testwait.Receive(t, fmt.Sprintf("%s to be read again once the retry interval passed (read %d of %d again)", what, again, readsAgain), reads)
+		if gap := next.Sub(last); gap < retry {
+			t.Fatalf("read %d of %d again of %s came %v after the read before it on the installer's clock, want at least the retry interval %v", again, readsAgain, what, gap, retry)
+		}
+		last = next
 	}
 }
 
@@ -511,50 +549,41 @@ func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
 	return value
 }
 
-// endingRead is the read of unreachableStore or countedStore that ends the installer's run: the
-// third, so the reads the test holds take in two retries, the one after the first read and the
-// one after a retry.
-const endingRead = 3
+// storeReadsKept is how many read moments a recording store keeps unread; a read past them is
+// not recorded rather than blocking the installer, and the reads kept already name the defect.
+const storeReadsKept = 8
 
-// readRecord is what unreachableStore and countedStore keep of their reads: when each was made
-// (reads), and the end of the installer's run (end, which cancels Run's context), which record
-// calls at the endingRead-th read. Run reads the store on a goroutine of its own, and the test
-// reads the record once that goroutine has ended, so the record needs no lock.
-type readRecord struct {
-	reads []time.Time
-	end   context.CancelFunc
-}
-
-// record notes a read made now, and ends the installer's run where it is the endingRead-th.
-func (r *readRecord) record() {
-	r.reads = append(r.reads, time.Now())
-	if len(r.reads) == endingRead {
-		r.end()
-	}
-}
-
-// unreachableStore is a store no read reaches, which records when each read of it was made and
-// ends the installer's run at its endingRead-th read (readRecord).
+// unreachableStore is a store no read reaches, which sends the moment of each read of it, on
+// clock, to reads. Run reads it on a goroutine of its own.
 type unreachableStore struct {
-	readRecord
+	clock *clocktest.Fake
+	reads chan time.Time
 }
 
 var errUnreachable = errors.New("the store is unreachable")
 
 func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
-	s.record()
+	recordRead(s.reads, s.clock.Now())
 	return nil, errUnreachable
 }
 
-// countedStore is the store's pool, which records when each read of it began and ends the
-// installer's run at its endingRead-th read (readRecord). That read fails, since the context it
-// begins its transaction on is Run's; the test holds only when it began.
+// countedStore is the store's pool, which sends the moment each read of it began, on clock, to
+// reads. Run reads it on a goroutine of its own.
 type countedStore struct {
-	readRecord
-	pool *store.Pool
+	pool  *store.Pool
+	clock *clocktest.Fake
+	reads chan time.Time
 }
 
 func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	s.record()
+	recordRead(s.reads, s.clock.Now())
 	return s.pool.BeginTx(ctx, options)
+}
+
+// recordRead sends at to reads, or records nothing once reads holds storeReadsKept unread.
+func recordRead(reads chan<- time.Time, at time.Time) {
+	select {
+	case reads <- at:
+	default:
+	}
 }

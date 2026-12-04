@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -63,10 +66,26 @@ func TestNoStatementDeletesANodeOrATuple(t *testing.T) {
 		t.Fatalf("walk the Go files under %s: %v", filepath.Join(root, "packages"), err)
 	}
 	// A constant is read from every file of its package, so a directory is parsed whole before
-	// its files are scanned, and dropped after: the tree's syntax is never held at once.
+	// its files are scanned, and dropped after: the tree's syntax is never held at once. The
+	// directories are scanned at once, each by a scan of its own (scanDirectory), and what each
+	// found is taken in the order of the directories, so the counts and the failures read the
+	// same whichever scan finished first.
+	directories := slices.Sorted(maps.Keys(byDirectory))
+	scans := make([]directoryScan, len(directories))
+	inParallel(len(directories), func(index int) {
+		scans[index] = scanDirectory(root, byDirectory[directories[index]])
+	})
 	goFiles := 0
-	for _, directory := range slices.Sorted(maps.Keys(byDirectory)) {
-		goFiles += scan.readDirectory(t, root, byDirectory[directory])
+	for _, directory := range scans {
+		for _, unparsed := range directory.unparsed {
+			t.Error(unparsed)
+		}
+		if directory.err != nil {
+			t.Fatal(directory.err)
+		}
+		goFiles += directory.goFiles
+		scan.tested += directory.tested
+		maps.Copy(scan.found, directory.found)
 	}
 	migrations := scan.readMigrations(t, root)
 
@@ -184,8 +203,11 @@ var storeRowRemoval = regexp.MustCompile(`(?i)\b(` +
 	`(?:delete\s+from\s+(?:only\s+)?` +
 	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?` + removalTable + `(?:\s*\*)?\s*,\s*)*(?:only\s+)?` +
 	`|drop\s+table\s+(?:if\s+exists\s+)?(?:` + removalTable + `\s*,\s*)*)` +
-	`(?:` + removalName + `\s*\.\s*){0,2}(?:graph_(?:nodes|tuples)|(?-i:"graph_(?:nodes|tuples)"))` +
+	`(?:` + removalName + `\s*\.\s*){0,2}(?:` + storeTables + `|(?-i:"` + storeTables + `"))` +
 	`)(?:\s*(?:[^a-z0-9_$.\s]|\z)|\s+[^.\s])`)
+
+// storeTables is the store's two tables, as storeRowRemoval and storeTableName match them.
+const storeTables = `graph_(?:nodes|tuples)`
 
 // storeRemoval is one statement found that takes rows out of the store: the file, from the
 // repository's root, the line its verb is on, and the clause as the scan read it.
@@ -230,10 +252,22 @@ func (piece segment) slice(from, to int) segment {
 	return part
 }
 
+// storeTableName is the run of text every statement storeRowRemoval matches holds: graph_nodes
+// or graph_tuples, in any case, as storeRowRemoval reads them (storeTables).
+var storeTableName = regexp.MustCompile(`(?i)` + storeTables)
+
 // storeRemovalsIn is every statement of value that takes rows out of the store, once its SQL
 // comments are gone, each on the line of the piece its verb is in. A statement wholly inside a
 // borrowed piece is left to the scan of the place that piece is written.
 func storeRemovalsIn(value built) []storeRemoval {
+	text := value.text()
+	// A removal names graph_nodes or graph_tuples (storeTableName) in the text that
+	// pgmigrate.WithoutComments leaves. WithoutComments only turns the bytes of a comment into
+	// spaces, and no space is part of that run, so it cannot make the run where text holds none:
+	// a text that does not hold it holds no removal, and is not read further.
+	if !storeTableName.MatchString(text) {
+		return nil
+	}
 	starts := make([]int, len(value))
 	length := 0
 	for i, piece := range value {
@@ -242,7 +276,7 @@ func storeRemovalsIn(value built) []storeRemoval {
 	}
 	// pgmigrate.WithoutComments blanks each comment byte for byte, a line break kept, so an offset
 	// into statement is one into the pieces, and reads a dollar quote's body as SQL too.
-	statement := pgmigrate.WithoutComments(value.text())
+	statement := pgmigrate.WithoutComments(text)
 	var removals []storeRemoval
 	for _, match := range storeRowRemoval.FindAllStringSubmatchIndex(statement, -1) {
 		start, end := match[2], match[3]
@@ -391,22 +425,49 @@ func newScannedFile(path string, syntax *ast.File, pkg *scannedPackage) *scanned
 	return file
 }
 
+// directoryScan is what the scan of one directory found: how many Go files it read, how many
+// strings it tested, each statement that takes rows out of the store, the failure of each file
+// that does not parse, and the error that stopped it, if one did.
+type directoryScan struct {
+	goFiles  int
+	tested   int
+	found    map[storeRemoval]bool
+	unparsed []error
+	err      error
+}
+
+// scanDirectory reads the Go files of one directory (readDirectory) with a scan of its own. No
+// file reads a name that another directory declares, so the scan's constants and local
+// variables are those of the directory alone, and what it finds is what one scan of the whole
+// tree finds there. The scan and the syntax it holds are dropped when it returns, so a goroutine
+// that scans one directory after another holds one directory's syntax at a time.
+func scanDirectory(root string, paths []string) directoryScan {
+	scan := newRemovalScan()
+	goFiles, unparsed, err := scan.readDirectory(root, paths)
+	return directoryScan{goFiles: goFiles, tested: scan.tested, found: scan.found, unparsed: unparsed, err: err}
+}
+
 // readDirectory parses the Go files of one directory, the package or packages it holds, and
-// scans each file, answering how many it read. A file that does not parse fails the test, as a
-// build of its package would, and is not scanned.
-func (s *removalScan) readDirectory(t *testing.T, root string, paths []string) int {
-	t.Helper()
+// scans each file, answering how many it read. A file that does not parse is a failure, as a
+// build of its package would be, and is not scanned: the second answer holds each such
+// failure, in the order of paths. A file it cannot read or name ends the read with an error.
+// It calls no method of a test's t, so it runs on any goroutine.
+func (s *removalScan) readDirectory(root string, paths []string) (int, []error, error) {
 	packages := map[string]*scannedPackage{}
 	var files []*scannedFile
+	var unparsed []error
 	for _, path := range paths {
 		source, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+			return 0, unparsed, fmt.Errorf("read %s: %w", path, err)
 		}
-		relative := repositoryPath(t, root, path)
+		relative, err := repositoryPath(root, path)
+		if err != nil {
+			return 0, unparsed, err
+		}
 		syntax, err := parser.ParseFile(s.files, relative, source, 0)
 		if err != nil {
-			t.Errorf("%s does not parse, so no build of its package does either: %v", relative, err)
+			unparsed = append(unparsed, fmt.Errorf("%s does not parse, so no build of its package does either: %w", relative, err))
 			continue
 		}
 		pkg := packages[syntax.Name.Name]
@@ -419,7 +480,7 @@ func (s *removalScan) readDirectory(t *testing.T, root string, paths []string) i
 	for _, file := range files {
 		s.scanFile(file)
 	}
-	return len(files)
+	return len(files), unparsed, nil
 }
 
 // readMigrations scans the text of every migration of the store, answering how many it read.
@@ -437,7 +498,10 @@ func (s *removalScan) readMigrations(t *testing.T, root string) int {
 		}
 		read++
 		s.tested++
-		relative := repositoryPath(t, root, path)
+		relative, err := repositoryPath(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, removal := range storeRemovalsIn(built{{text: string(source), line: 1, multiline: true}}) {
 			removal.path = relative
 			s.found[removal] = true
@@ -923,12 +987,28 @@ func goWorkRoot(t *testing.T) string {
 	}
 }
 
-// repositoryPath is path from the repository's root, with forward slashes, as a failure names it.
-func repositoryPath(t *testing.T, root, path string) string {
-	t.Helper()
+// repositoryPath is path from root, with forward slashes, as a failure names it.
+func repositoryPath(root, path string) (string, error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
-		t.Fatalf("name %s under %s: %v", path, root, err)
+		return "", fmt.Errorf("name %s under %s: %w", path, root, err)
 	}
-	return filepath.ToSlash(relative)
+	return filepath.ToSlash(relative), nil
+}
+
+// inParallel calls work once for each index below n, on runtime.GOMAXPROCS(0) goroutines, and
+// returns once every call has returned. A call runs off the test's goroutine, so it calls no
+// method of the test's t: it keeps what it found at its index, and the test reads the indexes in
+// order after, so what the test reports does not depend on which call finished first.
+func inParallel(n int, work func(index int)) {
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), n) {
+		workers.Go(func() {
+			for index := int(next.Add(1)) - 1; index < n; index = int(next.Add(1)) - 1 {
+				work(index)
+			}
+		})
+	}
+	workers.Wait()
 }

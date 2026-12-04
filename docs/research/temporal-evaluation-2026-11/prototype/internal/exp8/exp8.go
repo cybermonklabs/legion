@@ -182,7 +182,7 @@ func waitUntilWaiting(ctx context.Context, pool dbos.Pool, cfg dbosx.WorkerConfi
 			workflow.ExecutorID == cfg.ExecutorID
 		for _, step := range steps {
 			if step.Name == recvStepName {
-				waiting = false // the wait is over: the message was consumed
+				waiting = false
 			}
 		}
 		if waiting && hasStep(steps, sleepStepName) {

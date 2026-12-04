@@ -1,8 +1,9 @@
-import { type DispatchHrefItem, decodeBlockId, itemFromSearch } from "@legion/contracts";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
 import type { Ask, Comment, MessageRead } from "../../api/types";
-import { buildIssuePath, type IssueRoute } from "../refs/routes";
-import { agentsOnlyIds } from "./agents-only";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
 import { blockNodeId } from "./statement-rules";
@@ -13,8 +14,8 @@ import { blockNodeId } from "./statement-rules";
  * Every address the old page's nine tabs answered still resolves, and this module is the one
  * place that says what each one opens: which preset, which document is opened in place of the
  * outline, which node the page unfolds the path to and puts the focus on, whether the node menu
- * is open, and which version is pinned. `refs/routes.ts` still parses the address; this reads the
- * route it answers.
+ * is open, and which version is pinned. `refs/page-routes.ts` still parses the address; this
+ * reads the route it answers.
  *
  * It is pure and holds no React, so the page, the margin's panel and the unit tests all read an
  * address the same way.
@@ -32,8 +33,8 @@ export type AddressTarget =
    *  it (`?ask=`, `?comment=`), and the one its own route names (`/asks/<id>`, `/comments/<id>`,
    *  `/messages/<id>`). It is a node of the tree, which the page unfolds the path to and puts
    *  the focus on, wherever the item is anchored (R20), or, for a comment or message agents
-   *  wrote outside every thread a person wrote in, an entry of the panel's history
-   *  (`agentsOnlyItem`). */
+   *  or a person wrote that is a turn of a thread the history holds (`agents-only.ts`), an entry
+   *  of the panel's history (`historyItem`). */
   | { readonly kind: "item"; readonly id: string }
   /** The issue's children, by the issue's own key: the children's own address (`/children`,
    *  `t h`) names the first row of their group in the outline, which the page unfolds the path
@@ -222,21 +223,24 @@ export function issueAddress(
 }
 
 /**
- * The id `target` names where it is a comment or a message an agent wrote outside every thread
- * a person wrote in, which R20 lands in the panel's history rather than in the outline; undefined
- * for every other target, and while the reads that tell are not in (`agents-only.ts`). `asks`
- * is the asks read, which tells a reply under a question the outline draws from one under an
- * approval request, which it does not; a caller that has not read the asks passes `undefined`,
- * and a reply under any ask is then the outline's.
+ * The id `target` names where it is a turn of a thread the panel's history holds, which the page
+ * opens in that history rather than in the outline: a message of a thread the Legion daemon
+ * began, a person's reply in it included, or a comment of a thread tied to no text that no person
+ * wrote in (`agents-only.ts`). Undefined for every other target, and while the reads that tell
+ * are not in. `asks` is the asks read, which tells a reply under a question the outline draws
+ * from one under an approval request, which it does not; a caller that has not read the asks
+ * passes `undefined`, and a reply under any ask is then the outline's.
  */
-export function agentsOnlyItem(
+export function historyItem(
   target: AddressTarget | undefined,
-  comments: readonly Pick<Comment, "ask_id" | "author" | "id" | "reply_to">[] | undefined,
+  comments:
+    | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
+    | undefined,
   messages: readonly MessageRead[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): string | undefined {
   if (target?.kind !== "item") return undefined;
-  return agentsOnlyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
+  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
 }
 
 /** The chain from `root` down to the first node `wanted` answers for, the root first, or

@@ -21,6 +21,7 @@ import (
 // forward answers ErrWindowDeadline before anything is sent, and the stream holds nothing of it
 // once it has stored a marker the same connection sent after it.
 func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(t *testing.T) {
+	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))

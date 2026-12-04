@@ -1,37 +1,32 @@
 package cireconcile
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a reconcile pass calls,
+// fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
-// token mint, and over them the five reads this package makes -- a repository's identity, its
-// open pull requests, and a commit's check runs, check suites and commit statuses -- each paged
-// as GitHub pages them, each answered with an ETag of its own, and each recorded with the route
-// it was answered by.
+// token mint, and over them the three reads this package makes of a commit -- its check runs,
+// check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
+// of its own, and each recorded with the route it was answered by.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -41,29 +36,6 @@ import (
 type fakeGitHub struct {
 	t   *testing.T
 	mux *http.ServeMux
-	// clock is the passes' own clock (harness.clock), which stamps each query's start and end
-	// and the reset of each limit the stand-in answers, and which a query's answer moves on by
-	// the time GitHub takes over it (everyQueryTakes).
-	clock *clocktest.Fake
-	// recordClock is the clock the stand-in's client bounds each write of a limit GitHub answered
-	// on (githubapp.LimitRecordTimeout): a fake of its own, which only boundRecordLimits's refuse
-	// branch moves, to end the one write it holds once it has checked it, with nothing else armed
-	// on it then, so that write's bound never falls while a test holds it. On clock it would fall
-	// at every move a test makes past it while the write is in flight -- to a wait the pass armed,
-	// or to the pass's own bound -- and a limit GitHub answered as that bound fell would not reach
-	// the ledger (TestALimitAnsweredAsTheBoundFallsIsALimit). The client's rate-limit clock is
-	// recordClock with clock's moment (clocktest.WithNow, client): two fakes in one, sound only
-	// for the two uses githubapp makes of it, WithTimeout for that bound (limitRecordContext,
-	// client.go), reckoned from recordClock's own moment, and Now for a limit's wait (limitNow,
-	// deliveries.go), which clock answers. A use that mixed the two -- a deadline taken from Now
-	// and armed through WithDeadline, or a span reckoned from Now and armed as a timer -- would
-	// set one fake's moment against the other's, so a new use of that clock in githubapp needs
-	// this read again.
-	recordClock *clocktest.Fake
-	// held names each request the stand-in holds back (hold, holdQuery) as it is held: what a
-	// test waits on (testwait.Next) before it ends the pass's bound or cancels the pass's caller,
-	// so the pass ends while it waits on GitHub and never before it has asked.
-	held testwait.Stream[string]
 
 	mu        sync.Mutex
 	installID int64
@@ -72,64 +44,50 @@ type fakeGitHub struct {
 	// is not always the full_name the answer gives: a repository read under a name it has been
 	// renamed from answers with the name GitHub gives it now.
 	repos map[string]fakeRepository
-	// pulls, runs, suites and statuses are keyed by the owner/repo the request names, and runs,
-	// suites and statuses by "owner/repo@sha".
-	pulls    map[string][]fakePull
+	// runs, suites and statuses are keyed by "owner/repo@sha".
 	runs     map[string][]object
 	suites   map[string][]object
 	statuses map[string][]object
-	// fullRuns is the commits whose check runs answer every page with one full page encoded
-	// once, keyed as runs is (setFullCheckRunPages).
-	fullRuns map[string]fullPage
-	// tokenPermissions is what every token the stand-in mints from now on holds, as GitHub's
-	// mint answers it, and minted what each token it has minted holds: a read of commit statuses
-	// with a token that holds no Commit statuses is refused, as GitHub refuses it.
-	// refusedStatuses is the commits whose statuses are refused whatever the token holds, which
-	// is a grant of Commit statuses taken away while a token minted with it lives.
-	tokenPermissions map[string]string
-	minted           map[string]map[string]string
-	refusedStatuses  map[string]struct{}
+	// granted is the App installation's grant, which the installation lookup answers, as GitHub
+	// answers it beside the installation's id. A mint that asks for a permission beyond it is
+	// refused, and a token holds what its mint asked for, or the whole grant where the mint names
+	// no permission, as GitHub mints one. minted is what each token the stand-in has minted holds:
+	// a read of commit statuses with a token that holds no Commit statuses is refused, as GitHub
+	// refuses it. refusedStatuses is the commits whose statuses are refused whatever the token
+	// holds, which is a grant of Commit statuses taken away while a token minted with it lives.
+	granted         map[string]string
+	minted          map[string]map[string]string
+	refusedStatuses map[string]struct{}
 	// etags is the ETag the stand-in last answered each URL with, so a test can read one.
 	etags map[string]string
 	// requests is every request the stand-in received, oldest first.
 	requests []fakeRequest
 	// limitEverything answers every request as GitHub's rate limit; limitOnce answers that many
-	// more requests to one path so, and no others. reset is the moment the last such answer said
-	// the limit resets at.
+	// more requests to one path so, and no others.
 	limitEverything bool
 	limitOnce       map[string]int
-	reset           time.Time
 	// failOnce answers that many more requests to one path with GitHub's 502, which is no rate
 	// limit and no answer about anything: GitHub's own trouble (failNext).
 	failOnce map[string]int
-	// holds is the paths whose answers are held back, each with the channel release closes to let
-	// the requests held there go: how a test makes GitHub slower than the pass has left (hold).
-	holds map[string]chan struct{}
+	// stalls is how long one path's answer is held back before it is given, which is how a test
+	// makes GitHub slower than the pass's own bound (stall).
+	stalls map[string]time.Duration
+	// stalled is called as the stand-in begins holding an answer back (stall, stallQuery), which
+	// is the moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil
+	// calls nothing, and the answer waits out its stall or its caller's end.
+	stalled func()
+	// now is the test's clock for request timing. Nil keeps real request timing.
+	now func() time.Time
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
-	// The state the GraphQL stand-in holds beside the REST one (graphql_test.go): the queries
-	// it was asked, the heads whose Checks fields it refuses, the heads whose node or head
-	// commit it answers null, the pages of one repository it refuses whole, the rate limits it
-	// answers the next queries with, and the pages whose answers it holds back (holdQuery).
-	queries       []fakeQuery
-	refusedChecks map[string]struct{}
-	nulled        map[string]nulledHead
-	refusedPages  map[string]map[int]struct{}
-	graphQLLimits []graphQLLimit
-	heldQueries   map[string]chan struct{}
-	// queryTakes is how long every query's answer takes on the passes' clock, which is what a
-	// test of the pass's GraphQL pacing measures the pass against, and inFlight and mostInFlight
-	// how many queries the stand-in was answering at once, which for a pass that queries
-	// serially is one.
-	queryTakes   time.Duration
-	inFlight     int
-	mostInFlight int
-	// verbatim is the captured answer the next query about one repository is given byte for
-	// byte, and cursorsGiven what each cursor such an answer carried names, since GitHub's own
-	// cursor is opaque text this stand-in cannot write or read (answerQueryWith).
-	verbatim     map[string]string
-	cursorsGiven map[string]queryAfter
+	// countable makes every answer a route gives name GitHub's core counter and its reset, as
+	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
+	countable bool
+	// suspended is the App's other installations GitHub mints no token for, as it refuses one for
+	// a suspended installation: each id, as its path names it, and the account it is on
+	// (suspendInstallation). The installation list names each after the stand-in's own one.
+	suspended map[string]string
 }
 
 // fakeRepository is what GET /repos/{owner}/{repo} answers: the name GitHub itself gives the
@@ -142,18 +100,10 @@ type fakeRepository struct {
 	unreadable bool
 }
 
-// fakePull is one open pull request of GET /repos/{owner}/{repo}/pulls.
+// fakePull is one pull request's head a test seeds: its number and its head commit.
 type fakePull struct {
 	number int64
 	sha    string
-}
-
-// fullPage is a listing GitHub reports full however many of its pages are read: body, the answer
-// to every page, one full page and the listing's total_count encoded once, and size, how many
-// objects that page holds, the page size a read must ask for that page to be a full one.
-type fullPage struct {
-	body []byte
-	size int
 }
 
 // fakeRequest is one request the stand-in received: the URL is the path and query together, as
@@ -170,49 +120,38 @@ const (
 	installationRoute = "GET /repos/{owner}/{repo}/installation"
 	tokenRoute        = "POST /app/installations/{id}/access_tokens"
 	repositoryRoute   = "GET /repos/{owner}/{repo}"
-	pullsRoute        = "GET /repos/{owner}/{repo}/pulls"
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
-	graphQLRoute      = "POST /graphql"
 )
 
-func newFakeGitHub(t *testing.T, clock *clocktest.Fake) *fakeGitHub {
+func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
 	f := &fakeGitHub{
-		t:           t,
-		mux:         http.NewServeMux(),
-		clock:       clock,
-		recordClock: clocktest.New(harnessStart),
-		installID:   1,
-		repos:       map[string]fakeRepository{},
-		pulls:       map[string][]fakePull{},
-		runs:        map[string][]object{},
-		fullRuns:    map[string]fullPage{},
-		suites:      map[string][]object{},
-		statuses:    map[string][]object{},
-		// The permissions the installation lookup below answers, with metadata, which GitHub
-		// gives every token: no Commit statuses, so a pass reads no status unless a test grants
-		// one (setTokenPermissions).
-		tokenPermissions: map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
-		minted:           map[string]map[string]string{},
-		refusedStatuses:  map[string]struct{}{},
-		etags:            map[string]string{},
-		limitOnce:        map[string]int{},
-		failOnce:         map[string]int{},
-		holds:            map[string]chan struct{}{},
-		answerCodes:      map[string]int{},
-		refusedChecks:    map[string]struct{}{},
-		nulled:           map[string]nulledHead{},
-		refusedPages:     map[string]map[int]struct{}{},
-		heldQueries:      map[string]chan struct{}{},
-		cursorsGiven:     map[string]queryAfter{},
+		t:         t,
+		mux:       http.NewServeMux(),
+		installID: 1,
+		repos:     map[string]fakeRepository{},
+		runs:      map[string][]object{},
+		suites:    map[string][]object{},
+		statuses:  map[string][]object{},
+		// The installation's grant, with metadata, which GitHub grants every installation: no
+		// Commit statuses, so a pass reads no status unless a test grants it (setGrant).
+		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
+		minted:          map[string]map[string]string{},
+		refusedStatuses: map[string]struct{}{},
+		etags:           map[string]string{},
+		limitOnce:       map[string]int{},
+		failOnce:        map[string]int{},
+		stalls:          map[string]time.Duration{},
+		answerCodes:     map[string]int{},
+		suspended:       map[string]string{},
 	}
-	f.mux.HandleFunc(graphQLRoute, f.answerQuery)
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		_, known := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		installID := f.installID
+		granted := maps.Clone(f.granted)
 		f.mu.Unlock()
 		if !known {
 			// GitHub answers 404 for a repository the App is not installed on, which the client
@@ -223,20 +162,52 @@ func newFakeGitHub(t *testing.T, clock *clocktest.Fake) *fakeGitHub {
 		f.encode(w, map[string]any{
 			"id":          installID,
 			"app_slug":    "cireconcile-test",
-			"permissions": map[string]string{"checks": "read", "pull_requests": "read", "contents": "read"},
+			"permissions": granted,
 		})
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		_, suspended := f.suspended[r.PathValue("id")]
+		f.mu.Unlock()
+		if suspended {
+			http.Error(w, `{"message":"This installation has been suspended"}`, http.StatusForbidden)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			f.t.Errorf("read the access_tokens body: %v", err)
+			http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+			return
+		}
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		if len(body) > 0 {
+			if err := json.Unmarshal(body, &asked); err != nil {
+				http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+				return
+			}
+		}
+		f.mu.Lock()
+		permissions := maps.Clone(f.granted)
+		if len(asked.Permissions) > 0 {
+			for permission, access := range asked.Permissions {
+				if held := f.granted[permission]; held != access && (access != "read" || held != "write") {
+					f.mu.Unlock()
+					// GitHub refuses the whole mint when it asks for more than the installation grants.
+					http.Error(w, `{"message":"The permissions requested are not granted to this installation."}`, http.StatusUnprocessableEntity)
+					return
+				}
+			}
+			permissions = maps.Clone(asked.Permissions)
+		}
 		f.mints++
 		token := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), f.mints)
-		permissions := maps.Clone(f.tokenPermissions)
 		f.minted[token] = permissions
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		f.encode(w, map[string]any{
-			"token": token,
-			// The token's expiry is a stamp on the real clock that no verdict reads.
+			"token":       token,
 			"expires_at":  time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 			"permissions": permissions,
 		})
@@ -251,32 +222,52 @@ func newFakeGitHub(t *testing.T, clock *clocktest.Fake) *fakeGitHub {
 		}
 		f.answer(w, r, map[string]any{"full_name": repository.fullName, "id": repository.id})
 	})
-	f.mux.HandleFunc(pullsRoute, func(w http.ResponseWriter, r *http.Request) {
+	// The App's installations: the one that covers every repository the stand-in knows, and after
+	// it each suspended one (suspendInstallation). The list GET /app/installations answers under
+	// the App's JWT, and the repositories GET /installation/repositories answers under the first
+	// one's token.
+	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		pulls := f.pulls[r.PathValue("owner")+"/"+r.PathValue("repo")]
+		installID := f.installID
+		granted := maps.Clone(f.granted)
+		suspended := maps.Clone(f.suspended)
 		f.mu.Unlock()
-		payload := make([]map[string]any, 0, len(pulls))
-		for _, pull := range onePage(r, pulls) {
-			payload = append(payload, map[string]any{
-				"number": pull.number,
-				"state":  "open",
-				"head":   map[string]any{"sha": pull.sha},
+		if r.URL.Query().Get("page") != "1" {
+			f.encode(w, []any{})
+			return
+		}
+		installations := []any{map[string]any{
+			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
+			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
+		}}
+		for _, id := range slices.Sorted(maps.Keys(suspended)) {
+			number, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				f.t.Errorf("a suspended installation's id %q is no number: %v", id, err)
+			}
+			installations = append(installations, map[string]any{
+				"id": number, "app_id": 1, "app_slug": "cireconcile-test",
+				"account": map[string]any{"login": suspended[id]}, "permissions": granted,
 			})
 		}
-		f.answer(w, r, payload)
+		f.encode(w, installations)
+	})
+	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		var repositories []any
+		for _, repository := range f.repos {
+			repositories = append(repositories, map[string]any{"full_name": repository.fullName})
+		}
+		f.mu.Unlock()
+		if r.URL.Query().Get("page") != "1" {
+			repositories = nil
+		}
+		f.encode(w, map[string]any{"total_count": len(repositories), "repositories": repositories})
 	})
 	f.mux.HandleFunc(checkRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		runs := f.runs[commitKey(r)]
-		full, endless := f.fullRuns[commitKey(r)]
 		f.mu.Unlock()
-		if endless {
-			if perPage := queryNumber(r.URL.Query(), "per_page", 30); perPage != full.size {
-				f.t.Errorf("a read of %s asked for %d check runs a page, and the full page answering every page holds %d", r.URL.RequestURI(), perPage, full.size)
-			}
-			f.answerBody(w, r, full.body)
-			return
-		}
 		page := onePage(r, runs)
 		f.answer(w, r, map[string]any{"total_count": len(runs), "check_runs": page})
 	})
@@ -366,25 +357,25 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.failOnce[r.URL.Path] = left - 1
 		failed = true
 	}
-	var reset time.Time
-	if limited {
-		// A limit's reset is GitHub's own moment, to the second the header carries, stamped here
-		// on the passes' own clock, which the client reads the wait against
-		// (githubapp.WithRateLimitClock, client): the wait is the reset less that clock's moment,
-		// exactly.
-		reset = time.Unix(f.clock.Now().Add(90*time.Second).Unix(), 0)
-		f.reset = reset
-	}
-	released, held := f.holds[r.URL.Path]
+	stall := f.stalls[r.URL.Path]
+	stalled := f.stalled
 	status := f.answerCodes[r.URL.Path]
+	countable := f.countable
 	f.mu.Unlock()
-	if held {
-		// GitHub is slower to answer this than the pass has left. The answer waits until the test
-		// releases the path, or until the caller gives up on the request, which closes its context
-		// here: the pass's bound falling, or its caller cancelling it.
-		f.held.Add(r.URL.Path)
+	if countable {
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	}
+	if stall > 0 {
+		if stalled != nil {
+			stalled()
+		}
+		// GitHub is slower to answer this than the pass has left. The caller giving up on the
+		// request closes its context here, so the answer is abandoned at once rather than held
+		// until the wait is over, which would keep the server's own Close waiting at the end of
+		// the test.
 		select {
-		case <-released:
+		case <-time.After(stall):
 		case <-r.Context().Done():
 			return
 		}
@@ -392,7 +383,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if limited {
 		// GitHub's own answer to an exhausted rate limit.
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10))
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -420,11 +411,6 @@ func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any)
 		f.t.Errorf("encode the answer to %s: %v", r.URL.RequestURI(), err)
 		return
 	}
-	f.answerBody(w, r, body)
-}
-
-// answerBody is answer for a body encoded already (fullPage).
-func (f *fakeGitHub) answerBody(w http.ResponseWriter, r *http.Request, body []byte) {
 	digest := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
 	f.mu.Lock()
@@ -473,37 +459,13 @@ func queryNumber(values url.Values, name string, fallback int) int {
 	return number
 }
 
-// appKeyPEM is the PEM of the one App key every client of this test binary signs with: each
-// stand-in's and each replica's (fakeGitHub's client) and graphql_test.go's own. The stand-ins
-// check no signature (the token mint answers any App JWT, and githubtest.Server compares only a
-// bearer token), so one key changes no test's meaning, while a fresh 2048-bit key for every
-// harness and again for every replica costs 80 to 400 ms each. TestMain makes it before any test
-// runs, so no test's own time carries it.
-var appKeyPEM = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
-// obeying and recording the shared rate limits as every Dispatch process's client does. It reads
-// a limit's wait against the passes' clock and bounds the limit's write on recordClock
-// (clocktest.WithNow; recordClock says why), and its calls end at the test's give-up
-// (githubapptest.RequestDeadlineAtTheGiveUp), not at githubapp's own RequestTimeout: so a call
-// the stand-in holds (hold, holdQuery) ends where the test releases it, where the pass's bound or
-// a caller's deadline falls, or where the caller cancels it.
-func (f *fakeGitHub) client(limits githubapp.Limits) *githubapp.Client {
+// client is a githubapp.Client on a throwaway key, pointed at this stand-in, obeying and
+// recording the shared rate limits as every Dispatch process's client does, with options added.
+func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	text, err := appKeyPEM()
-	if err != nil {
-		f.t.Fatalf("generate App key: %v", err)
-	}
+	_, text := githubapptest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, githubapp.WithLimits(limits),
-		githubapp.WithRateLimitClock(clocktest.WithNow(f.recordClock, f.clock.Now)),
-		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t)))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
 	}
@@ -521,37 +483,12 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
 }
 
-// setPullRequests makes repository's open pull requests exactly these.
-func (f *fakeGitHub) setPullRequests(repository string, pulls ...fakePull) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pulls[repository] = pulls
-}
-
 // setCheckRuns makes the check runs of one commit exactly these, which changes the ETag of the
 // URL that lists them.
 func (f *fakeGitHub) setCheckRuns(repository, sha string, runs ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs[repository+"@"+sha] = runs
-	delete(f.fullRuns, repository+"@"+sha)
-}
-
-// setFullCheckRunPages makes every page of one commit's check runs answer with page, a full one,
-// and total as the listing's total_count: GitHub reporting a full page however many pages are
-// read, which a listing that does not end within maxPages is. The answer is the same for every
-// page, so it is encoded once, and a read of a hundred pages costs one encoding of a page rather
-// than a hundred. The GraphQL stand-in answers the commit as holding no check run; setCheckRuns
-// gives it runs of its own again.
-func (f *fakeGitHub) setFullCheckRunPages(repository, sha string, total int, page ...object) {
-	body, err := json.Marshal(map[string]any{"total_count": total, "check_runs": page})
-	if err != nil {
-		f.t.Fatalf("encode the full page of check runs: %v", err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.runs, repository+"@"+sha)
-	f.fullRuns[repository+"@"+sha] = fullPage{body: body, size: len(page)}
 }
 
 // setCheckSuites makes the check suites of one commit exactly these.
@@ -569,13 +506,13 @@ func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.statuses[repository+"@"+sha] = statuses
 }
 
-// setTokenPermissions makes every token the stand-in mints from now on hold exactly these
-// permissions, as GitHub's mint answers them: the permissions the App's installation grants. A
-// token minted before keeps the permissions it was minted with.
-func (f *fakeGitHub) setTokenPermissions(permissions map[string]string) {
+// setGrant makes the App's installation grant exactly these permissions from now on. The
+// installation lookup answers them, and a token minted from now on holds what its mint asks of
+// them. A token minted before keeps the permissions it was minted with.
+func (f *fakeGitHub) setGrant(permissions map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.tokenPermissions = maps.Clone(permissions)
+	f.granted = maps.Clone(permissions)
 }
 
 // refuseStatuses makes GitHub refuse one commit's statuses whatever the token holds: the query
@@ -609,46 +546,24 @@ func (f *fakeGitHub) failNext(path string) {
 	f.failOnce[path]++
 }
 
-// hold holds back every answer to path until the test releases it (release) or the request is
-// given up, as GitHub answering a poller more slowly than the pass has left does, and names each
-// such request on held as it is held. A path already held stays held as it was.
-func (f *fakeGitHub) hold(path string) {
-	f.mu.Lock()
-	holdIn(f.holds, path)
-	f.mu.Unlock()
-}
-
-// release answers path as fast as every other path again, and lets each request held there go
-// on to the answer its route gives.
-func (f *fakeGitHub) release(path string) {
-	f.mu.Lock()
-	releaseIn(f.holds, path)
-	f.mu.Unlock()
-}
-
-// holdIn holds back the answers at key of m, the paths (holds) or the pages (heldQueries) whose
-// answers are held, until releaseIn lets them go. A key already held stays held as it was. The
-// caller holds mu.
-func holdIn(m map[string]chan struct{}, key string) {
-	if _, held := m[key]; !held {
-		m[key] = make(chan struct{})
-	}
-}
-
-// releaseIn lets each request held at key of m go on to its answer, and holds key no longer. The
-// caller holds mu.
-func releaseIn(m map[string]chan struct{}, key string) {
-	if released, held := m[key]; held {
-		close(released)
-		delete(m, key)
-	}
-}
-
-// lastReset is the moment the stand-in's last rate-limited REST answer said the limit resets at.
-func (f *fakeGitHub) lastReset() time.Time {
+// stall holds back every answer to path by wait, as GitHub answering a poller slowly does. A
+// wait of zero answers it as fast as every other path again.
+func (f *fakeGitHub) stall(path string, wait time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.reset
+	if wait <= 0 {
+		delete(f.stalls, path)
+		return
+	}
+	f.stalls[path] = wait
+}
+
+// atStall makes the stand-in call stalled as it begins holding an answer back (stall,
+// stallQuery), before it waits.
+func (f *fakeGitHub) atStall(stalled func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stalled = stalled
 }
 
 // answerStatus answers every request to path with status and GitHub's short message for it,
@@ -734,10 +649,26 @@ func (f *fakeGitHub) installationID() int64 {
 	return f.installID
 }
 
+// suspendInstallation adds an installation of the App, of id, on account, for which GitHub mints
+// no token: the installation list names it, and a token mint for it is answered 403, as GitHub
+// answers one for a suspended installation.
+func (f *fakeGitHub) suspendInstallation(id int64, account string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.suspended[strconv.FormatInt(id, 10)] = account
+}
+
 // forgetRequests empties the request log, so what a test asserts on afterwards is what the
 // passes after it sent and nothing else.
 func (f *fakeGitHub) forgetRequests() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = nil
+}
+
+func (f *fakeGitHub) clockNow() time.Time {
+	if f.now != nil {
+		return f.now()
+	}
+	return time.Now()
 }

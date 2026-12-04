@@ -90,7 +90,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 //     with nothing to move. It is kept until the start or catch-up that named it reached an
 //     architect of that tree (Store.ForgetKeptDecisions, or the confirmation of the delivery
 //     holding it); one that reached none hands it over to a fresh catch-up
-//     (workflow.HandOverKept), so it is never left unclaimed while its tree has an architect to
+//     (workflow.Engine.HandOverKept), so it is never left unclaimed while its tree has an architect to
 //     tell. The root is read for the two answers that are the root's own: whether it waits for its
 //     slot, and the one parked-decision controller notice that names it, the decision, where in
 //     Dispatch, who made it, and what spec says of it.
@@ -217,10 +217,11 @@ type KeptApproval struct {
 // (SuperviseRequest.Kept, CatchUp.Kept) and is persisted with the delivery a claim queues it as,
 // which is what says which rows that delivery holds. A published catch-up tells exactly what it
 // named (Store.ForgetKeptDecisions), and a queued start's task tells it at its delivery's
-// confirmation. A start whose task reached no claim, and a catch-up a newer one supersedes, hand
-// every row over instead (workflow.HandOverKept): a fresh catch-up names them while the tree each
-// is owed to has an architect to tell, and otherwise they wait, KEPT, for the next start or
-// ready to name them.
+// confirmation, each but a kept approval that the told standing alone withholds from the text the
+// architect is given (workflow.KeptApprovalWithheld), whose row stays KEPT. A start whose task
+// reached no claim, and a catch-up a newer one supersedes, hand every row over instead
+// (workflow.Engine.HandOverKept): a fresh catch-up names them while the tree each is owed to has
+// an architect to tell, and otherwise they wait, KEPT, for the next start or ready to name them.
 //
 // The approval it names is the kept approval itself (KeptApproval), embedded: encoding/json
 // writes an embedded struct's own fields as fields of this one, so the stored shape is the
@@ -243,6 +244,24 @@ type KeptDecisions struct {
 // row it names, its original for a copy). A start needs none: its claim records the row with the
 // delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
+
+// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the dedupe key
+// its publish goes out on (Notice.Published, which a re-held copy shares with the row it copies),
+// before that publish and in a transaction of its own, when the text of that publish leaves out
+// the kept approval its row claims because the told standing alone withholds it
+// (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
+// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and each
+// re-held copy, writes the text again from the gates as they stand then, and the listener answers
+// a repeat of a key from the forward it stored for the first attempt that reached it, so the text
+// the architect read can be any attempt's up to the telling, not only the one the daemon saw
+// answered. Written before each publish, the mark stands for every such attempt that withheld the
+// approval, whatever answer came back. The row's payload cannot say it, since the text is written
+// again at each delivery and the row carries the payload it was queued with, and the gates cannot
+// say it later, since the owed digest can settle the step between the publish and the settle. The
+// settle of any row of a told key reads the mark and leaves the approval's row KEPT (the daemon's
+// settleTold). The daemon's withheldKept says what that leaves to a second telling, and the one
+// case in which it loses the approval.
+const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {

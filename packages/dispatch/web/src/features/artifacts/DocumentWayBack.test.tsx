@@ -13,7 +13,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 
@@ -339,6 +339,32 @@ test("a refused correction shows the server's own sentence", async () => {
     view.unmount();
     listArtifacts.mockRestore();
     renameArtifact.mockRestore();
+  }
+});
+
+// INFRA-3135. The focus follows the form: Correct title opens it with the focus in Title, and
+// Cancel closes it with the focus back on Correct title. By the keyboard the same: Enter on the
+// button opens it, and Enter in Title with the title as it stands closes it, the focus again on
+// the button that opened it rather than dropped on the page.
+test("Correct title puts the focus in Title, and closing the form gives it back to the button", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
   }
 });
 

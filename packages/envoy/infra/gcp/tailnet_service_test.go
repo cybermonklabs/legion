@@ -14,6 +14,7 @@ import (
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -148,7 +149,7 @@ func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServic
 		"tailscale": fakeTailnetTailscale, "sleep": fakeTailnetSleep,
 		"date": fakeTailnetDate, "timeout": fakeTailnetTimeout,
 	} {
-		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(fill.Replace(body)), 0o755))
+		require.NoError(t, testexec.WriteFile(filepath.Join(bin, name), []byte(fill.Replace(body)), 0o755))
 	}
 	r.set(t, "clock", strconv.Itoa(tailnetRigStart))
 	r.set(t, "limit", strconv.Itoa(1<<30))
@@ -297,7 +298,7 @@ func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	// Wait does not wait for it once the advertiser is gone, and records its PID.
 	sleep := "#!/bin/sh\nexec >/dev/null 2>&1\necho \"$(cat FAKE/clock) sleep $1\" >>FAKE/calls\necho $$ >FAKE/sleep-pid\nexec REALSLEEP 86400\n"
 	sleep = strings.NewReplacer("FAKE", r.fake, "REALSLEEP", realSleep).Replace(sleep)
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(r.fake), "bin", "sleep"), []byte(sleep), 0o755))
+	require.NoError(t, testexec.WriteFile(filepath.Join(filepath.Dir(r.fake), "bin", "sleep"), []byte(sleep), 0o755))
 	cmd := shellCommandUntilTheTestDeadline(t, "-c", tailnetAdvertiserScript(r.host))
 	cmd.Env = r.env()
 	var out bytes.Buffer
@@ -647,6 +648,8 @@ func TestTailnetServiceEnv(t *testing.T) {
 	key := env["TS_AUTHKEY"].ValueFrom.(*corev1.EnvVarSourceArgs).SecretKeyRef.(*corev1.SecretKeySelectorArgs)
 	require.Equal(t, pulumi.String("example-auth-key"), key.Name)
 	require.Equal(t, pulumi.String("TS_AUTHKEY"), key.Key)
+	require.NotContains(t, env, "TS_CLIENT_ID")
+	require.NotContains(t, env, "TS_AUDIENCE")
 	_, socks := env["TS_SOCKS5_SERVER"]
 	require.False(t, socks, "a SOCKS5 server nobody asked for")
 
@@ -654,6 +657,21 @@ func TestTailnetServiceEnv(t *testing.T) {
 	env = tailnetEnvOf(t, h)
 	require.Equal(t, "0.0.0.0:1055", tailnetEnvValue(t, env, "TS_SOCKS5_SERVER"))
 	require.Equal(t, "127.0.0.1:9012", tailnetEnvValue(t, env, "TS_LOCAL_ADDR_PORT"))
+
+	t.Run("identity", func(t *testing.T) {
+		keyEnv := tailnetServiceEnv(h)
+		h.authKeySecret, h.authKeyKey = "", ""
+		h.identity = &TailnetIdentityArgs{ClientID: "example-client", Audience: "example-audience"}
+		env := tailnetEnvOf(t, h)
+		require.NotContains(t, env, "TS_AUTHKEY")
+		require.Equal(t, "example-client?ephemeral=true&preauthorized=true", tailnetEnvValue(t, env, "TS_CLIENT_ID"), "TS_CLIENT_ID")
+		require.Equal(t, "example-audience", tailnetEnvValue(t, env, "TS_AUDIENCE"), "TS_AUDIENCE")
+		identityEnv := tailnetServiceEnv(h)
+		require.Len(t, identityEnv, len(keyEnv)+1)
+		require.Equal(t, pulumi.String("TS_CLIENT_ID"), identityEnv[0].(corev1.EnvVarArgs).Name)
+		require.Equal(t, pulumi.String("TS_AUDIENCE"), identityEnv[1].(corev1.EnvVarArgs).Name)
+		require.Equal(t, keyEnv[1:], identityEnv[2:], "all variables after the credential are unchanged")
+	})
 }
 
 // The serve configs, byte for byte: an HTTPS Service terminating TLS on 443 and proxying to an
@@ -707,14 +725,14 @@ func TestTailnetServiceProbes(t *testing.T) {
 	require.Equal(t, pulumi.StringArray{pulumi.String("/bin/sh"), pulumi.String("-c"), pulumi.String(tailnetPreStopScript(h))}, stop)
 }
 
-// Every container runs unprivileged as the pod's one uid.
-func TestTailnetServiceSecurityContexts(t *testing.T) {
-	pod := tailnetPodSecurity(999)
+// A restricted pod runs every container unprivileged as its one uid.
+func TestRestrictedSecurityContexts(t *testing.T) {
+	pod := restrictedPodSecurity(999)
 	require.Equal(t, pulumi.Int(999), pod.RunAsUser)
 	require.Equal(t, pulumi.Int(999), pod.RunAsGroup)
 	require.Equal(t, pulumi.Bool(true), pod.RunAsNonRoot)
 	require.Equal(t, pulumi.String("RuntimeDefault"), pod.SeccompProfile.(*corev1.SeccompProfileArgs).Type)
-	c := tailnetContainerSecurity()
+	c := restrictedContainerSecurity()
 	require.Equal(t, pulumi.Bool(false), c.AllowPrivilegeEscalation)
 	require.Equal(t, pulumi.StringArray{pulumi.String("ALL")}, c.Capabilities.(*corev1.CapabilitiesArgs).Drop)
 }

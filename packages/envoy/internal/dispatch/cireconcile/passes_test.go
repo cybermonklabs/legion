@@ -2,7 +2,7 @@ package cireconcile
 
 import (
 	"context"
-	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +20,11 @@ import (
 // a pass that finished and the pass's own line does not.
 
 // registerProcess writes the row processes.Register writes for a live server process, with a
-// heartbeat of the given age, and answers the instance id; a negative age puts the heartbeat that
-// far ahead. Written here rather than by calling Register because these tests need a heartbeat
-// older than the live window, or ahead of it, which a registration that keeps beating cannot
-// have. It names this build's owner lock protocol, as Register does: a row at the column's
-// default, 0, is an earlier build's arrival, whose insert waits for the owner lock gate
-// (fleetProcess in internal/dispatch/docs says why).
+// heartbeat of the given age, and answers the instance id. Written here rather than by calling
+// Register because these tests need a heartbeat older than the live window, which a registration
+// that keeps beating cannot have. It names this build's owner lock protocol, as Register does: a
+// row at the column's default, 0, is an earlier build's arrival, whose insert waits for the owner
+// lock gate (fleetProcess in internal/dispatch/docs says why).
 func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration) string {
 	t.Helper()
 	var instance string
@@ -74,10 +73,11 @@ func rowCount(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// recent is the passes of the last day as the API answers them.
+// recent is the passes of the last day as the API answers them, with the live window every server
+// the deployment builds judges a process by (processes.LiveWindow).
 func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	t.Helper()
-	passes, err := RecentPasses(t.Context(), pool)
+	passes, err := RecentPasses(t.Context(), pool, processes.LiveWindow)
 	if err != nil {
 		t.Fatalf("read the recent passes: %v", err)
 	}
@@ -136,7 +136,7 @@ func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (
 		}
 		once = true
 		close(let)
-		testwait.Receive(t, "the held lease's duty.Exclusive to return once its body was let go", done)
+		<-done
 	}
 	t.Cleanup(release)
 	return release, held, ran
@@ -177,44 +177,43 @@ func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
 // writing the row at the start of the pass rather than at its end -- a person who asks why
 // nothing has settled wants to know that a pass is running now, not only what the last one did.
 //
-// The pass here is held open by a GitHub that does not answer the second page of the repository.
+// The pass here is held open by a GitHub that does not answer the check runs of the head it reads.
 // The test waits for that request before reading its row or ending its bound: the row is opened
-// before the pass binds its writer or reads GitHub, so a running row alone is not the hold.
+// before the pass binds its writer or reads GitHub, so a running row alone is not the stall.
 // It runs under its lease exactly as the loop runs it (duty.Exclusive).
 func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
-	h.listHeads(heads(45)...)
-	// The process's heartbeat is staged ahead (stagedAhead), so the pass reads as running (its
-	// process live, processes.LiveWindow) at every read, which is not what this row is about.
-	instance := registerProcess(t, h.pool, -stagedAhead)
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
-	// The pass stays open until the test ends its bound on the harness's clock: the stand-in holds
-	// the second page's query until the request is given up, and the client's calls end only at
-	// the test's give-up (fakeGitHub.client). The row reads below occur while it holds it.
+	// The pass stays open until the test ends its fake deadline, or GitHub's real 20 s request
+	// timeout ends the held read. The row reads below occur inside that window.
 	h.reconciler.PassTimeout = 10 * time.Second
-	h.github.holdQuery(gitHubRepository, 1)
+	h.boundByTheTest()
+	h.github.stall(checkRunsPath, time.Minute)
+	stalled := make(chan struct{})
+	var once sync.Once
+	h.github.atStall(func() { once.Do(func() { close(stalled) }) })
 
-	began := h.clock.Now()
 	_, _, finished := holdLease(t, h.pool, h.reconciler.Pass)
-	held := testwait.Next(t, "GitHub to hold the pass's query for the second page", &h.github.held, func(string) bool { return true })
+	testwait.Receive(t, "GitHub holding the head's check runs open", stalled)
 	id := waitForRow(t, h.pool, instance)
 
 	running := waitForPass(t, h.pool, id, PassStateRunning)
 	if running.EndedAt != nil {
 		t.Errorf("a running pass has an end time of %v", running.EndedAt)
 	}
-	if running.Counts != nil || running.Cursor != nil {
-		t.Errorf("a running pass carries counts %+v and a cursor %+v, want neither until it ends", running.Counts, running.Cursor)
+	if running.Counts != nil {
+		t.Errorf("a running pass carries counts %+v, want none until it ends", running.Counts)
 	}
 	if running.Instance != instance {
 		t.Errorf("the row names instance %q, want this process's %q", running.Instance, instance)
 	}
 
 	// The pass ends on its own bound, and the same row then says so.
-	h.endBoundFrom(began, held)
-	testwait.Receive(t, "the pass to end on its bound at "+held, finished)
+	h.endBound()
+	<-finished
 	ended := passOf(t, recent(t, h.pool), id)
 	if ended.State != outcomeDeadline {
 		t.Fatalf("the pass ended %q, want %q: %+v", ended.State, outcomeDeadline, ended)
@@ -225,23 +224,19 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 // on a context of its own for exactly this case: the pass's own context is the thing that has
 // just expired, and a write made on it would land nowhere, leaving a row that reads as a pass
 // that vanished -- the one state that must mean a process died.
-//
-// GitHub holds the query for the second page until the request is given up, and the test ends
-// the pass's bound on the harness's clock once the stand-in holds that query, having checked that
-// the one deadline the pass armed is its bound, PassTimeout from its start (passCutByItsBound,
-// endBoundFrom): so the pass reads the first page whole and its own bound, the one its caller
-// set, ends it at the second, however fast the machine runs.
 func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
-	h.listHeads(heads(45)...)
+	// Not parallel: this is the real-timer deadline control. Its 2 s bound uses
+	// context.WithTimeout, and the pass must read the first head inside it.
+	h := newHarness(t, verdictAppID)
+	first, second := head(1), head(2)
+	h.github.setCheckRuns(gitHubRepository, first.sha, atHead(gitHubRepository, first.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	h.listHeads(first, second)
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = 2 * time.Second
-	h.github.holdQuery(gitHubRepository, 1)
+	h.github.stall(runsOf(second), time.Minute)
 
-	h.passCutByItsBound()
+	h.pass()
 
 	passes := recent(t, h.pool)
 	if len(passes) != 1 {
@@ -257,90 +252,20 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	if pass.Counts == nil {
 		t.Fatal("a pass its bound cut short recorded no counts")
 	}
-	// The one page it did read, which the log line reports as the same number.
-	if pass.Counts.Heads != pullsPerQuery {
-		t.Errorf("the row records %d heads, want the %d of the page the pass finished", pass.Counts.Heads, pullsPerQuery)
-	}
-	if pass.Counts.GraphQLQueries == 0 {
-		t.Errorf("the row records no GraphQL queries, and the pass asked for two pages: %+v", pass.Counts)
+	// The one head it did read, which the log line reports as the same number, of the two it took
+	// up.
+	if pass.Counts.Heads != 1 || pass.Counts.HeadsKnown != 2 {
+		t.Errorf("the row records %d heads read of %d taken up, want 1 of 2: %+v", pass.Counts.Heads, pass.Counts.HeadsKnown, pass.Counts)
 	}
 	if line := h.passLine(); line["heads"] != float64(pass.Counts.Heads) {
 		t.Errorf("the row records %d heads and the line %v: the row carries the count the line carries", pass.Counts.Heads, line["heads"])
 	}
-	// The cursor the next pass takes up: the page this one did not finish.
-	if pass.Cursor == nil || pass.Cursor.Repository != rowRepository {
-		t.Errorf("the row's cursor is %+v, want the repository the pass was cut short in", pass.Cursor)
+	// The head the bound fell on is left unread for the next pass, and the one read is recorded.
+	if read := h.ciReadSHA(gitHubRepository, second.number); read != "" {
+		t.Errorf("the head the bound fell on is stamped read at %s, want it unread for the next pass", read)
 	}
-}
-
-// The cursor the row records is the address the pass after it takes the order up at, field for
-// field. That address is a number -- the page's own name, one above the last head of the page
-// before it -- with the first pull request of the page the pass did not finish, whether the page
-// is read from the repository's REST listing, and whether its heads are already counted among
-// the repository's. An operator reading GET /api/v1/ci-reconcile/passes has to see what decides
-// where the next pass cuts its window.
-//
-// The pass here reads the first page from a query, is refused the query for the second, falls
-// back to the listing, and is cut short at the second head of that page. The pass after it
-// reads from exactly the number the row names.
-func TestThePassRecordNamesTheAddressTheNextPassTakesUp(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
-	// Forty-five heads are three pages of a query, and three windows of the REST listing.
-	all := heads(45)
-	h.listHeads(all...)
-	for _, pull := range all {
-		h.github.setCheckRuns(gitHubRepository, pull.sha,
-			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")),
-		)
-	}
-	// GitHub will not answer the query for the second page, so that page and the pages after it
-	// come from the repository's REST listing, which is what the cursor's rest records.
-	h.github.refusePage(gitHubRepository, 1)
-	instance := registerProcess(t, h.pool, 0)
-	h.reconciler.Instance = func() string { return instance }
-	h.reconciler.PassTimeout = 3 * time.Second
-	// GitHub is slower than the pass has left at the second head of that page.
-	cutAt := int64(pullsPerQuery) + 2
-	h.github.hold(runsOf(head(cutAt)))
-
-	h.passCutByItsBound()
-
-	cut := recent(t, h.pool)[0]
-	if cut.State != outcomeDeadline {
-		t.Fatalf("the pass recorded %q, want %q: GitHub held one of its heads past its bound: %+v", cut.State, outcomeDeadline, cut)
-	}
-	if cut.Cursor == nil {
-		t.Fatal("a pass its bound cut short recorded no cursor, so the row says nothing about where the next pass starts")
-	}
-	want := PassCursor{Repository: rowRepository, From: int64(pullsPerQuery) + 1, Number: cutAt, Rest: true, Counted: true}
-	if *cut.Cursor != want {
-		t.Fatalf("the row's cursor is %+v, want %+v: the page named by the number above the last head the query answered, the head the bound fell on, the listing that page is read from, and its heads already counted",
-			*cut.Cursor, want)
-	}
-
-	h.github.release(runsOf(head(cutAt)))
-	h.reconciler.PassTimeout = 0
-	askedBefore := len(h.github.received())
-
-	h.pass()
-
-	var wanted []int64
-	for head := cut.Cursor.Number; head <= int64(len(all)); head++ {
-		wanted = append(wanted, head)
-	}
-	if asked := h.headsAsked(askedBefore); !slices.Equal(asked, wanted) {
-		t.Fatalf("the pass after the bound read heads %v, want every head from %d, the number the row records, to the last: %v",
-			asked, cut.Cursor.Number, wanted)
-	}
-	line := h.passLine()
-	if got := number(t, line, "heads_known"); got != len(all) {
-		t.Errorf("the cycle reports %d heads known, want the %d open heads of the repository: the page the row records as counted was counted a second time: %v",
-			got, len(all), line)
-	}
-	if done := recent(t, h.pool)[0]; done.Cursor == nil || *done.Cursor != (PassCursor{}) {
-		t.Errorf("the pass that read the order out records the cursor %+v, want the zero cursor, which is the start of the order", done.Cursor)
+	if state := h.stateAt(gitHubRepository, first.number, first.sha); state == nil || len(state.Checks) != 1 {
+		t.Errorf("the head the pass read has the record %+v, want its one run", state)
 	}
 }
 
@@ -355,22 +280,23 @@ func TestThePassRecordNamesTheAddressTheNextPassTakesUp(t *testing.T) {
 // which is what the loop's own context does when the process is told to stop.
 func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
-	h.listHeads(heads(45)...)
+	h := newHarness(t, verdictAppID)
+	h.listHead()
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = 0
-	h.github.holdQuery(gitHubRepository, 1)
+	h.github.stall(checkRunsPath, time.Minute)
 
 	shutting, shutdown := context.WithCancel(h.ctx)
-	ended := h.startPass(shutting)
-	// The row the pass opened, which says the pass has started, and the page GitHub holds, which
-	// holds the pass there until its caller cancels it.
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		h.reconciler.Pass(shutting)
+	}()
+	// The row the pass opened, which says the pass has started; the stalled page holds it there.
 	id := waitForRow(t, h.pool, instance)
-	testwait.Next(t, "GitHub to hold the pass's query for the second page", &h.github.held, func(string) bool { return true })
 	shutdown()
-	testwait.Receive(t, "the pass to end once its caller cancelled it", ended)
+	<-ended
 
 	pass := passOf(t, recent(t, h.pool), id)
 	if pass.State != outcomeCancelled {
@@ -398,7 +324,7 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 // of its own.
 func TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
 
@@ -428,8 +354,7 @@ func TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation(t *testin
 // than only in a container log the restart rotated away.
 func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	before := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return before }
@@ -466,8 +391,7 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 // between two of them.
 func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
@@ -505,12 +429,9 @@ func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 // longer the newest.
 func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
-	// The killed process's heartbeat is staged ahead (stagedAhead), so its row is still live at the
-	// read and liveness cannot decide the open row in the newest rule's place.
-	killed := registerProcess(t, h.pool, -stagedAhead)
+	killed := registerProcess(t, h.pool, 0)
 	open := seedPass(t, h.pool, killed, time.Minute)
 
 	// The other process of the deployment, with a reconciler and a registry row of its own.
@@ -518,7 +439,7 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	replica := h.replica()
 	replica.Instance = func() string { return other }
 	release, _, finished := holdLease(t, h.pool, replica.Pass)
-	testwait.Receive(t, "the other process's pass inside the held lease to finish", finished)
+	<-finished
 	defer release()
 
 	passes := recent(t, h.pool)
@@ -556,13 +477,13 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 // running for ever.
 func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 
 	stopped := processes.LiveWindow + 5*time.Second
 	killed := registerProcess(t, h.pool, stopped)
 	open := seedPass(t, h.pool, killed, time.Minute)
 	release, taken, _ := holdLease(t, h.pool, nil)
-	testwait.Receive(t, "the test's hold to take the ci-reconcile lease", taken)
+	<-taken
 	defer release()
 
 	held, err := duty.LeaseHeld(t.Context(), h.pool, Lease)
@@ -591,8 +512,7 @@ func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *te
 // exists -- and a row naming no process could be read neither as running nor as ended.
 func TestAPassBeforeItsProcessIsRegisteredRecordsNothing(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
-	h.seedProjectDefault(rowRepository)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.reconciler.Instance = func() string { return "" }
 

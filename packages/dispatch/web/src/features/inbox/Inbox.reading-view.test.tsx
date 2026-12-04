@@ -559,10 +559,10 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
     expect(view.contains(document.activeElement)).toBe(true);
 
-    // `x` marks the row the view shows, and the view says so: its own checkbox and the bar.
+    // `x` marks the row the view shows, and the bar says so; the view itself draws no checkbox.
     screen.getByTestId("inbox-pane-scroller").focus();
     await user.keyboard("x");
-    expect(within(view).getByRole("checkbox", { name: /^Select / })).toBeChecked();
+    expect(within(view).queryByRole("checkbox", { name: /^Select / })).toBeNull();
     expect(screen.getByRole("group", { name: "Selected rows" })).toHaveTextContent("1 selected");
     await user.keyboard("h");
     expect(screen.getByRole("combobox", { name: "Snooze selected asks" })).toHaveFocus();

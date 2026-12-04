@@ -98,6 +98,7 @@ func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *n
 // The negative control is a close that does not read the mark: the second subtest fails with the
 // marker received.
 func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T) {
+	t.Parallel()
 	const subject = "testbus.reset.marker"
 	marker := []byte("unconfirmed-marker")
 	for _, marked := range []bool{false, true} {
@@ -141,6 +142,7 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 // socket still sent, a subscriber of the row's own has not received the marker. The negative control
 // is a close that does not read the failed write: the marker arrives.
 func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
+	t.Parallel()
 	const subject = "testbus.write-failed.marker"
 	marker := []byte("write-failed-marker")
 	relay := testnats.StartStallRelay(t, testnats.URL(t))
@@ -285,6 +287,7 @@ func closeSendsMarker(t *testing.T, conn, peer net.Conn, marker []byte) bool {
 // with a write marked before the dial, the close is a reset and the peer never reads it. The negative
 // control is a dial that does not take the dialer's mark: the second subtest fails.
 func TestASocketDialedWhileAWriteIsMarkedIsResetAtClose(t *testing.T) {
+	t.Parallel()
 	marker := []byte("dialed-while-marked")
 	for _, marked := range []bool{false, true} {
 		name := "nothing marked"
@@ -327,6 +330,7 @@ func TestASocketDialedWhileAWriteIsMarkedIsResetAtClose(t *testing.T) {
 // The negative control is a confirm that clears the marks whatever came after the flush began: the
 // second and third subtests fail.
 func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
+	t.Parallel()
 	marker := []byte("confirmed-or-not")
 	for _, tc := range []struct {
 		name    string
@@ -382,6 +386,7 @@ func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
 // negative control is a ConfirmMarked that answers true whenever its flush answers, whatever the
 // marks: the first half fails and the second stays quiet.
 func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)
