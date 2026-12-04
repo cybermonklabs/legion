@@ -450,11 +450,12 @@ func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // readyStepOf is the open step whose worker the ready of token, a claim of role, gives its task
-// (readyWorkerTask). Where claims go by task (claimsByTask) it is the first open step of role, in
-// task id order, whose worker is token (stepWorker on the copy of issue read for the step's task,
-// over workers, the ready's read of the rows), so the ready of one task's agent gives that task's
-// step its work; elsewhere it is the first open step of role (readyStep), whose worker the ready
-// is, as readyWorks read it. false where none is.
+// (readyWorkerTask), and the one the silence repair of token reads (phaseWorkerRecord). Where
+// claims go by task (claimsByTask) it is the first open step of role, in task id order, whose
+// worker is token (stepWorker on the copy of issue read for the step's task, over workers, the
+// ready's read of the rows, nil for the silence repair's read of them in tx), so one task's agent
+// is read on that task's step; elsewhere it is the first open step of role (readyStep), whose
+// worker the caller compares with token itself (readyWorks, phaseWorkerRecord). false where none is.
 func (e *Engine) readyStepOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) (record.RunningStep, bool, error) {
 	if !claimsByTask(stored) || !recordsSteps(issue) {

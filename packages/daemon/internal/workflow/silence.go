@@ -110,7 +110,9 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 // The two cheap refusals come before the other reads because the sweep cannot make them: a
 // supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
 // as (IssueAtStep), which for an issue of one task is the issue's own. swept is the claim the
-// sweep read the fact off (intake.WorkerSilent.Claim), "" for a fact that names none.
+// sweep read the fact off (intake.WorkerSilent.Claim), "" for a fact that names none. The step is
+// the one whose worker swept is (readyStepOf: for a plan of several tasks the step of the task the
+// plan names swept's agent for), the role's first open step for a fact that names none.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -123,10 +125,19 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if !ok {
 		return nil, nil
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if swept != "" {
+		if step, ok, err = e.readyStepOf(ctx, tx, *issue, stored, role, swept, nil); err != nil || !ok {
+			return nil, err
+		}
+	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
-	// on the scope of its step's task, at the phase it runs as (scopeOfStep).
+	// on the scope of its step's task, at the phase it runs as (scopeOfStepOn).
 	root := issue
-	scope, err := e.scopeOfStep(ctx, tx, *issue, step)
+	scope, err := scopeOfStepOn(*issue, stored, step)
 	if err != nil {
 		return nil, err
 	}
@@ -148,12 +159,13 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
-	// row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is passed over
-	// as admission's resumeSlottedWorkers passes over one. A fact the sweep read off another claim
-	// of the role (swept) — two claims of one issue can hold one role — says nothing of the
-	// worker's quiet, and is passed over too; a fact that names none is the worker's.
-	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
+	// The run is the run of the agent that works the step (taskStepWorker: for a plan of several
+	// tasks the agent the plan names for the step of its task, else record.WorkerClaim over the
+	// role's row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is
+	// passed over as admission's resumeSlottedWorkers passes over one. A fact the sweep read off
+	// another claim of the role (swept) — two claims of one issue can hold one role — says nothing of
+	// the worker's quiet, and is passed over too; a fact that names none is the worker's.
+	token, err := taskStepWorker(*issue, stored, step.Task, role, stepWorkers{issue: issue.Key, project: project, rows: []record.PhaseRow{row}})
 	if err != nil || swept != "" && swept != token {
 		return nil, nil
 	}

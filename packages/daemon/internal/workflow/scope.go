@@ -387,24 +387,15 @@ func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
 	return slices.DeleteFunc(slices.Clone(steps), func(step record.RunningStep) bool { return step.Task != task })
 }
 
-// scopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
-// run's plan rows (scopeOfStepOn): the silence repair's (phaseWorkerRecord). The boot's resume
-// (suspendedPhaseOwners) and the ready of a claim (readyWorkerTask) take their scope from
-// scopeOfStepOn, on the plan each read once: the resume for each running step of the issue it
-// resumes, and the ready for the ask and the hold too (claimReady).
-func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return TaskScope{}, err
-	}
-	return scopeOfStepOn(issue, stored, step)
-}
-
-// scopeOfStepOn is scopeOfStep on stored, the plan of issue's run, which the caller read: the scope
-// of step's task on the issue standing at the phase step runs as (IssueAtStep, scopeOrNoPlan), so a
-// walk of it and the resume composed on it (ResumeTask) are that task's; for a run with no plan
-// rows that issue itself. What the reader queues for the step names the step's phase, so two steps
-// of one issue at two phases are two starts rather than one start of the issue's phase.
+// scopeOfStepOn is the scope a reader that weighs or gives step its work reads, on stored, the plan
+// of issue's run, which the caller read once: the scope of step's task on the issue standing at the
+// phase step runs as (IssueAtStep, scopeOrNoPlan), so a walk of it and the resume composed on it
+// (ResumeTask) are that task's; for a run with no plan rows that issue itself. What the reader
+// queues for the step names the step's phase, so two steps of one issue at two phases are two
+// starts rather than one start of the issue's phase. Its readers are the boot's resume, for each
+// running step of the issue it resumes (suspendedPhaseOwners), the silence repair
+// (phaseWorkerRecord) and the ready of a claim, for the ask and the hold too (claimReady,
+// readyWorkerTask).
 func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.RunningStep) (TaskScope, error) {
 	issue = IssueAtStep(issue, step)
 	s, ok, err := scopeOrNoPlan(issue, stored, step.Task)
