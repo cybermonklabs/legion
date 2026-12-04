@@ -75,6 +75,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: typecheck
+          changes: ${{ inputs.ci-ok-changes }}
           unit: typecheck
           flags: --test_timeout=1800
       - name: Report ci-ok when this job decides a merge-group run

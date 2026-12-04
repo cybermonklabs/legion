@@ -16,13 +16,14 @@ exports_files(
 # Job test: bazel-select.sh's answer for each event of D13 and each case that runs a job whole,
 # over fixtures F1 (bazel-diff's answers, captured in the pod) and F4 (event payloads),
 # with a stand-in Bazel that answers bazel query over the test targets testdata/select/tests.txt
-# lists.
+# lists; and .github/actions/bazel-test's run step over that answer's files, and with none.
 harness_test(
     name = "bazel_select_test",
     src = "bazel-select.test.sh",
     data = [
         "bazel-select.sh",
         "bazel_patterns.py",
+        "//.github/actions/bazel-test:all_files",
         "//.github/scripts:test-lib.sh",
     ] + glob(["testdata/select/**"]),
 )

@@ -127,6 +127,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-race-docs
+          changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g

@@ -119,6 +119,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
           unit: listener
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
@@ -235,6 +236,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
           unit: packages
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
@@ -337,6 +339,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
           unit: store
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
@@ -415,6 +418,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
           flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
       - name: Report ci-ok when this job decides a merge-group run

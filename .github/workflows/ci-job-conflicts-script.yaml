@@ -49,6 +49,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: conflicts-script
+          changes: ${{ inputs.ci-ok-changes }}
           unit: conflicts-script
 
       - name: Report ci-ok when this job decides a merge-group run

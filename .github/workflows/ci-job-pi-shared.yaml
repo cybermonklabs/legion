@@ -52,6 +52,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: pi-shared
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pi-shared
 
       - name: Report ci-ok when this job decides a merge-group run

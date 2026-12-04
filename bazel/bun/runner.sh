@@ -125,7 +125,17 @@ export NO_COLOR=1
 mkdir -p "$TEST_TMPDIR/bin"
 ln -s "$bun" "$TEST_TMPDIR/bin/bun"
 ln -s "$bun" "$TEST_TMPDIR/bin/bunx"
-PATH="$TEST_TMPDIR/bin:$PATH"
+# The rest of PATH is the one the test started with, less its relative entries: Bazel's
+# test-setup.sh puts `.` first on it (for a test at the top of the tree), and a relative entry
+# names whichever directory a process is in, so the command would run what its own directory
+# holds. The PATH a CI step runs with has none, and the skill scenarios' rig refuses a pane PATH
+# that holds one (packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.ts).
+absolute=$TEST_TMPDIR/bin
+IFS=: read -ra entries <<<"$PATH"
+for entry in "${entries[@]}"; do
+  if [[ $entry == /* ]]; then absolute+=":$entry"; fi
+done
+PATH=$absolute
 export PATH
 
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then

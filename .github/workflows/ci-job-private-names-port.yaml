@@ -93,6 +93,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: private-names-port
+          changes: ${{ inputs.ci-ok-changes }}
           unit: private-names-port
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

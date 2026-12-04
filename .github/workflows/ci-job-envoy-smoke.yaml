@@ -114,6 +114,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
           unit: smoke-image
           flags: --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE
       - name: Build the listener image for downstream reached tests
@@ -132,6 +133,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
           unit: smoke
           flags: --config=smoke --test_arg=-test.v --test_timeout=300 --test_env=ENVOY_SMOKE_IMAGE --test_env=TESTCONTAINERS_RYUK_DISABLED
       # Build the held-port image when heldport-image or pulumi-host is reached (it layers on top
@@ -141,6 +143,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
           unit: heldport-image
           flags: --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE
       - name: Build the held-port listener image for reached pulumi-host tests
@@ -185,6 +188,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-smoke
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pulumi-host
           flags: --config=pulumilive --test_arg=-test.v --test_timeout=900 --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE --test_env=ENVOY_INFRA_DOCKER_PLUGIN --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Report what the live tests ran on

@@ -62,6 +62,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -124,6 +125,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui-harness
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

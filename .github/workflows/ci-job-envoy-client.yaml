@@ -60,6 +60,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-client
+          changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-client
 
       - name: Report ci-ok when this job decides a merge-group run

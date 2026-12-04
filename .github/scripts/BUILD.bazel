@@ -950,8 +950,10 @@ harness_test(
         "ci_router_outputs.py",
         "lane-verdicts.py",
         "test-lib.sh",
+        "//:.github/workflows/ci-job-daemon-go.yaml",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/ci.yaml",
     ],
 )

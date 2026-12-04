@@ -347,6 +347,7 @@ jobs:
           PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         with:
           job: worker-image
+          changes: ${{ inputs.ci-ok-changes }}
           unit: worker-image
           flags: >-
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER

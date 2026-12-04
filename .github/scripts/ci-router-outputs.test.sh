@@ -36,7 +36,9 @@
 # those runs is bazel/bazel-select.test.sh's, which runs that step's script.
 #
 # It also holds the two step gates, go_notices and dispatch_two_builds_go, through the steps of
-# the called workflows they gate (--steps), and the statement step's lines
+# the called workflows they gate (--steps), the fail-open term of daemon-go's and text-checks'
+# sub-jobs, which run, on every leg, when `changes` did not succeed (--jobs and --steps), and the
+# statement step's lines
 # (.github/scripts/lane-verdicts.py) to the outputs they are about. Copies with one term broken
 # show each case fails on what it guards. Every copy is made by copy_with, which stops the
 # harness, naming the text, when the text it is to change is not in the file exactly once.
@@ -190,20 +192,23 @@ check "by default bazel_units is {} and selector_failed false" \
   "$(is "$(value "$got" bazel_units)/$(value "$got" selector_failed)" "{}/false")"
 
 # copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
-# ci.yaml and the two workflows whose steps the step gates gate (ci-job-lint.yaml,
-# ci-job-dispatch-two-builds.yaml) under <dir>, the one named <file> with each <text> replaced by
-# its <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here changes a
-# workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
-# replacement that is its own text, and a <file> that is none of the three stop the harness,
-# naming the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
+# ci.yaml, the two workflows whose steps the step gates gate (ci-job-lint.yaml,
+# ci-job-dispatch-two-builds.yaml) and the two whose sub-jobs carry the fail-open term
+# (ci-job-daemon-go.yaml, ci-job-text-checks.yaml) under <dir>, the one named <file> with each
+# <text> replaced by its <replacement>, in order; echoes the copy's ci.yaml. It is the one way a
+# case here changes a workflow. A <text> that the file does not hold exactly once, after the pairs
+# before it, a replacement that is its own text, and a <file> that is none of the five stop the
+# harness, naming the file and the text, since a case run over an unchanged copy would test
+# ci.yaml as it is.
 copy_with() {
   local dir=$1 file=$2
   shift 2
   mkdir -p "$dir/.github/workflows"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-lint.yaml" \
-    "$repo/.github/workflows/ci-job-dispatch-two-builds.yaml" "$dir/.github/workflows/"
+    "$repo/.github/workflows/ci-job-dispatch-two-builds.yaml" "$repo/.github/workflows/ci-job-daemon-go.yaml" \
+    "$repo/.github/workflows/ci-job-text-checks.yaml" "$dir/.github/workflows/"
   if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is none of ci.yaml, ci-job-lint.yaml and ci-job-dispatch-two-builds.yaml, so there is nothing to change" >&2
+    echo "copy_with: $file is none of ci.yaml, ci-job-lint.yaml, ci-job-dispatch-two-builds.yaml, ci-job-daemon-go.yaml and ci-job-text-checks.yaml, so there is nothing to change" >&2
     return 1
   fi
   python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
@@ -948,6 +953,54 @@ broken=$(copy_with "$work/gate-negated" ci-job-dispatch-two-builds.yaml \
 check "a step whose gate is turned around runs where the gate is false" \
   "$(is "$(running "$(steps_of "$broken" dispatch-two-builds --event merge_group --verdicts false --verdict dispatch_two_builds=true)" | grep -c '^Two-build tests of the Dispatch server$' || true)" 1)"
 
+# jobs_of <workflow> <job> <argument>...: each job of the workflow that job calls, as
+# `job=true|false`, and for each that runs, `job.matrix.<key>=<JSON>` of each matrix key an
+# expression gives (ci_router_outputs.py --jobs).
+jobs_of() {
+  local workflow=$1 job=$2
+  shift 2
+  "$script_dir/ci_router_outputs.py" "$workflow" --jobs "$job" "$@"
+}
+# sub_jobs <jobs text>: its job lines, without the matrices.
+sub_jobs() { grep -v '\.matrix\.' <<<"$1" || true; }
+# unit_legs <file> <sub-job>: the legs that sub-job's BAZEL_UNIT names, as a matrix lists them.
+unit_legs() {
+  python3 - "$repo/.github/workflows/$1" "$2" <<'PY'
+import json, re, sys, yaml
+unit = str(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["env"]["BAZEL_UNIT"])
+legs = re.fullmatch(r"[^/]+/[^\[]+(?:\[([0-9]+)\])?", unit).group(1)
+print(json.dumps(list(range(1, int(legs or 1) + 1)), separators=(",", ":")))
+PY
+}
+echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on every leg"
+# .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken: ci.yaml
+# starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
+# gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
+# the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
+check "daemon-go: all three of its sub-jobs run" \
+  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+for sub in daemon-go-legs daemon-go-race-legs; do
+  check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
+    "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
+done
+gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
+check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
+check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
+check "text-checks: its sub-job runs" \
+  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
+check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
+  "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
+broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
+  "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
+check "a sub-job whose term is gone skips when changes failed" \
+  "$(is "$(jobs_of "$broken" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=false)"
+broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
+  "leg: \${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}" \
+  "leg: \${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
+check "a legs matrix whose term is gone lists no leg when changes failed" \
+  "$(is "$(value "$(jobs_of "$broken" daemon-go --event merge_group --verdicts false --changes-result failure)" daemon-go-legs.matrix.leg)" null)"
+
 echo "case: an approval's run evaluates every output"
 # The comparisons below diff two lists; two empty lists would compare equal, so this reads the
 # review run's list on its own first.
@@ -1005,4 +1058,4 @@ check "a merge group still turns it on" "$(is "$(not_value "$broken" true --even
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, and the two step gates run their steps"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, and the fail-open jobs' sub-jobs run on every leg when changes did not succeed"

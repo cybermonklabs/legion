@@ -3,7 +3,9 @@ name: CI job text-checks
 # The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
-# presence in `bazel_units`.
+# presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
+# success, which runs the unit whole
+# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
@@ -73,7 +75,7 @@ env:
 
 jobs:
   text-checks:
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
     # At #6877's head 70026666 (run 47258062058), this job took 377 s (job 144799999960) and the
     # repository walks, a sub-job of their own then, 264 s (job 144799999731, under --config=race,
@@ -140,6 +142,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run

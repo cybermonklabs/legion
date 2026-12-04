@@ -152,6 +152,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: pi-legion
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -203,6 +204,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: pi-legion-build
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion-build
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
       # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads

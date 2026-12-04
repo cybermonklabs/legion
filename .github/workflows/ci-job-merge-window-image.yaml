@@ -47,6 +47,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: merge-window-image
+          changes: ${{ inputs.ci-ok-changes }}
           unit: merge-window-image
           flags: --test_env=MERGE_WINDOW_IMAGE
 

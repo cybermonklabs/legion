@@ -74,6 +74,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: claude-envoy
+          changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
       - id: packed
         name: Find the pack target's tarballs

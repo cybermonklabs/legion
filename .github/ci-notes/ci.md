@@ -66,6 +66,15 @@ and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `buil
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
 the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
 (`test.xml`) and its undeclared test outputs.
+When `changes` did not succeed, or `bazel-reached` holds no file for the leg (no artifact at all
+when `changes` failed before its upload step), `.github/actions/bazel-test` runs the unit whole:
+it writes the unit's patterns, as `bazel/bazel-select.sh units` reads them from the workflows,
+into a `whole` file and takes the leg's share of them over the unit's `[<legs>]`, as for a unit
+the answer runs whole.
+Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`)
+for that, since an action cannot read `needs`, but .github/workflows/browser-image.yaml's: that
+file is part of the browser image's recipe, so an edit to it moves the hash
+.github/ci-images.yaml pins, and with no `changes` the artifact alone decides.
 
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
 have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
@@ -1732,7 +1741,13 @@ lint, typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain
 private-names-port, sessions-script and text-checks are jobs ci-ok condenses; main's ruleset
 requires none of their names. Fail-open: when `changes` did not succeed, all of them but lint,
 which runs on every change anyway, run rather than skip. ci-ok fails then anyway (ci-ok.sh), so
-this buys signal: their results while `changes` is broken. The set is main's fail-open typecheck
+this buys signal: their results while `changes` is broken.
+Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
+success, or a missing `bazel-reached` artifact or leg file, as `whole`
+(#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
+daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
+whose result is not success, with daemon-go's legs matrices listing every leg then.
+The set is main's fail-open typecheck
 and test, and every job that took a suite from that test job: its plugin build, changelog check,
 lints and typechecks are tooling-checks', its daemon Go tests are daemon-go's, the plugin-pack
 tests (`//packages/daemon/internal/daemon:daemon_plugin_pack_test`) are plugin-pack's, the
@@ -1752,7 +1767,8 @@ The script harnesses and the Bun suites of `scripts/`, a slow suite the merge qu
 of `.github/workflows/ci-job-test.yaml`, so `bazel/affected.sh` selects only the targets a change
 reaches, and `.github/actions/bazel-test` runs those targets directly (with `gh_read_test` and
 `dispatch_browser_run_reads_test` tagged `exclusive` and `no-sandbox` so they run alone). When
-`changes` did not succeed, the job runs its unit whole. The plugin build, the changelog check, the
+`changes` did not succeed, the job runs its unit whole
+(#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). The plugin build, the changelog check, the
 guides' layout test, the lints and the typechecks that ran beside these tests are the
 `tooling-checks` job's, in the same file.
 

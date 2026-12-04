@@ -821,4 +821,90 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "fallback runs after the two whole-graph queries for an unmatched pattern" \
   "$(is "$(grep -c 'no_such_target' "$root.run/queries.log")" 2)"
 
+echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file"
+# .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
+# the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this
+# bazel-select.sh. Main's rule
+# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken): a job
+# whose `changes` did not succeed runs its unit whole. So a leg with no artifact, or with a changes
+# result other than success, runs its share of the unit's patterns, the share a leg of a unit the
+# answer runs whole takes. Bazel's queries go to the stand-in above; any other command logs its
+# words and the targets it was handed.
+action_step="$work/bazel-test-step.sh"
+python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$action_step" <<'PY'
+import sys
+import yaml
+steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+print(next(step["run"] for step in steps if step.get("name") == "Run the leg's targets with Bazel"))
+PY
+action_bin="$work/action-bin"
+mkdir -p "$action_bin"
+cat > "$action_bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = query ]; then exec "$STAND_IN" "$@"; fi
+printf '%s\n' "$*" >> "$RAN_LOG"
+for word; do
+  case $word in --target_pattern_file=*) cat "${word#--target_pattern_file=}" >> "$RAN_TARGETS" ;; esac
+done
+STUB
+chmod +x "$action_bin/bazel"
+action_root=$(repo action-step)
+# run_action_step <run dir> <changes JSON> <leg>: the step for daemon-go/legs (three legs, in the
+# router above) on that leg, with RUNNER_TEMP at <run dir>; sets action_status, action_out (its
+# output) and ran (the targets bazel test was handed).
+run_action_step() {
+  local run=$1 changes=$2 leg=$3
+  : > "$run/ran.log"
+  : > "$run/ran.txt"
+  action_status=0
+  action_out=$(cd "$action_root" &&
+    env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
+      STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
+      GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
+      JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test GO_CPU_EXEC= CHANGES="$changes" \
+      bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
+  ran=$(cat "$run/ran.txt")
+}
+# whole_share <leg>: the targets that leg of daemon-go/legs takes when the answer runs it whole.
+whole_share() {
+  printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$work/action-whole.txt"
+  BAZEL="$work/bazel" STUB_LOG="$work/action-queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" leg "$work/action-whole.txt" 3 "$1" test
+}
+SUCCEEDED='{"result": "success", "outputs": {}}'
+FAILED='{"result": "failure", "outputs": {}}'
+run="$work/action-no-artifact"
+mkdir -p "$run"
+every=""
+for leg in 1 2 3; do
+  run_action_step "$run" "$SUCCEEDED" "$leg"
+  check "no artifact, leg $leg of 3: exits 0" "$(is "$action_status" 0)"
+  check "  runs bazel test once" "$(is "$(grep -c '^test --config=ci ' "$run/ran.log" || true)" 1)"
+  check "  on the leg's share of the unit whole, as a whole file of the answer gives it" "$(is "$ran" "$(whole_share "$leg")")"
+  [ "$leg" != 1 ] || no_artifact_out=$action_out
+  every="$every$ran"$'\n'
+done
+check "  the three legs run each test of the unit's patterns once" \
+  "$(is "$(sort <<<"${every%$'\n'}")" "$(grep -E '^//packages/daemon[:/]' "$testdata/tests.txt" | grep -v '^//packages/daemon/internal/daemon:' | grep -v '^//packages/daemon/cmd/legion:' | sort)")"
+check "  and the step says why" \
+  "$(contains "$no_artifact_out" "::warning::bazel-test: the artifact bazel-reached holds no daemon-go/legs.1.txt, so daemon-go/legs runs whole")"
+run="$work/action-failed"
+mkdir -p "$run/bazel-reached/daemon-go"
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$FAILED" 1
+check "changes failed, and the artifact names one test for the leg: exits 0" "$(is "$action_status" 0)"
+check "  runs the leg's share of the unit whole, not the file's one test" "$(is "$ran" "$(whole_share 1)")"
+check "  and says why" \
+  "$(contains "$action_out" "::warning::bazel-test: ci.yaml's first job (changes) ended failure, so daemon-go/legs runs whole")"
+run_action_step "$run" "$SUCCEEDED" 1
+check "changes succeeded, with that artifact: the leg runs the file's one test" \
+  "$(is "$ran" //packages/daemon/internal/lookpath:lookpath_test)"
+run_action_step "$run" "" 1
+check "a step handed no changes reads the artifact alone: the leg runs the file's one test" \
+  "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
+run_action_step "$run" "failure" 1
+check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
+check "  naming the input, and running nothing" \
+  "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
 summary "bazel/bazel-select.sh"

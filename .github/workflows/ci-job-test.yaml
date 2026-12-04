@@ -168,6 +168,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: test
+          changes: ${{ inputs.ci-ok-changes }}
           unit: test
 
       - name: Report ci-ok when this job decides a merge-group run
@@ -228,6 +229,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
           unit: tooling-checks
 
       - name: Report ci-ok when this job decides a merge-group run

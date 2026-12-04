@@ -58,6 +58,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: ci-images
+          changes: ${{ inputs.ci-ok-changes }}
           unit: ci-images
 
       # After a failed check too: a stale row of the images above says nothing about the tool

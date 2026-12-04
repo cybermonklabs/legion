@@ -95,6 +95,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: sessions-script
+          changes: ${{ inputs.ci-ok-changes }}
           unit: sessions-script
 
       - name: Report ci-ok when this job decides a merge-group run

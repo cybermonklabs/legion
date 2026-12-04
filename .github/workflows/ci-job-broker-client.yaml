@@ -47,6 +47,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: broker-client
+          changes: ${{ inputs.ci-ok-changes }}
           unit: broker-client
 
       - name: Report ci-ok when this job decides a merge-group run

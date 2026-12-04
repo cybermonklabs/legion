@@ -142,6 +142,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: plugin-pack
+          changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
           flags: --test_timeout=900 --test_env=HOME
       - name: Report ci-ok when this job decides a merge-group run
@@ -303,6 +304,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: step-models-chain
+          changes: ${{ inputs.ci-ok-changes }}
           unit: step-models-chain
           flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
       # The chain writes passed.txt as its last act, and only where it has neither failed nor

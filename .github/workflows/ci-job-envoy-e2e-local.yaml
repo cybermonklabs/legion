@@ -90,6 +90,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-e2e-local
+          changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-e2e-local
       # The acceptance run stays a step: the refusal test's target holds every file it reads
       # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
@@ -162,6 +163,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-refill
+          changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

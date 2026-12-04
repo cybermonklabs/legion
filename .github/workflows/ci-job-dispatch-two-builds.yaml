@@ -272,6 +272,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
           flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       - name: Build the earlier releases for reached two-build tests
@@ -310,6 +311,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       # dispatch-browser.yaml's shard job's step of this name, for the reason
@@ -359,6 +361,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
           unit: browser
           flags: --test_timeout=1800 --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=FIRST_ROLLOUT_COMMIT
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -535,6 +538,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
           unit: same
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
       - name: Report ci-ok when this job decides a merge-group run

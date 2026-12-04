@@ -181,6 +181,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: docs
+          changes: ${{ inputs.ci-ok-changes }}
           unit: docs
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
       # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
@@ -195,6 +196,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: docs
+          changes: ${{ inputs.ci-ok-changes }}
           unit: site
           flags: --test_env=HOME --test_env=DATABASE_URL
       # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it

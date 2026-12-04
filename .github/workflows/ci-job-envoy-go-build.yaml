@@ -187,6 +187,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
           flags: --test_timeout=600
       - name: Check the OpenAPI document is generated from the route table
@@ -201,6 +202,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
           unit: services
           command: build
       # A migration a database may already have run must keep its identity or declare -- replaces:
@@ -240,6 +242,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
           flags: --test_timeout=1800
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.

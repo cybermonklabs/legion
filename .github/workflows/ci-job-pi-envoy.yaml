@@ -84,6 +84,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: pi-envoy
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pi-envoy
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
       # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads

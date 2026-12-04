@@ -79,6 +79,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: airlock-lean
+          changes: ${{ inputs.ci-ok-changes }}
           unit: model
           flags: --test_timeout=600
       - name: Build the Lean model for the reached Go tests
@@ -95,6 +96,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: airlock-lean
+          changes: ${{ inputs.ci-ok-changes }}
           unit: airlock-lean
           flags: --test_timeout=600 --test_env=AIRLOCK_MODEL
       - name: Report ci-ok when this job decides a merge-group run

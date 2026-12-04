@@ -567,8 +567,9 @@ check "keeps it a failure" \
 # gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
 # caller calls: whether ci-ok needs the caller, the file, the job ids of the file whose `if:` is
 # anything but a test of its own units' presence in `bazel_units` (each a BAZEL_UNIT or
-# BAZEL_UNIT_<n> of the job's env:, joined by ||), whether the removed job is still in it, and the
-# check runs of the legs job's first two legs.
+# BAZEL_UNIT_<n> of the job's env:, joined by ||) beside, at most, the caller's fail-open term (a
+# `changes` whose result is not success, which only adds runs), whether the removed job is still
+# in it, and the check runs of the legs job's first two legs.
 gate_facts() {
   python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import pathlib, re, sys, yaml
@@ -580,6 +581,9 @@ uses = str(jobs[caller].get("uses", ""))
 called = yaml.safe_load((root.parent.parent / uses.removeprefix("./")).read_text())["jobs"]
 UNIT_TERM = re.compile(r"fromJSON\(fromJSON\(inputs\.ci-ok-changes \|\| '\{\}'\)\.outputs\.bazel_units"
                        r" \|\| '\{\}'\)\['([^']+)'\]\['([^']+)'\] != null")
+# The fail-open term (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken),
+# word for word: it only adds runs, so beside a unit term it skips no job that has a unit to run.
+FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
@@ -590,7 +594,10 @@ def own_if(job):
         return False
     own = units(job)
     rest = UNIT_TERM.sub(lambda m: "" if m[1] == caller and m[2] in own else m[0], condition)
-    return rest == condition or not re.fullmatch(r"[\s|]*", rest)
+    if rest == condition:
+        return True
+    rest = rest.replace(FAIL_OPEN, "")
+    return not re.fullmatch(r"[\s|]*", rest)
 with_if = ",".join(sorted(j for j, job in called.items() if own_if(job or {}))) or "none"
 matrix = (called[legs].get("strategy") or {}).get("matrix", {}).get("leg")
 first = matrix[0] if isinstance(matrix, list) else 1
@@ -644,7 +651,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if: but its own units' presence, so none ends skipped while it has a unit to run" \
+  check "no job of that file carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

@@ -270,6 +270,7 @@ jobs:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         with:
           job: envoy-session-stall
+          changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-session-stall
           flags: --test_timeout=900 --test_env=LEGION_E2E_ENVOY_STACK --test_env=LEGION_E2E_DISPATCH_STACK --test_env=LEGION_ENVOY_STACK_BIN
       - name: Report ci-ok when this job decides a merge-group run

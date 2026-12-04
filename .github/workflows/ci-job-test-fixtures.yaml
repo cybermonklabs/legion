@@ -47,6 +47,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: test-fixtures
+          changes: ${{ inputs.ci-ok-changes }}
           unit: test-fixtures
 
       - name: Report ci-ok when this job decides a merge-group run

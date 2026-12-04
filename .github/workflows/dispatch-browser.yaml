@@ -129,7 +129,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:d58497ebedc9ebeecbfc094d2aab40dfe0194cbc4981b06cf19d847b74dd509e
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:bf4fe9ddd566a3b42aac6e2127df9e583304004682babf96737af3e90a1bdb02
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
@@ -259,12 +259,11 @@ jobs:
         timeout-minutes: 3
         run: .github/scripts/dispatch-browser-wait-for-store.sh
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        if: inputs.ci-ok-changes != ''
+        if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
-        # 17 minutes on the full lane: what the job's 40 leave, above 793 s x 1.15 = 912 s -> 16 min.
-        # 14 minutes on the pull-request lane: the full lane's 17 less the 3 of the reference rows' step below.
+        # 17 minutes: what the job's 40 leave, above 793 s x 1.15 = 912 s -> 16 min.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
-        timeout-minutes: ${{ inputs.lane == 'pull-request' && 14 || 17 }}
+        timeout-minutes: 17
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
@@ -273,11 +272,32 @@ jobs:
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
           # The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports
           # under RUNNER_TEMP and runs the image's browsers (PLAYWRIGHT_BROWSERS_PATH); the section
           # the `why` above names says why LC_ALL and LANG are passed.
+          flags: >-
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
+            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
+            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
+        # 14 minutes: the full lane's 17 less the 3 of the reference rows' step below.
+        timeout-minutes: 14
+        uses: ./.github/actions/bazel-test
+        # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
+          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
+        with:
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: shard
+          leg: ${{ matrix.shard }}
+          # Flags as above.
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
@@ -336,6 +356,7 @@ jobs:
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files-references
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: references
           leg: ${{ matrix.shard }}
           # Flags as above.
@@ -377,7 +398,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-alone-job-and-what-it-keeps-the-same-as-the-shard-job
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:d58497ebedc9ebeecbfc094d2aab40dfe0194cbc4981b06cf19d847b74dd509e
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:bf4fe9ddd566a3b42aac6e2127df9e583304004682babf96737af3e90a1bdb02
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
@@ -485,6 +506,7 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
           # LC_ALL and LANG: the image's locale, as the shard job's step says.
@@ -638,6 +660,7 @@ jobs:
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: multiprocess
           # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
@@ -778,6 +801,7 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: embedder
           # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
@@ -900,6 +924,7 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
           job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
           unit: visual
           # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-

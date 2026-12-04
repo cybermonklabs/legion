@@ -104,6 +104,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: dispatch-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-multiprocess
           flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
 

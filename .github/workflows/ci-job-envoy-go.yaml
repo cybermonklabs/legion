@@ -224,6 +224,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
           go-cpu-exec: .github/scripts/go-cpu-exec.py
@@ -383,6 +384,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
@@ -501,6 +503,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
@@ -520,6 +523,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: pg-stat
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600 --test_env=DISPATCH_TEST_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
@@ -647,6 +651,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: skips
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=900
@@ -820,6 +825,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
@@ -830,6 +836,7 @@ jobs:
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=360
