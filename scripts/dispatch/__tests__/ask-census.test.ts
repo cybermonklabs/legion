@@ -1,4 +1,5 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { DispatchEvent } from "../../../packages/contracts/src/dispatch-api";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer.ts";
 import {
@@ -407,22 +408,20 @@ describe("ask census", () => {
   });
 
   test("reads every issue when the whole run outlasts one client's deadline", async () => {
-    // Each client's deadline runs 200 times faster: 60 s becomes 300 ms. No read is slow, an issue's
-    // two take a fifth of a deadline, and six waves of ISSUE_CONCURRENCY issues take longer than one.
-    // The clock is real: the deadline is AbortSignal.timeout, which fake timers do not move, and a
-    // clock the stub moves as it serves runs ahead of the clients still reading its answers.
-    const deadline = DISPATCH_TOOL_DEADLINE_MS / 200;
-    const latency = deadline / 10;
-    const timeoutAfter = AbortSignal.timeout.bind(AbortSignal);
-    const timeout = spyOn(AbortSignal, "timeout").mockImplementation((milliseconds: number) =>
-      timeoutAfter(milliseconds / 200)
-    );
+    // The run is on Bun's fake clock, which holds each client's deadline (its AbortSignal.timeout)
+    // too. The stub holds every request until the row has moved the clock a step, so an issue's
+    // two reads take two steps, about a fifth of a deadline, and six waves of ISSUE_CONCURRENCY
+    // issues take twelve, longer than one.
+    const stepMs = 6_500;
     const read: string[] = [];
+    const pending: (() => void)[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
-        await Bun.sleep(latency);
+        const answer = Promise.withResolvers<void>();
+        pending.push(answer.resolve);
+        await answer.promise;
         const { pathname } = new URL(request.url);
         read.push(pathname);
         if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
@@ -432,9 +431,10 @@ describe("ask census", () => {
     });
     const issues = Array.from({ length: 6 * ISSUE_CONCURRENCY }, (_, index) => `TEST-${index + 1}`);
 
+    jest.useFakeTimers();
     try {
       const started = performance.now();
-      const census = await censusIssues(
+      const running = censusIssues(
         { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential("token") },
         issues,
         {
@@ -444,13 +444,34 @@ describe("ask census", () => {
           excludedSessionIds: new Set(),
         }
       );
+      let done = false;
+      running.then(
+        () => {
+          done = true;
+        },
+        () => {
+          done = true;
+        }
+      );
+      while (!done) {
+        await turnsUntil(
+          () => done || pending.length === ISSUE_CONCURRENCY,
+          "a wave of ISSUE_CONCURRENCY requests held at the stub",
+          { state: () => `${pending.length} held, ${read.length} answered` }
+        );
+        if (done) break;
+        jest.advanceTimersByTime(stepMs);
+        for (const release of pending.splice(0)) release();
+      }
+      const census = await running;
 
-      expect(performance.now() - started).toBeGreaterThan(deadline);
+      expect(performance.now() - started).toBe(12 * stepMs);
+      expect(performance.now() - started).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
       expect(census.map((issue) => issue.issueRow?.issue)).toEqual(issues);
       expect(read).toHaveLength(2 * issues.length);
     } finally {
+      jest.useRealTimers();
       server.stop(true);
-      timeout.mockRestore();
     }
   });
 });

@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -387,8 +388,11 @@ test("control: a heartbeat's role move with no stop begun whose claim the listen
 // claim of the role again is on the wire when the session's stop begins. The listener answers
 // that claim a 500 only once the stop is done, and the client's stop gate refuses the retry the
 // 500 asks for, so the pass fails. That failure is no outage to report: no heartbeat follows it,
-// so the pane hears nothing and is promised no retry.
+// so the pane hears nothing and is promised no retry. The row runs on Bun's fake clock from
+// before the session starts, so the stop's waits and the client's retry delay pass as the row
+// moves the clock.
 test("a heartbeat's role claim that fails after the stop began tells the pane nothing", async () => {
+  jest.useFakeTimers();
   const run = await roleSession("claim-failed-while-stopping", "ses_claim_failed_while_stopping");
   try {
     expect((await run.claimRole()).isError).toBeFalsy();
@@ -398,19 +402,31 @@ test("a heartbeat's role claim that fails after the stop began tells the pane no
     run.holdClaim();
     const claimed = run.claims.length;
     run.intervals[0]?.();
-    await until("the heartbeat's role claim on the wire", () => run.held.claims.length === 1);
+    await turnsUntil(() => run.held.claims.length === 1, "the heartbeat's role claim on the wire");
     const notified = run.notifications.length;
 
-    await run.stop();
+    let stopped = false;
+    const stopping = Promise.resolve(run.stop()).finally(() => {
+      stopped = true;
+    });
+    await turnsUntil(() => stopped, "the stop's end", { each: () => jest.advanceTimersByTime(1) });
+    await stopping;
     for (const answer of run.held.claims.splice(0)) answer();
     // The client waits its retry delay out before the stop gate refuses the retry, and nothing
-    // marks that refusal, so the row waits the delay out on the real clock too.
-    await Bun.sleep(LISTENER_CALL_RETRY_DELAY_MS * 2);
+    // marks that refusal, so the row moves the clock twice that delay past the 500, a millisecond
+    // a turn, and a retry the gate let through would be on the wire by then.
+    const answeredAt = performance.now();
+    while (performance.now() < answeredAt + LISTENER_CALL_RETRY_DELAY_MS * 2) {
+      jest.advanceTimersByTime(1);
+      await turn();
+    }
     await settle();
 
     expect(run.claims.length - claimed).toBe(1);
     expect(run.notifications.slice(notified)).toEqual([]);
   } finally {
+    // The stop that ends the row runs on the real clock, so nothing it waits for is held.
+    jest.useRealTimers();
     await run.end();
   }
 });
@@ -418,6 +434,7 @@ test("a heartbeat's role claim that fails after the stop began tells the pane no
 // The control of the row above: the same failing claim answered with no stop begun. The client
 // sends the retry the 500 asks for, and the pass that fails tells the pane.
 test("control: a heartbeat's role claim that fails with no stop begun is retried and tells the pane", async () => {
+  jest.useFakeTimers();
   const run = await roleSession("claim-failed-no-stop", "ses_claim_failed_no_stop");
   try {
     expect((await run.claimRole()).isError).toBeFalsy();
@@ -426,16 +443,19 @@ test("control: a heartbeat's role claim that fails with no stop begun is retried
     run.holdClaim();
     const claimed = run.claims.length;
     run.intervals[0]?.();
-    await until("the heartbeat's role claim on the wire", () => run.held.claims.length === 1);
+    await turnsUntil(() => run.held.claims.length === 1, "the heartbeat's role claim on the wire");
     const notified = run.notifications.length;
 
     for (const answer of run.held.claims.splice(0)) answer();
-    await until("the pane's note of the failure", () => run.notifications.length > notified);
+    await turnsUntil(() => run.notifications.length > notified, "the pane's note of the failure", {
+      each: () => jest.advanceTimersByTime(1),
+    });
     await settle();
 
     expect(run.claims.length - claimed).toBeGreaterThan(1);
     expect(run.notifications.slice(notified)).not.toEqual([]);
   } finally {
+    jest.useRealTimers();
     await run.end();
   }
 });
@@ -475,10 +495,12 @@ async function heldRegistrationSession(query: string, session: string) {
 // A heartbeat's registration is on the wire when the session's stop begins, and the listener
 // answers it only after the pass's deadline. The pass is abandoned at that deadline, after the
 // stop began. That is no stall that recovers, since the DELETE follows it, so the pane hears
-// nothing. The wait is real: the queue abandons its task on a real timer, read at the task's
-// start. The deadline is never shorter than the refresh interval, so the interval names 25 ms for
+// nothing. The queue abandons its task on a timer, read at the task's start, and the row runs on
+// Bun's fake clock from before the session starts, so it moves the clock past that deadline
+// itself. The deadline is never shorter than the refresh interval, so the interval names 25 ms for
 // a 1 s deadline to stand; every tick here is hand-driven, so none of them fires on it.
 test("a heartbeat's pass abandoned at its deadline after the stop began tells the pane nothing", async () => {
+  jest.useFakeTimers();
   await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 1_000 }, async () => {
     const run = await heldRegistrationSession(
       "abandoned-while-stopping",
@@ -489,17 +511,27 @@ test("a heartbeat's pass abandoned at its deadline after the stop began tells th
       const notified = run.notifications.length;
       const ticked = performance.now();
       run.intervals[0]?.();
-      await until("the heartbeat's registration on the wire", () => run.held.length === 1);
+      await turnsUntil(() => run.held.length === 1, "the heartbeat's registration on the wire");
       // The pass is still inside its deadline when the stop begins.
       expect(run.notifications.slice(notified)).toEqual([]);
 
-      await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
-      // Past the pass's deadline, with room for its timer to run late.
-      await Bun.sleep(Math.max(0, ticked + 1_500 - performance.now()));
+      let stopped = false;
+      const stopping = Promise.resolve(
+        run.fixture.handlers.get("session_shutdown")?.({}, run.context)
+      ).finally(() => {
+        stopped = true;
+      });
+      await turnsUntil(() => stopped, "the stop's end", {
+        each: () => jest.advanceTimersByTime(1),
+      });
+      await stopping;
+      // To the pass's deadline.
+      jest.advanceTimersByTime(Math.max(0, ticked + 1_000 - performance.now()));
       await settle();
 
       expect(run.notifications.slice(notified)).toEqual([]);
     } finally {
+      jest.useRealTimers();
       for (const answer of run.held.splice(0)) answer();
       await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
     }
@@ -507,22 +539,28 @@ test("a heartbeat's pass abandoned at its deadline after the stop began tells th
 });
 
 // The control of the row above: the same pass, abandoned at its deadline with no stop begun. The
-// pane is told that the pass has stalled.
+// pane is told that the pass has stalled, at that deadline and not a millisecond before.
 test("control: a heartbeat's pass abandoned at its deadline with no stop begun tells the pane", async () => {
+  jest.useFakeTimers();
   await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 1_000 }, async () => {
     const run = await heldRegistrationSession("abandoned-no-stop", "ses_abandoned_no_stop");
     try {
       run.hold();
       const notified = run.notifications.length;
+      const ticked = performance.now();
       run.intervals[0]?.();
-      await until("the heartbeat's registration on the wire", () => run.held.length === 1);
+      await turnsUntil(() => run.held.length === 1, "the heartbeat's registration on the wire");
 
-      // The queue abandons the pass on its own real timer, a second after the pass began.
-      await until("the pane's note of the stall", () => run.notifications.length > notified);
+      // The queue abandons the pass on its own timer, a second after the pass began.
+      jest.advanceTimersByTime(ticked + 999 - performance.now());
+      await settle();
+      expect(run.notifications.slice(notified)).toEqual([]);
+      jest.advanceTimersByTime(1);
       await settle();
 
       expect(run.notifications.slice(notified)).toHaveLength(1);
     } finally {
+      jest.useRealTimers();
       for (const answer of run.held.splice(0)) answer();
       await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
     }
