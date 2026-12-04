@@ -2407,3 +2407,32 @@ answers that request and records the same verdict on every document the request 
 the version the request names. The output names the state, the version and the actor that
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
+
+`dispatch answer --ask <id> [--option <label>]... [--text-file <path>] --edited-at <time|null>`
+answers an open ask in the name of the person the credential names: what that person's answer on
+the ask's card records (`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an
+option by its label, as the ask lists it, and is repeated for a multi-select ask; `--text-file`
+reads the answer's own words (`-` reads stdin), and `--text` gives them inline. `--edited-at`
+names the wording of the ask the caller read: the time the `Edited:` line of `dispatch read`
+prints for an edited ask, or the literal `null` for an ask that `dispatch read` shows no such line
+for. The command refuses a call with neither an option nor a text, with no `--edited-at`, and with
+an `--ask` that is not a whole ask id or a `dispatch://` reference holding one, before any request
+(exit 2). It reads the ask first (`GET /api/v1/asks/{id}`), and refuses an ask off the reference
+that names it, and an approval request, before any write (exit 2): an approval's answer is a
+review of a document version, and the refusal says the person reviews it on the document's page
+in Dispatch. It names no command, since AskGate does not review `dispatch review`. Then it
+posts `{selected, text, expected_edited_at, actor}` to `POST /api/v1/asks/{id}/answer`
+(`DispatchClient.answerAsk`): the options chosen, or an empty list; the text, or null; the
+`edited_at` that `--edited-at` names, null for `null`; and the session as the actor. The command's
+own read never stands in for the caller's `--edited-at`, so an answer is never recorded for a
+wording the caller did not read. Dispatch takes the person and the scopes from the credential,
+and records the session beside the person. An ask whose `edited_at` is no longer the one named is
+refused `409 ASK_EDITED`, and nothing is recorded: the command prints the code, says the ask
+changed after you read it, and names the `dispatch read --ref` that reads it again (exit 1). The
+route needs the `person` scope, so Dispatch refuses a credential without it
+`403 OAUTH_SCOPE_REQUIRED`. Every other refusal, `400 INVALID_ANSWER`, `409 ASK_CLOSED`,
+`409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
+output names the ask, its issue, the person and the session Dispatch recorded, and the options and
+the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
+(`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
+answer route in such a session and names `dispatch answer`.
