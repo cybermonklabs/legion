@@ -53,6 +53,14 @@ const holders: Readonly<Record<string, Holder>> = {
       "a stopped write stays kept and Discard of one of three stopped snoozes in Pending changes counts two",
     ],
   },
+  askWrites: {
+    module: "features/inbox/ask-writes.ts",
+    test: "features/inbox/useAskSnooze.test.tsx",
+    titles: [
+      "Retry in Pending changes clears the row snooze's stopped note",
+      "Discard in Pending changes clears the row snooze's stopped note",
+    ],
+  },
   picker: {
     module: "features/issue/useIssueFieldWrite.ts",
     test: "features/issue/useIssueFieldWrite.test.tsx",
@@ -201,13 +209,12 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       [
         "mutation.error instanceof SendStoppedError",
         "stoppedWriteNote( ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done, { anew: ASK_FORM_WORDS.stopped.closed, } )",
-        "stoppedNote( clarification, ASK_FORM_WORDS.stopped.clarification, ASK_FORM_WORDS.stopped.clarification_done )",
       ],
     ],
   ],
   "features/ask-body/DeclineControl.tsx": [
     [
-      "DeclineDialog",
+      "declineRefusal",
       "hook-render",
       [
         "error instanceof SendStoppedError",
@@ -398,7 +405,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     ],
   ],
   "features/inbox/AskThread.tsx": [
-    ["AskReplyComposer", "hook-render", ['stoppedNote(submit, "your reply", "posted")']],
+    ["replyRefusal", "hook-render", ['stoppedNote(reply, "your reply", "posted")']],
   ],
   "features/inbox/ThreadRowCard.tsx": [
     [
@@ -423,23 +430,36 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     ],
     ["useMarkAllRead", "hook-render", ["write.error instanceof SendStoppedError"]],
   ],
+  "features/inbox/outstanding-answers.ts": [
+    ["of", "held", ["failure instanceof SendStoppedError"], "askWrites"],
+  ],
   "features/inbox/useAskAnswerForm.ts": [
     ["answerFailure", "hook-render", ['stoppedNote(answer, "your answer", "saved")']],
-  ],
-  "features/inbox/useAskHandOn.ts": [
     [
-      "useAskHandOn",
-      "hook-render",
-      ['stoppedNote(mutation, "the hand-on of this question", "made")'],
-    ],
-  ],
-  "features/inbox/useAskSnooze.ts": [
-    [
-      "useAskSnooze",
+      "clarificationFailure",
       "hook-render",
       [
-        'stoppedNote( mutation, mutation.variables?.until === null ? "the un-snooze" : "the snooze", "saved" )',
+        "stoppedNote( clarification, ASK_FORM_WORDS.stopped.clarification, ASK_FORM_WORDS.stopped.clarification_done )",
       ],
+    ],
+  ],
+  "features/inbox/useAskHandOn.ts": [
+    ["useAskHandOn", "hook-render", ['stoppedNote(mutation, STOPPED_HAND_ON, "made")']],
+    [
+      "of",
+      "held",
+      ['stoppedNote( { error: entry.failure, method: HAND_ON_METHOD }, STOPPED_HAND_ON, "made" )'],
+      "askWrites",
+    ],
+  ],
+  "features/inbox/useAskSnooze.tsx": [
+    [
+      "of",
+      "held",
+      [
+        'stoppedNote( { error: entry.failure, method: snoozeMethod(entry.press) }, entry.press.until === null ? "the un-snooze" : "the snooze", "saved" )',
+      ],
+      "askWrites",
     ],
     ["submit", "held", ["reason instanceof SendStoppedError"], "snooze"],
   ],

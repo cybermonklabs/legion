@@ -2,10 +2,12 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // boundedWritesRule is what a refusal on size says, after the size, of the one route a migration
@@ -160,9 +162,9 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		var why string
 		switch s.node {
 		case "InsertStmt":
-			why, err = w.boundedInsert(s.body, table)
+			why, err = w.boundedInsert(s.tree.GetInsertStmt(), table)
 		case "UpdateStmt":
-			why, err = w.boundedUpdate(s.body, table, facts)
+			why, err = w.boundedUpdate(s.tree.GetUpdateStmt(), table, facts)
 		default:
 			why = statementKind(s.node) + " is not one"
 		}
@@ -356,7 +358,7 @@ func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, erro
 	}
 	var targets []keyTarget
 	for _, s := range w.statements {
-		for _, target := range foreignKeyTargets(s.body) {
+		for _, target := range foreignKeyTargets(s.tree) {
 			if target.table == table {
 				targets = append(targets, target)
 			}
@@ -391,50 +393,35 @@ type keyTarget struct {
 
 // foreignKeyTargets reads every foreign key that node, a parse tree or any part of one, holds,
 // wherever the tree holds its Constraint node: an ALTER TABLE's ADD CONSTRAINT, an added
-// column's REFERENCES, and a CREATE TABLE's column or table constraint. A foreign key whose node
-// it cannot read is left out, so referencedByItsPrimaryKey finds fewer keys than references
-// clauses and counts the table as changed.
-func foreignKeyTargets(node json.RawMessage) []keyTarget {
-	var list []json.RawMessage
-	if json.Unmarshal(node, &list) == nil {
-		var targets []keyTarget
-		for _, item := range list {
-			targets = append(targets, foreignKeyTargets(item)...)
-		}
-		return targets
-	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(node, &object) != nil {
+// column's REFERENCES, and a CREATE TABLE's column or table constraint. A Constraint appears in
+// the parse tree only as a Node's member, so walk meets each exactly where the tree holds it. A
+// foreign key whose pk_attrs hold a part that is not a String is left out, so
+// referencedByItsPrimaryKey finds fewer keys than references clauses and counts the table as
+// changed; duplicates are kept, one target for each key.
+func foreignKeyTargets(node *pg_query.Node) []keyTarget {
+	_, m, ok := nodeOf(node)
+	if !ok {
 		return nil
 	}
 	var targets []keyTarget
-	for key, value := range object {
-		if key == "Constraint" {
-			var constraint struct {
-				Type    string    `json:"contype"`
-				Pktable *rangeVar `json:"pktable"`
-				PkAttrs []struct {
-					String *struct {
-						Sval string `json:"sval"`
-					} `json:"String"`
-				} `json:"pk_attrs"`
-			}
-			if json.Unmarshal(value, &constraint) == nil && constraint.Type == "CONSTR_FOREIGN" && constraint.Pktable != nil {
-				target, ok := keyTarget{table: keyTable(*constraint.Pktable)}, true
-				for _, attribute := range constraint.PkAttrs {
-					if attribute.String == nil {
-						ok = false
-						break
-					}
-					target.columns = append(target.columns, attribute.String.Sval)
-				}
-				if ok {
-					targets = append(targets, target)
-				}
-			}
+	walk(m, func(msg protoreflect.Message) {
+		constraint, isConstraint := msg.Interface().(*pg_query.Constraint)
+		if !isConstraint || constraint.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN || constraint.GetPktable() == nil {
+			return
 		}
-		targets = append(targets, foreignKeyTargets(value)...)
-	}
+		target, ok := keyTarget{table: keyTable(rangeVarOf(constraint.GetPktable()))}, true
+		for _, attribute := range constraint.GetPkAttrs() {
+			part := attribute.GetString_()
+			if part == nil {
+				ok = false
+				break
+			}
+			target.columns = append(target.columns, part.GetSval())
+		}
+		if ok {
+			targets = append(targets, target)
+		}
+	})
 	return targets
 }
 
@@ -455,64 +442,50 @@ func keyTable(relation rangeVar) string {
 // so a name the statement quotes in another case is another table), inh where Postgres writes the
 // table's children too (no ONLY), and the name a column reference may give the table by, its alias
 // where it has one, since Postgres then refuses the table's own name.
-func writtenRelation(raw json.RawMessage, table string) (inh bool, qualifier string, ok bool) {
-	fields, ok := fieldsOnly(raw, "catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location")
-	var relation struct {
-		rangeVar
-		Inh   bool `json:"inh"`
-		Alias *struct {
-			Aliasname string `json:"aliasname"`
-		} `json:"alias"`
-	}
-	if !ok || json.Unmarshal(raw, &relation) != nil || relation.Catalogname != "" {
+func writtenRelation(relation *pg_query.RangeVar, table string) (inh bool, qualifier string, ok bool) {
+	if !writtenTableFields.admits(relation.ProtoReflect()) || relation.GetCatalogname() != "" {
 		return false, "", false
 	}
-	named := relation.Relname
-	if relation.Schemaname != "" && relation.Schemaname != "public" {
-		named = relation.Schemaname + "." + named
+	named := relation.GetRelname()
+	if relation.GetSchemaname() != "" && relation.GetSchemaname() != "public" {
+		named = relation.GetSchemaname() + "." + named
 	}
 	if named != table {
 		return false, "", false
 	}
-	qualifier = relation.Relname
-	if relation.Alias != nil {
-		if _, ok := fieldsOnly(fields["alias"], "aliasname"); !ok {
+	qualifier = relation.GetRelname()
+	if alias := relation.GetAlias(); alias != nil {
+		if !tableAliasFields.admits(alias.ProtoReflect()) {
 			return false, "", false
 		}
-		qualifier = relation.Alias.Aliasname
+		qualifier = alias.GetAliasname()
 	}
-	return relation.Inh, qualifier, true
+	return relation.GetInh(), qualifier, true
 }
 
 // boundedInsert says why an InsertStmt is no bounded write of table, in words that follow "and",
 // or "" where it is one (boundedWrites lists what one is).
-func (w *writeReading) boundedInsert(body json.RawMessage, table string) (string, error) {
+func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) (string, error) {
 	const unread = "an insert the census cannot read is not one"
-	insert, ok := fieldsOnly(body, "relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause")
-	if !ok {
+	if !insertFields.admits(insert.ProtoReflect()) {
 		return unread, nil
 	}
-	if _, _, ok := writtenRelation(insert["relation"], table); !ok {
+	if _, _, ok := writtenRelation(insert.GetRelation(), table); !ok {
 		return "an insert that names its table otherwise than the census reads " + table + " is not one", nil
 	}
 	switch {
-	case insert["withClause"] != nil:
+	case insert.GetWithClause() != nil:
 		return "an insert with a WITH is not one", nil
-	case insert["returningList"] != nil:
+	case len(insert.GetReturningList()) > 0:
 		return "an insert with RETURNING is not one", nil
-	case string(insert["override"]) != `"OVERRIDING_NOT_SET"`:
+	case insert.GetOverride() != pg_query.OverridingKind_OVERRIDING_NOT_SET:
 		return "an insert with OVERRIDING is not one", nil
-	case insert["selectStmt"] == nil:
+	case insert.GetSelectStmt() == nil:
 		return "an insert of DEFAULT VALUES is not one", nil
 	}
 	// A column list names whole columns: an array element or a field of one is refused.
-	var cols []json.RawMessage
-	if raw := insert["cols"]; raw != nil && json.Unmarshal(raw, &cols) != nil {
-		return unread, nil
-	}
-	for _, col := range cols {
-		kind, target, ok := nodeOf(col)
-		if _, only := fieldsOnly(target, "name", "location"); !ok || kind != "ResTarget" || !only {
+	for _, col := range insert.GetCols() {
+		if !insertColumnFields.admits(col.GetResTarget().ProtoReflect()) {
 			return unread, nil
 		}
 	}
@@ -521,39 +494,31 @@ func (w *writeReading) boundedInsert(body json.RawMessage, table string) (string
 	// it plans the insert and evaluates none of it on a row, and it refuses a subquery in either
 	// part, as in an index's own expression. So a target of any expression, md5(to_id) and
 	// where to_kind = 'value' among them, is read as no target is.
-	if raw := insert["onConflictClause"]; raw != nil {
-		conflict, ok := fieldsOnly(raw, "action", "infer", "location")
-		if !ok || string(conflict["action"]) != `"ONCONFLICT_NOTHING"` {
+	if conflict := insert.GetOnConflictClause(); conflict != nil {
+		if !onConflictFields.admits(conflict.ProtoReflect()) || conflict.GetAction() != pg_query.OnConflictAction_ONCONFLICT_NOTHING {
 			return "an insert whose ON CONFLICT does anything but DO NOTHING is not one", nil
 		}
-		if infer := conflict["infer"]; infer != nil {
-			if _, ok := fieldsOnly(infer, "indexElems", "whereClause", "conname", "location"); !ok {
+		if infer := conflict.GetInfer(); infer != nil {
+			if !conflictTargetFields.admits(infer.ProtoReflect()) {
 				return unread, nil
 			}
 		}
 	}
-	kind, query, ok := nodeOf(insert["selectStmt"])
-	values, only := fieldsOnly(query, "valuesLists", "limitOption", "op")
-	if !ok || kind != "SelectStmt" || !only || values["valuesLists"] == nil ||
-		string(values["limitOption"]) != `"LIMIT_OPTION_DEFAULT"` || string(values["op"]) != `"SETOP_NONE"` {
+	query := insert.GetSelectStmt().GetSelectStmt()
+	if !valuesQueryFields.admits(query.ProtoReflect()) || len(query.GetValuesLists()) == 0 ||
+		query.GetLimitOption() != pg_query.LimitOption_LIMIT_OPTION_DEFAULT || query.GetOp() != pg_query.SetOperation_SETOP_NONE {
 		return "an insert whose rows come from a query, not from a VALUES list, is not one", nil
 	}
-	var rows []json.RawMessage
-	if json.Unmarshal(values["valuesLists"], &rows) != nil {
-		return unread, nil
-	}
+	rows := query.GetValuesLists()
 	if len(rows) > BoundedWriteRows {
 		return fmt.Sprintf("an insert of %s rows, above the %s a bounded write may hold, is not one", Thousands(int64(len(rows))), Thousands(BoundedWriteRows)), nil
 	}
 	for _, row := range rows {
-		var list struct {
-			Items []json.RawMessage `json:"items"`
-		}
-		kind, body, ok := nodeOf(row)
-		if _, only := fieldsOnly(body, "items"); !ok || kind != "List" || !only || json.Unmarshal(body, &list) != nil {
+		list := row.GetList()
+		if !listItemsFields.admits(list.ProtoReflect()) {
 			return unread, nil
 		}
-		for _, item := range list.Items {
+		for _, item := range list.GetItems() {
 			if why, err := w.literal(item, "an insert whose values hold"); err != nil || why != "" {
 				return why, err
 			}
@@ -564,8 +529,8 @@ func (w *writeReading) boundedInsert(body json.RawMessage, table string) (string
 
 // literal says why value, a value an insert gives or a value an update sets, is no literal, in
 // words that follow what, or "" where it is one (boundedWrites says what one is).
-func (w *writeReading) literal(value json.RawMessage, what string) (string, error) {
-	if kind, _, ok := nodeOf(value); ok && kind == "SetToDefault" {
+func (w *writeReading) literal(value *pg_query.Node, what string) (string, error) {
+	if value.GetSetToDefault() != nil {
 		return what + " DEFAULT is not one", nil
 	}
 	_, ok, err := w.c.defaultPartsOf(value)
@@ -583,23 +548,22 @@ func (w *writeReading) literal(value json.RawMessage, what string) (string, erro
 // set list assigns literals to columns that are neither of the primary key nor referenced by a
 // foreign key, since a change of such a key checks the table that references it, and its WHERE
 // clause names each column of the primary key once and nothing else (keyRows).
-func (w *writeReading) boundedUpdate(body json.RawMessage, table string, facts boundedTable) (string, error) {
+func (w *writeReading) boundedUpdate(update *pg_query.UpdateStmt, table string, facts boundedTable) (string, error) {
 	const unread = "an update the census cannot read is not one"
-	update, ok := fieldsOnly(body, "relation", "targetList", "whereClause", "fromClause", "returningList", "withClause")
-	if !ok {
+	if !updateFields.admits(update.ProtoReflect()) {
 		return unread, nil
 	}
-	inh, qualifier, ok := writtenRelation(update["relation"], table)
+	inh, qualifier, ok := writtenRelation(update.GetRelation(), table)
 	switch {
 	case !ok:
 		return "an update that names its table otherwise than the census reads " + table + " is not one", nil
-	case update["withClause"] != nil:
+	case update.GetWithClause() != nil:
 		return "an update with a WITH is not one", nil
-	case update["fromClause"] != nil:
+	case len(update.GetFromClause()) > 0:
 		return "an update with a FROM is not one", nil
-	case update["returningList"] != nil:
+	case len(update.GetReturningList()) > 0:
 		return "an update with RETURNING is not one", nil
-	case update["whereClause"] == nil:
+	case update.GetWhereClause() == nil:
 		return "an update with no WHERE clause is not one", nil
 	case len(facts.primaryKey) == 0:
 		return "an update of a table with no primary key whose index Postgres searches is not one", nil
@@ -607,28 +571,23 @@ func (w *writeReading) boundedUpdate(body json.RawMessage, table string, facts b
 		return "an update of a table with child tables, which it updates too, is not one", nil
 	}
 	key := strings.Join(facts.primaryKey, ", ")
-	var targets []json.RawMessage
-	if json.Unmarshal(update["targetList"], &targets) != nil {
-		return unread, nil
-	}
-	for _, target := range targets {
-		var column string
-		kind, body, ok := nodeOf(target)
-		set, only := fieldsOnly(body, "name", "val", "location")
-		if !ok || kind != "ResTarget" || !only || json.Unmarshal(set["name"], &column) != nil {
+	for _, target := range update.GetTargetList() {
+		set := target.GetResTarget()
+		if !setColumnFields.admits(set.ProtoReflect()) {
 			return "an update that sets part of a column (an array element or a field) is not one", nil
 		}
+		column := set.GetName()
 		switch {
 		case slices.Contains(facts.primaryKey, column):
 			return fmt.Sprintf("an update that sets %s, a column of its primary key (%s), is not one", column, key), nil
 		case slices.Contains(facts.referenced, column):
 			return fmt.Sprintf("an update that sets %s, which a foreign key references, is not one", column), nil
 		}
-		if why, err := w.literal(set["val"], "an update that sets a column to"); err != nil || why != "" {
+		if why, err := w.literal(set.GetVal(), "an update that sets a column to"); err != nil || why != "" {
 			return why, err
 		}
 	}
-	columns, rows, ok := keyRows(update["whereClause"], qualifier)
+	columns, rows, ok := keyRows(update.GetWhereClause(), qualifier)
 	if !ok {
 		return fmt.Sprintf("an update whose WHERE clause is not its primary key (%s) compared with = or IN to literals is not one", key), nil
 	}
@@ -660,54 +619,50 @@ func (w *writeReading) boundedUpdate(body json.RawMessage, table string, facts b
 // the rows' equalities, which it searches the primary key's index for, one probe a key: on the
 // measurement BoundedWriteRows holds, an index scan of graph_tuples_pkey and a BitmapOr of
 // graph_nodes_pkey scans. NOT IN, <> and any other operator are refused.
-func keyRows(where json.RawMessage, qualifier string) (columns []string, rows [][]json.RawMessage, ok bool) {
-	kind, body, ok := nodeOf(where)
+func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][]*pg_query.Node, ok bool) {
+	kind, _, ok := nodeOf(where)
 	if !ok {
 		return nil, nil, false
 	}
 	if kind == "BoolExpr" {
-		var and struct {
-			Boolop string            `json:"boolop"`
-			Args   []json.RawMessage `json:"args"`
-		}
-		if _, only := fieldsOnly(body, "boolop", "args", "location"); !only || json.Unmarshal(body, &and) != nil || and.Boolop != "AND_EXPR" {
+		and := where.GetBoolExpr()
+		if !keyConjunctionFields.admits(and.ProtoReflect()) || and.GetBoolop() != pg_query.BoolExprType_AND_EXPR {
 			return nil, nil, false
 		}
-		var row []json.RawMessage
-		for _, arg := range and.Args {
-			kind, body, ok := nodeOf(arg)
-			compare, equal := equality(body)
-			if !ok || kind != "A_Expr" || !equal || compare.Kind != "AEXPR_OP" {
+		var row []*pg_query.Node
+		for _, arg := range and.GetArgs() {
+			expr := arg.GetAExpr()
+			if !equality(expr) || expr.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP {
 				return nil, nil, false
 			}
-			column, ok := columnOf(compare.Lexpr, qualifier)
+			column, ok := columnOf(expr.GetLexpr(), qualifier)
 			if !ok {
 				return nil, nil, false
 			}
-			columns, row = append(columns, column), append(row, compare.Rexpr)
+			columns, row = append(columns, column), append(row, expr.GetRexpr())
 		}
-		return columns, [][]json.RawMessage{row}, true
+		return columns, [][]*pg_query.Node{row}, true
 	}
-	compare, equal := equality(body)
-	if kind != "A_Expr" || !equal {
+	expr := where.GetAExpr()
+	if !equality(expr) {
 		return nil, nil, false
 	}
-	switch compare.Kind {
-	case "AEXPR_OP":
-		column, ok := columnOf(compare.Lexpr, qualifier)
-		return []string{column}, [][]json.RawMessage{{compare.Rexpr}}, ok
-	case "AEXPR_IN":
-		items, ok := nodeFields(compare.Rexpr, "List", "items")
+	switch expr.GetKind() {
+	case pg_query.A_Expr_Kind_AEXPR_OP:
+		column, ok := columnOf(expr.GetLexpr(), qualifier)
+		return []string{column}, [][]*pg_query.Node{{expr.GetRexpr()}}, ok
+	case pg_query.A_Expr_Kind_AEXPR_IN:
+		items, ok := nodeFields(expr.GetRexpr(), listItemsFields)
 		if !ok {
 			return nil, nil, false
 		}
-		if column, ok := columnOf(compare.Lexpr, qualifier); ok {
+		if column, ok := columnOf(expr.GetLexpr(), qualifier); ok {
 			for _, item := range items {
-				rows = append(rows, []json.RawMessage{item})
+				rows = append(rows, []*pg_query.Node{item})
 			}
 			return []string{column}, rows, true
 		}
-		args, ok := nodeFields(compare.Lexpr, "RowExpr", "args", "row_format")
+		args, ok := nodeFields(expr.GetLexpr(), keyRowFields)
 		if !ok {
 			return nil, nil, false
 		}
@@ -719,7 +674,7 @@ func keyRows(where json.RawMessage, qualifier string) (columns []string, rows []
 			columns = append(columns, column)
 		}
 		for _, item := range items {
-			values, ok := nodeFields(item, "RowExpr", "args", "row_format")
+			values, ok := nodeFields(item, keyRowFields)
 			if !ok || len(values) != len(columns) {
 				return nil, nil, false
 			}
@@ -730,34 +685,31 @@ func keyRows(where json.RawMessage, qualifier string) (columns []string, rows []
 	return nil, nil, false
 }
 
-// comparison is an A_Expr of keyRows: its kind, and the two sides of its operator.
-type comparison struct {
-	Kind  string          `json:"kind"`
-	Lexpr json.RawMessage `json:"lexpr"`
-	Rexpr json.RawMessage `json:"rexpr"`
+// equality says whether expr, an A_Expr of keyRows, holds no field outside its kind, its operator,
+// its two sides and its location, and whether its operator is an unqualified =.
+func equality(expr *pg_query.A_Expr) bool {
+	if !keyComparisonFields.admits(expr.ProtoReflect()) {
+		return false
+	}
+	name := names(expr.GetName())
+	return len(name) == 1 && name[0] == "="
 }
 
-// equality reads an A_Expr's fields, ok false where it holds a field outside its kind, its
-// operator, its two sides and its location, or where its operator is anything but an unqualified =.
-func equality(body json.RawMessage) (compare comparison, ok bool) {
-	var operator struct {
-		Name nameList `json:"name"`
+// nodeFields reads a node of list's kind, admitted by list, as the items of its one list field:
+// a List's items or a RowExpr's args; ok false where that list is empty, and for any other node.
+func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
+	_, m, _ := nodeOf(raw)
+	if !list.admits(m) {
+		return nil, false
 	}
-	if _, only := fieldsOnly(body, "kind", "name", "lexpr", "rexpr", "location"); !only ||
-		json.Unmarshal(body, &compare) != nil || json.Unmarshal(body, &operator) != nil ||
-		len(operator.Name) != 1 || operator.Name[0].String.Sval != "=" {
-		return comparison{}, false
+	var items []*pg_query.Node
+	switch list.kind {
+	case "List":
+		items = raw.GetList().GetItems()
+	case "RowExpr":
+		items = raw.GetRowExpr().GetArgs()
 	}
-	return compare, true
-}
-
-// nodeFields reads a node of kind whose one list field is list, beside its location and the
-// fields others names, as the list's items; ok false for any other node.
-func nodeFields(raw json.RawMessage, kind, list string, others ...string) ([]json.RawMessage, bool) {
-	node, body, ok := nodeOf(raw)
-	fields, only := fieldsOnly(body, append([]string{list, "location"}, others...)...)
-	var items []json.RawMessage
-	if !ok || node != kind || !only || json.Unmarshal(fields[list], &items) != nil {
+	if len(items) == 0 {
 		return nil, false
 	}
 	return items, true
@@ -766,14 +718,12 @@ func nodeFields(raw json.RawMessage, kind, list string, others ...string) ([]jso
 // columnOf reads a ColumnRef as the column it names: one part, or two whose first is qualifier,
 // the name writtenRelation reads the table by. A star, a column of another relation and a name of
 // three parts are refused.
-func columnOf(raw json.RawMessage, qualifier string) (string, bool) {
-	kind, body, ok := nodeOf(raw)
-	fields, only := fieldsOnly(body, "fields", "location")
-	var parts nameList
-	if !ok || kind != "ColumnRef" || !only || json.Unmarshal(fields["fields"], &parts) != nil {
+func columnOf(raw *pg_query.Node, qualifier string) (string, bool) {
+	ref := raw.GetColumnRef()
+	if !columnReferenceFields.admits(ref.ProtoReflect()) {
 		return "", false
 	}
-	name := parts.identifier()
+	name := names(ref.GetFields())
 	if slices.Contains(name, "") {
 		return "", false
 	}
@@ -809,32 +759,32 @@ func sameColumns(columns, key []string) bool {
 // smallint, integer or bigint, whose family holds every comparison of the three; and a cast of a
 // constant to the column's own type, which needs the migration's catalog (admittedType). A numeric
 // or a boolean constant, a cast to any other type, and every other literal are refused.
-func (w *writeReading) keyLiteral(value json.RawMessage, typ uint32) (bool, error) {
-	kind, body, ok := nodeOf(value)
-	if !ok {
-		return false, nil
-	}
-	switch kind {
-	case "A_Const":
-		fields, ok := fieldsOnly(body, "ival", "fval", "sval", "bsval", "boolval", "isnull", "location")
+func (w *writeReading) keyLiteral(value *pg_query.Node, typ uint32) (bool, error) {
+	switch node := value.GetNode().(type) {
+	case *pg_query.Node_AConst:
+		c := node.AConst
+		null, read := aConst(c)
 		switch {
-		case !ok:
+		case !read:
 			return false, nil
-		case fields["sval"] != nil, fields["isnull"] != nil:
+		case c.GetSval() != nil || null:
 			return true, nil
-		case fields["ival"] != nil:
+		case c.GetIval() != nil:
 			// int8, int2 and int4, in pg_type.
 			return slices.Contains([]uint32{20, 21, 23}, typ), nil
 		}
-	case "TypeCast":
-		cast, ok := fieldsOnly(body, "arg", "typeName", "location")
-		if arg, _, read := nodeOf(cast["arg"]); !ok || !read || arg != "A_Const" {
+	case *pg_query.Node_TypeCast:
+		cast := node.TypeCast
+		if !keyCastFields.admits(cast.ProtoReflect()) {
 			return false, nil
 		}
-		if _, ok := constant(cast["arg"]); !ok {
+		if _, isConst := cast.GetArg().GetNode().(*pg_query.Node_AConst); !isConst {
 			return false, nil
 		}
-		t, ok, err := w.c.admittedType(cast["typeName"])
+		if _, ok := constant(cast.GetArg()); !ok {
+			return false, nil
+		}
+		t, ok, err := w.c.admittedType(cast.GetTypeName())
 		return ok && t.oid == typ, err
 	}
 	return false, nil

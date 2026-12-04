@@ -8,6 +8,8 @@ import { calleeName, readProgram, text, where } from "./composer-census/program"
 
 const fallback = "DEFAULT_WRITE_WHAT";
 const boardMoveWhat = "({ key }: BoardMoveVariables) => `the move of ${key}`";
+const answerWhat =
+  '(press) => { const { what } = surfaceOf(press); return typeof what === "function" ? what(press) : what; }';
 
 // The “Every write and its words” table. Keys name bindings or helpers, not line numbers.
 // readProgram already excludes app-sign-out-fixture.tsx as test support.
@@ -26,7 +28,8 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/artifacts/CreateDocument.tsx#create", "(title) => `the document “${title}”`"],
   ["features/artifacts/DocumentWayBack.tsx#rename", "({ name }) => `the title “${name}”`"],
   ["features/artifacts/DocumentWayBack.tsx#remove", "({ name }) => `the removal of “${name}”`"],
-  ["features/ask-body/DeclineControl.tsx#write", "ASK_DECLINE_WORDS.stopped.what"],
+  ["features/ask-body/DeclineControl.tsx#inbox", "ASK_DECLINE_WORDS.stopped.what"],
+  ["features/ask-body/DeclineControl.tsx#OwnDeclineControl", "options"],
   ["features/conversation/ConversationTab.tsx#ConversationReply.retry", fallback],
   ["features/conversation/ConversationTab.tsx#CommentTurn.retry", fallback],
   ["features/conversation/ConversationTab.tsx#TargetedMessageTurn.retry", fallback],
@@ -56,20 +59,26 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/inbox/ApprovalRequestReview.tsx#approve", '"your approval"'],
   ["features/inbox/AskRecipients.tsx#unfollow", '"the unfollow"'],
   ["features/inbox/AskRecipients.tsx#unsubscribe", '"the unsubscribe"'],
-  ["features/inbox/AskThread.tsx#submit", '"your reply"'],
+  ["features/inbox/AskThread.tsx#inbox", '"your reply"'],
+  ["features/inbox/AskThread.tsx#own", "options.what"],
+  ["features/inbox/ask-writes.ts#{ again, mutate, stopped }", "options"],
   ["features/inbox/ThreadRowCard.tsx#markRead", `"this thread's read mark"`],
   ["features/inbox/mark-all.ts#write", '"the read mark"'],
   // These forwarding calls are exempt from supplying their own words, not from forwarding them.
-  ["features/inbox/outstanding-answers.ts#mutation", "what"],
+  ["features/inbox/outstanding-answers.ts#own", "options"],
+  ["features/inbox/outstanding-answers.ts#useOutstandingAnswerWrite", "options"],
+  ["features/inbox/outstanding-answers.ts#useOwnAnswerWrite", answerWhat],
+  ["features/inbox/outstanding-answers.ts#writes", answerWhat],
   ["features/inbox/useAskAnswerForm.ts#mutation", '"your answer"'],
   ["features/inbox/useAskAnswerForm.ts#clarification", "ASK_FORM_WORDS.stopped.clarification"],
   ["features/inbox/useAskHandOn.ts#mutation", '"the hand-on of this question"'],
+  ["features/inbox/useAskHandOn.ts#writes", '"the hand-on of this question"'],
   [
-    "features/inbox/useAskSnooze.ts#mutation",
+    "features/inbox/useAskSnooze.tsx#writes",
     '({ until }) => (until === null ? "the un-snooze" : "the snooze")',
   ],
   [
-    "features/inbox/useAskSnooze.ts#useAskSnoozeMany",
+    "features/inbox/useAskSnooze.tsx#useAskSnoozeMany",
     'ids.length === 1 ? "the snooze of 1 ask" : `the snooze of ${ids.length} asks`',
   ],
   ["features/inbox/useInboxDismiss.ts#write", "dismissWhat"],
@@ -206,7 +215,22 @@ function initializerOf(identifier: ts.Identifier): ts.Expression | undefined {
 
 function whatOf(options: ts.Expression | undefined): ts.Expression | undefined {
   if (options === undefined) return undefined;
-  if (ts.isIdentifier(options)) return whatOf(initializerOf(options));
+  if (ts.isIdentifier(options)) {
+    const initializer = initializerOf(options);
+    // A wrapper taking an options parameter has to account for forwarding that parameter.
+    return initializer === undefined ? options : whatOf(initializer);
+  }
+  if (ts.isCallExpression(options) && ts.isIdentifier(options.expression)) {
+    const name = options.expression.text;
+    const helper = options
+      .getSourceFile()
+      .statements.find(
+        (statement): statement is ts.FunctionDeclaration =>
+          ts.isFunctionDeclaration(statement) && statement.name?.text === name
+      );
+    const returned = helper?.body?.statements.find(ts.isReturnStatement);
+    return whatOf(returned?.expression);
+  }
   if (ts.isAsExpression(options)) return whatOf(options.expression);
   if (!ts.isObjectLiteralExpression(options)) return undefined;
   // Later options win over earlier spreads.
@@ -237,7 +261,18 @@ test("every write of the app names the words of its own surface", () => {
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const name = calleeName(node);
-        let write = name === "useKeyedWrite" || name === "useOutstandingAnswerWrite";
+        const optionsIndex =
+          name === "useOutstandingAnswerWrite" || name === "useInboxAnswerWrite"
+            ? 2
+            : name === "useAskWrites"
+              ? 1
+              : 0;
+        let write =
+          name === "useKeyedWrite" ||
+          name === "useOutstandingAnswerWrite" ||
+          name === "useInboxAnswerWrite" ||
+          name === "useOwnAnswerWrite" ||
+          name === "useAskWrites";
         if (name === "claimUnsent" && ts.isPropertyAccessExpression(node.expression)) write = true;
         if (name === "run" && ts.isPropertyAccessExpression(node.expression)) {
           const receiver = text(node.expression.expression);
@@ -256,7 +291,7 @@ test("every write of the app names the words of its own surface", () => {
           const qualified = `${rel}#${owner}.${binding}`;
           const key = expected.has(qualified) ? qualified : `${rel}#${binding ?? owner}`;
           const wanted = unseen.get(key);
-          const what = whatOf(node.arguments[0]);
+          const what = whatOf(node.arguments[optionsIndex]);
           const actual = what === undefined ? null : text(what);
           if (wanted === undefined) {
             problems.push(`${where(node)}: no table entry for ${key} (or the call is duplicated)`);
