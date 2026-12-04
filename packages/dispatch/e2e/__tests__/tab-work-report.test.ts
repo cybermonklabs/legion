@@ -5,6 +5,7 @@ import {
   broadRuleLines,
   type GroupUnknown,
   type HiddenTab,
+  judgeCrash,
   judgeSockets,
 } from "../tab-work/bounds";
 import {
@@ -18,8 +19,9 @@ import { leftOutLines } from "../tab-work/reads";
 import { exitOf, readVerdict, reportLines, type TabWorkVerdict } from "../tab-work/report";
 
 // The report the runner prints from a run's verdict file: every `tab-work` line, then the
-// breaches, then the UNKNOWNs; and its exit, 2 when any checked page, class or group is UNKNOWN,
-// else 1 when any checked bound breaks, else 0.
+// breaches, then the UNKNOWNs; and its exit, 2 when any checked page, class or group is UNKNOWN
+// for any cause but a renderer crash of its own page that the run names as a breach, else 1 when
+// any checked bound breaks or such a crash's UNKNOWN stands, else 0.
 
 const line = (page: TabWorkLine["page"]): TabWorkLine => ({
   classes: [
@@ -139,6 +141,111 @@ test("the verdict file reads back as written, and a file that holds no verdict i
     readVerdict(JSON.stringify({ ...written, breaches: [{ ...breach, page: "home" }] }))
   ).toThrow("names no page");
   expect(() => readVerdict(JSON.stringify({ ...written, lines: [1] }))).toThrow("is no string");
+});
+
+// A tab whose renderer crashed (spec v6): the breach that names the crash, and the UNKNOWNs it
+// caused, each with that crash as its one cause.
+const OOM = "V8 javascript OOM (MarkCompactCollector: young object promotion failed).";
+const crashed = judgeCrash({ page: "board", where: "architecture.sync_failed", words: OOM }, [
+  "the load",
+  "the quiet step",
+  "the calibration",
+  "architecture.sync_failed",
+  "comment.created",
+  "the hidden step",
+]);
+const [crashUnknown] = crashed.unknowns;
+/** A tab that went silent with no crash. */
+const silent: GroupUnknown = {
+  classType: null,
+  group: "live",
+  page: "issue",
+  why: "the tab opened no /ws/live socket",
+};
+
+test("a run whose only UNKNOWNs are a renderer crash it names as a breach exits 1, printing the breach and each UNKNOWN with its cause", () => {
+  const run = verdict({ breaches: [crashed.breach], unknowns: crashed.unknowns });
+  expect(exitOf(run)).toBe(1);
+  const report = reportLines(run);
+  expect(report).toContain(
+    `breach requests: board architecture.sync_failed: the renderer crashed at architecture.sync_failed: ${OOM}, 1`
+  );
+  expect(report).toContain(
+    "UNKNOWN requests: board architecture.sync_failed: the renderer crashed at architecture.sync_failed"
+  );
+  expect(report).toContain(
+    "UNKNOWN requests: board comment.created: the renderer crashed at architecture.sync_failed"
+  );
+  expect(report).toContain(
+    "UNKNOWN hidden: board: the renderer crashed at architecture.sync_failed"
+  );
+  expect(report.at(-1)).toBe(
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+  );
+  // Beside a breach of another tab, the run still exits 1.
+  expect(exitOf(verdict({ breaches: [breach, crashed.breach], unknowns: crashed.unknowns }))).toBe(
+    1
+  );
+});
+
+test("an UNKNOWN exits 2 unless its one cause is a crash of its own page that a breach of the run names", () => {
+  if (crashUnknown === undefined) throw new Error("the crash made no UNKNOWN");
+  const exitBeside = (unknowns: readonly GroupUnknown[]) =>
+    exitOf(verdict({ breaches: [crashed.breach], unknowns: [...crashed.unknowns, ...unknowns] }));
+  // The crash's UNKNOWNs with the breach that names it removed.
+  const unnamed = verdict({ unknowns: crashed.unknowns });
+  expect(exitOf(unnamed)).toBe(2);
+  expect(reportLines(unnamed).at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // One crash UNKNOWN beside one of a tab that went silent with no crash.
+  expect(exitOf(verdict({ breaches: [crashed.breach], unknowns: [crashUnknown, silent] }))).toBe(2);
+  // A run-level UNKNOWN beside a crash, and one that names the crash.
+  const runLevel: GroupUnknown = {
+    classType: null,
+    group: "run",
+    page: null,
+    why: "the calibration holds event 9",
+  };
+  expect(exitBeside([runLevel])).toBe(2);
+  expect(exitBeside([{ ...crashUnknown, group: "run" }])).toBe(2);
+  // An UNKNOWN of another page that names the board's crash.
+  expect(exitBeside([{ ...crashUnknown, page: "issue" }])).toBe(2);
+  // An UNKNOWN that names a crash no breach of the run names.
+  expect(
+    exitBeside([{ ...crashUnknown, crashOf: { page: "board", where: "the hidden step" } }])
+  ).toBe(2);
+  // A crash's UNKNOWN of a group left out of --check decides nothing, as any UNKNOWN of one.
+  expect(exitOf(verdict({ checked: ["polls"], unknowns: crashed.unknowns }))).toBe(0);
+  // A checked crash UNKNOWN exits 1 where the breach that names the crash is of a group left out:
+  // the crash decides the exit through the UNKNOWN it caused.
+  expect(
+    exitOf(verdict({ breaches: [crashed.breach], checked: ["hidden"], unknowns: crashed.unknowns }))
+  ).toBe(1);
+});
+
+test("the verdict file reads a crash back as written, and refuses a malformed one", () => {
+  if (crashUnknown === undefined) throw new Error("the crash made no UNKNOWN");
+  const written = verdict({
+    breaches: [breach, crashed.breach],
+    unknowns: [unknown, ...crashed.unknowns],
+  });
+  expect(readVerdict(JSON.stringify(written))).toEqual(written);
+  const withUnknown = (item: unknown) => JSON.stringify({ ...written, unknowns: [item] });
+  const withBreach = (item: unknown) => JSON.stringify({ ...written, breaches: [item] });
+  expect(() =>
+    readVerdict(withUnknown({ ...crashUnknown, crashOf: { page: "home", where: "the load" } }))
+  ).toThrow("unknowns[0].crashOf.page names no page: home");
+  expect(() =>
+    readVerdict(withUnknown({ ...crashUnknown, crashOf: { page: "board", where: "the nap" } }))
+  ).toThrow('unknowns[0].crashOf.where names no step or class: "the nap"');
+  expect(() => readVerdict(withUnknown({ ...crashUnknown, crashOf: null }))).toThrow(
+    "unknowns[0].crashOf is no crash"
+  );
+  expect(() => readVerdict(withBreach({ ...crashed.breach, crash: "board" }))).toThrow(
+    "breaches[0].crash is no crash"
+  );
+  expect(() =>
+    readVerdict(withBreach({ ...crashed.breach, crash: { where: "the load" } }))
+  ).toThrow("breaches[0].crash.page names no page: null");
 });
 
 test("the summary names each page's totals and each breach and UNKNOWN by name, then each checked group", () => {

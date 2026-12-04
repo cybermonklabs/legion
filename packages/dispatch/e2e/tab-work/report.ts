@@ -5,14 +5,25 @@
  * `tab-work` line as printed, the two lists of fields left out of the compare, the broad rules
  * with their reasons, the summary block, every breach and every UNKNOWN. The runner reads it
  * (`readVerdict`), prints the report (`reportLines`), and exits as `exitOf` says: 2 when any checked
- * page, class or group is UNKNOWN, or the run itself is; else 1 when any checked bound breaks;
- * else 0. A run that wrote no verdict file is UNKNOWN as well, which the runner says itself.
+ * page, class or group is UNKNOWN, or the run itself is, for any cause but a renderer crash of its
+ * own page that a breach of the run names; else 1 when any checked bound breaks, or when an
+ * UNKNOWN of a checked group stands whose one cause is such a crash; else 0. So a zero count with
+ * no crash exits 2, as does an UNKNOWN of one page that names another page's crash, or a crash no
+ * breach names (spec v6). A run that wrote no verdict file is UNKNOWN as well, which the runner
+ * says itself.
  */
 
 import { spawnSync } from "node:child_process";
 import { isEventType } from "@legion/contracts";
 
-import { type Breach, type GroupUnknown, isTabWorkGroup, type TabWorkGroup } from "./bounds";
+import {
+  type Breach,
+  type GroupUnknown,
+  isCrashWhere,
+  isTabWorkGroup,
+  type RendererCrash,
+  type TabWorkGroup,
+} from "./bounds";
 import { breachLines, unknownLines } from "./line";
 import { isTabWorkPage } from "./pages";
 import { plainObject } from "./reads";
@@ -40,20 +51,50 @@ export interface TabWorkVerdict {
   readonly unknowns: readonly GroupUnknown[];
 }
 
-/** The runner's exit: 2 where an UNKNOWN of the run, or of a checked group, stands; else 1 where a
- *  checked group breaks; else 0. */
+/** Whether `item`'s one cause is a renderer crash of its own page that a breach of `verdict`
+ *  names. A run-level UNKNOWN is never one. */
+function isNamedCrash(verdict: TabWorkVerdict, item: GroupUnknown): boolean {
+  const cause = item.crashOf;
+  if (cause === undefined || item.group === "run" || cause.page !== item.page) return false;
+  return verdict.breaches.some(
+    (named) =>
+      named.page === cause.page &&
+      named.crash?.page === cause.page &&
+      named.crash.where === cause.where
+  );
+}
+
+/** The UNKNOWNs that decide `verdict`'s exit: the run's own, and each of a checked group. */
+function standingUnknowns(verdict: TabWorkVerdict): GroupUnknown[] {
+  return verdict.unknowns.filter(
+    (item) => item.group === "run" || verdict.checked.includes(item.group)
+  );
+}
+
+/** The runner's exit: 2 where an UNKNOWN of the run, or of a checked group, stands for any cause
+ *  but a renderer crash of its own page that a breach of the run names; else 1 where a checked
+ *  group breaks or such a crash's UNKNOWN of a checked group stands; else 0. */
 export function exitOf(verdict: TabWorkVerdict): 0 | 1 | 2 {
-  const checked = (group: TabWorkGroup | "run") =>
-    group === "run" || verdict.checked.includes(group);
-  if (verdict.unknowns.some((item) => checked(item.group))) return 2;
-  if (verdict.breaches.some((item) => checked(item.group))) return 1;
+  const standing = standingUnknowns(verdict);
+  if (standing.some((item) => !isNamedCrash(verdict, item))) return 2;
+  if (standing.length > 0) return 1;
+  if (verdict.breaches.some((item) => verdict.checked.includes(item.group))) return 1;
   return 0;
+}
+
+/** The report's last line: the exit and why. */
+function exitLine(verdict: TabWorkVerdict): string {
+  const exit = exitOf(verdict);
+  if (exit === 2) return "tab-work: UNKNOWN (exit 2)";
+  if (exit === 0) return "tab-work: every checked bound holds (exit 0)";
+  return standingUnknowns(verdict).length > 0
+    ? "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+    : "tab-work: a checked bound breaks (exit 1)";
 }
 
 /** The report: every `tab-work` line, the left-out fields and the broad rules, the summary, then
  *  every breach, then every UNKNOWN, and last the exit and why. */
 export function reportLines(verdict: TabWorkVerdict): string[] {
-  const exit = exitOf(verdict);
   return [
     ...verdict.lines,
     ...verdict.leftOut,
@@ -61,11 +102,7 @@ export function reportLines(verdict: TabWorkVerdict): string[] {
     ...verdict.summary,
     ...breachLines(verdict.breaches),
     ...unknownLines(verdict.unknowns),
-    exit === 2
-      ? "tab-work: UNKNOWN (exit 2)"
-      : exit === 1
-        ? "tab-work: a checked bound breaks (exit 1)"
-        : "tab-work: every checked bound holds (exit 0)",
+    exitLine(verdict),
   ];
 }
 
@@ -102,6 +139,22 @@ function classOf(value: unknown, what: string): Breach["classType"] {
   const type = nullableString(value, what);
   if (type === null || isEventType(type)) return type;
   throw new Error(`verdict.json's ${what} names no event type: ${type}`);
+}
+
+/** The renderer crash `value` names, or undefined where it is absent, as on a verdict written
+ *  before a crash had a field. */
+function crashOf(value: unknown, what: string): RendererCrash | undefined {
+  if (value === undefined) return undefined;
+  const item = plainObject(value);
+  if (item === undefined) throw new Error(`verdict.json's ${what} is no crash`);
+  const page = pageOf(item.page, `${what}.page`);
+  if (page === null) throw new Error(`verdict.json's ${what}.page names no page: null`);
+  if (typeof item.where !== "string" || !isCrashWhere(item.where)) {
+    throw new Error(
+      `verdict.json's ${what}.where names no step or class: ${JSON.stringify(item.where)}`
+    );
+  }
+  return { page, where: item.where };
 }
 
 function readRun(value: unknown, what: string): TabWorkRun {
@@ -166,9 +219,11 @@ export function readVerdict(text: string): TabWorkVerdict {
     if (item === undefined || typeof item.count !== "number" || typeof item.why !== "string") {
       throw new Error(`verdict.json's ${what} is no breach`);
     }
+    const crash = crashOf(item.crash, `${what}.crash`);
     return {
       classType: classOf(item.classType, `${what}.classType`),
       count: item.count,
+      ...(crash === undefined ? {} : { crash }),
       group: groupOf(item.group, `${what}.group`),
       hookWindow: item.hookWindow === true,
       page: pageOf(item.page, `${what}.page`),
@@ -182,8 +237,10 @@ export function readVerdict(text: string): TabWorkVerdict {
     if (item === undefined || typeof item.why !== "string") {
       throw new Error(`verdict.json's ${what} is no UNKNOWN`);
     }
+    const cause = crashOf(item.crashOf, `${what}.crashOf`);
     return {
       classType: classOf(item.classType, `${what}.classType`),
+      ...(cause === undefined ? {} : { crashOf: cause }),
       group: item.group === "run" ? "run" : groupOf(item.group, `${what}.group`),
       page: pageOf(item.page, `${what}.page`),
       why: item.why,

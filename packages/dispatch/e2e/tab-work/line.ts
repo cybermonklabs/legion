@@ -16,12 +16,17 @@
  *   `eventId`, each read the page requested in the window with its requests, its bytes and how it
  *   was judged (`owner`, `changed`, `unchanged`, `unchanged-broad`, `new`), the frames it received
  *   and how many carried the class event, the shown reads the event changed by the server's
- *   answers, and `unknown`, why the window is UNKNOWN for this page, or null.
+ *   answers, and `unknown`, why the window is UNKNOWN for this page, or null; a window the page's
+ *   renderer crashed in, or one after its crash, is UNKNOWN for that crash, beside any other
+ *   cause, and holds what the page did in it before the crash.
  * - `hidden`: the requests while hidden, the views and agent streams held at 5 minutes, and each
  *   read once shown with its requests and their bytes; `polls`: each read of the quiet step with
- *   its kind, requests and bytes; null where the step did not run.
+ *   its kind, requests and bytes; null where the step did not run, or where the page's renderer
+ *   crashed in it or before it.
  * - `docSockets`, `liveSockets`: the `/ws/doc` and `/ws/live` sockets the page opened.
- * - `unknowns`: why the page is UNKNOWN, beside its classes'.
+ * - `unknowns`: why the page is UNKNOWN, beside its classes': the crash of its renderer among
+ *   them, which names where it crashed and Chromium's words. Every other field holds what the page
+ *   did before the crash.
  */
 
 import type { EventType } from "@legion/contracts";

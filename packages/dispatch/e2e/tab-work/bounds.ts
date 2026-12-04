@@ -7,6 +7,13 @@
  * breach names the page, the class, the read and its count; an UNKNOWN names what the measure
  * could not count, where the window had to make it.
  *
+ * A TAB WHOSE RENDERER CRASHED (spec v6). The browser spec sees the crash by Playwright's
+ * `page.on("crash")` alone, never by a timeout, and then reads and waits on that tab no more.
+ * `judgeCrash` makes the crash a breach that names the page, the class or step and Chromium's
+ * words, and makes each class window and group the tab could not then measure UNKNOWN, with that
+ * crash as its one cause (`crashOf`). What the tab measured before the crash, and every other tab,
+ * are judged as in a run with no crash.
+ *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
  * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c). The owner
  * of an event is its issue (`issue_key`) where it names one, else its project; an event of neither
@@ -28,7 +35,7 @@
  * always another owner's read.
  */
 
-import type { EventType } from "@legion/contracts";
+import { type EventType, isEventType } from "@legion/contracts";
 
 import type { TabWorkPage } from "./pages";
 import {
@@ -59,6 +66,32 @@ export function isTabWorkGroup(name: string): name is TabWorkGroup {
   return (TAB_WORK_GROUPS as readonly string[]).includes(name);
 }
 
+/** The steps of a run that the five tabs go through beside the class windows, in the run's
+ *  order: the class windows come between the calibration and the hidden step. */
+export const TAB_STEPS = [
+  "the load",
+  "the quiet step",
+  "the calibration",
+  "the hidden step",
+] as const;
+
+export type TabStep = (typeof TAB_STEPS)[number];
+
+/** Where a tab's renderer can crash: in a step of the run, or in the window of a class. */
+export type CrashWhere = TabStep | EventType;
+
+/** Whether `name` names a step of the run or a class. */
+export function isCrashWhere(name: string): name is CrashWhere {
+  return (TAB_STEPS as readonly string[]).includes(name) || isEventType(name);
+}
+
+/** A crash of a tab's renderer, as `page.on("crash")` saw it: the page, and the step or class
+ *  window it crashed in. */
+export interface RendererCrash {
+  readonly page: TabWorkPage;
+  readonly where: CrashWhere;
+}
+
 /** One breach of a bound. */
 export interface Breach {
   readonly group: TabWorkGroup;
@@ -69,6 +102,8 @@ export interface Breach {
   readonly why: string;
   /** Whether the window was made with the test hook (D6), which the breach says. */
   readonly hookWindow: boolean;
+  /** The crash of the page's renderer this breach names (`judgeCrash`); absent on every other. */
+  readonly crash?: RendererCrash;
 }
 
 /** One thing a group could not count. */
@@ -77,6 +112,9 @@ export interface GroupUnknown {
   readonly page: TabWorkPage | null;
   readonly classType: EventType | null;
   readonly why: string;
+  /** The crash of a tab's renderer that is this UNKNOWN's one cause (`judgeCrash`); absent where
+   *  the cause is any other, a zero count with no crash among them. */
+  readonly crashOf?: RendererCrash;
 }
 
 /** A group's judgment: its breaches, its UNKNOWNs, and what it lists apart and judges not. */
@@ -660,9 +698,10 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
 export interface LiveTab {
   readonly page: TabWorkPage;
   readonly liveSocketsOpened: number;
-  /** The most `/ws/live` sockets it held open at once, and how many were open at the end. */
+  /** The most `/ws/live` sockets it held open at once, and how many were open at the end; null at
+   *  the end where its renderer crashed before it, so the end was not observed. */
   readonly mostOpenAtOnce: number;
-  readonly openAtEnd: number;
+  readonly openAtEnd: number | null;
   /** Whether it subscribed to the whole events view. */
   readonly subscribedEventsView: boolean;
   /** For each class window: the frames of its event the tab received, and whether the event
@@ -676,7 +715,8 @@ export interface LiveTab {
 
 /** The `live` group: each tab holds exactly 1 `/ws/live` socket, no tab subscribes to the whole
  *  events view, and a tab receives 0 frames of a class event that changed none of its shown
- *  reads. UNKNOWN where a tab opened no `/ws/live` socket. */
+ *  reads. UNKNOWN where a tab opened no `/ws/live` socket. A tab whose renderer crashed is judged
+ *  on what it did before the crash, and holds no bound at an end it never reached. */
 export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -690,12 +730,15 @@ export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
       });
       continue;
     }
-    if (tab.mostOpenAtOnce > 1 || tab.openAtEnd !== 1) {
+    const atEnd = tab.openAtEnd;
+    if (tab.mostOpenAtOnce > 1 || (atEnd !== null && atEnd !== 1)) {
+      const end =
+        atEnd === null ? "; the renderer crashed before the end" : `, ${atEnd} at the end`;
       breaches.push(
         breach(
           "live",
           tab.page,
-          `/ws/live sockets: ${tab.mostOpenAtOnce} open at once, ${tab.openAtEnd} at the end`,
+          `/ws/live sockets: ${tab.mostOpenAtOnce} open at once${end}`,
           tab.mostOpenAtOnce
         )
       );
@@ -804,7 +847,8 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
 // sockets
 
 /** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
- *  editor child's bound, INFRA-7133). Never UNKNOWN: 0 sockets is a pass. */
+ *  editor child's bound, INFRA-7133). Never UNKNOWN of its own: 0 sockets is a pass, and a tab
+ *  whose renderer crashed is UNKNOWN by `judgeCrash`. */
 export function judgeSockets(
   pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
 ): GroupVerdict {
@@ -812,4 +856,113 @@ export function judgeSockets(
     .filter((page) => page.docSockets > 0)
     .map((page) => breach("sockets", page.page, "/ws/doc sockets", page.docSockets));
   return verdict("sockets", breaches, []);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A renderer crash
+
+/** A tab's renderer crash, with Chromium's words of it: null where Chromium wrote none. */
+export interface TabCrash extends RendererCrash {
+  readonly words: string | null;
+}
+
+/** What a crash of one tab's renderer makes of the run: the breach that names it, and an UNKNOWN
+ *  with the crash as its one cause for each class window and group the tab could not measure. */
+export interface CrashJudgment {
+  readonly breach: Breach;
+  readonly unknowns: readonly GroupUnknown[];
+}
+
+/** Whether `crash`, a tab's renderer crash, cut short the tab's step or class window `where`, of a
+ *  run that entered `steps` in that order: the crash came in `where`, or before it. */
+export function cutByCrash(
+  crash: RendererCrash | undefined,
+  steps: readonly CrashWhere[],
+  where: CrashWhere
+): boolean {
+  if (crash === undefined) return false;
+  const at = steps.indexOf(crash.where);
+  return at !== -1 && steps.indexOf(where) >= at;
+}
+
+/** A tab whose renderer crashed, in a run that entered `steps` (its steps and class windows) in
+ *  that order. The crash is a breach that names the page, the class or step and Chromium's words.
+ *  It is a breach of `requests`, the group whose windows the five tabs are stepped through and
+ *  whose bound every production run checks; a class is named where the tab crashed in its window.
+ *  The tab's step or class window the crash came in is cut short, and so is each one after it,
+ *  since the measure reads the tab no more: each class window of them is UNKNOWN for `requests`,
+ *  the quiet step for `polls` and the hidden step for `hidden`, and `lists`, `live` and
+ *  `sockets`, which count over the whole run, are UNKNOWN for the tab wherever it crashed. Each
+ *  UNKNOWN names the crash as its one cause (`crashOf`). The tab's parts before the crash are
+ *  judged as any tab's, so their breaches and UNKNOWNs stand beside these. */
+export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): CrashJudgment {
+  if (!steps.includes(crash.where)) {
+    throw new Error(`the tab ${crash.page} crashed at ${crash.where}, which the run never entered`);
+  }
+  const cause: RendererCrash = { page: crash.page, where: crash.where };
+  const why = `the renderer crashed at ${crash.where}`;
+  const cut = steps.filter((where) => cutByCrash(cause, steps, where));
+  const unknown = (group: TabWorkGroup, classType: EventType | null = null): GroupUnknown => ({
+    classType,
+    crashOf: cause,
+    group,
+    page: crash.page,
+    why,
+  });
+  const words = crash.words === null ? " (Chromium wrote no reason)" : `: ${crash.words}`;
+  return {
+    breach: {
+      ...breach("requests", crash.page, `${why}${words}`, 1, {
+        classType: isEventType(crash.where) ? crash.where : null,
+      }),
+      crash: cause,
+    },
+    unknowns: [
+      ...cut.filter(isEventType).map((classType) => unknown("requests", classType)),
+      ...(cut.includes("the hidden step") ? [unknown("hidden")] : []),
+      ...(cut.includes("the quiet step") ? [unknown("polls")] : []),
+      unknown("lists"),
+      unknown("live"),
+      unknown("sockets"),
+    ],
+  };
+}
+
+/** `verdicts` with each crash's breach and UNKNOWNs added to the verdict of its group, and a
+ *  verdict made for a group the run did not judge, in the order of `TAB_WORK_GROUPS`. */
+export function withCrashes(
+  verdicts: readonly GroupVerdict[],
+  crashes: readonly CrashJudgment[]
+): GroupVerdict[] {
+  return TAB_WORK_GROUPS.flatMap((group): GroupVerdict[] => {
+    const judged = verdicts.find((item) => item.group === group);
+    const breaches = crashes.map((item) => item.breach).filter((item) => item.group === group);
+    const unknowns = crashes
+      .flatMap((item) => item.unknowns)
+      .filter((item) => item.group === group);
+    if (judged === undefined && breaches.length === 0 && unknowns.length === 0) return [];
+    return [
+      verdict(
+        group,
+        [...(judged?.breaches ?? []), ...breaches],
+        [...(judged?.unknowns ?? []), ...unknowns],
+        [...(judged?.listedApart ?? [])]
+      ),
+    ];
+  });
+}
+
+/** What a line of Chromium's log holds where a process died: V8's line of its heap running out,
+ *  a fatal error or a failed check. */
+const CRASH_LINE = /v8_oom\.cc|OOM|FATAL|Check failed/u;
+
+/** Chromium's words of a crash: the newest line of its log `text` that says why a process died,
+ *  with the log's `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no line says. */
+export function crashWords(text: string): string | null {
+  const line = text
+    .split("\n")
+    .filter((item) => CRASH_LINE.test(item))
+    .at(-1);
+  const words = line?.replace(/^\[[^\]]*\]\s*/u, "").trim() ?? "";
+  return words === "" ? null : words;
 }

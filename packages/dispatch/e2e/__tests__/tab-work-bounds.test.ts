@@ -3,9 +3,14 @@ import { describe, expect, test } from "bun:test";
 import {
   BROAD_RULES,
   broadRuleLines,
+  type CrashWhere,
+  crashWords,
+  cutByCrash,
+  type GroupVerdict,
   type HiddenTab,
   isOwnersRead,
   issueOfOwnerAnswer,
+  judgeCrash,
   judgeHidden,
   judgeLists,
   judgeLive,
@@ -20,10 +25,14 @@ import {
   type OwnerIssues,
   ownerIssueRead,
   ownerOfRead,
+  type RendererCrash,
   type RequestsWindow,
   SIGNED_OUT_CLOCK_MS,
   TAB_WORK_GROUPS,
+  type TabCrash,
+  withCrashes,
 } from "../tab-work/bounds";
+import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
 import type { EventReading } from "../tab-work/window";
 
@@ -671,5 +680,231 @@ describe("sockets", () => {
     expect(verdict.breaches.map((item) => [item.page, item.count])).toEqual([["spec", 1]]);
     // UNKNOWN never: a page that opened no socket at all is a pass.
     expect(judgeSockets([]).unknowns).toEqual([]);
+  });
+});
+
+// A tab whose renderer crashes (spec v6, dispatch://INFRA-7690/comment/796ee984-9e0e-4216-98f8-2c78087dd877):
+// the crash is a breach that names the page, the class or step and Chromium's words; each class
+// window and group the tab could not then measure is UNKNOWN with the crash as its one cause; and
+// every other tab is measured as if no tab had crashed.
+describe("a renderer crash", () => {
+  const OOM = "V8 javascript OOM (MarkCompactCollector: young object promotion failed).";
+  /** The steps and class windows of a run, in the order the measure enters them. */
+  const STEPS: readonly CrashWhere[] = [
+    "the load",
+    "the quiet step",
+    "the calibration",
+    "architecture.sync_failed",
+    "comment.created",
+    "issue.created",
+    "the hidden step",
+  ];
+  const atSync: TabCrash = { page: "board", where: "architecture.sync_failed", words: OOM };
+  const syncCause: RendererCrash = { page: "board", where: "architecture.sync_failed" };
+
+  test("a crash is a breach that names the page, the class it crashed in and Chromium's words", () => {
+    expect(judgeCrash(atSync, STEPS).breach).toEqual({
+      classType: "architecture.sync_failed",
+      count: 1,
+      crash: syncCause,
+      group: "requests",
+      hookWindow: false,
+      page: "board",
+      read: null,
+      why: `the renderer crashed at architecture.sync_failed: ${OOM}`,
+    });
+    // A crash in a step names the step and no class, and says so where Chromium wrote no reason.
+    const inQuiet = judgeCrash({ page: "spec", where: "the quiet step", words: null }, STEPS);
+    expect(inQuiet.breach).toMatchObject({
+      classType: null,
+      crash: { page: "spec", where: "the quiet step" },
+      page: "spec",
+      why: "the renderer crashed at the quiet step (Chromium wrote no reason)",
+    });
+  });
+
+  test("each class window and group the crashed tab could not then measure is UNKNOWN, the crash its one cause", () => {
+    const why = "the renderer crashed at architecture.sync_failed";
+    const { unknowns } = judgeCrash(atSync, STEPS);
+    expect(unknowns.map((item) => [item.group, item.page, item.classType, item.why])).toEqual([
+      ["requests", "board", "architecture.sync_failed", why],
+      ["requests", "board", "comment.created", why],
+      ["requests", "board", "issue.created", why],
+      ["hidden", "board", null, why],
+      ["lists", "board", null, why],
+      ["live", "board", null, why],
+      ["sockets", "board", null, why],
+    ]);
+    expect(unknowns.map((item) => item.crashOf)).toEqual(unknowns.map(() => syncCause));
+    // A crash at the load leaves every class window and every step after it UNKNOWN, the quiet
+    // step's polls among them.
+    const atLoad = judgeCrash({ page: "board", where: "the load", words: OOM }, STEPS);
+    expect(atLoad.unknowns.map((item) => [item.group, item.classType])).toEqual([
+      ["requests", "architecture.sync_failed"],
+      ["requests", "comment.created"],
+      ["requests", "issue.created"],
+      ["hidden", null],
+      ["polls", null],
+      ["lists", null],
+      ["live", null],
+      ["sockets", null],
+    ]);
+  });
+
+  test("a crash cuts short the step or class window it came in and each one after it", () => {
+    expect(STEPS.filter((where) => cutByCrash(syncCause, STEPS, where))).toEqual([
+      "architecture.sync_failed",
+      "comment.created",
+      "issue.created",
+      "the hidden step",
+    ]);
+    expect(STEPS.filter((where) => cutByCrash(undefined, STEPS, where))).toEqual([]);
+  });
+
+  test("the other tabs are still measured: their breaches and UNKNOWNs are those of a run with no crash", () => {
+    const pages: readonly TabWorkPage[] = ["issue", "board"];
+    const classes = ["architecture.sync_failed", "comment.created", "issue.created"] as const;
+    const windows = pages.flatMap((page) =>
+      classes.map((classType) =>
+        window({
+          classType,
+          event: onA(classType),
+          page,
+          reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
+        })
+      )
+    );
+    const hidden = pages.map(
+      (page): HiddenTab => ({
+        agentStreamsAtFiveMinutes: 0,
+        changedWhileHidden: [COMMENTS_A],
+        page,
+        readsAfterShow: [{ bytes: 812, key: COMMENTS_A, requests: 1 }],
+        requestsWhileHidden: [INBOX],
+        subscribedAtLoad: true,
+        viewsAtFiveMinutes: 0,
+      })
+    );
+    // The issue tab opened no /ws/live socket, with no crash: a plain UNKNOWN.
+    const live = pages.map(
+      (page): LiveTab => ({
+        classFrames: [],
+        liveSocketsOpened: page === "issue" ? 0 : 1,
+        mostOpenAtOnce: page === "issue" ? 0 : 1,
+        openAtEnd: page === "issue" ? 0 : 1,
+        page,
+        subscribedEventsView: false,
+      })
+    );
+    /** The run's verdicts where `crashed` is the one crash, or no tab crashed. */
+    const judge = (crashed: TabCrash | undefined): GroupVerdict[] => {
+      const of = (page: TabWorkPage) => (page === crashed?.page ? crashed : undefined);
+      const verdicts = [
+        judgeRequests(windows.filter((item) => !cutByCrash(of(item.page), STEPS, item.classType))),
+        judgeHidden(hidden.filter((tab) => !cutByCrash(of(tab.page), STEPS, "the hidden step"))),
+        // A crashed tab's sockets are judged up to its crash, unless it crashed at its load.
+        judgeLive(
+          live
+            .filter((tab) => !cutByCrash(of(tab.page), STEPS, "the load"))
+            .map((tab) => (of(tab.page) === undefined ? tab : { ...tab, openAtEnd: null }))
+        ),
+      ];
+      return crashed === undefined ? verdicts : withCrashes(verdicts, [judgeCrash(crashed, STEPS)]);
+    };
+    const itemsOf = (verdicts: readonly GroupVerdict[], page: TabWorkPage) => ({
+      breaches: verdicts.flatMap((item) => item.breaches).filter((item) => item.page === page),
+      unknowns: verdicts.flatMap((item) => item.unknowns).filter((item) => item.page === page),
+    });
+    const inComment: TabCrash = { page: "board", where: "comment.created", words: OOM };
+    const crashedRun = judge(inComment);
+    expect(itemsOf(crashedRun, "issue")).toEqual(itemsOf(judge(undefined), "issue"));
+    // The issue page's own plain UNKNOWN stands beside the crash, with no cause.
+    expect(itemsOf(crashedRun, "issue").unknowns.map((item) => [item.why, item.crashOf])).toEqual([
+      ["the tab opened no /ws/live socket", undefined],
+    ]);
+    // The crashed tab keeps the breach of the window it finished before its crash and names the
+    // crash; nothing of it after the crash is judged, and each part of it is UNKNOWN instead.
+    const board = itemsOf(crashedRun, "board");
+    expect(board.breaches.map((item) => [item.group, item.classType, item.why])).toEqual([
+      ["requests", "architecture.sync_failed", "a request to a read that the event did not change"],
+      ["requests", "comment.created", `the renderer crashed at comment.created: ${OOM}`],
+    ]);
+    expect(board.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
+      ["requests", "comment.created", { page: "board", where: "comment.created" }],
+      ["requests", "issue.created", { page: "board", where: "comment.created" }],
+      ["hidden", null, { page: "board", where: "comment.created" }],
+      ["lists", null, { page: "board", where: "comment.created" }],
+      ["live", null, { page: "board", where: "comment.created" }],
+      ["sockets", null, { page: "board", where: "comment.created" }],
+    ]);
+  });
+
+  test("a crash's breach and UNKNOWNs join their groups' verdicts, and make one for a group the run did not judge", () => {
+    const verdicts = withCrashes([judgeLive([])], [judgeCrash(atSync, STEPS)]);
+    expect(
+      verdicts.map((item) => [item.group, item.breaches.length, item.unknowns.length])
+    ).toEqual([
+      ["requests", 1, 3],
+      ["hidden", 0, 1],
+      ["lists", 0, 1],
+      ["live", 0, 1],
+      ["sockets", 0, 1],
+    ]);
+  });
+
+  test("a tab that goes silent with no crash is a plain UNKNOWN, with no cause", () => {
+    const silent = [
+      ...judgeRequests([window({ loadRequests: 0 })]).unknowns,
+      ...judgeLive([
+        {
+          classFrames: [],
+          liveSocketsOpened: 0,
+          mostOpenAtOnce: 0,
+          openAtEnd: 0,
+          page: "issue",
+          subscribedEventsView: false,
+        },
+      ]).unknowns,
+    ];
+    expect(silent).toEqual([
+      {
+        classType: null,
+        group: "requests",
+        page: "issue",
+        why: "the page made no request at its load",
+      },
+      { classType: null, group: "live", page: "issue", why: "the tab opened no /ws/live socket" },
+    ]);
+    expect(silent.filter((item) => "crashOf" in item)).toEqual([]);
+  });
+
+  test("live: a crashed tab is judged up to its crash, and the end it never reached breaks no bound", () => {
+    const crashed: LiveTab = {
+      classFrames: [],
+      liveSocketsOpened: 1,
+      mostOpenAtOnce: 1,
+      openAtEnd: null,
+      page: "board",
+      subscribedEventsView: false,
+    };
+    expect(judgeLive([crashed]).breaches).toEqual([]);
+    expect(judgeLive([{ ...crashed, mostOpenAtOnce: 2 }]).breaches.map((item) => item.why)).toEqual(
+      ["/ws/live sockets: 2 open at once; the renderer crashed before the end"]
+    );
+  });
+
+  test("Chromium's words are the newest line of its log that says why a process died, its prefix stripped", () => {
+    const log = [
+      "[1204/225001.000001:WARNING:gpu/ipc/service/gpu_init.cc:12] a warning of no crash",
+      `[1204/225039.694398:ERROR:third_party/blink/renderer/bindings/core/v8/v8_oom.cc:49] ${OOM}`,
+      "[1204/225040.000002:INFO:content/browser/renderer_host/x.cc:7] a line after the crash",
+      "",
+    ].join("\n");
+    expect(crashWords(log)).toBe(OOM);
+    expect(
+      crashWords(`${log}[7:7:1204/225041.1:FATAL:v8/src/heap/heap.cc:9] Check failed: heap.\n`)
+    ).toBe("Check failed: heap.");
+    expect(crashWords("[1204/225001.000001:WARNING:x.cc:1] nothing of a crash\n")).toBeNull();
+    expect(crashWords("")).toBeNull();
   });
 });

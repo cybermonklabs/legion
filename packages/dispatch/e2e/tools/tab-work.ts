@@ -18,7 +18,9 @@
  *    packages/envoy.
  * 5. It starts one stack on that database (`startStacks(1)`, which starts no second Postgres when
  *    `DATABASE_URL` names one) and runs `e2e/tab-work.e2e.ts` in Chromium against it, with
- *    `DISPATCH_E2E_REUSE_SERVERS=1` and `DISPATCH_E2E_TAB_WORK` naming the options file.
+ *    `DISPATCH_E2E_REUSE_SERVERS=1`, `DISPATCH_E2E_TAB_WORK` naming the options file, and
+ *    `DISPATCH_E2E_TAB_WORK_CHROMIUM_LOG` naming the file in its scratch directory that Chromium
+ *    logs to, where a renderer that crashes writes why (the row quotes it in the crash's breach).
  * 6. It reads `verdict.json`, prints the report (`e2e/tab-work/report.ts`) and exits 0, 1 or 2;
  *    a run that wrote no verdict is UNKNOWN, exit 2.
  * 7. Whatever the outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
@@ -208,6 +210,7 @@ try {
       ...stack.env,
       DISPATCH_E2E_REUSE_SERVERS: "1",
       DISPATCH_E2E_TAB_WORK: optionsFile,
+      DISPATCH_E2E_TAB_WORK_CHROMIUM_LOG: join(scratch, "chromium.log"),
     }
   );
   const verdictFile = join(out, "verdict.json");
