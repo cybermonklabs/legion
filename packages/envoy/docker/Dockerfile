@@ -81,12 +81,10 @@ ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
     && go version && gofmt -l /dev/null
-# The command's go commands run in packages/envoy under go.work, which binds both modules, so the
-# module files of both come before the download, in a layer of their own that a source change
-# reuses.
-COPY go.work go.work.sum ./
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# The command's go commands run in packages/envoy under that module's own go.work, which binds it
+# alone, so its module and workspace files come before the download, in a layer of their own that
+# a source change reuses.
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/go.work packages/envoy/go.work.sum packages/envoy/
 RUN cd packages/envoy && go mod download
 
 # What `bun run contracts` reads (contracts/register names each input): the register, the

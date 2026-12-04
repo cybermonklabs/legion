@@ -14,9 +14,9 @@ Every file packages/envoy/docker/Dockerfile builds from: the Go module and the D
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
 the SPA from, what its `bun run build:web` reads through `bun run contracts` before Vite runs (the
-register under contracts/, scripts/contracts.ts, packages/contracts, and go.work, go.work.sum and
-packages/daemon's go.mod and go.sum, the workspace the command compiles the Dispatch server in),
-the context's .dockerignore, and this workflow. A commit touching
+register under contracts/, scripts/contracts.ts and packages/contracts; the workspace the command
+compiles the Dispatch server in is packages/envoy's own go.work, under packages/envoy/**), the
+context's .dockerignore, and this workflow. A commit touching
 only one of them would otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
 build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
@@ -76,9 +76,9 @@ release_publish releases only when it succeeded.
 The arguments of the one version computation, shared by release_build (which decides the version)
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
-take a patch release; so do the register (contracts/), scripts/contracts.ts, go.work, go.work.sum
-and packages/daemon's go.mod and go.sum, which decide what the image's web stage generates before
-its SPA build and the module graph its emitter steps compile the Dispatch server under.
+take a patch release; so do the register (contracts/) and scripts/contracts.ts, which decide what
+the image's web stage generates before its SPA build, as packages/envoy/ and packages/contracts/
+do.
 packages/envoy/infra is excluded,
 since release-envoy-infra.yaml releases it and nothing this workflow publishes compiles it in.
 

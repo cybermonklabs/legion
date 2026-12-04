@@ -26,14 +26,10 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # What the web stage's `bun run contracts` reads besides packages/contracts: the register,
-      # the command, and the workspace under which it compiles the Dispatch server.
+      # What the web stage's `bun run contracts` reads besides packages/contracts and packages/envoy
+      # (whose own go.work it compiles the Dispatch server under): the register and the command.
       - "contracts/**"
       - "scripts/contracts.ts"
-      - "go.work"
-      - "go.work.sum"
-      - "packages/daemon/go.mod"
-      - "packages/daemon/go.sum"
       # The image's and the binaries' third-party notices, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
@@ -69,12 +65,11 @@ env:
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json --patch-path contracts/
-    --patch-path scripts/contracts.ts --patch-path go.work --patch-path go.work.sum
-    --patch-path packages/daemon/go.mod --patch-path packages/daemon/go.sum
+    --patch-path scripts/contracts.ts
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json contracts/
-    scripts/contracts.ts go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum
+    scripts/contracts.ts
 
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct

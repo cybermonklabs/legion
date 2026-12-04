@@ -430,18 +430,16 @@ RUN mkdir -p /out \
 FROM plugin-deps AS plugin
 WORKDIR /repo
 # pi-legion's pack runs its package's `build`, which runs `bun run contracts` first: the command's
-# emitter steps compile the Dispatch server in packages/envoy under go.work, and gen-go.ts writes
-# the committed Go outputs there again, byte for byte. So the stage takes the toolchain stage's
-# Go, which runs on this Debian base as built (GOTOOLCHAIN=local keeps a go.mod bump from
-# downloading another), the module files of both modules go.work binds and their download, in
-# layers a source change reuses, and then what the command reads: the register, the command, the
-# Envoy module and packages/contracts below.
+# emitter steps compile the Dispatch server in packages/envoy under that module's own go.work, and
+# gen-go.ts writes the committed Go outputs there again, byte for byte. So the stage takes the
+# toolchain stage's Go, which runs on this Debian base as built (GOTOOLCHAIN=local keeps a go.mod
+# bump from downloading another), the envoy module's module and workspace files and their
+# download, in layers a source change reuses, and then what the command reads: the register, the
+# command, the Envoy module and packages/contracts below.
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
 RUN go version && gofmt -l /dev/null
-COPY go.work go.work.sum ./
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/go.work packages/envoy/go.work.sum packages/envoy/
 RUN cd packages/envoy && go mod download
 COPY contracts contracts
 COPY scripts/contracts.ts scripts/contracts.ts
