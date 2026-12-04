@@ -242,6 +242,7 @@ import {
   indexEntry,
   inShort,
   LANDSCAPE_TABLET,
+  LOAD_BOUND_MS,
   landingFailures,
   lastRowFrame,
   listLines,
@@ -3384,9 +3385,25 @@ function actsReading(row: Locator): Promise<ActsReading> {
             (overlaps(control.getBoundingClientRect(), lineBox) ||
               overlaps(control.getBoundingClientRect(), footBox))
         )
-        .map((control) =>
-          (control.getAttribute("aria-label") ?? control.textContent ?? "").trim().slice(0, 40)
-        );
+        // What stands over each control at its centre is named, so a failure says its cause: the
+        // tag and the first `data-` attribute (or the `role`) of the element the browser's own hit
+        // test finds there.
+        .map((control) => {
+          const name = (control.getAttribute("aria-label") ?? control.textContent ?? "")
+            .trim()
+            .slice(0, 40);
+          const box = control.getBoundingClientRect();
+          const over = document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2
+          );
+          if (over === null) return `"${name}" under nothing: its centre is off the screen`;
+          if (control.contains(over)) return `"${name}" with its centre on top`;
+          const mark = over.getAttributeNames().find((attribute) => attribute.startsWith("data-"));
+          const role = over.getAttribute("role");
+          const how = mark ?? (role === null ? null : `role="${role}"`);
+          return `"${name}" under ${over.tagName.toLowerCase()}${how === null ? "" : `[${how}]`}`;
+        });
       const words = element.querySelector("[data-node-words]")?.getBoundingClientRect();
       return {
         acts: lineBox === null ? null : { bottom: lineBox.bottom, top: lineBox.top },
@@ -5000,18 +5017,27 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
             );
           }
         }
+        // The waits of a slowed round take A29's bound for a load, `LOAD_BOUND_MS`, and not
+        // `SEED_ROWS_MS`, which is sized for the processor's own speed: slowed four times, the
+        // seed's rows took longer (A30 at 29d2a97e: "an outline is still drawing the rest of its
+        // rows in chunks ... Timeout: 60000ms"), and a press's click did not come within the 45 s
+        // of the action timeout (58fcc420).
         for (let round = 0; round < ACT_LOADS; round += 1) {
           const traffic = watchApiRequests(page);
           await page.goto("about:blank");
-          await gotoIssue(page, presetPath(seed.key, "dashboard"), SEED_ROWS_MS);
+          await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
           await expectLoadSettled(traffic);
           await expectPageQuiet(page);
           for (const view of PRESSED_VIEWS) {
-            await settleAfter(page, async () => {
-              await armAct(page, "press", view);
-              await pickPreset(page, PRESET_NAMES[view]);
-              await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
-            });
+            await settleAfter(
+              page,
+              async () => {
+                await armAct(page, "press", view);
+                await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
+                await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+              },
+              LOAD_BOUND_MS
+            );
             await expectPageQuiet(page);
             // The act's record is frozen once the page answered it, which `actReading` waits for.
             const act = await actReading(

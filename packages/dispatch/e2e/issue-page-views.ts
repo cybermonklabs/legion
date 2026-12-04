@@ -33,7 +33,7 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { ROWS_PENDING } from "../web/src/features/issue-page/row-chunks";
+import { ROWS_PENDING, ROWS_PENDING_ATTRIBUTE } from "../web/src/features/issue-page/row-chunks";
 import { contentsPane, expectRowsDrawn, gotoIssue, issuePage, outlineSheet } from "./issue-page";
 import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -168,12 +168,19 @@ export async function openView(
 }
 
 /** Waits until the page's reads have gone quiet after an act, and the outline has drawn every
- *  row the act drew. */
-export async function settleAfter(page: Page, act: () => Promise<void>): Promise<void> {
+ *  row the act drew. `rowsWithin` is how long the rows may take to draw, in ms: `SEED_ROWS_MS`
+ *  where it is not given, and `LOAD_BOUND_MS` in a round that slows the processor (A29 and A30),
+ *  where the seed's rows take longer than `SEED_ROWS_MS`, which is sized for the processor's own
+ *  speed. */
+export async function settleAfter(
+  page: Page,
+  act: () => Promise<void>,
+  rowsWithin = SEED_ROWS_MS
+): Promise<void> {
   const traffic = watchApiRequests(page);
   await act();
   await expectLoadSettled(traffic);
-  await expectRowsDrawn(page, SEED_ROWS_MS);
+  await expectRowsDrawn(page, rowsWithin);
 }
 
 /** Presses the chord `keys` (letters) as a reader's keyboard does: every key's down and up is
@@ -3000,7 +3007,7 @@ declare global {
  * The recorder of A29 and A30, run in the page before its scripts, so its clock is the
  * navigation's: at every animation frame it reads where the load stands and keeps the first
  * frame of each thing the rows time. It is written to be serialized: it holds no name of this
- * module.
+ * module, so the name of the attribute that marks rows to come is its argument (`recordActs`).
  *
  * - The view's rows are the nodes the view draws, by the body each view draws them in, which the
  *   base and the build both mark; Conversation's are the outline's rows that stand in no view's
@@ -3022,23 +3029,29 @@ declare global {
  *   viewport; Enter takes its own `keydown` and the editor's `focusin`.
  * - `quiet(ms)` says that nothing of the view's rows, the document's height or the main thread
  *   has changed for `ms`; `ended(ms)` adds, for a load, that the view's first rows have been
- *   drawn (or that the load has run 30 s without them). A `longtask` entry sets the time of the
- *   last change, so the recorder's own work must stay small: on the views seed (2,244 rows) with
- *   the processor slowed four times, a `querySelectorAll` of the rows over the whole document at
- *   every frame took 300 to 540 ms, so every frame was a long task and the load never ended. So
- *   no frame asks the document for the count or the height. A `MutationObserver` on the document
- *   keeps the count: it adds the rows that each added node holds, and a removed row, or a change
- *   of the view, asks for one whole recount at the next frame. A `ResizeObserver` on the root
- *   element reads the height in its callback, which runs after the browser's layout, so the read
- *   forces none. A still page then makes no query of the document, no layout read and no long
- *   task of its own.
+ *   drawn (or that the load has run 30 s without them) and that no outline carries the mark of
+ *   rows to come (`pendingAttribute`). A `longtask` entry sets the time of the last change, so
+ *   the recorder's own work must stay small: on the views seed (2,244 rows) with the processor
+ *   slowed four times, a `querySelectorAll` of the rows over the whole document at every frame
+ *   took 300 to 540 ms, so every frame was a long task and the load never ended. So no frame
+ *   asks the document for the count or the height, or for the mark. A `MutationObserver` on the
+ *   document keeps the count: it adds the rows that each added node holds, and a removed row, or
+ *   a change of the view, asks for one whole recount at the next frame. The same observer keeps
+ *   the count of the elements that carry the mark: it takes the attribute's changes
+ *   (`attributeFilter`), adds the marks that each added node holds, and asks for the recount
+ *   when a removed node held one. A `ResizeObserver` on the root element reads the height in its
+ *   callback, which runs after the browser's layout, so the read forces none. A still page then
+ *   makes no query of the document, no layout read and no long task of its own.
  * - `trail` is what a load that does not end shows of what kept it from ending: the last 20
  *   changes of the view's rows' count and of the document's height, each with its time, and
- *   whether an outline still carries the mark of rows to come, which the caller names.
+ *   whether an outline still carries the mark of rows to come, which the caller names. That
+ *   read, and `load`'s `pending`, ask the document once, when the load has been stopped or has
+ *   run to its bound, and not the count that `ended` reads: they are the check on that count.
  * - `find` is the browser's own find-in-page over the last row's last drawn word.
  */
-function recordActsInPage(): void {
+function recordActsInPage(pendingAttribute: string): void {
   if (window.top !== window) return;
+  const MARKED = `[${pendingAttribute}]`;
   const GIVE_UP = 30_000;
   const TRAIL = 20;
   const BODIES =
@@ -3133,6 +3146,7 @@ function recordActsInPage(): void {
   let loadOpen = true;
   let changedAt = 0;
   let rowCount = -1;
+  let carriers = 0;
   let height = -1;
   let counted: string | null = null;
   let recount = true;
@@ -3165,11 +3179,15 @@ function recordActsInPage(): void {
     }
   });
 
-  // The count of the view's rows `counted` names, kept as nodes come: each added node adds the
-  // rows it holds, once, even when an ancestor of it came in the same batch. A removed node that
-  // is or holds a row, or a view other than `counted`, asks the next frame for a whole recount,
-  // and the observer does no more until then.
+  // The count of the view's rows `counted` names and the count of the elements that carry the mark
+  // of rows to come (`carriers`), kept as nodes and attributes change: each added node adds the
+  // rows it holds and the marks it holds, once, even when an ancestor of it came in the same
+  // batch (`matches` and `querySelectorAll` on its subtree); an element that gains or loses the
+  // mark adds or takes one, unless it stands in a node added in the same batch, which counts it
+  // as it is. A removed node that is or holds a row or the mark, or a view other than `counted`,
+  // asks the next frame for a whole recount of both, and the observer does no more until then.
   const ANY_ROW = "[data-node-row], [data-thread-row]";
+  const COUNTED = `${ANY_ROW}, ${MARKED}`;
   const insideAnother = (node: Element, nodes: Set<Element>) => {
     for (let up = node.parentElement; up !== null; up = up.parentElement) {
       if (nodes.has(up)) return true;
@@ -3179,12 +3197,21 @@ function recordActsInPage(): void {
   new MutationObserver((records) => {
     const view = viewOf();
     if (view !== counted) recount = true;
+    if (recount) return;
     const selector = ROWS[view];
-    if (recount || selector === undefined) return;
     const added = new Set<Element>();
+    // Each element whose mark changed in the batch, with whether it carried the mark before the
+    // batch's first change of it.
+    const changed = new Map<Element, boolean>();
     for (const record of records) {
+      if (record.type === "attributes") {
+        if (record.target instanceof Element && !changed.has(record.target)) {
+          changed.set(record.target, record.oldValue !== null);
+        }
+        continue;
+      }
       for (const node of record.removedNodes) {
-        if (node instanceof Element && (node.matches(ANY_ROW) || node.querySelector(ANY_ROW))) {
+        if (node instanceof Element && (node.matches(COUNTED) || node.querySelector(COUNTED))) {
           recount = true;
           return;
         }
@@ -3193,11 +3220,24 @@ function recordActsInPage(): void {
         if (node instanceof Element) added.add(node);
       }
     }
+    for (const [element, carried] of changed) {
+      if (added.has(element) || insideAnother(element, added)) continue;
+      carriers += (element.hasAttribute(pendingAttribute) ? 1 : 0) - (carried ? 1 : 0);
+    }
     for (const node of added) {
       if (insideAnother(node, added)) continue;
-      rowCount += (node.matches(selector) ? 1 : 0) + node.querySelectorAll(selector).length;
+      if (selector !== undefined) {
+        rowCount += (node.matches(selector) ? 1 : 0) + node.querySelectorAll(selector).length;
+      }
+      carriers += (node.matches(MARKED) ? 1 : 0) + node.querySelectorAll(MARKED).length;
     }
-  }).observe(document, { childList: true, subtree: true });
+  }).observe(document, {
+    attributeFilter: [pendingAttribute],
+    attributeOldValue: true,
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
   // The height, read in the callback, which runs after the frame's layout. The root element is
   // observed from the first frame that has one: there is none when this script runs.
   const resizes = new ResizeObserver(() => {
@@ -3253,6 +3293,7 @@ function recordActsInPage(): void {
     if (recount || view !== counted) {
       const selector = ROWS[view];
       rowCount = selector === undefined ? 0 : document.querySelectorAll(selector).length;
+      carriers = document.querySelectorAll(MARKED).length;
       counted = view;
       recount = false;
     }
@@ -3349,8 +3390,14 @@ function recordActsInPage(): void {
       act = { end: null, kind, onScreen: null, seen: null, start: null, target };
     },
     done: () => act !== null && (act.kind === "press" ? act.onScreen !== null : act.end !== null),
+    // An outline that still carries the mark of rows to come keeps the load open, however long the
+    // page has stood still: on the seed slowed four times, a load was read as ended with rows
+    // still to come. A count that the observer has asked to redo is not known yet.
     ended: (ms) =>
-      (load.rows !== null || performance.now() > GIVE_UP) && performance.now() - changedAt >= ms,
+      (load.rows !== null || performance.now() > GIVE_UP) &&
+      performance.now() - changedAt >= ms &&
+      !recount &&
+      carriers === 0,
     find: () => {
       const selector = ROWS[viewOf()];
       const rows = selector === undefined ? null : document.querySelectorAll(selector);
@@ -3415,9 +3462,10 @@ function recordActsInPage(): void {
 }
 
 /** Turns A29's and A30's recorder on for every document `page` loads from now: call it before the
- *  load whose record a row reads. */
+ *  load whose record a row reads. The recorder holds no name of this module, so it is given the
+ *  name of the attribute that marks an outline's rows to come (`ROWS_PENDING_ATTRIBUTE`). */
 export async function recordActs(page: Page): Promise<void> {
-  await page.addInitScript(recordActsInPage);
+  await page.addInitScript(recordActsInPage, ROWS_PENDING_ATTRIBUTE);
 }
 
 /**

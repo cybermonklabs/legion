@@ -665,27 +665,30 @@ export async function standInControlBelow(page: Page): Promise<{
  * Moves to the view `name` by pressing the view row itself, however that row draws at the width
  * a row runs at: five toggles from 1280 px, and one control opening a menu of five below it. A
  * toggle already pressed is left as it is, since pressing it again turns it off. `openPreset`
- * goes to the control's own address instead, which is a load.
+ * goes to the control's own address instead, which is a load. `timeout` bounds each wait and
+ * press, the action timeout where it is not given: a row that slows the processor gives a bound
+ * of its own, which says why.
  */
-export async function pickPreset(page: Page, name: string): Promise<void> {
+export async function pickPreset(page: Page, name: string, timeout?: number): Promise<void> {
+  const within = timeout === undefined ? {} : { timeout };
   const row = presetRow(page);
   // The row has to be on the page before its shape can be read: a count taken while the page
   // is still loading answers zero for both shapes.
-  await row.waitFor();
+  await row.waitFor(within);
   const toggle = row.getByRole("button", { exact: true, name });
   // The wait above drew the row, which draws one shape or the other with it by one media query
   // and its negation, so one count says which shape this width draws.
   if ((await toggle.count()) > 0) {
     // Its `aria-pressed` is drawn with it, from the address the page is on, so it says whether
     // its view is on now: a press on one already on would turn it off.
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    if ((await toggle.getAttribute("aria-pressed", within)) !== "true") await toggle.click(within);
     return;
   }
-  await presetChooser(page).click();
+  await presetChooser(page).click(within);
   // Each item is named by its view's word and then its signal (`presetMenuItem`).
   await openMenu(page)
     .getByRole("menuitemradio", { name: new RegExp(`^${name}( |$)`) })
-    .click();
+    .click(within);
 }
 
 /** Fails unless the page is on the view `name`, whichever shape the row has at this width: the
