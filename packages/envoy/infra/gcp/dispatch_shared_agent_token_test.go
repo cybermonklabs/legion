@@ -34,15 +34,12 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, dispatchGoldenWithout(t, dispatchAgentTokenPassword), dispatchRegistrations(m))
-	require.ElementsMatch(t, []string{"example-dispatch-password", "example-dispatch-signing-key", "example-dispatch-listener-token"},
-		registrationNames(registrationsOf(m, randomPasswordType)), "the database password, the signing key and the listener's token, and no agent token")
 	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
 		secretDataKeys(dispatchSecretData(t, m)), "the Secret example-dispatch-dispatch holds no DISPATCH_AGENT_TOKEN")
 
-	deployments := registrationNames(registrationsOf(m, deploymentType))
-	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-tailnet", "example-dispatch-listener"}, deployments,
-		"the app, the front door and the listener are every Deployment the component registers")
-	for _, deployment := range deployments {
+	// The golden comparison above holds the three Deployments, the app, the front door and the
+	// listener, as every Deployment the component registers.
+	for _, deployment := range registrationNames(registrationsOf(m, deploymentType)) {
 		for container, fields := range podProbes(t, m, deployment) {
 			raw, ok := fields["env"]
 			if !ok {

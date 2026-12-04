@@ -403,24 +403,18 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
 	// callerOwnsNetworkAdmissionAndSeedIam, which leaves out the Router, the RouterNat, the
-	// Connection and the NATS seed's four grants, and natsSeedGrantsByUid, false to leave out its two
-	// grants by uid, are optional plain booleans, not secret: each decides which resources register,
-	// so neither is another resource's output, and a stack that sets neither sends no property,
-	// keeping what it registered before they existed.
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid"} {
+	// Connection and the NATS seed's four grants, natsSeedGrantsByUid, false to leave out its two
+	// grants by uid, and sharedAgentToken, false to generate no shared agent token and render
+	// DISPATCH_AGENT_TOKEN nowhere, are optional plain booleans, not secret: each decides which
+	// resources register, so none is another resource's output, and a stack that sets none sends no
+	// property, keeping what it registered before they existed. The shared token itself stays the
+	// agentToken output's, a secret (below).
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	// sharedAgentToken, false to generate no shared agent token and render DISPATCH_AGENT_TOKEN
-	// nowhere, is an optional plain boolean, not secret: it decides which resources register, so it
-	// is never another resource's output, and a stack that sets nothing sends no property, keeping
-	// the token it always had. The token itself stays the agentToken output's, a secret (below).
-	require.Equal(t, "boolean", dispatch.InputProperties["sharedAgentToken"].Type)
-	require.True(t, dispatch.InputProperties["sharedAgentToken"].Plain)
-	require.False(t, dispatch.InputProperties["sharedAgentToken"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "sharedAgentToken")
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
