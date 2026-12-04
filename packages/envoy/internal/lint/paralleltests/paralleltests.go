@@ -24,7 +24,7 @@
 // change to a file the build leaves out: go vet reuses the package's result, and the rule does not
 // read the changed file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
 //
-//	cache=$(mktemp -d) && GOCACHE=$cache go vet -vettool=<dir>/code-rules ./...; rm -rf -- "$cache"
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package paralleltests
 
 import (
