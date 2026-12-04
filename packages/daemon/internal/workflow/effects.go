@@ -878,7 +878,11 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	planned, err := planToldOf(issue, s.plan, w.Task)
+	if err != nil {
+		return err
+	}
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, planned)
 	if err != nil {
 		return err
 	}

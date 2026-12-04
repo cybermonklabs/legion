@@ -465,13 +465,78 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 			}
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	told, err := planToldOf(issue, s.plan, w.Task)
+	if err != nil {
+		return Standing{}, err
+	}
+	return standingText(issue, e.cfg.WorkspaceDir, w, rows, told)
+}
+
+// planTold is what a step's task is told from its issue's plan beside the walk of its task
+// (standingPart reads it): base, the base of the task's pull request where the plan gives one
+// other than the issue's default branch (record.StoredPlan.BaseOf), and "" where it gives that
+// branch; join, the task's join branch (claim.JoinBranchSuffix), the branch the join of its needs
+// is made on, and "" for a task with fewer than two needs; conflicts, each need whose join GitHub
+// refused as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the row
+// holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
+// branch into its branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
+type planTold struct {
+	base      string
+	join      string
+	conflicts []joinConflict
+	unmerged  bool
+}
+
+// joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
+type joinConflict struct {
+	task, branch string
+}
+
+// planToldOf is planTold of task of stored, the plan of issue's run, and nothing for no plan. A
+// task or a need the plan does not hold is an error (record.StoredPlan.BaseOf).
+func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
+	if stored == nil {
+		return planTold{}, nil
+	}
+	base, err := stored.BaseOf(issue, task)
+	if err != nil {
+		return planTold{}, err
+	}
+	of, _ := stored.TaskOf(task)
+	var told planTold
+	if base != issue.DefaultBranch {
+		told.base = base
+	}
+	if len(of.Needs) > 1 {
+		told.join = of.BranchOf(issue.Key) + claim.JoinBranchSuffix
+		told.unmerged = of.JoinUnmerged
+	}
+	for _, need := range of.JoinConflicts {
+		row, _ := stored.TaskOf(need)
+		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
+	}
+	return told, nil
+}
+
+// workingCopyDir is the directory dir gives the working copy of issue's task on branch for the
+// worker of issue's phase, "" where dir is nil, the branch is of no task of issue or the record
+// holds no repository: the directory a working copy line names (workingCopyAt).
+func workingCopyDir(issue record.Issue, branch string, dir WorkspaceDir) string {
+	if dir == nil {
+		return ""
+	}
+	name, ok := workingCopyName(issue.Key, branch)
+	repo, err := issue.Repository()
+	if !ok || err != nil {
+		return ""
+	}
+	return dir(name, repo, RoleFor(issue.Phase))
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
-// run, the directory dir gives each working copy, and its phases rows, which only a step's text
-// reads.
-func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow) (Standing, error) {
+// run, the directory dir gives each working copy, its phases rows and what its plan tells its
+// step (told), which only a step's text reads.
+func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold) (Standing, error) {
 	at, err := taskWorkingCopy(issue, w.Branch, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, issue.Phase, w.Task, err)
@@ -492,8 +557,96 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words) + reportsBefore(rows, w, words, place.Position)
+	lines += stepsLine(words)
+	if place.Position == 1 {
+		lines += joinToRepair(issue.Key, w.Branch, workingCopyDir(issue, w.Branch, dir), w.Needs, told)
+	}
+	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
+		lines += pullRequestBase(told.base)
+	}
+	lines += reportsBefore(rows, w, words, place.Position)
 	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
+}
+
+// joinToRepair is what the first step of a task is told where GitHub refused part of the join of its
+// needs as a conflict (planTold), so that its agent repairs it before its own work, at where, the
+// directory the runtime places the task's working copy at (`jj` with no `-R` where none is known),
+// each repair a merge commit that names what it joins, pushed with the commands that push it, and
+// the agent's own work then starts on a new commit, so no push of that work rewrites the pushed
+// repair.
+//
+// A task with several needs joins them on its join branch (planTold.join), whatever its base: the
+// conflicts of its needs are repaired on that join branch and pushed there. Where the join branch
+// is the base of the task's pull request (planTold.base), the pull request, against it, shows the
+// task's own work alone, and the sentence says so; the task that merges and a task none of whose
+// steps implements are based on the default branch and are told the repair alone. The task's own
+// work then starts on its branch, whose head the join made at the join branch's unrepaired head,
+// from the repaired join: a new commit on the heads of the task's branch and the join branch, which
+// is the repaired join alone at a first start and the merge of the two where the branch holds work
+// of its own. Where GitHub could not merge the join branch into the task's branch, for the task's
+// own work there (planTold.unmerged), the agent merges the join branch, repaired first where its
+// needs conflicted, into the task's branch, and the join branch takes none of it. A task with one
+// need joins it on its own branch, in its working copy, as its first commit. Nothing for a join
+// GitHub ended with no conflict.
+func joinToRepair(key, branch, where string, needs []string, told planTold) string {
+	if len(told.conflicts) == 0 && !told.unmerged {
+		return ""
+	}
+	jj := "jj"
+	if where != "" {
+		jj = "jj -R " + where
+	}
+	resolve := fmt.Sprintf("repair each path that `%s resolve --list` lists", jj)
+	push := func(to string) string {
+		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
+	}
+	var lines string
+	if len(told.conflicts) > 0 {
+		tasks := make([]string, len(told.conflicts))
+		heads := make([]string, len(told.conflicts))
+		for i, conflict := range told.conflicts {
+			tasks[i] = "task " + conflict.task
+			heads[i] = conflict.branch + "@origin"
+		}
+		named := strings.Join(tasks, ", ")
+		joins := fmt.Sprintf("%s: join the work of %s", key, named)
+		if told.join == "" {
+			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict."+
+				" Before your own work, join it in your working copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+
+				" That join is the first commit of your step: start your own work after it with `%s new`.",
+				named, jj, jj, strings.Join(heads, " "), joins, resolve, push(branch), jj)
+		}
+		base, alone := "", ""
+		if told.base == told.join {
+			base, alone = ", the base of this task's pull request", ", so the pull request shows this task's own work alone"
+		}
+		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
+			" Before your own work, repair that join on %s%s:"+
+			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s@origin %s -m \"%s\"`, %s, %s.",
+			named, told.join, base, told.join, alone, jj, jj, told.join, jj, told.join, strings.Join(heads, " "), joins, resolve, push(told.join))
+		if !told.unmerged {
+			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new 'heads(%s@origin | %s@origin)'`,"+
+				" and %s there; your first commit on %s is from that join.", branch, jj, branch, told.join, resolve, branch)
+		}
+		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
+	} else {
+		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
+			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
+	}
+	return lines + fmt.Sprintf(" `%s new %s@origin %s@origin -m \"%s: join the work of tasks %s\"`, %s, %s."+
+		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
+		jj, branch, told.join, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+}
+
+// pullRequestBase is what a step of the type implementation is told of the base of its task's
+// pull request, base, where the plan gives one other than the issue's default branch
+// (planTold.base): the branch to open it against, and the command that does, so the review of the
+// task reads its own work alone. Nothing where base is "", the issue's default branch.
+func pullRequestBase(base string) string {
+	if base == "" {
+		return ""
+	}
+	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
