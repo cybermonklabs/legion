@@ -6317,7 +6317,7 @@ Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so 
 `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
 A route that sets its own `ETag` keeps it: the comment lists of an issue and of a document, an issue's events and references and `GET /api/v2/reference-targets` read their validators before they answer and answer their own `304`, and a file version carries its stored hash.
-A row whose answer carries no `ETag` names why in its shape (`routeShape.NoETag`): `GET /api/v2/agents/{session_id}/answers`, `/api/v2/asks`, `/api/v2/me/threads`, `/api/v2/delivery/timeline`, `/api/v2/delivery/measures`, `/api/v2/delivery/pipeline` and `/api/v2/projects/{key}/legion/board`.
+A row whose answer carries no `ETag` names why in its shape (`routeShape.NoETag`): `GET /api/v2/agents/{session_id}/answers`, `/api/v2/asks`, `/api/v2/me/threads`, `/api/v2/delivery/timeline`, `/api/v2/delivery/measures`, `/api/v2/delivery/pipeline`, `/api/v2/projects/{key}/legion/board`, `/api/v2/search-results` and `/api/v2/search-coverage`.
 A `/api/v1` answer carries none of this beyond the five list routes' own `ETag`s, which now read `If-None-Match` the same way.
 
 A `/api/v1` route's answer, and an unknown `/api/v1` path's, carries `Deprecation: @<unix seconds>` (RFC 9745), dated by the constant `apiV1DeprecatedAt`, the day the change that added `/api/v2` was finished, which can be some days before the release that carries it;

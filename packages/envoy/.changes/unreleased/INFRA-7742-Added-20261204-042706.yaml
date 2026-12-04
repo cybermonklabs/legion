@@ -5,7 +5,7 @@ body: |-
   `Cache-Control: private, no-cache` unless its route sets its own; a read whose `If-None-Match`
   still names the tag is answered `304 Not Modified` with no body, under the same `ETag`,
   `Cache-Control` and `Vary`. A route that sets its own `ETag` keeps it, so the comment lists, an
-  issue's events and references and `reference-targets` keep their validators. Seven reads whose
+  issue's events and references and `reference-targets` keep their validators. Nine reads whose
   answer holds a time that moves on every read, or that a decision keeps from conditional reads,
   carry no `ETag`, and each route's row says why (`routeShape.NoETag`). `If-None-Match` is read as
   RFC 9110 reads it on every route, `/api/v1` included: a list of tags compared weakly, or `*`.
