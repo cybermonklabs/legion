@@ -52,9 +52,19 @@ def _load_audited_scripts() -> dict[str, AuditedScript]:
         try:
             record = json.loads(file.read_text(encoding="utf-8"))
             path = record.pop("path")
+            # A person's audit notes belong beside the reading, but are not part of it.
+            record.pop("audit_notes", None)
             entry = AuditedScript(**record)
             if not isinstance(path, str) or not path:
                 raise ValueError("path must name a script")
+            if not isinstance(entry.module, str) or not entry.module:
+                raise ValueError("module must name a working directory")
+            for name, commands in (("commands", entry.commands), ("xargs", entry.xargs)):
+                if not isinstance(commands, dict) or not all(
+                    isinstance(key, str) and isinstance(command, str)
+                    for key, command in commands.items()
+                ):
+                    raise ValueError(f"{name} must map argument strings to command strings")
             if path in entries:
                 raise ValueError(f"script already has an audit record: {path}")
             if not isinstance(entry.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", entry.sha256):

@@ -189,7 +189,7 @@ except ex.Refused:
     print("refused")
 else:
     print("none" if read is None else f"{read.workdir} {read.script}")' "$@"; }
-unit_listing=$(py 'from ci_job_reads import UNIT_SKIP_TESTS, names_pattern
+unit_listing=$(cd "$repo" && py 'from ci_job_reads import UNIT_SKIP_TESTS, names_pattern
 print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py packages/envoy envoy-go "
       "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -json -count=1 -skip " + names_pattern(UNIT_SKIP_TESTS) + " -timeout 20m")')
 check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's and the alone rows' tests" \
@@ -224,7 +224,7 @@ else:
     print(command.step.workdir, " ".join(command.packages), command.run)')" \
     "packages/envoy ./cmd/cipher/ ./internal/cipher/api/ ^(TestEverySecretFormNamesTheSourceItUses|TestNoSecretFormAsksTheBrokerForACredential|TestUseCommandOutsideASessionReachesTheMachineSource|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)\$")"
 check "every unit leg skips all five, the four of cmd/cipher and the one of internal/cipher/api" \
-  "$(is "$(py 'from ci_job_reads import BACKEND_COUNT_TESTS
+  "$(is "$(cd "$repo" && py 'from ci_job_reads import BACKEND_COUNT_TESTS
 ex.shell = lambda script, cwd, what: "(not-run)"
 steps = {step.row: step for step in ex.steps_of(ex.documents())
          if step.key == (".github/workflows/ci-job-envoy-go.yaml", "Unit test envoy Go package") and step.row}
@@ -292,6 +292,33 @@ jobs:
 EOF
 check "a line the reader cannot read is refused, by step and line" \
   "$(is "$(reader_refusals "$fixture")" ".github/workflows/ci-job-envoy-go.yaml's envoy-go / Time-box the tests: this script cannot read \`timeout 60 go test ./internal/bus/\`")"
+
+echo "case: malformed audit records are refused on load"
+py 'import json
+import tempfile
+from pathlib import Path
+import audited_scripts as audited
+
+valid = {"path": "scripts/example.sh", "module": "packages/envoy",
+         "commands": {"": "go test ./..."}, "xargs": {}, "sha256": "1" * 64}
+bad_fields = (("module", 5), ("module", ""), ("commands", None), ("commands", []),
+              ("commands", {"": 5}), ("xargs", None), ("xargs", {"run": []}))
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    audited.__file__ = str(directory / "audited_scripts.py")
+    records = directory / "audited-scripts"
+    records.mkdir()
+    record = records / "example.sh.json"
+    record.write_text(json.dumps(valid))
+    assert audited._load_audited_scripts()["scripts/example.sh"].commands == {"": "go test ./..."}
+    for field, value in bad_fields:
+        record.write_text(json.dumps({**valid, field: value}))
+        try:
+            audited._load_audited_scripts()
+        except ValueError as error:
+            assert record.name in str(error) and field in str(error), error
+        else:
+            raise AssertionError(f"accepted invalid {field}: {value!r}")'
 
 # AUDITED_SCRIPTS holds a person's reading of each script, pinned by its SHA-256, and the script
 # refuses a step whose script's text has moved on. The script runs by hand, so nothing else tells
