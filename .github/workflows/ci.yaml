@@ -691,7 +691,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
   envoy-infra-go:
     needs: changes
     # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
@@ -706,7 +706,7 @@ jobs:
       job: envoy-infra-go
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+  # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
   envoy-infra-build:
     needs: changes
     if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

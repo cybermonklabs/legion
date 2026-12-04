@@ -114,7 +114,7 @@ jobs:
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-infra-go

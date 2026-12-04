@@ -2473,12 +2473,12 @@ With `-exec` go caches no test result, so a go test that `-count=1` did not alre
 cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
 `-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
 
-## The envoy-infra module, its own workspace and its live tests
+## The envoy-infra module, its workspace and its live tests
 
-The envoy-infra Pulumi plugin's module (packages/envoy/infra). It is not in the root go.work:
-its own go.work binds it and packages/envoy, so Pulumi's requirements never move the versions
-the Envoy binaries and the daemon build with, and every go command of ci-job-envoy-infra-go.yaml runs in that
-workspace. Two jobs call that file
+The envoy-infra Pulumi plugin's module (packages/envoy/infra). The root go.work binds it with
+packages/daemon, packages/envoy and tools, so every go command of ci-job-envoy-infra-go.yaml runs
+at the one resolution of the repository, as Bazel does
+(.github/ci-notes/ci.md#the-gorillawebsocket-hold). Two jobs call that file
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
 (pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests

@@ -19,7 +19,7 @@
 # job's artifact. Locally the events go in the same temporary directory as the text logs.
 #
 # Why the packages run at once, with the measurements:
-# .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+# .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
