@@ -736,6 +736,27 @@ test("an opaque stream id cannot hide a distinct stored message or share its tur
   expect(thread.getByText(terminal)).toBeInTheDocument();
 });
 
+// R2 (LINUX-2533): a later frame adds or changes elements and removes none. A streamed turn that
+// grows past its first paragraph keeps the paragraph it already drew, as the reader saw it.
+test("a later frame that grows a streamed turn keeps the paragraph the view already drew", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const first = "The first paragraph is already on screen.";
+  const second = "The second paragraph streams in after it.";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [assistantFrame(1, at, first, undefined, true)],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const painted = await thread.findByText(first);
+
+  view.frame(assistantFrame(2, at, `${first}\n\n${second}`, undefined, true));
+  await thread.findByText(second);
+  expect(thread.getByText(first)).toBe(painted);
+});
+
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which
 // stored message a streamed one is. The stored copy gives way only to a streamed message that says
 // exactly what the person sent; one tagged with its id that says anything else hides nothing.
