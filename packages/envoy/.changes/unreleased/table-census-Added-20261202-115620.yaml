@@ -7,7 +7,8 @@ body: |-
   `dispatch_database_size` line with the database's total. Each line names the UTC `day` it
   serves and the `pass` that wrote it. A pass whose list of tables or whose total read fails logs
   `dispatch_table_census_failed`, and the next hourly tick of the same day makes the pass again.
-  A failed record of a served day lets a later tick log a second whole set, so a reader takes,
+  A missing record of a served day, from a failed write or from a process that ends after the
+  total line and before the record, lets a later tick log a second whole set, so a reader takes,
   for each day, the first pass whose `dispatch_database_size` line exists.
   This filter reads one day's lines: `resource.type="k8s_container" AND
   resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"
