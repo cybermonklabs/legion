@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -894,5 +895,107 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 	readCapture(t, reviewReadRuntime(pool, server.URL))
 	if len(paths) != 2 || paths[1] != "/repos/acme/widgets/pulls/"+strings.TrimPrefix(paths[0], "/repos/acme/widgets/pulls/")+"/reviews" {
 		t.Fatalf("the read read %q, want one pull request and then its reviews, and nothing after the rate limit", paths)
+	}
+}
+
+// On a plan of two tasks whose reviewer steps run under two agents that differ (rev-a and rev-b),
+// while the reviewer's phases row now names a's rev-a, reviewToApply reads the reviewer's session
+// through workflow.Engine.ReviewerSession on the pull request's own task's copy: on task b's pull
+// request #87 (branch legion/CAPTURE-1.b), a review-App review carrying rev-b's session decides
+// the round and one carrying rev-a's session is refused.
+//
+// The fault it catches is ReviewerSession passing the bare issue to reviewersClaim rather than the
+// task's copy (its control: ReviewerSession passing *recorded instead of s.issue, under which
+// rev-b's review is refused and rev-a's review is accepted).
+func TestReviewReadReadsThePullRequestsTasksReviewerSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	const key = "CAPTURE-1"
+	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+	projectToken, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revA, err := claim.AgentToken(projectToken, key, "rev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revB, err := claim.AgentToken(projectToken, key, "rev-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(projectToken, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	givenAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	prB := record.PullRequest{
+		State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 87,
+		Branch: "legion/" + key + ".b", Base: "main", HeadSHA: captureHead,
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: givenAt}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Merge.", State: record.TaskWaiting,
+				Needs: []string{"a", "b"}},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "rev-a"},
+			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "rev-b"},
+			{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-c"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, key, 1, task); err != nil {
+				return err
+			}
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			Claim: revB, StepTask: "b", StepPlace: 1, Entry: 2}); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			Claim: revA, StepTask: "a", StepPlace: 1, Entry: 3}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, prB)
+	}); err != nil {
+		t.Fatalf("seed two-task plan, phases and task b pull request: %v", err)
+	}
+	for _, row := range []struct {
+		token   claim.Token
+		session string
+	}{{revA, "ses-rev-a"}, {revB, "ses-rev-b"}} {
+		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'CAPTURE', $2, $2, 'reviewer', 1, $3, $4, 'working', 0, 0, 0, 0)
+			on conflict (token) do update set session = excluded.session, session_file = excluded.session_file`,
+			string(row.token), key, row.session, "/sessions/"+row.session+".jsonl"); err != nil {
+			t.Fatalf("seed claim %s: %v", row.token, err)
+		}
+	}
+
+	w := reviewReadRuntime(pool, "")
+	reviewOf := func(id int64, session string) githubReview {
+		r := githubReview{ID: id, Body: "ship it" + legionFooter(session, captureHead), State: "APPROVED",
+			CommitID: captureHead, SubmittedAt: givenAt.Add(time.Minute)}
+		r.User.Login = reviewReadApp
+		return r
+	}
+	if _, ok, err := w.reviewToApply(ctx, githubrest.Client{}, prB, []githubReview{reviewOf(41, "ses-rev-a")}); err != nil || ok {
+		t.Fatalf("task a's reviewer session on task b's pull request = (ok=%t, err=%v), want refused (false, nil)", ok, err)
+	}
+	got, ok, err := w.reviewToApply(ctx, githubrest.Client{}, prB, []githubReview{reviewOf(42, "ses-rev-b")})
+	if err != nil || !ok || got.ID != 42 {
+		t.Fatalf("task b's reviewer session on task b's pull request = (id=%d, ok=%t, err=%v), want accepted (42, true, nil)", got.ID, ok, err)
 	}
 }
