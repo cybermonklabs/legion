@@ -15,10 +15,13 @@ internal/dispatch/benchtime internal/dispatch/answerswindow dispatch-module-orde
 internal/dispatch/cipher internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/cipher/wire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/ciphertoken dispatch-cipher-published-only INFRA-6724
+internal/dispatch/delivery internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys INFRA-7505
+internal/dispatch/delivery internal/dispatch/specresults dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery/deliveryseed internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/docs internal/dispatch/asks dispatch-module-order-documents INFRA-7506
 internal/dispatch/docs internal/dispatch/model dispatch-module-order-documents INFRA-7501
+internal/dispatch/docs internal/dispatch/pmdoc/pmdoctest/crafted dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/embedqueue internal/dispatch/model dispatch-module-order-search INFRA-7510
 internal/dispatch/events internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487
@@ -70,7 +73,6 @@ internal/dispatch/specresults internal/dispatch/model dispatch-module-order-chec
 internal/dispatch/store internal/dispatch/auth dispatch-module-order-platform INFRA-7378
 internal/dispatch/store internal/dispatch/githubreads dispatch-module-order-platform INFRA-7378
 internal/dispatch/store/cmd/connections internal/dispatch/testlimits dispatch-test-support-from-tests-only INFRA-7487
-internal/dispatch/store/storetest/collabtest internal/dispatch/identity dispatch-module-order-platform INFRA-7487
 internal/dispatch/texttreefill internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/texttrees internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/textversions internal/dispatch/sessionanswers dispatch-module-order-search INFRA-7510
