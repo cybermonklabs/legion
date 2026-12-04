@@ -522,7 +522,7 @@ The ancestor's own acceptance, and its root's close, wait until each root that r
 `gates.hold` says what a closed gate holds once the tree has started.
 Under both values the first phase of each issue that has not started and each merger that has not started wait.
 A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
-A merger whose issue moved back out of `merging` is not at work, whether its issue entered `merging` again or not, so it waits too.
+A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry, so it waits too.
 After you approve a new version, the merger also waits for the daemon to record any design news it is owed, so it can read what changed before it merges.
 Under `start`, the default, every running phase goes on.
 The close tells a merger at work `Your phase goes on.` and tells the other phase workers and the root's architect that their phase goes on and a merger that has not started waits.

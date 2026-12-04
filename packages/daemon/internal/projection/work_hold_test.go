@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// H36, decision 17: the state shows why each issue the work hold holds waits — `why: held`, with
+// H36: the state shows why each issue the work hold holds waits — `why: held`, with
 // the version that closed its tree's gate — for each member of a running tree whose hold the record
 // keeps (record.WorkHold) and whose work is a phase worker's but the merger's, or a role's the
 // deployment defines, which runs as step: the hold stops such a role too (claim.HeldByWorkHold),

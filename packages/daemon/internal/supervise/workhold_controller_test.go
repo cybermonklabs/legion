@@ -41,7 +41,7 @@ var controllerHoldCases = []struct {
 	}},
 }
 
-// t-4, decision 16: the controller is no operator, so while its tree's work hold stands it starts
+// t-4: the controller is no operator, so while its tree's work hold stands it starts
 // no phase worker of the tree. Its resume, its retry and its fresh session's forget of the
 // session are each refused with the hold's error, whatever suspended the claim — the hold, or the
 // controller itself before the close or after the hold's stop — and nothing of the claim
@@ -85,7 +85,7 @@ func TestWorkHoldRefusesTheControllersStartsWhileTheTreeIsHeld(t *testing.T) {
 	}
 }
 
-// t-4, decision 16: once the tree's gate opens, the opening starts only the claims the hold
+// t-4: once the tree's gate opens, the opening starts only the claims the hold
 // stopped, and sends nothing to a claim the controller suspended — before the close, or taking the
 // hold's stop over — nor to one its stop retired; the controller's resume, its fresh session and
 // its retry then start such a claim, as they start any claim they reach.

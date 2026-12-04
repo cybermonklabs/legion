@@ -1,6 +1,6 @@
 package daemon
 
-// Row H47 of the work hold's plan (decision 17): under `work`, a breaking-drift round passed over
+// Row H47 of the work hold's plan: under `work`, a breaking-drift round passed over
 // a stopped worker whose unpushed commit is on the pod's disk. A read that finds work or fails
 // keeps the round open and the pod in place until the hold opens or the work is pushed. The round
 // holds no task of a claim the hold does not stop meanwhile: an answer to the round is told once,
@@ -846,7 +846,7 @@ func (h *heldRoundRig) controllerOpens() {
 	h.settle()
 }
 
-// The work hold changes only a round over a drift that breaks the pod (H47, decision 17). A round
+// The work hold changes only a round over a drift that breaks the pod (H47). A round
 // that does not break the pod ends as main's keep ends a round: a read that finds the unpushed
 // commit of the claim the hold stopped keeps the pod and ends the round, the answered architect
 // gets the task the round held, and no role is told of the hold or asked again. A drift that only

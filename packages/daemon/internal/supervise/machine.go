@@ -3565,9 +3565,10 @@ func (c Claim) ServingEntry() int64 {
 // generation in phase at. It is the one reading of them that every reader of what a claim owes
 // its phase takes (dispatch://INFRA-2746 R1): the owed answer and the completion route (api's
 // claimServes), the idle release's reminder hold, through the idle view
-// (pods.IdleClaim.ReadServing, workflow's IdleRelease), and the three writers of a released or
-// pause-stopped worker's backstop (internal/daemon's getsBackstop). Each of them knows the issue,
-// and none of them reads ServingRun or ServingGeneration as the run a claim serves.
+// (pods.IdleClaim.ReadServing, workflow's IdleRelease), the three writers of a released or
+// pause-stopped worker's backstop (internal/daemon's getsBackstop), and the design gate's rule of
+// a merger at work (internal/daemon's mergerAtWork). Each of them knows the issue, and none of
+// them reads ServingRun or ServingGeneration as the run a claim serves.
 //
 // It answers ServingRun and ServingEntry, with one fallback. A claim that has retired no run
 // (ServingGeneration 0) and holds a task its agent neither confirmed nor was marked as reading is

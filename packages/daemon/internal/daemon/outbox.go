@@ -3650,8 +3650,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
-	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
+	// roleRow is the role's phases row, read once for the entry fence below (entryFenced); the
+	// design gate's fence of a first phase reads its move from the same row (firstPhaseStart), and
+	// its fence of a merger the entry it stands on (startNewsOf, mergerAtWork). A start the fence
 	// does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
 	retroStart := payload.RetroRun > 0 || payload.RetroWake
@@ -3729,7 +3730,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// stands in. What keeps one entry to one task for the architect is the claim's own rule:
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
-		if payload.Entry > 0 && payload.Phase != "" {
+		if entryFenced(payload) {
 			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
 				return err
 			}
@@ -6056,10 +6057,11 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //     still goes before. It settles nothing.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRow record.PhaseRow, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
-	// entry is the entry the role's phases row names, read once for the two readers of it: a
-	// news-only start's refusal, and the merger's fence of the gate (designGateHoldsStart).
-	var entry int64
-	if payload.News || payload.Role == claim.RoleMerger {
+	// entry is the entry the role's phases row names, for its two readers: a news-only start's
+	// refusal, and the merger's fence of the gate (designGateHoldsStart). It is roleRow's where the
+	// executor read that row (entryFenced), and read here once otherwise.
+	entry := roleRow.Entry
+	if (payload.News || payload.Role == claim.RoleMerger) && !entryFenced(payload) {
 		if entry, err = r.phaseEntry(ctx, row.Issue, payload.Role); err != nil {
 			return startNews{}, false, err
 		}
@@ -6182,9 +6184,10 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 // confirms a later task, and a claim that retired none serves the task it holds of the issue's run
 // and phase, confirmed or not. ServingAt holds the run to the issue's only where it reads that
 // held task, so the run is compared here: a claim kept from an earlier run serves none of this
-// one. A merger whose issue moved back out of merging is not at work, whether the issue has
-// entered merging again or not: the move left its claim on the earlier entry, and the next
-// transition into merging raises the row past it. Nor is a merger with no claim found.
+// one. A merger whose issue moved back out of merging after its claim took its last task is not at
+// work, while its issue stands out of merging and, once the issue enters merging again, until its
+// claim takes the task of the current entry: the move left its claim on the earlier entry, and the
+// next transition into merging raises the row past it. Nor is a merger with no claim found.
 //
 // Every row of a merger not at work waits for the gate (mergerWaitsForTheDesignGate), whatever
 // its kind: each of its starts (designGateHoldsStart) and each wake of it once released, for a
@@ -6206,12 +6209,20 @@ func mergerAtWork(issue record.Issue, entry int64, held supervise.Claim, found b
 // alone makes. A later phase's start was raised from the phase before it, the return out of
 // awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
 // start of no entry raises none, so none of them is a first phase. The executor reads row for
-// every start that names a phase and an entry (its entry fence), so this reads nothing.
+// every start that names a phase and an entry (entryFenced), so this reads nothing.
 func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool {
 	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
 		return false
 	}
 	return row.Entry == payload.Entry && row.EntryFrom == phase.Admitted
+}
+
+// entryFenced is whether payload, a start, is held to its role's phases row at the executor's
+// entry fence, which reads that row (phaseRow): a start that carries an entry and names a phase.
+// A production check's look names no phase (record's validation), every start of no entry
+// (record.SuperviseRequest.Entry) carries none, and a root architect's start names no phase.
+func entryFenced(payload record.SuperviseRequest) bool {
+	return payload.Entry > 0 && payload.Phase != ""
 }
 
 // mergerWaitsForTheDesignGate is the fence of every row of a merger not at work (mergerAtWork),

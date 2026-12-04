@@ -375,11 +375,12 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 //     on, and a step that you report starts nothing until every gated step stands open again.":
 //     the hold stops no architect;
 //   - every live merger the close message a merger is told under `start`, today's first sentence
-//     and "Your phase goes on." (gateClosedSentence), with no stop: a live merger is at work, which
-//     no value of the hold stops, so a merger in a turn goes on with it. A merger whose claim the
-//     idle release suspended, or that runs nothing, is told nothing and woken for nothing, as a
-//     released role is told no other message (record.RoleMessage). The start of a merger that has
-//     not started waits at the outbox's own fence (internal/daemon's mergerWaitsForTheDesignGate);
+//     and "Your phase goes on." (gateClosedSentence), with no stop: no value of the hold stops a
+//     merger, and a live merger on its issue's current merging entry is at work, so a merger in a
+//     turn goes on with it. A merger whose claim the idle release suspended, or that runs nothing,
+//     is told nothing and woken for nothing, as a released role is told no other message
+//     (record.RoleMessage). Every row of a merger not at work waits at the outbox's own fence
+//     (internal/daemon's mergerAtWork, mergerWaitsForTheDesignGate);
 //   - every live phase worker that is not a merger, a claim of every role the hold holds
 //     (claim.HeldByWorkHold, treeClaims), idle claims of a finished phase among them, the close
 //     and "End your turn now.", carrying its stop (record.RoleMessage.Stop), which the outbox

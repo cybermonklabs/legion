@@ -44,7 +44,7 @@ func workHeldState(t *testing.T) State {
 // legionWhyView before the work hold entry).
 var whyBeforeTheWorkHold = []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
 
-// H36, decision 16: a caller whose plugin is below the contract that added `why: held` reads the
+// H36: a caller whose plugin is below the contract that added `why: held` reads the
 // state with no issue's `why` of that word, and the daemon's log says it was taken; every other
 // answer, of the held issue's neighbours and of every other key, is served as the source answered
 // it. A plugin from shapedAnswersContract on states its contract in its header, and one before it

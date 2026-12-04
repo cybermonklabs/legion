@@ -141,7 +141,7 @@ func wantHeldByWorkHold(t *testing.T, recorder *httptest.ResponseRecorder) {
 	}
 }
 
-// t-6, decision 16: while the tree's work hold stands the controller's resume, retry and fresh
+// t-6: while the tree's work hold stands the controller's resume, retry and fresh
 // session of its phase worker are each refused 409 HELD_BY_WORK_HOLD at the agent door, whatever
 // suspended the worker, and nothing of the claim changes: its state, its source, its session and
 // its phase task stay, and no phase restart is applied, so no start row is written.
@@ -175,7 +175,7 @@ func TestWorkHoldRefusesTheControllersAgentActionsWhileTheTreeIsHeld(t *testing.
 	}
 }
 
-// t-6, decision 16: once the gate opens, the controller's start of a claim the opening does not
+// t-6: once the gate opens, the controller's start of a claim the opening does not
 // start — one it suspended before the close or took over from the hold, or one its stop retired —
 // is taken as it is taken of any claim it reaches.
 func TestWorkHoldTakesTheControllersAgentActionsOnceTheTreeOpens(t *testing.T) {

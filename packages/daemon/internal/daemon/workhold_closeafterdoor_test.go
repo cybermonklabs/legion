@@ -204,7 +204,7 @@ func withoutSession(c supervise.Claim) supervise.Claim {
 	return c
 }
 
-// Decision 16, (a): the controller's retry of a claim it suspended — before the close, or over the
+// Case (a): the controller's retry of a claim it suspended — before the close, or over the
 // hold's stop after it — reaches the machine's retry (api's machineRetry), since the claim neither
 // failed nor retired. With the gate open at the agent door's read and closed at the machine's
 // (supervise's workHoldWaits), the retry is refused 409 HELD_BY_WORK_HOLD with the hold's two ways
@@ -234,7 +234,7 @@ func TestWorkHoldRefusesTheControllersRetryWhenTheGateClosesAfterTheDoorsRead(t 
 	}
 }
 
-// Decision 16, (b): the controller's retry of the held worker its stop retired reaches the restart
+// Case (b): the controller's retry of the held worker its stop retired reaches the restart
 // of the worker's phase (api's restartWorkedPhase). With the gate open at the agent door's read and
 // closed at the restart's, the retry is refused 409 HELD_BY_WORK_HOLD with the hold's two ways out,
 // as the door refuses it: no phase restart is applied, no start row of the implementer is written,
@@ -254,7 +254,7 @@ func TestWorkHoldRefusesTheControllersRetryOfARetiredWorkerWhenTheGateClosesAfte
 	wantNothingStartedByTheOutbox(r, "the refused retry", claim.RoleImplementer, before)
 }
 
-// Decision 16, (c): the controller's fresh session of the held worker its stop retired, with the
+// Case (c): the controller's fresh session of the held worker its stop retired, with the
 // gate closing after the agent door's read, and nothing of the claim started, then or by the
 // outbox's passes after:
 //
@@ -283,7 +283,7 @@ func TestWorkHoldRefusesTheControllersFreshSessionOfARetiredWorkerWhenTheGateClo
 	})
 }
 
-// Decision 16, (d): the controller's fresh session of a claim it suspended before the close, with
+// Case (d): the controller's fresh session of a claim it suspended before the close, with
 // the gate open at the agent door's read and at the forget's, and closed at the read made where
 // the resume of a claim the request found suspended lands (api's freshSession, supervise's
 // workHoldWaits): the resume is refused once the forget has left the session behind, and
@@ -293,7 +293,7 @@ func TestWorkHoldRefusesTheControllersFreshSessionOfASuspendedWorkerWhenTheGateC
 	startRefusedAfterTheForget(t, suspendedBeforeTheClose)
 }
 
-// Decision 16, (e): the controller's fresh session of a live worker, the implementer ready in its
+// Case (e): the controller's fresh session of a live worker, the implementer ready in its
 // session with the close in the store and its stop not yet run, the gate open at the agent door's
 // read and closed at the forget's (supervise's forgetSession). The request's own suspension of the
 // agent ran between those two reads, and nothing takes it over: the controller's suspension

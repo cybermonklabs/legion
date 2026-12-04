@@ -92,7 +92,7 @@ func takenOverAfterTheClose(r *workHoldRig) {
 }
 
 // agentDoorCases are the claims of a held tree whose start the controller asks while the gate is
-// closed (decision 16): (a) one the hold stopped, (b) one the controller suspended before the
+// closed: (a) one the hold stopped, (b) one the controller suspended before the
 // close, and (c) one the hold stopped that the controller's suspension took over. Each walk leaves
 // the gate closed and the implementer holding its session and its phase task.
 var agentDoorCases = []struct {
@@ -209,7 +209,7 @@ func wantSessionAndTaskKept(r *workHoldRig, when string) {
 	}
 }
 
-// Item 1, decision 16: while the gate is closed, the controller's resume_agent, retry and
+// Item 1: while the gate is closed, the controller's resume_agent, retry and
 // fresh_session of the implementer, each through the agent door with a controller grant, are
 // refused 409 HELD_BY_WORK_HOLD, whatever suspended it: (a) the hold, (b) the controller before
 // the close, (c) the controller over the hold's stop. Each refusal changes nothing: the claim's
@@ -241,7 +241,7 @@ func TestWorkHoldAgentDoorRefusesTheControllersStartsWhileTheGateIsClosed(t *tes
 	}
 }
 
-// Item 2, decision 16: the controller's fresh session of a phase worker of a held tree is refused
+// Item 2: the controller's fresh session of a phase worker of a held tree is refused
 // before it forgets anything, so the claim still records its session and still holds its phase
 // task, in its machine and in the store, and the outbox's passes after the refusal change neither.
 func TestWorkHoldAgentDoorKeepsTheSessionAndPhaseTaskOfARefusedFreshSession(t *testing.T) {
@@ -271,7 +271,7 @@ func retiredByTheController(r *workHoldRig) {
 	}
 }
 
-// Item 3, decision 16: the controller's retry of a held phase worker its stop retired reaches
+// Item 3: the controller's retry of a held phase worker its stop retired reaches
 // claimstart's restart of the worker's phase (restartWorkedPhase). While the gate is closed it is
 // refused 409 HELD_BY_WORK_HOLD, and no phase restart is applied: no start row of the implementer
 // is written, the root stands in its phase at its run, and the claim stays retired.
@@ -324,7 +324,7 @@ func openedSendingNothing(r *workHoldRig) {
 	}
 }
 
-// Item 4, decision 16: once the gate opens, a claim the opening does not start is the controller's
+// Item 4: once the gate opens, a claim the opening does not start is the controller's
 // to start. The opening sends nothing to (b) the claim the controller suspended before the close
 // or (c) the one it took over from the hold; the controller's resume_agent of either is then taken
 // (202 with the claim launching, answered once its start is under way, dispatch://INFRA-5649 R4)

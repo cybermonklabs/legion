@@ -54,7 +54,7 @@ const holdSentence = "The deployment holds the tree's work until every gated ste
 	"or 2 minutes after this message."
 
 // architectCloseEnding ends the close message under `work` to an architect, which the hold stops
-// not (decision 14). It is written out here, never read from the code under test.
+// not. It is written out here, never read from the code under test.
 const architectCloseEnding = "Your own work goes on, and a step that you report starts nothing until every gated step stands open again."
 
 // holdGrace is how long after the close message reached a claim its turn is cut (spec step 3).
@@ -1027,7 +1027,7 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 		// retired phase worker (restartWorkedPhase): each is refused 409 HELD_BY_WORK_HOLD while the
 		// gate is closed, whatever suspended the worker, and writes no start row; once the gate
 		// opens, the claim the opening does not start — one the controller took over from the hold,
-		// or one its stop retired — is started by the same request (decision 16).
+		// or one its stop retired — is started by the same request.
 		{name: "the controller's resume of a held worker it took over (agent door)", held: []claim.Role{claim.RoleImplementer},
 			writesNone: claim.RoleTester, controllerHolds: claim.RoleTester, act: func(r *workHoldRig) {
 				theControllerTakesOver(r, claim.RoleTester)
@@ -1305,9 +1305,17 @@ func mergingWithAReleasedMerger(t *testing.T, hold config.Hold) *workHoldRig {
 	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Merging, hold))
 	r.live(claim.RoleArchitect)
-	r.create(claim.RoleMerger, supervise.Claim{Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-merger", SessionFile: "/tmp/merger.jsonl"})
+	r.releasedMergerOfEntry1()
 	return r
+}
+
+// releasedMergerOfEntry1 creates the merger's claim of the root as an idle release left it after
+// the claim took and retired the task of merging entry 1 of the issue's run
+// (supervise.Claim.ServedEntry): suspended with the source `released`, its session kept.
+func (r *workHoldRig) releasedMergerOfEntry1() *supervise.Machine {
+	r.t.Helper()
+	return r.create(claim.RoleMerger, supervise.Claim{Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1,
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-merger", SessionFile: "/tmp/merger.jsonl"})
 }
 
 // mergerGoesOnWhileTheGateIsClosed covers H2 (b) and (c), H15 and H16, and I3's writers for a
@@ -1534,14 +1542,7 @@ func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 		hasPending bool
 		act        func(*workHoldRig)
 	}{
-		{name: "transition into merging", at: phase.Retro, act: func(r *workHoldRig) {
-			r.inTx(func(tx pgx.Tx) error {
-				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer,
-					Claim: r.token(claim.RoleImplementer)})
-			})
-			r.apply("retro-done", intake.HandoffComplete{Issue: r.tree.key, Role: claim.RoleImplementer,
-				Claim: r.token(claim.RoleImplementer), Generation: 1, Commit: "head1", Summary: "Retro done."})
-		}},
+		{name: "transition into merging", at: phase.Retro, act: (*workHoldRig).retroHandsOff},
 		{name: "retry of the merging entry", at: phase.Merging, act: func(r *workHoldRig) {
 			r.mergerEntry(1, "")
 			r.apply("retry", intake.RestartPhase{Issue: r.tree.key, Role: merger})
@@ -1732,15 +1733,13 @@ func mergerMovedBack(t *testing.T, hold config.Hold) *workHoldRig {
 	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Retro, hold))
 	r.mergerEntry(1, "")
-	r.create(claim.RoleMerger, supervise.Claim{Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-merger", SessionFile: "/tmp/merger.jsonl"})
+	r.releasedMergerOfEntry1()
 	return r
 }
 
-// reenterMerging is the retro's handoff of r's root, which moves it into merging again: the
-// transition raises the merger's phases row to entry 2 and writes the start of that entry
-// (workflow's enter).
-func (r *workHoldRig) reenterMerging() {
+// retroHandsOff is the implementer's handoff of the retro of r's root, which moves the root into
+// merging (workflow's TriggerRetroCompleted) and writes the merger's start of its entry.
+func (r *workHoldRig) retroHandsOff() {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer,
@@ -1748,6 +1747,14 @@ func (r *workHoldRig) reenterMerging() {
 	})
 	r.apply("retro-done", intake.HandoffComplete{Issue: r.tree.key, Role: claim.RoleImplementer,
 		Claim: r.token(claim.RoleImplementer), Generation: 1, Commit: "head1", Summary: "Retro done."})
+}
+
+// reenterMerging is the retro's handoff of r's root, which moves it into merging again
+// (retroHandsOff): the transition raises the merger's phases row to entry 2 and writes the start
+// of that entry (workflow's enter).
+func (r *workHoldRig) reenterMerging() {
+	r.t.Helper()
+	r.retroHandsOff()
 	if at := r.issue().Phase; at != phase.Merging {
 		r.t.Fatalf("the retro's handoff left %s in %s, want it in merging", r.tree.key, at)
 	}
@@ -1783,46 +1790,58 @@ func (r *workHoldRig) wantMergerNotWoken(when string, kinds ...record.OutboxKind
 		r.t.Fatalf("%s the merger is %s by %q, want it still released", when, c.State, c.SuspendedBy)
 	}
 	for _, kind := range kinds {
-		rows, err := r.pool.Query(r.ctx, `select id, last_error from outbox where issue = $1 and kind = $2`, r.tree.key, string(kind))
-		if err != nil {
-			r.t.Fatalf("read the %s rows: %v", kind, err)
-		}
-		waits := map[int64]string{}
-		for rows.Next() {
-			var id int64
-			var last string
-			if err := rows.Scan(&id, &last); err != nil {
-				r.t.Fatalf("read a %s row: %v", kind, err)
-			}
-			waits[id] = last
-		}
-		rows.Close()
-		if len(waits) == 0 {
+		rows := r.outboxRowsOf(kind)
+		if len(rows) == 0 {
 			r.t.Fatalf("%s the outbox holds no %s row, want each waiting for the design gate", when, kind)
 		}
-		for id, last := range waits {
-			if !strings.Contains(last, "waits for the design gate") {
-				r.t.Fatalf("%s the %s row %d last answered %q, want it waiting for the design gate", when, kind, id, last)
+		for _, row := range rows {
+			if !strings.Contains(row.last, "waits for the design gate") {
+				r.t.Fatalf("%s the %s row %s last answered %q, want it waiting for the design gate", when, kind, row.payload, row.last)
 			}
 		}
 	}
 }
 
-// H2 (e): a merger whose issue moved back out of merging is not at work, whether its issue has
-// entered merging again or not, so no row of it goes on while the gate is closed, whatever the
-// row's kind (mergerMovedBack: its released claim served entry 1). The gate closes while the root
-// stands in retro. Each case hands the merger one row before the root enters merging again and
-// one after, when the merger's phases row stands on entry 2 beside the start of that entry: the
-// row and the start each wait for the design gate, and the merger is never launched. Before the
-// move no CI settlement wakes the merger, since the workflow wakes the workers of the open phase,
-// so that case queues the wake row a settlement writes; after the move a settlement writes it. A
-// merge-queue message (deliverHeld) and a delivery's wake (wakeForDelivery) are handed to their
-// executors before the move, as a merge-queue removal and a hook prompt hand them, since a
-// removal of an issue out of merging ends undelivered; after it the rows themselves run. At the
-// opening each runs once: the merger is launched once, takes the task of entry 2, is told the
-// row's message once, and merges. The negative control is 8d5023e9's mergerHasNotStarted, under
-// which the wake row, the held message and the delivery's wake each launch the released merger
-// while the gate is closed.
+// heldRow is a row the outbox holds, as a failure names it: its payload and its last error.
+type heldRow struct{ payload, last string }
+
+// outboxRowsOf is each row of kind the outbox holds for the root, oldest first.
+func (r *workHoldRig) outboxRowsOf(kind record.OutboxKind) []heldRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select payload::text, last_error from outbox where issue = $1 and kind = $2 order by id`,
+		r.tree.key, string(kind))
+	if err != nil {
+		r.t.Fatalf("read the %s rows: %v", kind, err)
+	}
+	defer rows.Close()
+	var held []heldRow
+	for rows.Next() {
+		var row heldRow
+		if err := rows.Scan(&row.payload, &row.last); err != nil {
+			r.t.Fatalf("read a %s row: %v", kind, err)
+		}
+		held = append(held, row)
+	}
+	return held
+}
+
+// H2 (e): a merger whose issue moved back out of merging after its claim took its last task is
+// not at work, while the root stands out of merging and, once the root enters merging again, until
+// its claim takes the task of the current entry, so no row of it goes on while the gate is closed,
+// whatever the row's kind (mergerMovedBack: its released claim served entry 1). The gate closes
+// while the root stands in retro. Each case hands the merger one row before the root enters
+// merging again and one after, when the merger's phases row stands on entry 2 beside the start of
+// that entry: the row and the start each wait for the design gate, and the merger is never
+// launched. Before the move no CI settlement wakes the merger, since the workflow wakes the
+// workers of the open phase, so that case queues the wake row a settlement writes. After the move
+// a settlement takes no wake of its own, since that row still waits (store's StartQueued), so the
+// one wake row stands. A merge-queue message (deliverHeld) and a delivery's wake (wakeForDelivery)
+// are handed to their executors before the move, as a merge-queue removal and a hook prompt hand
+// them, since a removal of an issue out of merging ends undelivered, and each answers a wait for
+// the gate; after it the rows themselves run. At the opening each runs once: the merger is
+// launched once, takes the task of entry 2, is told the row's message once, and merges. The
+// negative control is 8d5023e9's mergerHasNotStarted, under which the wake row, the held message
+// and the delivery's wake each launch the released merger while the gate is closed.
 func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 	t.Helper()
 	merger := claim.RoleMerger
@@ -1835,6 +1854,9 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 		// merging again; each answers the error of a row it hands an executor itself, and nil
 		// where it queues the row.
 		before, after func(r *workHoldRig) error
+		// waits is whether before hands its row to an executor itself, which answers a wait for
+		// the gate.
+		waits bool
 		// kind is the kind of the row after queues.
 		kind record.OutboxKind
 		// told is the message the merger's session is told once at the opening, "" for none.
@@ -1850,7 +1872,7 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 					Snapshot: "head1-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}})
 				return nil
 			}},
-		{name: "a merge-queue message", kind: record.OutboxKindMergeQueueRemoval,
+		{name: "a merge-queue message", kind: record.OutboxKindMergeQueueRemoval, waits: true,
 			before: func(r *workHoldRig) error {
 				return r.runner.deliverHeld(r.ctx, record.OutboxRow{ID: 9003, Issue: r.tree.key}, heldMessage{issue: r.issue(),
 					token: r.token(merger), role: merger, what: "the merge-queue removal of " + r.tree.key,
@@ -1862,7 +1884,7 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 				return nil
 			},
 			told: func(r *workHoldRig) string { return removal.Message(r.tree.key, "acme/widgets") }},
-		{name: "a delivery's wake", kind: record.OutboxKindHookPrompt,
+		{name: "a delivery's wake", kind: record.OutboxKindHookPrompt, waits: true,
 			before: func(r *workHoldRig) error {
 				_, _, err := r.runner.wakeForDelivery(r.ctx, r.token(merger), "the hook prompt of "+r.tree.key, 0)
 				return err
@@ -1878,7 +1900,10 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 			r.close(4)
 			r.drain()
 			r.wantMergerNotWoken("after the close")
-			if err := tc.before(r); err != nil && (!errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "waits for the design gate")) {
+			switch err := tc.before(r); {
+			case !tc.waits && err != nil:
+				t.Fatalf("%s with the root in retro = %v, want its row queued", tc.name, err)
+			case tc.waits && (!errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "waits for the design gate")):
 				t.Fatalf("%s with the root in retro = %v, want it waiting for the design gate", tc.name, err)
 			}
 			r.runOnce()
@@ -1888,13 +1913,16 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 			if err := tc.after(r); err != nil {
 				t.Fatalf("%s with the root in merging again = %v, want its row queued", tc.name, err)
 			}
+			kinds := []record.OutboxKind{record.OutboxKindSupervise}
 			if tc.kind == record.OutboxKindSupervise {
-				if got := r.wakesOf(merger); got < 1 {
-					t.Fatalf("the CI settlement left %d wake rows of the merger, want its wake queued", got)
+				if got := r.wakesOf(merger); got != 1 {
+					t.Fatalf("the outbox holds %d wake rows of the merger after the CI settlement, want the one queued before the move", got)
 				}
+			} else {
+				kinds = append(kinds, tc.kind)
 			}
 			r.drain()
-			r.wantMergerNotWoken("with the root in merging again", record.OutboxKindSupervise, tc.kind)
+			r.wantMergerNotWoken("with the root in merging again", kinds...)
 
 			r.approve(4, 12)
 			r.drain()
@@ -1913,7 +1941,7 @@ func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 				t.Fatalf("the runtime started the merger %d times, want the one launch", got)
 			}
 			if got := r.rows(record.OutboxKindSupervise, "start", merger); got != 0 {
-				t.Fatalf("the outbox still holds %d merger starts after the opening, want none: %v", got, r.rowsLeft(record.OutboxKindSupervise))
+				t.Fatalf("the outbox still holds %d merger starts after the opening, want none: %v", got, r.outboxRowsOf(record.OutboxKindSupervise))
 			}
 			if got := r.rows(tc.kind, "", ""); got != 0 {
 				t.Fatalf("the outbox still holds %d %s rows after the opening, want none", got, tc.kind)
@@ -1948,27 +1976,6 @@ func (r *workHoldRig) wakesOf(role claim.Role) int {
 		}
 	}
 	return n
-}
-
-// rowsLeft is each row of kind the outbox holds for the root, with its payload and its last error,
-// for a failure to name.
-func (r *workHoldRig) rowsLeft(kind record.OutboxKind) []string {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload::text, last_error from outbox where issue = $1 and kind = $2 order by id`,
-		r.tree.key, string(kind))
-	if err != nil {
-		r.t.Fatalf("read the %s rows: %v", kind, err)
-	}
-	defer rows.Close()
-	var left []string
-	for rows.Next() {
-		var payload, last string
-		if err := rows.Scan(&payload, &last); err != nil {
-			r.t.Fatalf("read a %s row: %v", kind, err)
-		}
-		left = append(left, payload+" ("+last+")")
-	}
-	return left
 }
 
 func TestStartHoldKeepsAMergerThatMovedBackWaiting(t *testing.T) {
@@ -2013,7 +2020,7 @@ func TestGatesHoldMergerAtWorkServesTheCurrentMergingEntry(t *testing.T) {
 		found bool
 		want  bool
 	}{
-		{name: "no claim found", issue: merging, entry: 1},
+		{name: "no claim found", issue: merging, entry: 1, held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
 		{name: "a claim that served the entry", issue: merging, entry: 1, found: true, want: true,
 			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
 		{name: "a claim that served a later entry", issue: merging, entry: 1, found: true, want: true,
@@ -2067,18 +2074,19 @@ func (r *workHoldRig) toldOnly(role claim.Role, message string) {
 
 // A held message (deliverHeld: a merge forward's message and a merge-queue removal) reads the
 // gate through the one fence that holds its role's start (startWaitsForTheHold), so it holds a
-// released role as that role's own start is held, and no other. Under `start` the fence holds no
-// role for the gate, since every running phase goes on: with the gate closed, a merge forward's
-// ask to a released implementer wakes it, and the ask reaches the woken implementer's session.
-// Under `work` that ask waits while the gate is closed: its attempt before the hold's stop of the
-// released implementer is made meets the fence's routine wait and wakes nothing, and its row then
-// waits through the stop. The opening starts the implementer, and the ask reaches the session of
-// that launch. Under both values a merge-queue removal to a released merger at work
-// (mergingWithAReleasedMerger), a row that goes to the merger alone, wakes it and reaches its
-// session, and so does a held message to a released architect, whose start no value holds. No
-// row's message goes to an architect, so the test hands the architect's message to deliverHeld as
-// each of those rows' executors hands its own. A merger that is not at work is H2 (e)'s
-// (mergerThatMovedBackWaits).
+// released role as that role's own start is held, and no other; the wake of a released merger
+// reads the gate too, at the fence of a merger not at work (deliveryWake,
+// releasedMergerWaitsForTheDesignGate). Under `start` the fence holds no role for the gate, since
+// every running phase goes on: with the gate closed, a merge forward's ask to a released
+// implementer wakes it, and the ask reaches the woken implementer's session. Under `work` that ask
+// waits while the gate is closed: its attempt before the hold's stop of the released implementer
+// is made meets the fence's routine wait and wakes nothing, and its row then waits through the
+// stop. The opening starts the implementer, and the ask reaches the session of that launch. Under
+// both values a merge-queue removal to a released merger at work (mergingWithAReleasedMerger), a
+// row that goes to the merger alone, wakes it and reaches its session, and so does a held message
+// to a released architect, whose start no value holds. No row's message goes to an architect, so
+// the test hands the architect's message to deliverHeld as each of those rows' executors hands its
+// own. A merger that is not at work is H2 (e)'s (mergerThatMovedBackWaits).
 func TestStartHoldWakesAReleasedWorkerForAHeldMessageAndWorkHoldsItUntilTheOpening(t *testing.T) {
 	t.Parallel()
 	for _, hold := range []config.Hold{config.HoldStart, config.HoldWork} {
@@ -3289,7 +3297,7 @@ func TestWorkHoldMakesNoStopAfterARestartIntoStartBeforeTheBoot(t *testing.T) {
 	}
 }
 
-// Spec step 7, H10, H11, H17, decision 18, check a3d61f8e: the opening — a person's approval, or
+// Spec step 7, H10, H11, H17, check a3d61f8e: the opening — a person's approval, or
 // Dispatch's carried approval after an exact undo (F3) — starts each claim the hold stopped, and
 // no other, with one task: the phase's holder its phase's resume task behind the opening's
 // sentences, a claim that holds no phase that the issue's other roles may ask it questions. The
@@ -5130,7 +5138,7 @@ func (r *workHoldRig) sentToClaim(issue string, role claim.Role, since int64) in
 	return n
 }
 
-// H27, decision 16: a member of a held tree that a person moves out of the workflow, to the
+// H27: a member of a held tree that a person moves out of the workflow, to the
 // backlog, the icebox or triage, is taken over by the daemon's own suspension. The close stopped
 // a phase worker of the member, so its claim stands suspended by the hold. The move is the real
 // Dispatch fact, so the engine's leave writes the daemon's suspend row for the claim, and the

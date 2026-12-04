@@ -1,6 +1,6 @@
 package supervise
 
-// The work hold's stop as a claim's machine meets it (decisions 14 to 16 of the work hold's design,
+// The work hold's stop as a claim's machine meets it (the work hold's design,
 // rows M1 to M14 of its work-hold table, and its inventory test I2): the suspension source
 // `hold`, the stop that waits for the agent's turn or cuts it at a stored deadline, the sources
 // that take a held claim over and the ones it takes over, and its end (Machine.EndHold).
@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	// holdGrace is the 2 minutes the close message gives a worker to end its turn (decision 14):
+	// holdGrace is the 2 minutes the close message gives a worker to end its turn:
 	// the outbox names the stop's deadline that far after the message reached the claim.
 	holdGrace = 2 * time.Minute
 	// phaseTask and laterTask are two tasks of the implementer's phase, the second one the
@@ -140,7 +140,7 @@ func (h *harness) wantSession() {
 // M1: a claim in a turn when the close message reaches it is stopped when that turn ends, its
 // session kept, as the hold's: a source no rule resumes. The task the workflow gave while the
 // stop waited is kept with the claim, unsent, as an operator's suspension keeps one and a
-// daemon's retires it (decision 16: the hold keeps the phase task).
+// daemon's retires it (the hold keeps the phase task).
 func TestWorkHoldStopsAClaimWhenItsTurnEnds(t *testing.T) {
 	h := newHarness(t)
 	h.inPhaseTurn()

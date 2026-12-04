@@ -64,7 +64,7 @@ func askTheControllerDoorStating(r *workHoldRig, route string, role claim.Role, 
 }
 
 // theControllerTakesOver is the controller's suspension of role's held claim, which takes the
-// hold's stop over (decision 16).
+// hold's stop over.
 func theControllerTakesOver(r *workHoldRig, role claim.Role) {
 	r.t.Helper()
 	if recorder := askTheControllerDoor(r, agentSuspend, role); recorder.Code != http.StatusOK {
@@ -118,7 +118,7 @@ func takenOnceOpen(r *workHoldRig, route string, role claim.Role) {
 	}
 }
 
-// H17 for the controller (decision 16): a claim the controller suspended before the close is no
+// H17 for the controller: a claim the controller suspended before the close is no
 // claim the hold stops: the close sends it nothing and leaves its suspension the controller's,
 // since the controller's suspension outranks the hold's stop; the controller's resume is refused
 // while the gate is closed; the opening starts nothing of it; and the controller's resume starts

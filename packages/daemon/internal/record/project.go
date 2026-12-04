@@ -1216,10 +1216,10 @@ func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 // classify.StandingGate or this method: the root's wait and its resume, the gate sentence of a
 // sent task (workflow's gateAtSend), the outbox's fences of a start the gate holds under either
 // hold (its readGateSnapshot, which designGateHoldsStart reads for a member's first phase,
-// mergerWaitsForTheDesignGate for every row of a merger that has not started, one not at work, and
-// mergerHeldOnTheRecord for a start of news alone of a merger at work), and, under the work hold
-// (`gates.hold: work`, which holds the tree's work but a merger at work while this gate stands
-// closed), every reader that holds work by it, through the one rule of that hold
+// mergerWaitsForTheDesignGate for each row of a merger not at work for its issue's current
+// `merging` entry, and mergerHeldOnTheRecord for a start of news alone of a merger at work), and,
+// under the work hold (`gates.hold: work`, which holds the tree's work but a merger at work while
+// this gate stands closed), every reader that holds work by it, through the one rule of that hold
 // (workflow.GateHoldsWork): the outbox's start fence and the delivery of a notice
 // (startWaitsForTheHold, readNoticeTree) and the wakes of a released owner (workflow's
 // ownerBackstopFired and wakeOnSettlement, through holdsOwnersStep). Every reader that tells the

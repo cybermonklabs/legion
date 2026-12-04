@@ -34,11 +34,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The work hold (`gates.hold: work`, steps 1 to 7 of its spec under `work`, and its plan's
-// decisions 13 to 19) as the workflow writes it: at the close, the record of the hold,
-// a message to every live architect and phase worker of the tree carrying each worker's stop but
-// that of a merger at work, whom no value of the hold stops, and the stop of a released worker
-// that is not a merger; at the opening, today's open message to every live holder and one start
+// The work hold (`gates.hold: work`, steps 1 to 7 of its spec under `work`) as the workflow writes
+// it: at the close, the record of the hold, a message to every live architect and phase worker of
+// the tree carrying each worker's stop but that of a merger at work, whom no value of the hold
+// stops, and the stop of a released worker that is not a merger; at the opening, today's open
+// message to every live holder and one start
 // for each claim the hold stopped; at the boot, the close a tree was owed and the opening a tree no
 // longer held is owed. The rows are asserted, not the outbox's run of them, which internal/daemon's
 // tests hold (t-6): the wait of the start of a merger that has not started is the outbox's fence,
@@ -92,7 +92,7 @@ func (w holdWords) workerClose(version int) string {
 	return w.closed(version) + " " + workHoldWords + " End your turn now."
 }
 
-// architectClose is the close message under `work` to an architect (spec step 2, decision 14).
+// architectClose is the close message under `work` to an architect (spec step 2).
 func (w holdWords) architectClose(version int) string {
 	return w.closed(version) + " " + workHoldWords +
 		" Your own work goes on, and a step that you report starts nothing until every gated step stands open again."
@@ -742,7 +742,7 @@ func TestWorkHoldStopsNoMergerUnderEitherValue(t *testing.T) {
 	}
 }
 
-// H8, H13, H15, decision 15: the close stops every phase-worker claim but the merger's of every
+// H8, H13, H15: the close stops every phase-worker claim but the merger's of every
 // in-workflow member of the tree, idle claims of finished phases too: a live worker's stop rides
 // on its message for the outbox to post once the message reached it; a released worker that is not
 // a merger is stopped at once, with no message; the released merger, which is at work, is stopped
@@ -801,7 +801,7 @@ func TestWorkHoldStopsNoArchitect(t *testing.T) {
 	}
 }
 
-// H12, decision 14: every live architect and phase worker of the tree is told the close, and the
+// H12: every live architect and phase worker of the tree is told the close, and the
 // released merger is told nothing; each text is the one its recipient is owed, word for word.
 func TestWorkHoldTellsEveryArchitectAndEveryWorker(t *testing.T) {
 	t.Parallel()
@@ -993,7 +993,7 @@ func TestWorkHoldOverAVerificationDocumentRegisteredBesideTheSpec(t *testing.T) 
 	}
 }
 
-// H10, H17, decision 18: a person's approval opens the gate, and the daemon starts each claim the
+// H10, H17: a person's approval opens the gate, and the daemon starts each claim the
 // hold stopped, and no other, with one task: the phase's holder its phase work, any other claim
 // that the issue's other roles may ask it questions. The live claims are told today's open
 // message, or by the news they are owed where they hold a told row (openingDelivery), an
@@ -1135,7 +1135,7 @@ func TestWorkHoldOpeningOwesTheOpeningToAHolderOwedNewsThatIsNotLive(t *testing.
 	}
 }
 
-// H30, decision 18: a start written for a held role while the gate was closed — here the
+// H30: a start written for a held role while the gate was closed — here the
 // tester's move back to implementing, which raised the implementer's entry — and the opening give
 // that role one task: the newest entry's, behind the opening's sentences, in the one row. A second
 // reading of the opening, the boot's, writes no second start.
@@ -1328,8 +1328,8 @@ func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 	})
 }
 
-// Decision 17: a held issue keeps its admission slot. The hold moves no
-// phase, so admission's pass over the held tree takes no slot back.
+// A held issue keeps its admission slot. The hold moves no phase, so admission's pass over the held
+// tree takes no slot back.
 func TestWorkHoldKeepsTheIssuesSlot(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -1348,7 +1348,7 @@ func TestWorkHoldKeepsTheIssuesSlot(t *testing.T) {
 	}
 }
 
-// H34, decision 17: the pod of a held claim is kept, as an operator-suspended claim's is: the rule
+// H34: the pod of a held claim is kept, as an operator-suspended claim's is: the rule
 // for a pod no live claim owns holds it under a hold of its own, so the worker's unpushed work stays.
 func TestWorkHoldKeepsTheHeldClaimsPod(t *testing.T) {
 	t.Parallel()
@@ -1646,10 +1646,10 @@ func projectHeld(t *testing.T, pool *pgxpool.Pool) api.State {
 	return state
 }
 
-// H36, decision 17: the state shows why each held issue waits, `why: held` with the version that
-// closed the gate, for each member whose work is a phase worker's but the merger's; the root, whose
-// architect works on, and the member in merging, whose merger goes on, carry no such
-// answer, and none does once the gate opens.
+// H36: the state shows why each held issue waits, `why: held` with the version that closed the
+// gate, for each member whose work is a phase worker's but the merger's; the root, whose architect
+// works on, and the member in merging, whose merger goes on, carry no such answer, and none does
+// once the gate opens.
 func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -1825,7 +1825,7 @@ func openingSeqOf(t *testing.T, pool *pgxpool.Pool, issue string, agent claim.Ag
 	return seq
 }
 
-// H17 and decision 15, for two agents of one role on one issue (claim.Token.Cut): agent A
+// H17, for two agents of one role on one issue (claim.Token.Cut): agent A
 // (`implementer`), an idle claim whose step finished, and agent B (`implementer-2`), whose step is
 // the task's open one, each with a told record of its own that took the version the opening
 // approves. The close stops A, which the hold stops though it works no phase. At the opening A

@@ -5338,7 +5338,7 @@ Daemon API entry `20261204061038`, cybermonklabs/legion#4661, has no section of 
 A daemon before it refuses `gates.hold` as an unknown key of `gates`, so a rollback below it takes `gates.hold` out of `legion.yaml` before the earlier image is pinned.
 Under either value of `gates.hold`, the first phase of each issue that has not started and each merger that has not started wait for the gate to open.
 A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
-A merger whose issue moved back out of `merging` is not at work, whether its issue entered `merging` again or not, so every start and every wake of it waits for the gate to open.
+A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry, so every start and every wake of it waits for the gate to open.
 Under `work`, no phase or step starts, including the retro, and the daemon stops each other phase worker, keeping its session.
 The way back of `20261120224328_claim_suspended_by_hold` hands each claim the work hold stopped to the operator, and a release before it has no opening, so start each such claim with `legion claims resume` once its tree's design gate stands open.
 A rollback that crosses both this change and cybermonklabs/legion#3995 runs this change's six ways back first, newest first, as that list orders them, and then the four statements of cybermonklabs/legion#3995 ("Rolling back the release that tells a holder of an approved new version" above).
