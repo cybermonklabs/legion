@@ -20,13 +20,12 @@ The v2 state body stays unchanged, and a v2 no-op does not log another accept.
 Both histograms have no labels and use the existing `/metrics` endpoint.
 
 For the browser's named presses, `accesslog` accepts exactly one `Dispatch-Timing: 1` request header.
-On an eligible final 2xx response to a signed-in person, Dispatch generates a UUID and sends it in `Dispatch-Timing-Id`.
+Dispatch generates a UUID for an eligible final 2xx response to a signed-in user or a 304 response to a timed GET.
+It sends the ID in `Dispatch-Timing-Id`.
 The completed, non-aborted request's log carries the same UUID as `request_id`. No caller-supplied header value becomes the ID.
 The opt-in changes neither authentication nor idempotency. The response writer adds the ID outside the keyed answer, so Dispatch neither stores it with the key nor sends it on a replay.
-The only eligible route templates are:
-
-- GET `/api/v1/asks/{id}`, `/api/v1/issues/{key}/comments`, `/api/v1/issues/{key}/messages`, `/api/v1/artifacts/{id}/comments` and `/api/v1/agents/{session_id}/messages`.
-- POST `/api/v1/asks/{id}/answer`, `/api/v1/issues/{key}/comments` and `/api/v1/agents/{session_id}/messages`.
+`DISPATCH_TIMING_GET_ROUTES` and `DISPATCH_TIMING_POST_ROUTES` in `packages/contracts/src/dispatch-api-limits.ts` list the eligible route templates.
+The generated Go function `AllowsDispatchTiming` checks the request method and route template against those lists.
 
 The related-item check of a write that asks a person a question offers more than one project's items. An ask create, a new decision block, the POST form of `/api/v1/projects/{key}/related`, which `dispatch related` calls, and `POST /api/v2/projects/{key}/related-searches` with `include=other_projects` also carry up to two answered questions of other projects (`other_projects`, read by `related_other_projects.go`). That leg searches by meaning alone, because the keyword leg weighs each word against the term statistics of one project. It starts as soon as the check holds its embedding, on a second connection mark the check takes before it opens the one-project read, and it reuses that embedding. Once the meaning stage answers, the check waits at most 300 ms for the leg (`crossProjectGrace`, `awaitCrossProject`), and the wait also ends at the meaning stage's deadline. A leg that fails, that overruns that wait, or that got no connection leaves the one-project answer whole, records no reason and offers no item. A check that fell back to keywords offers none either. An issue create and the GET form of that route ask for none, so the dashboard's new-issue dialog draws the asking project's items alone. Each offer of an ask create is one `write_suggestions` row of role `other_project`, beside that check's `related` rows, and the outcome sweep resolves it like any other row. A new decision block's offers reach no row, because such a row is keyed by the ask the offer was made on and a block has none. `GET /api/v1/related-checks` answers `other_project_offers` beside the counts it reads from `related_checks`: the ask creates of the window that made such an offer, counted once each. The check answers no `decision` any more, and `persistSuggestions` writes no row of that role.
 

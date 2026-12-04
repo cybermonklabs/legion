@@ -10,6 +10,9 @@ Neither field changes the order of a frame or the time its message holds.
 Older sessions and readers can omit or ignore both fields.
 `src/dispatch-api-live.ts` permits `round_trip_ms` on a heartbeat after Dispatch measures a native WebSocket ping and pong.
 
+`src/dispatch-api-limits.ts` defines the browser timing headers and the eligible GET and POST routes.
+`bun run gen:go` generates `contracts.DispatchTimingHeader`, `contracts.DispatchTimingIDHeader` and `contracts.AllowsDispatchTiming`.
+
 `AcceptDeliveryInput` in `schemas/dispatch-openapi.json` declares two optional fields on `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`.
 `envoy_stored_at` is the stream's RFC 3339 store timestamp.
 `plugin_receipt_to_accept_ms` is the plugin's monotonic elapsed time from relay receipt to the accept request, from 0 to 60,000 ms.
