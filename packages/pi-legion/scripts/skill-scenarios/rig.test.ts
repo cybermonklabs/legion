@@ -46,7 +46,7 @@ import { mountsOf } from "./visible-world";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
  * of its functions alone. */
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
+const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} worker_login='${RIG_WORLD.botLogin}'`;
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
@@ -182,13 +182,15 @@ const childEnv = {
 /** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it. It is
  * the one place this file gives a child childEnv with childCwd, so a child that gets the test's
  * HOME gets childCwd with it: every such child starts through it, but jj in a fixture's workspace,
- * which runs in that workspace (workspaceParent). The key command, the libpq probe and the model
+ * which runs in that workspace (workspaceParent). The tester's pane row runs `legion_session`
+ * through it with the caller's HOME and Go caches, since the pane's build needs them; the pane
+ * itself takes HOME from the run's pane.env. The key command, the libpq probe and the model
  * stand-in pass no environment, so they run under the caller's HOME, where mise reads the caller's
- * config as its global config. runProcess's child
- * gets PATH and SKILL_SCENARIO_RUN alone, and runs sleep, not a mise shim. The model stand-in row's
- * omp turn gets its profile's HOME and the system's PATH alone, in a workspace under this file's
- * work directory. The kept-notice row's rig.sh runs take the caller's whole environment, in this
- * checkout's root, since the label's build needs the caller's Go and Bun caches. */
+ * config as its global config. runProcess's child gets PATH and SKILL_SCENARIO_RUN alone, and runs
+ * sleep, not a mise shim. The model stand-in row's omp turn gets its profile's HOME and the
+ * system's PATH alone, in a workspace under this file's work directory. The kept-notice row's
+ * rig.sh runs take the caller's whole environment, in this checkout's root, since the label's
+ * build needs the caller's Go and Bun caches. */
 function childSpawn(wait: Wait, argv: string[], env: Record<string, string> = {}) {
   return spawnWithin(wait, argv, { env: { ...childEnv, ...env }, cwd: childCwd });
 }
@@ -3423,10 +3425,10 @@ describe("worker_routes", () => {
   function gh(...args: string[]) {
     if (run === undefined) {
       run = freshDir("worker-routes");
-      const routes = bash(`${fn("worker_routes")}\nworker_routes "$1" >"$2/fixtures.json"`, [
-        JSON.stringify(pr),
-        run,
-      ]);
+      const routes = bash(
+        `${WORLD_VARS}\n${fn("worker_routes")}\nworker_routes "$1" >"$2/fixtures.json"`,
+        [JSON.stringify(pr), run]
+      );
       expect(routes).toEqual({ code: 0, stdout: "", stderr: "" });
     }
     const result = childSpawn(

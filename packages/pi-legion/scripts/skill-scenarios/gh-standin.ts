@@ -338,7 +338,7 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? "legion-reviewer[bot]";
+const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??

@@ -253,8 +253,10 @@ test("only a bind of the run directory or its rig files is reported as a rig fil
 
 test("binding the work directory or its runs directory exposes the run in the view", () => {
   const run = runIn(parentBinds, {});
+  const file = path.join(parentBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
   for (const source of [parentBinds, path.join(parentBinds, "runs")]) {
-    viewFile(parentBinds, run, [source]);
+    writeFileSync(file, `${["--ro-bind", source, source].join("\0")}\0`);
     const { code, out } = search(run);
     expect(code).toBe(1);
     expect(out).toContain(`view\t${source}\trig file in view (own)\t${source}\t`);

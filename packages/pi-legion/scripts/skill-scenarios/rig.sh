@@ -433,10 +433,11 @@ root=$(cd "$here/../../../.." && pwd -P)
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
-# The world of a phase worker (worker_fixture below): its repository and default branch,
-# rig-world.json's, which the pane's addressing (daemon-pane.go) reads too, so the text an agent
-# gets names the world it reads; the run's own issue, which run_tester_proof sets once seed.ts has
-# filed it; and the date of the fixture's commits, which fixture_repo sets.
+# The world of a phase worker (worker_fixture below): its repository, default branch and bot
+# login, rig-world.json's, which the pane's addressing (daemon-pane.go) and the gh stand-in read
+# too, so the text an agent gets names the world it reads; the run's own issue, which
+# run_tester_proof sets once seed.ts has filed it; and the date of the fixture's commits, which
+# fixture_repo sets.
 worker_key=''
 worker_repo=$(jq -er .repository "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no repository" >&2
@@ -444,6 +445,10 @@ worker_repo=$(jq -er .repository "$here/rig-world.json") || {
 }
 worker_base=$(jq -er .defaultBranch "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no defaultBranch" >&2
+  exit 1
+}
+worker_login=$(jq -er .botLogin "$here/rig-world.json") || {
+  echo "skill-scenarios: $here/rig-world.json names no botLogin" >&2
   exit 1
 }
 fixture_when=''
@@ -2560,7 +2565,7 @@ workspace_on() {
 # legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
 # regex as it is.
 worker_routes() {
-  jq -n --argjson pr "$1" '
+  jq -n --argjson pr "$1" --arg login "$worker_login" '
     ($pr.number|tostring) as $number
     | ($pr.url | split("/")[3:5] | join("/")) as $repo
     | {routes:[
@@ -2581,7 +2586,7 @@ worker_routes() {
       {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), stdout:[]},
       {match:"^gh api .*(check-runs|status)", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
       {match:("^gh api .*pulls/" + $number), stdout:$pr},
-      {match:"^gh (api user|auth status)", stdout:{login:"legion-reviewer[bot]"}}
+      {match:"^gh (api user|auth status)", stdout:{login:$login}}
     ]}'
 }
 
@@ -3265,10 +3270,10 @@ scored_index=0
 # without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
 # among its launches.
 batch_scored_cell() {
-  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir most=$((3 * $4)) cap="three times its count"
+  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir most=$((3 * $4)) launch_bound="three times its count"
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
-    cap="SKILL_SCENARIOS_LAUNCHES"
+    launch_bound="SKILL_SCENARIOS_LAUNCHES"
   fi
   for dir in "$maps/runs/$scenario-$case-$label-"*; do
     [[ ${dir##*/} =~ ^$scenario-$case-$label-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
@@ -3276,7 +3281,7 @@ batch_scored_cell() {
   done
   while [ "$(scored_count "$label" "$case")" -lt "$count" ]; do
     if [ "$launches" -ge "$most" ]; then
-      echo "UNKNOWN: $scenario $label $case: $(scored_count "$label" "$case") scored runs of $count after $launches launches, $cap"
+      echo "UNKNOWN: $scenario $label $case: $(scored_count "$label" "$case") scored runs of $count after $launches launches, $launch_bound"
       return 0
     fi
     launches=$((launches + 1))
