@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -520,9 +521,19 @@ const (
 // check's three places, one to an owner, hold both - an answered question and a resolved one -
 // and no issue of the seed holds a word of it but through them.
 var relatedAsked = map[string]any{
-	"title": "The ledger and the rows of its page",
+	"title": relatedAskedTitle,
 	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
 }
+
+// relatedAskedTitle is relatedAsked's title, which the walk's embedding model reads a related
+// read's query by (storedTextEmbedder).
+const relatedAskedTitle = "The ledger and the rows of its page"
+
+// otherProject is another project than the drive's, and otherProjectQuestion its answered
+// question, which the related reads' cross-project leg offers (seedRelatedQuestions). That leg
+// searches by meaning alone (relatedOtherProjectsSQL), and the walk's embedding model puts the
+// question's windows near the reads' query (storedTextEmbedder).
+const otherProject, otherProjectQuestion = "VAULT", "Who keeps the spare keys of the vault?"
 
 // storedTextReads is the target of each read this test sends that the read drive does not drive,
 // and of each read whose drive answers no stored text.
@@ -887,10 +898,14 @@ const (
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
-	// The cross-project leg of the related-item check.
-	noMeaningSearchHere = "the answered questions of the other projects are read by meaning alone " +
-		"(relatedOtherProjects), a leg the check drops where the deployment configures no embedding model " +
-		"(suggestions.go, relatedReasonNoEmbedder), and this world's server configures none (newDriveRig)"
+	// The GET related read, which runs no cross-project leg.
+	noOtherProjectsOnTheGetRead = "the GET form runs the check with no question (related_routes.go, whose getRelated " +
+		"calls answerRelated(…, false)), and only a check whose write is a question offers the answered questions " +
+		"of the other projects (suggestions.go, relatedOtherProjects)"
+	// The cross-project leg's snippet and resolution.
+	noSnippetOrResolutionAcrossProjects = "the cross-project leg offers answered questions alone " +
+		"(relatedOtherProjectsSQL's state test) and builds each result with no snippet and its ask with a state and " +
+		"an answer alone (related_other_projects.go, relatedOtherProjects)"
 	// A document row of the issue read.
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
 		"(v2_issues.go, artifactRowsV2 with artifactV2Include{}), and a markdown and its asks are include=text's"
@@ -1000,22 +1015,18 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
 	},
 	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet":               noMeaningSearchHere,
-		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
-		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
-		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+		"other_projects.[].snippet":               noOtherProjectsOnTheGetRead,
+		"other_projects.[].ask.answer.selected":   noOtherProjectsOnTheGetRead,
+		"other_projects.[].ask.answer.text":       noOtherProjectsOnTheGetRead,
+		"other_projects.[].ask.resolution.reason": noOtherProjectsOnTheGetRead,
 	},
 	relatedRead: {
-		"other_projects.[].snippet":               noMeaningSearchHere,
-		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
-		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
-		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+		"other_projects.[].snippet":               noSnippetOrResolutionAcrossProjects,
+		"other_projects.[].ask.resolution.reason": noSnippetOrResolutionAcrossProjects,
 	},
 	relatedSearchesRead: {
-		"other_projects.[].snippet":               noMeaningSearchHere,
-		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
-		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
-		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+		"other_projects.[].snippet":               noSnippetOrResolutionAcrossProjects,
+		"other_projects.[].ask.resolution.reason": noSnippetOrResolutionAcrossProjects,
 	},
 }
 
@@ -1454,14 +1465,50 @@ func holdsKeyedTrees(index map[reflect.Type]map[string]storedTextField, row refl
 // two versions, comments with a reply and a correction, messages with a correction, asks, a
 // broadcast, a handoff, a priority, references and check results, and seedStoredTexts adds the
 // texts no row of that seed holds.
+//
+// Its server has an embedding model (storedTextEmbedder), which the drive's has not: the related
+// reads run their cross-project leg only on a server that has one (relatedReasonNoEmbedder), and
+// that leg answers the answered questions of the other projects. The related check waits for its
+// meaning stage for as long as the run allows (meaningVerdictBound), so the leg's answer is the
+// one the walk reads, and the windows the seed's writes made are embedded before the walk.
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
-	world := newDriveRig(t)
+	world := newDriveRig(t, testServerOptions{embedder: storedTextEmbedder{}, relatedBound: meaningVerdictBound(t)})
 	world.seed(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)
+	windowOwedItems(t, world.raw)
+	processAllPending(t, world.raw, storedTextEmbedder{})
 	return world
 }
+
+// storedTextEmbedder is the embedding model of this walk's server. A query that holds the title
+// of the related reads (relatedAsked, which every query of those reads holds: relatedRequest's
+// checkText) meets each window that holds the other project's question (otherProjectQuestion) at
+// a cosine of 0.9, above searchMeaningFloor. Every other query and every other window stand at
+// right angles to both and to each other, so no other read of the walk gains a match by meaning.
+type storedTextEmbedder struct{}
+
+func (storedTextEmbedder) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	vectors := make([][]float32, len(texts))
+	for at, text := range texts {
+		switch {
+		case inputType == embed.InputQuery && strings.Contains(text, relatedAskedTitle):
+			vectors[at] = queryVector()
+		case inputType == embed.InputQuery:
+			vectors[at] = angledVector(0, 3)
+		case strings.Contains(text, otherProjectQuestion):
+			vectors[at] = angledVector(0.9, 2)
+		default:
+			vectors[at] = defaultVector()
+		}
+	}
+	return vectors, nil
+}
+
+// Identity and Limits are Bedrock's, as fakeEmbedder's are.
+func (storedTextEmbedder) Identity() string     { return embed.BedrockModel }
+func (storedTextEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
 // storedTextReadings counts the readings this walk has made over every world of the package, so
 // a read served over POST carries an idempotency key of its own on each of them and is answered
@@ -1842,11 +1889,13 @@ func (w *driveWorld) askBlock(t *testing.T, target, blockID string) string {
 	return id
 }
 
-// seedRelatedQuestions writes the two questions the related reads of this walk find
-// (relatedAsked): each on an issue of its own, whose title and spec share no word with what those
-// reads ask about, so the question is the one item of its owner the check can offer and the
-// check's three places, one to an owner, hold both. One is answered with a text and a chosen
-// label and the other resolved with a reason, which no one ask is both of.
+// seedRelatedQuestions writes the questions the related reads of this walk find (relatedAsked).
+// Two are the drive project's, each on an issue of its own, whose title and spec share no word
+// with what those reads ask about, so the question is the one item of its owner the check can
+// offer and the check's three places, one to an owner, hold both. One is answered with a text and
+// a chosen label and the other resolved with a reason, which no one ask is both of. The third is
+// another project's, answered with a text and a chosen label, which the reads' cross-project leg
+// offers (relatedOtherProjects, and storedTextEmbedder).
 func (w *driveWorld) seedRelatedQuestions(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
@@ -1880,6 +1929,25 @@ func (w *driveWorld) seedRelatedQuestions(
 		}, http.StatusCreated))
 	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+
+	write("the other project the related reads look across to", http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": otherProject, "name": "The " + otherProject + " project"}, http.StatusCreated)
+	vault := decodeBody[model.Issue](t, write("the issue of the other project's question", http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": otherProject, "title": "Keys of the vault",
+			"spec": "# Keys\n\nWho holds them.\n",
+		}, http.StatusCreated))
+	across := decodeBody[model.Ask](t, write("the other project's answered question", http.MethodPost,
+		"/api/v1/issues/"+vault.Key+"/asks", map[string]any{
+			"question": otherProjectQuestion,
+			"options": []map[string]string{
+				{"label": "The steward", "description": "The **steward** holds them."},
+				{"label": "Nobody", "description": "They stay *in* the vault."},
+			},
+		}, http.StatusCreated))
+	write("the answer the other project's question carries", http.MethodPost, "/api/v1/asks/"+across.ID+"/answer",
+		map[string]any{"selected": []string{"The steward"}, "text": "The **steward** keeps them.", "expected_edited_at": nil},
+		http.StatusOK)
 }
 
 // publishPersonWords runs the real outbox over the seeded store until every event that can carry

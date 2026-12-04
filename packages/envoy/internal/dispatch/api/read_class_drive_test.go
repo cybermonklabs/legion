@@ -798,7 +798,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = newDriveRig(t)
+			world = newDriveRig(t, testServerOptions{})
 			world.seedWrites(t)
 			worlds[version] = world
 		}

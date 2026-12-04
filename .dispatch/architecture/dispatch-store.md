@@ -84,6 +84,14 @@ Each batch of either is one transaction that first takes `pg_advisory_xact_lock(
 A worker batch waits behind the fill batch that holds that lock, so the fill sizes its batches by how long they hold it: at most `store.SearchItemsFillBatch` items, and fewer while its batches run past `store.SearchItemsFillBatchTarget`.
 A database with no searchable item when `20261201082431` applies reads the fill done from the migration.
 
+The queue `refs_one_source_owed` is seeded by a walk, `store.WalkRefsOneSourceSeed`, and not by a migration, because a migration is one transaction and the seed reads every stored source.
+The walk keeps its place in the one row of `refs_one_source_seed` (`20261203001010_refs_one_source_seed`): a keyset cursor for each of the four source kinds, in the order the walk takes them (comments, asks, issue messages, documents), and whether the walk is done, which that migration records on a database that holds no source.
+Each call is one transaction of two statements: the first locks the cursor row and reads the next `store.RefsOneSourceSeedBatch` (1,000) sources of the kind it is on and which of them the queue is owed, and the second inserts those in key order and moves the cursor, moves to the next kind, or records the walk done.
+The batch's `lock_timeout` of 500 ms bounds each lock wait, and its `statement_timeout` of 400 ms bounds the second statement whole, which is shorter than production's 1 s `deadlock_timeout`, so the batch gives way before a writer that waits on a key it inserted reaches its deadlock check.
+A batch that gives way (`store.IsRefsOneSourceSeedGiveWay`: `55P03` or `57014`) rolls back, cursor and owed rows alike, and the next pass takes it again.
+The reference drains' loop calls the walk once a pass while the walk is not done, under the lease `refs-drains` (`docs.Service.RunRefsFormsReconciliation`, `docs.RefsDrainsLease`), so one process walks at a time, and the boot waits for none of it.
+`dispatch-refs` holds the queue and its triggers, and `dispatch-docs` holds the loop and the queue's drain.
+
 `internal/dispatch/asof` is the reader of Dispatch at a past time, the cut, and it imports no part of the store or of the API: the store imports it.
 It holds a shadow for each table that `asof.ShadowedTables` names: a SQL definition that answers every column of the table by name and type, from `events`, the append-only tables, `post_body_history`, `schema_migrations` and the present rows of the shadowed tables, each kept only where it existed at the cut, with the cut as a `timestamptz` literal and each base table named with the schema `public`.
 A shadow gives most columns as they stood at the cut, but not all of them: for example, `tasks_done`, `tasks_total` and `tasks_version` of `issues`, and `deleted_at` and `deleted_by` of `comments` and `messages`, are the row's present values, and `last_event_at` of `issues` is null.
