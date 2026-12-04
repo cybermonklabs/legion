@@ -1,0 +1,23 @@
+HTTP/2 403 
+date: Fri, 04 Dec 2026 05:19:55 GMT
+server: Varnish
+strict-transport-security: max-age=31536000; includeSubdomains; preload
+x-content-type-options: nosniff
+x-frame-options: deny
+x-xss-protection: 1; mode=block
+content-security-policy: default-src 'none'; style-src 'unsafe-inline'
+access-control-allow-origin: *
+access-control-expose-headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, Deprecation, Sunset
+content-type: application/json; charset=utf-8
+referrer-policy: origin-when-cross-origin, strict-origin-when-cross-origin
+x-github-media-type: github.v3; format=json
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-used: 10
+x-ratelimit-resource: search
+x-ratelimit-reset: 1796361654
+content-length: 275
+x-github-request-id: 5413:1214AA:2150C5:34E94C:6B124D7B
+x-github-edge-region: westus2
+
+{"message":"API rate limit exceeded for 192.0.2.1. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"}
