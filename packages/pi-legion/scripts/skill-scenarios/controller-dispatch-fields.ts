@@ -45,7 +45,7 @@ const BODY = exclusions(
     "references to code, deployments or attachments",
   ],
   [
-    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn",
+    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn turn_id",
     "keys, selectors or scope codes",
   ],
   [
