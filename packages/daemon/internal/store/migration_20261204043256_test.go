@@ -99,6 +99,6 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	}
 	const held = `select row((select count(*) from check_states), (select count(*) from check_state_sets))::text`
 	if got, want := rowsAsText(t, store, held), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("(check_states, check_state_sets) after the roll-forward = %v, want %v: no state until its next event", got, want)
+		t.Fatalf("(check_states, check_state_sets) after the roll-forward = %v, want %v: both tables empty", got, want)
 	}
 }

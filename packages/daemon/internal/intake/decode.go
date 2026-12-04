@@ -713,8 +713,7 @@ var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
 // closed list (cicase.Known), a check with no state or a state of no check cannot be kept as a
 // state, so each is an error and the consumer terminates the event as poison: a fact the workflow
-// cannot read must not pass in silence, as a nil fact would. The payload's check artifact id,
-// pull requests, check version, results and serial are not read.
+// cannot read must not pass in silence, as a nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue  string   `json:"issue"`

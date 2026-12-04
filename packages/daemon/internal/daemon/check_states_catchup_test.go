@@ -342,9 +342,9 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 // the roll-forward creates them again empty, every cursor at 0. processed_events is not dropped: it
 // still holds the id of every state event the daemon applied before the ways back, both the id the
 // live consumer applied one under (dispatch-<event id>) and the id an earlier catch-up applied one
-// under. The roll-forward's first catch-up reads each log from the start and applies each state
-// event it reads whatever processed_events records of it, so every state is held again, as the
-// headers of the migrations say.
+// under. The roll-forward's first catch-up reads from the start the log of each issue that is not
+// done and does not linger, and applies each state event it reads whatever processed_events records
+// of it, so the states of each such issue are held again, as the headers of the migrations say.
 func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

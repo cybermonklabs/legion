@@ -19,8 +19,8 @@ body: |-
     before this one needs no step. The migration's header gives a way back, run with the daemon
     stopped, that drops the two tables and deletes the migration's `schema_version` row, so the
     roll-forward creates them again empty; with the way back of `20261204043257_check_states_seq`,
-    which runs with it, the first boot's catch-up reads each issue's log from the start and holds
-    every state again.
+    which runs with it, the first boot's catch-up reads from the start the log of each issue that
+    is not done and does not linger, and holds that issue's states again.
 time: 2026-11-21T07:04:29Z
 custom:
     Issue: check-states-intake
