@@ -43,11 +43,11 @@ const (
 //     project list, agentLastActivity, the issue's children, the five statements of search's
 //     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
 //     and relatedProbeSQL - the newest event under each priority, which the priorities read's
-//     statement (priorityReadQuery) reads among its parts, with a report of the newest event
-//     alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of main's text with
-//     its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into backlog or icebox
-//     (backlogMoveLateral) in the second fault of the read's statement and in the listing with
-//     ?moved=true, each without and with
+//     walking statement (priorityReadWalkQuery) reads among its parts, with a report of the
+//     newest event alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of
+//     main's text with its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into
+//     backlog or icebox (backlogMoveLateral) in the second fault of the read's statement and in
+//     the listing with ?moved=true, each without and with
 //     events_backlog_moves, with a reading of each walk over the members alone: main's
 //     (memberWalkQuery) and the walk keyed through issues_parent_key (keyedMemberWalkQuery). The
 //     listing and the project list add no migration, agentLastActivity reads
@@ -311,8 +311,8 @@ func TestStatementTimings(t *testing.T) {
 	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)
 }
 
-// priorityNewestEventTiming names the pair of the priorities read's whole statement
-// (priorityReadQuery) against main's newest-event statement (mainPriorityNewestEventQuery),
+// priorityNewestEventTiming names the pair of the priorities read's whole walking statement
+// (priorityReadWalkQuery) against main's newest-event statement (mainPriorityNewestEventQuery),
 // priorityKeyedWalkTiming the report of the newest event alone with its walk keyed, and
 // mainKeyedWalkTiming the report of main's text with its walk keyed. Every other reading of the
 // three carries one of the names as a prefix, and each name carries the first, so one -run
@@ -413,11 +413,12 @@ const keyedWalkOverMainsNewestEventQuery = `with recursive ` + keyedMemberTerms 
 // two arrays (keys and priorities) instead. database is a pool on the measurement database, which
 // the rows are read through.
 //
-// The pair is main's text against the priorities read's statement (priorityReadQuery), which
-// reads the newest event among the parts of the whole body, timed (benchtime.Runner.Pair) and
-// gated on the shared buffers of its top plan node under the plan made for its values and under
-// the generic plan (benchtime.Runner.PairBuffers): the statement's gain is the events it no longer
-// reads, and the top node's buffers are what a plan read on production shows on its top line.
+// The pair is main's text against the priorities read's walking statement
+// (priorityReadWalkQuery), which reads the newest event among the parts of the whole body, timed
+// (benchtime.Runner.Pair) and gated on the shared buffers of its top plan node under the plan
+// made for its values and under the generic plan (benchtime.Runner.PairBuffers): the statement's
+// gain is the events it no longer reads, and the top node's buffers are what a plan read on
+// production shows on its top line.
 // Two texts with the walk keyed are reported against main's text, each timed and read the same
 // way with no bound: priorityNewestEventKeyedWalkQuery, which must answer the read's newest
 // events, and keyedWalkOverMainsNewestEventQuery, which must answer main's. For each of the
@@ -436,7 +437,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 	arguments := []any{keys, priorities, []string{}}
 	texts := []struct{ name, sql, memberIssueSubplan string }{
 		{"main's text (mainPriorityNewestEventQuery)", mainPriorityNewestEventQuery, ""},
-		{"the priorities read's statement (priorityReadQuery)", priorityReadQuery, priorityMemberIssueCTE},
+		{"the priorities read's walking statement (priorityReadWalkQuery)", priorityReadWalkQuery, priorityMemberIssueCTE},
 		{"the keyed-walk text (priorityNewestEventKeyedWalkQuery)", priorityNewestEventKeyedWalkQuery, ""},
 		{"main's text with the walk keyed (keyedWalkOverMainsNewestEventQuery)", keyedWalkOverMainsNewestEventQuery, ""},
 	}
@@ -444,7 +445,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 		t.Logf("%s: %s, sha256 %x:\n%s", priorityNewestEventTiming, text.name, sha256.Sum256([]byte(text.sql)), text.sql)
 	}
 	mains := benchtime.Statement{SQL: mainPriorityNewestEventQuery, Args: arguments}
-	reads := benchtime.Statement{SQL: priorityReadQuery, Args: []any{ids, []string{}}}
+	reads := benchtime.Statement{SQL: priorityReadWalkQuery, Args: []any{ids, []string{}}}
 	keyed := benchtime.Statement{SQL: priorityNewestEventKeyedWalkQuery, Args: arguments}
 	mainsKeyed := benchtime.Statement{SQL: keyedWalkOverMainsNewestEventQuery, Args: arguments}
 
@@ -455,8 +456,8 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 		name, text, wantName string
 		want                 func(t *testing.T) map[string]time.Time
 	}{
-		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's statement", func(t *testing.T) map[string]time.Time {
-			return priorityReadNewestEvents(t, database, ids, []string{})
+		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's walking statement", func(t *testing.T) map[string]time.Time {
+			return priorityReadNewestEvents(t, database, priorityReadWalkQuery, ids, []string{})
 		}},
 		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func(t *testing.T) map[string]time.Time {
 			return newestEventTimes(t, database, mainPriorityNewestEventQuery, keys, priorities, []string{})
@@ -554,9 +555,9 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 
 // measureBacklogMoveAndMemberWalk measures, in the group backlogMoveTiming:
 //
-//   - the second fault of the priorities read's statement (priorityReadQuery), over the arguments
-//     readPriorities binds for every live priority with no project named (ids, read by
-//     priorityReadSeed), as the newest event is measured;
+//   - the second fault of the priorities read's walking statement (priorityReadWalkQuery), over
+//     the arguments readPriorities binds for every live priority with no project named (ids,
+//     read by priorityReadSeed), as the newest event is measured;
 //   - the listing with ?moved=true (listIssuesQuery), over the arguments the listing route binds
 //     for `?project=<the largest project>&moved=true` (listIssues): the project of the subjects,
 //     the empty status list, no parent, no updated_since, the empty label list, open false, the
@@ -588,7 +589,7 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		project := runner.Subjects().Project
 		t.Logf("%s: the listing of project %s, with no other filter, and moved true", backlogListingTiming, project)
 		for _, text := range []struct{ name, sql string }{
-			{backlogFaultTiming + ": priorityReadQuery", priorityReadQuery},
+			{backlogFaultTiming + ": priorityReadWalkQuery", priorityReadWalkQuery},
 			{backlogListingTiming + ": listIssuesQuery", listIssuesQuery},
 			{memberWalkTiming + ": memberWalkQuery", memberWalkQuery},
 			{keyedMemberWalkTiming + ": keyedMemberWalkQuery", keyedMemberWalkQuery},
@@ -602,8 +603,8 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 			})
 		}
 		fault := []any{ids, []string{}}
-		faultBefore := benchtime.Statement{SQL: priorityReadQuery, Args: fault, Setup: withoutIndex}
-		faultAfter := benchtime.Statement{SQL: priorityReadQuery, Args: fault}
+		faultBefore := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault, Setup: withoutIndex}
+		faultAfter := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault}
 		runner.PairWithin(t, backlogFaultTiming, []benchtime.Statement{faultBefore}, []benchtime.Statement{faultAfter})
 		pairBuffers(backlogFaultTiming, faultBefore, faultAfter)
 		listing := projectListingArguments(project, true)
