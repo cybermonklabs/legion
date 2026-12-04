@@ -2794,8 +2794,10 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // names which of the guard's readings failed. served is whether the table holds a backward row of
 // the issue's phase for the move's target. two is, where the move names step and more than one
 // earlier place of w's task runs as step, the two of them nearest where the task stands, the lower
-// first (Walk.backwardPlace): the move does not say which, and the refusal names those two and the
-// report or the move that names one.
+// first (Walk.backwardPlace): the move does not say which, and the refusal names those two and who
+// names one, with request_backward_move and returnTo: the role running the issue's phase, the one
+// its own role check takes (record.Issue.RolesAt), whether the task stands at a step, its retro or
+// its merge; where no step runs at the phase, no role, only the role running it.
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
@@ -2807,21 +2809,22 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
 	case len(two) == 2:
+		sender := theRoles(roles)
+		if sender == "" {
+			sender = "the role running " + string(issue.Phase)
+		}
 		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
-			"so a move back to step does not say which one the task returns to; this move changed nothing. The agent of a step names "+
-			"the place with handoff_complete, the verdict fail and returnTo; the owner names it with request_backward_move and returnTo.",
-			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role)
+			"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names "+
+			"the place with request_backward_move and returnTo, sent by %s.",
+			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role,
+			issue.Phase, sender)
 	case !served:
 		return fmt.Sprintf("a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
 	case !slices.Contains(roles, fact.Requester):
 		owners := "no role's"
-		if len(roles) > 0 {
-			names := make([]string, len(roles))
-			for i, role := range roles {
-				names[i] = string(role)
-			}
-			owners = "the " + strings.Join(names, " and the ") + "'s"
+		if names := theRoles(roles); names != "" {
+			owners = names + "'s"
 		}
 		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is %s, so the %s's move to %s changed nothing",
 			issue.Phase, issue.Key, owners, fact.Requester, fact.To)
@@ -2829,15 +2832,28 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 	return ""
 }
 
+// theRoles is roles as a refusal names them, "the implementer and the reviewer", and "" for none.
+func theRoles(roles []claim.Role) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = string(role)
+	}
+	return "the " + strings.Join(names, " and the ")
+}
+
 // backwardReturn is the place a move back that names returnTo reaches, or why it is refused,
 // which changes nothing: returnTo is judged by the one judge of a named place, the one a failed
-// step's returnTo meets (returnStep, with the move's own words), against the step the task stands
-// at, and the move's to must be the phase the named step runs as. A task that stands at its retro
-// or its merge stands at no step, so a move from there names none.
+// step's returnTo meets (returnStep, with the move's own words), against the place the task stands
+// at, a step, or its retro or its merge, which every step ranks below, and the move's to must be
+// the phase the named step runs as. A task at no act stands at no step and no later place, so a
+// move from there names none.
 func backwardReturn(issue record.Issue, w Walk, fact intake.BackwardMove) (record.TaskPlace, string) {
-	if w.Stored && w.Place.Kind != record.PlaceStep {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at its %s, not at a step; send the move again without returnTo; nothing was recorded",
-			fact.ReturnTo, w.Task, issue.Key, w.Place.Kind)
+	if w.Stored && !w.Place.Started() {
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at no act, not at a step; send the move again without returnTo; nothing was recorded",
+			fact.ReturnTo, w.Task, issue.Key)
 	}
 	place, why := returnStep(issue, w, placeNamed(w.Place, issue.Phase), fact.ReturnTo, backwardMove)
 	if why != "" {

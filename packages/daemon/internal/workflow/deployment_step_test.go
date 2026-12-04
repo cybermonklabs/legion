@@ -323,17 +323,18 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 }
 
 // A move back to step does not say which step where more than one earlier step runs as step, so
-// it is refused naming the two nearest and the report that names one, and nothing moves; with one
-// earlier step that runs as step, the move goes there and starts its role. The earlier steps are
-// counted before where the task stands in the issue's phase (Walk.placeIn): a task at no act whose
-// issue already stands in accepting stands at the place of the acceptance, and is refused the same
-// way, while the task of a held issue stands at no place of held, so no backward row of held
-// serves the move, which is the refusal it gets.
+// it is refused naming the two nearest and who names one with returnTo, the role running the
+// issue's phase, and nothing moves; with one earlier step that runs as step, the move goes there
+// and starts its role. The earlier steps are counted before where the task stands in the issue's
+// phase (Walk.placeIn): a task at no act whose issue already stands in accepting stands at the
+// place of the acceptance, and is refused the same way, though no step of it runs there, so the
+// refusal names no role, only the role running accepting; while the task of a held issue stands at
+// no place of held, so no backward row of held serves the move, which is the refusal it gets.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
-		"step does not say which one the task returns to; this move changed nothing. The agent of a step names the place with handoff_complete, " +
-		"the verdict fail and returnTo; the owner names it with request_backward_move and returnTo."
+		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
+		"request_backward_move and returnTo, sent by %s."
 	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
 		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
@@ -348,11 +349,11 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 		refused  string
 	}{
 		{name: "two earlier steps", words: twoEarlier, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
+			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
-			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)")},
+			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
 		{name: "a task at no place in accepting", words: twoEarlier, noAct: true, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
+			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the role running accepting")},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
@@ -391,6 +392,55 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			}
 			if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase {
 				t.Fatalf("after the refused move %s stands in %s, want %s", root.Key, after.Phase, issue.Phase)
+			}
+		})
+	}
+}
+
+// A move back to step from a task's retro or its merge names which of two steps that run as step
+// with returnTo, as a move from a later step does: on `implementer checker linter`, for a task at
+// its retro, moved back by the implementer, and at its merge, by the merger, the move with no
+// returnTo is refused naming steps 2 (checker) and 3 (linter) and the role that sends returnTo,
+// the one running the issue's phase, and moves nothing; the same move with returnTo 2 moves the
+// task to step 2 and starts the checker. Its control is backwardReturn's refusal of a task that
+// stands at its retro or its merge put back: the move with returnTo is refused, and this fails.
+func TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo(t *testing.T) {
+	t.Parallel()
+	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
+		"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names the " +
+		"place with request_backward_move and returnTo, sent by the %s."
+	for _, tc := range []struct {
+		at    phase.Phase
+		place record.TaskPlace
+		role  claim.Role
+	}{
+		{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer},
+		{phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger},
+	} {
+		t.Run(string(tc.at), func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, tc.at)
+			// The task ran its three steps and stands at the place of tc.at.
+			seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing", "linter": "testing"}, "implementer", "checker", "linter")
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a", tc.place, record.TaskRunning)
+			})
+			moveBack := intake.BackwardMove{Issue: root.Key, Requester: tc.role, To: phase.Step, Reason: "the check missed a case"}
+
+			result := applyFacts(t, pool, engine)("move-back", moveBack)
+			if want := fmt.Sprintf(refusal, tc.at, tc.role); result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || result.Refusal.Message != want {
+				t.Fatalf("the move back to step with no returnTo = %+v, want BACKWARD_REFUSED %q", result.Refusal, want)
+			}
+			assertWalksAt(t, pool, engine, root.Key, tc.at, tc.place)
+
+			moveBack.ReturnTo = 2
+			if result := applyFacts(t, pool, engine)("move-back-to-2", moveBack); result.Refusal != nil {
+				t.Fatalf("the move back to step with returnTo 2 was refused: %+v", result.Refusal)
+			}
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 {
+				t.Fatalf("the checker's starts = %+v, want one", starts)
 			}
 		})
 	}
