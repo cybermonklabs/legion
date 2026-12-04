@@ -327,6 +327,22 @@ func explainScans(ctx context.Context, database *store.Store, sql string, args [
 // asOfStatementLength is how many bytes of a statement a failure names.
 const asOfStatementLength = 600
 
+// unlistedScan is the start of rule 2's failure of a statement that the store bound under the cut
+// and that scans relation outside the shadows, though no shadow reads it and no list names it.
+func unlistedScan(relation string) string {
+	return "a statement that the store bound under the cut scans " + relation + " outside the shadows, which no shadow reads " +
+		"and neither asof.MachineryTables nor asof.CutReadTables lists"
+}
+
+// reportFailures fails t once for each failure of the relation inventory, in order, with each read
+// whose statement failed so.
+func reportFailures(t *testing.T, failures map[string][]string) {
+	t.Helper()
+	for _, failure := range slices.Sorted(maps.Keys(failures)) {
+		t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
+	}
+}
+
 // TestAPastTimeStatementReadsNoShadowedTableDirectly reads every row of the t-routes harness at
 // the cut, as each caller of the harness with as_of and as the token cut at the cut, on the
 // harness's world (seedAsOfWorld, written again after the cut). It holds each statement of those
@@ -362,6 +378,19 @@ const asOfStatementLength = 600
 // (awaitBackgroundWrites), and holds each statement that the probe recorded from its first read
 // on (relationProbe.take): its reads' own, and any that a read at the cut sent on a context of
 // its own. The parent holds a statement that the probe recorded outside every row's reads.
+//
+// After the rows, the subtest planted_undeclared_projection_read reads a planted projection at
+// the cut: public.asof_planted_projection, a table that the test makes, that no shadow reads and
+// that neither list names. It reads it under a route of its own, which is no row of
+// asOfEqualityRows, so TestEveryAnswersRouteHasAnEqualityRow still holds the rows to the routes
+// that answer as_of. Rule 2 must report that read, naming the table and the route, and the read
+// must fail the test in no other way.
+//
+// The test's log names, for each row's route, each shadowed table whose shadow a statement of the
+// row bound at the cut, over every read of the row: one line for each route, sorted, as
+// bound_shadows route="<METHOD> <pattern>" tables=<table>,<table>,... The route is the method and
+// the pattern, as the request line names them. A statement that a read of the row sent on a
+// context of its own is the row's. The planted read is in no line.
 func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -382,12 +411,15 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	cutCaller := rig.cutCaller(t, cut)
 
 	shadowed := map[string]bool{}
-	// materialize makes each shadow of a bound statement materialized, and collapse writes each
-	// shadow as its name alone, for a failure.
+	// members is each shadowed table's member of the shadows' WITH list at the cut. materialize
+	// makes each shadow of a bound statement materialized, and collapse writes each shadow as its
+	// name alone, for a failure.
+	members := map[string]string{}
 	var materialize, collapse []string
 	for _, table := range asof.ShadowedTables() {
 		shadowed[table] = true
 		member := asof.Shadows(cut, table)
+		members[table] = member
 		materialize = append(materialize, member, strings.Replace(member, " as not materialized (", " as materialized (", 1))
 		collapse = append(collapse, member, table+" as not materialized (<its shadow>)")
 	}
@@ -421,24 +453,29 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		outside["public."+name] = true
 	}
 
+	// plantedTable is the planted projection: a table of public that no shadow reads and neither
+	// list names, as a projection that a later change reads at a cut with no shadow would be.
+	const plantedTable = "public.asof_planted_projection"
+	if _, err := database.Pool.Exec(t.Context(), "create table "+plantedTable+" (issue_key text, note text)"); err != nil {
+		t.Fatalf("make the planted projection %s: %v", plantedTable, err)
+	}
+
 	// plans is the plan of each statement that the store bound under the cut, by its materialized
 	// SQL and its arguments, kept across the rows. recorded, bound and scannedOutside count the
 	// statements of the whole test, for its log.
 	plans := map[string]map[string]bool{}
 	scannedOutside := map[string]int{}
 	recorded, bound := 0, 0
-	// hold holds statements to the two rules and fails t once for each failure, with each read
-	// whose statement failed so. It answers how many statements of each route the store bound
-	// under the cut.
-	hold := func(t *testing.T, statements []probedStatement) map[string]int {
-		t.Helper()
-		failures := map[string][]string{}
+	// inspect holds statements to the two rules. It answers how many statements of each route the
+	// store bound under the cut, each shadowed table whose shadow those statements bound by route,
+	// and each failure with each read whose statement failed so (reportFailures).
+	inspect := func(statements []probedStatement) (map[string]int, map[string]map[string]bool, map[string][]string) {
+		boundByRoute, shadowsByRoute, failures := map[string]int{}, map[string]map[string]bool{}, map[string][]string{}
 		fail := func(failure string, read asOfProbeRead) {
 			if reads := failures[failure]; !slices.Contains(reads, read.String()) {
 				failures[failure] = append(reads, read.String())
 			}
 		}
-		boundByRoute := map[string]int{}
 		recorded += len(statements)
 		for _, statement := range statements {
 			var postgres *pgconn.PgError
@@ -450,7 +487,18 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 				continue
 			}
 			bound++
-			boundByRoute[statement.read.route]++
+			route := statement.read.route
+			boundByRoute[route]++
+			shadows := shadowsByRoute[route]
+			if shadows == nil {
+				shadows = map[string]bool{}
+				shadowsByRoute[route] = shadows
+			}
+			for table, member := range members {
+				if strings.Contains(statement.sql, member) {
+					shadows[table] = true
+				}
+			}
 			if statement.err != nil {
 				fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
 					statement.err, describe(statement.sql)), statement.read)
@@ -470,19 +518,19 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			for relation := range scans {
 				scannedOutside[relation]++
 				if !outside[relation] {
-					fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
-						"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
+					fail(unlistedScan(relation)+": "+describe(statement.sql), statement.read)
 				}
 			}
 		}
-		for _, failure := range slices.Sorted(maps.Keys(failures)) {
-			t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
-		}
-		return boundByRoute
+		return boundByRoute, shadowsByRoute, failures
 	}
 
+	// boundShadows is each shadowed table whose shadow a statement of each row bound, by the
+	// row's route, for the test's log.
+	boundShadows := map[string]map[string]bool{}
 	// A statement that the probe recorded before the first row's reads is held here.
-	hold(t, probe.take())
+	_, _, failures := inspect(probe.take())
+	reportFailures(t, failures)
 	for _, row := range asOfEqualityRows {
 		t.Run(row.route, func(t *testing.T) {
 			for _, read := range row.reads(world) {
@@ -502,13 +550,46 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			}
 			// The reads' detached work ends here, so the probe holds its statements too.
 			awaitBackgroundWrites(t, rig.served)
-			if hold(t, probe.take())[row.route] == 0 {
+			boundByRoute, shadowsByRoute, failures := inspect(probe.take())
+			reportFailures(t, failures)
+			if boundByRoute[row.route] == 0 {
 				t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
 			}
+			// A statement that a read at the cut sent on a context of its own names no route
+			// (relationProbe): it is the row's.
+			shadows := map[string]bool{}
+			maps.Copy(shadows, shadowsByRoute[row.route])
+			maps.Copy(shadows, shadowsByRoute[""])
+			boundShadows[row.route] = shadows
 		})
 	}
 	// So is one that it recorded after the last row's.
-	hold(t, probe.take())
+	_, _, failures = inspect(probe.take())
+	reportFailures(t, failures)
+
+	// The planted read reads the planted projection at the cut, on the rig's pool, under a route
+	// of its own. The guard must report it, naming the table and the route, and the read fails the
+	// test in no other way.
+	t.Run("planted_undeclared_projection_read", func(t *testing.T) {
+		planted := asOfProbeRead{route: "GET /api/v1/_planted/projection", caller: "planted", target: "/api/v1/_planted/projection"}
+		ctx := asof.WithCut(context.WithValue(t.Context(), probedRead{}, planted), cut)
+		if _, err := rig.database.Pool.Exec(ctx, `select p.note from asof_planted_projection p join issues i on i.key = p.issue_key`); err != nil {
+			t.Fatalf("%s: the planted read at the cut: %v", planted, err)
+		}
+		_, _, failures := inspect(probe.take())
+		reported := ""
+		for failure, reads := range failures {
+			if strings.HasPrefix(failure, unlistedScan(plantedTable)+": ") && slices.Contains(reads, planted.String()) {
+				reported = failure
+			}
+		}
+		if reported == "" {
+			t.Errorf("the guard reported no statement of %s that scans %s, which no shadow reads and neither asof.MachineryTables nor asof.CutReadTables lists",
+				planted, plantedTable)
+		}
+		delete(failures, reported)
+		reportFailures(t, failures)
+	})
 
 	seen := make([]string, 0, len(scannedOutside))
 	for _, relation := range slices.Sorted(maps.Keys(scannedOutside)) {
@@ -516,4 +597,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	}
 	t.Logf("the cut is %s; %d statements recorded, %d bound under the cut, %d distinct plans; scanned outside the shadows: %s",
 		cut, recorded, bound, len(plans), strings.Join(seen, ", "))
+	for _, route := range slices.Sorted(maps.Keys(boundShadows)) {
+		t.Logf("bound_shadows route=%q tables=%s", route, strings.Join(slices.Sorted(maps.Keys(boundShadows[route])), ","))
+	}
 }
