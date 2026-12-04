@@ -45,7 +45,7 @@
  * table is more than 7 days old or a tenth of its rows are estimated (`tableWarnings`,
  * e2e/shard-split.ts): read it again then.
  */
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,14 +175,11 @@ class Stop extends Error {
 }
 
 /** What one `gh` call gives back, in the fields the tool reads: its exit status, null when it
- *  did not exit, its stdout and its stderr. */
-export type GhResult = {
-  readonly status: number | null;
-  readonly stdout: Buffer;
-  readonly stderr: Buffer | string;
-};
+ *  did not exit, its stdout and its stderr, as `spawnSync` gives them. */
+export type GhResult = Pick<SpawnSyncReturns<Buffer>, "status" | "stderr" | "stdout">;
 
-/** What the tool reaches outside itself: how it runs `gh`, and the file it writes the table to. */
+/** The parts of the tool's reach a caller replaces: how it runs `gh`, and the file it writes the
+ *  table to. */
 export type Reach = {
   readonly gh: (args: readonly string[]) => GhResult;
   readonly table: URL | string;
@@ -306,8 +303,8 @@ function namedArtifact(run: number, reach: Reach): RunArtifact {
 
 /** The rows of the merged report `id` holds, read from `<cache>/<run id>.json` when an earlier
  *  read left it there, else downloaded through `reach` as `<cache>/<run id>.zip` and extracted
- *  into it. The zip is deleted once `unzip` has run, whether it succeeded or not, and so is one an
- *  earlier version of the tool left beside `<run id>.json`. */
+ *  into it. The zip is deleted once `unzip` has run, whether it succeeded or not, and so is a
+ *  `<run id>.zip` already beside `<run id>.json`. */
 function readReport(
   { commit, id, run }: RunArtifact,
   cache: string,
@@ -332,6 +329,36 @@ function readReport(
   return { commit, rows, run };
 }
 
+/** The arguments of the tool's command line in `args`: the directory `--cache` names, if any, the
+ *  count `--main` gives and each run `--run` names, once; arguments the usage does not take stop
+ *  the tool with it. */
+function parseArguments(args: readonly string[]): {
+  readonly cache: string | undefined;
+  readonly count: number;
+  readonly runs: number[];
+} {
+  try {
+    const { positionals, values } = parseArgs({
+      allowPositionals: true,
+      args: [...args],
+      options: {
+        cache: { type: "string" },
+        main: { type: "string" },
+        run: { multiple: true, type: "string" },
+      },
+      strict: true,
+    });
+    const count = Number(values.main);
+    if (positionals.length > 0 || !Number.isInteger(count) || count < 1) throw new Error(usage);
+    const named = (values.run ?? []).map(Number);
+    if (named.some((run) => !Number.isSafeInteger(run) || run < 1)) throw new Error(usage);
+    // A run named twice is read, and named in the command, once.
+    return { cache: values.cache, count, runs: [...new Set(named)] };
+  } catch {
+    throw new Stop(usage, 2);
+  }
+}
+
 /** Runs the tool with `args`, the arguments its command line takes, through `reach`, and returns
  *  the status it exits with: 0 once it wrote the table, 1 when a call or a read failed, 2 for a
  *  usage error, each failure's message printed to stderr. The temporary directory it makes when
@@ -340,36 +367,15 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
   // The directory the tool made, removed when it ends; none when `--cache` named one.
   let made: string | undefined;
   try {
-    let count = 0;
-    let runs: number[] = [];
-    let cache: string | undefined;
-    try {
-      const { positionals, values } = parseArgs({
-        allowPositionals: true,
-        args: [...args],
-        options: {
-          cache: { type: "string" },
-          main: { type: "string" },
-          run: { multiple: true, type: "string" },
-        },
-        strict: true,
-      });
-      count = Number(values.main);
-      if (positionals.length > 0 || !Number.isInteger(count) || count < 1) throw new Error(usage);
-      const named = (values.run ?? []).map(Number);
-      if (named.some((run) => !Number.isSafeInteger(run) || run < 1)) throw new Error(usage);
-      // A run named twice is read, and named in the command, once.
-      runs = [...new Set(named)];
-      cache = values.cache;
-    } catch {
-      throw new Stop(usage, 2);
-    }
+    const { cache: named, count, runs } = parseArguments(args);
     // Made after the arguments are read, so a directory that cannot be made is that error and not
     // a usage error.
-    if (cache === undefined) {
+    let cache: string;
+    if (named === undefined) {
       made = mkdtempSync(join(tmpdir(), "shard-weights-"));
       cache = made;
     } else {
+      cache = named;
       mkdirSync(cache, { recursive: true });
     }
     // Every artifact is found before any is downloaded, so a named run the tool refuses costs no

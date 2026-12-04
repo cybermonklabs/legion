@@ -19,20 +19,20 @@ import {
   weightsOf,
 } from "../tools/shard-weights";
 
-const noUnzip = skipWithout("unzip");
+const withoutUnzip = skipWithout("unzip");
 /** The tool's `tmpdir()`, so the directory it makes without `--cache` is made here. */
 const root = temporaryTmpdir("shard-weights-clean");
 const directory = temporaryDirectories("clean-run", { root });
 
-// A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
-// its own `finally`, so the real clock comes back here too, before the next row.
+// A row that pins the clock (`setSystemTime`) and throws before it is done would leave it pinned,
+// so the real clock comes back here after every row.
 afterEach(() => {
   setSystemTime();
 });
 
 /** A merged report of one file, `a.e2e.ts`, whose rows ran in `chromium` once each for the
  *  milliseconds given, in the fields `rowTimes` reads. */
-function report(rows: Record<string, number>): string {
+function reportOf(rows: Record<string, number>): string {
   return JSON.stringify({
     suites: [
       {
@@ -52,13 +52,13 @@ const mainRuns = [
   {
     artifact: 9001,
     commit: "1111111111111111111111111111111111111111",
-    report: report({ first: 1500, second: 4000 }),
+    report: reportOf({ first: 1500, second: 4000 }),
     run: 101,
   },
   {
     artifact: 9002,
     commit: "2222222222222222222222222222222222222222",
-    report: report({ first: 2500, second: 3000 }),
+    report: reportOf({ first: 2500, second: 3000 }),
     run: 102,
   },
 ] as const;
@@ -100,7 +100,7 @@ function storedZip(name: string, text: string): Buffer {
 
 /** A `gh` call that succeeded with `stdout`. */
 function answered(stdout: string | Buffer): GhResult {
-  return { status: 0, stderr: "", stdout: Buffer.from(stdout) };
+  return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(stdout) };
 }
 
 /** The first page of the `dispatch-browser-report-1` artifacts, the one call the listing makes
@@ -162,12 +162,14 @@ function runTool(args: readonly string[], gh: Reach["gh"]) {
   }
 }
 
-/** The directories the tool made while it ran, out of what `standIn` saw at its zip calls. */
-function madeDuring(atZip: readonly string[][], before: readonly string[]): string[] {
-  return [...new Set(atZip.flat())].filter((name) => !before.includes(name));
+/** That `standIn` saw the tool make one directory while it ran, and that it is gone now. */
+function expectMadeAndRemoved(atZip: readonly string[][], before: readonly string[]): void {
+  const made = [...new Set(atZip.flat())].filter((name) => !before.includes(name));
+  expect(made).toHaveLength(1);
+  expect(existsSync(join(root, made[0] as string))).toBe(false);
 }
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "with --cache, a run that succeeds keeps each report it read as <run id>.json and no zip",
   () => {
     const cache = directory("cache");
@@ -180,7 +182,7 @@ test.skipIf(noUnzip)(
   }
 );
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "with --cache, a run whose zip fails to extract ends with status 1 and leaves no zip",
   () => {
     const cache = directory("cache");
@@ -199,7 +201,7 @@ test.skipIf(noUnzip)(
   }
 );
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "with --cache, a zip left beside a cached report is gone after a run that reads that run",
   () => {
     const cache = directory("cache");
@@ -217,16 +219,14 @@ test.skipIf(noUnzip)(
   }
 );
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "without --cache, the temporary directory the tool made is gone after a run that succeeds",
   () => {
     const before = toolDirectories();
     const { atZip, gh } = standIn();
     const { status } = runTool(["--main", "2"], gh);
     expect(status).toBe(0);
-    const made = madeDuring(atZip, before);
-    expect(made).toHaveLength(1);
-    expect(existsSync(join(root, made[0] as string))).toBe(false);
+    expectMadeAndRemoved(atZip, before);
   }
 );
 
@@ -234,37 +234,36 @@ test("without --cache, the temporary directory the tool made is gone after a fai
   const before = toolDirectories();
   const stderr =
     "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/artifacts/9001/zip)\n";
-  const { atZip, gh } = standIn(() => ({ status: 1, stderr, stdout: Buffer.alloc(0) }));
+  const { atZip, gh } = standIn(() => ({
+    status: 1,
+    stderr: Buffer.from(stderr),
+    stdout: Buffer.alloc(0),
+  }));
   const { printed, status } = runTool(["--main", "2"], gh);
   expect(status).toBe(1);
   expect(printed.at(-1)).toBe(
     `gh api repos/{owner}/{repo}/actions/artifacts/9001/zip exited 1:\n${stderr}`
   );
-  const made = madeDuring(atZip, before);
-  expect(made).toHaveLength(1);
-  expect(existsSync(join(root, made[0] as string))).toBe(false);
+  expectMadeAndRemoved(atZip, before);
 });
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "without --cache, the temporary directory the tool made is gone after a zip fails to extract",
   () => {
     const before = toolDirectories();
     const { atZip, gh } = standIn(() => answered("these bytes are no zip"));
     const { status } = runTool(["--main", "2"], gh);
     expect(status).toBe(1);
-    const made = madeDuring(atZip, before);
-    expect(made).toHaveLength(1);
-    expect(existsSync(join(root, made[0] as string))).toBe(false);
+    expectMadeAndRemoved(atZip, before);
   }
 );
 
-test.skipIf(noUnzip)(
+test.skipIf(withoutUnzip)(
   "the table is the one weightsOf makes from the reports read, in the listing's order, at the read time",
   () => {
     const read = new Date("2026-12-01T12:00:00.000Z");
     setSystemTime(read);
     const ran = runTool(["--main", "2"], standIn().gh);
-    setSystemTime();
     expect(ran.status).toBe(0);
     const weights = weightsOf(
       mainRuns.map(({ commit, report, run }) => ({
