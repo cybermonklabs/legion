@@ -44,7 +44,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -85,6 +84,9 @@ func TestRigDaemonLive(t *testing.T) {
 	}
 	if req.CaseRepository == "" {
 		t.Fatal("the request must name caseRepository")
+	}
+	if world.isOwnWork() != (req.RolePromptCheckout != "") {
+		t.Fatal("rolePromptCheckout is required for own-work worlds and not supported for other worlds")
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
@@ -191,17 +193,36 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		"SKILL_SCENARIO_RUN=" + req.RunDir,
 		"ENVOY_TOKEN_FILE=" + req.EnvoyTokenFile,
 	}
-	work := t.TempDir()
+	branch := claim.IssueBranch(req.Issue)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	if world.isOwnWork() {
+		branch = world.Case.HeadBranch
+		origin = filepath.Join(req.RunDir, "remote.git")
+		upstream, err := ownWorkDispatchURL(req.DispatchURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := evidenceFile(t, filepath.Join(req.RunDir, "dispatch-writes.jsonl"))
+		proxy := httptest.NewServer(ownWorkDispatchProxy(upstream, req.Issue, log))
+		t.Cleanup(proxy.Close)
+		local.dispatchURL = proxy.URL
+	}
 	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
+	head, _ := buildRigCaseHead(t, git, req.CaseRepository, branch, *world.Case, local.workDir(req.Issue), origin, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
 	}{Commit: world.Case.Commit, Head: head})
 	// Keep the pane's Git transport limited to its local origin.
 	local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
-	if world.watchesPushes() {
-		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
+	if world.watchesPushes() || world.isOwnWork() {
+		var syncBranch string
+		if world.watchesPushes() {
+			syncBranch = branch
+		}
+		if err := installRigPushHook(origin, syncBranch, world.isOwnWork()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
@@ -212,9 +233,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	})
 	github.refs[base] = world.Case.BaseCommit
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps,
+		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, branch: branch, steps: req.Steps,
 	})
-	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
+	if world.isOwnWork() {
+		if err := replayOwnWorkPasses(r.dispatchAPI(), req.Issue, branch, head, world.OwnWorkPasses); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("the passes %v of %s are recorded at the head %s", world.Passes, req.Issue, head)
@@ -222,6 +247,11 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
 		origin: origin, git: git, pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
+	if world.isOwnWork() {
+		if err := rigOwnWorkPrompt(proof.cfg.StateDir, req.RolePromptCheckout, l.moment, l.role); err != nil {
+			t.Fatalf("role texts for %s: %v", l.role, err)
+		}
+	}
 	l.routes = newRigRuntime(r.rt, local, l.moment)
 	if world.paneStartsFirst() {
 		l.routes.switchMoment()
@@ -373,30 +403,6 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest) liveProof {
 		t.Fatalf("migrate the store: %v", err)
 	}
 	return p
-}
-
-// installRigPushHook makes a push of the issue branch wait for the synchronize event.
-// An immediate PR read then sees the new head, not the watcher's previous answer.
-func installRigPushHook(t *testing.T, origin, branch string) {
-	t.Helper()
-	script := fmt.Sprintf(`#!/bin/sh
-while read -r old head ref; do
-  [ "$ref" = %q ] || continue
-  [ "$head" != 0000000000000000000000000000000000000000 ] || continue
-  key="$$ $head"
-  printf '%%s\n' "$key" >> rig-pushes || exit 1
-  for i in $(seq 1 300); do
-    if [ -f rig-synced ] && grep -Fxq -- "$key" rig-synced; then
-      exit 0
-    fi
-    sleep 0.1
-  done
-  echo "the rig did not synchronize $head within 30 seconds" >&2
-done
-`, "refs/heads/"+branch)
-	if err := execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // readRigPush reads objects from the bare origin while it still exists.
@@ -668,6 +674,9 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 			if push, ok := l.lastPush(); ok {
 				l.captureWordTestEvidence(push)
 			}
+			if l.file.isOwnWork() {
+				sealOwnWorkOrigin(l.t, l.git, l.origin, l.world.head, l.file.Case.BaseCommit)
+			}
 			writeRigFile(l.t, files.record, record)
 			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
 			return
@@ -852,8 +861,8 @@ func TestRigDaemonReadRigPushOverAlternates(t *testing.T) {
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, "DEMO-8",
-		rigWorldCase{Commit: head, HeadCommit: head, BaseCommit: base, BaseBranch: "main"}, workspace, scratch, true)
+	got, origin := buildRigCaseHead(t, git, source, claim.IssueBranch("DEMO-8"),
+		rigWorldCase{Commit: head, HeadCommit: head, BaseCommit: base, BaseBranch: "main"}, workspace, filepath.Join(scratch, "origin.git"), true)
 	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("pushed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +936,7 @@ func TestCaptureWordTestEvidenceReadsWorldFromLoadedFile(t *testing.T) {
 	}
 
 	workspace := filepath.Join(scratch, "pane")
-	got, origin := buildRigCaseHead(t, git, source, "ACME-1", *world.Case, workspace, scratch, true)
+	got, origin := buildRigCaseHead(t, git, source, claim.IssueBranch("ACME-1"), *world.Case, workspace, filepath.Join(scratch, "origin.git"), true)
 	if err := os.Remove(filepath.Join(workspace, "words_test")); err != nil {
 		t.Fatal(err)
 	}

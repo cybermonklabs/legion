@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -459,6 +460,149 @@ test.each([
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain(message);
   expect(existsSync(output)).toBe(false);
+});
+
+const sourceTurn = "1234567890abcdef".repeat(2).slice(0, 24);
+const ownCase = (kind: string, moment: string, role: string, idKind = kind) => ({
+  ...testingBundle,
+  id: `turn-${sourceTurn}-${idKind}${idKind === kind ? "" : "-suggestion-1"}`,
+  task: `Issue: DEMO-7. Phase: ${moment}. Step ${role === "tester" ? 2 : 3} of 3: ${role}.`,
+  world: {
+    ...testingBundle.world,
+    moment,
+    role,
+    evidence: { ownWork: { kind, scoringOnly: "not given to the pane" } },
+  },
+  dispatch: [
+    ...testingBundle.dispatch.filter(({ path }) => !path.startsWith(resultsPath)),
+    read(`${resultsPath}?at=${head}`, {
+      checks: [
+        {
+          block_id: "build",
+          when: "before_merge",
+          branches: [bundle.world.pull.head],
+          results: [
+            {
+              ...pass,
+              role: "implementer",
+              actor: { kind: "session", id: "ses-implementer" },
+              branch: bundle.world.pull.head,
+              negative_control: "bad input failed",
+            },
+            { ...fail, branch: "another/branch" },
+          ],
+        },
+      ],
+    }),
+  ],
+});
+
+test.each([
+  ["own-work-1", "reviewing", "reviewer"],
+  ["own-work-2", "reviewing", "reviewer"],
+  ["own-work-3", "testing", "tester"],
+  ["own-pass", "reviewing", "reviewer"],
+] as const)(
+  "a rebuilt %s case stages %s/%s and the implementing recorder",
+  (kind, moment, role) => {
+    const staged = ownCase(kind, moment, role, kind === "own-work-2" ? "own-work-1" : kind);
+    const { result, output, input } = build(staged);
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(readForwardWorld(output)).toMatchObject({
+      world: kind,
+      role,
+      moment,
+      case: { source: sourceTurn },
+      evidence: { ownWork: { kind } },
+      passes: ["build"],
+      ownWorkPasses: [
+        {
+          check: "build",
+          session: "ses-implementer",
+          role: "implementer",
+          branch: bundle.world.pull.head,
+          negative_control: "bad input failed",
+        },
+      ],
+    });
+    expect(readForwardWorld(output).evidence).toEqual({ ownWork: { kind } });
+    // The other checkout's scoreRebuilt reads this manifest and score.test.ts's pushes.log shape.
+    expect(JSON.parse(readFileSync(path.join(output, "rebuilt-from.json"), "utf8"))).toEqual({
+      case: staged.id,
+      issue: staged.issue,
+      commit: head,
+      head,
+      at: staged.at,
+      sha256: createHash("sha256").update(readFileSync(input)).digest("hex"),
+    });
+  }
+);
+
+test.each([
+  [ownCase("own-work-3", "reviewing", "reviewer"), "world.moment: own-work-3 requires testing"],
+  [ownCase("own-pass", "reviewing", "tester"), "world.role: own-pass requires reviewer"],
+  [{ ...testingBundle, id: `turn-${sourceTurn}-own-work-3` }, "world.evidence.ownWork is required"],
+  [
+    { ...bundle, world: { ...bundle.world, evidence: { ownWork: { kind: "own-pass" } } } },
+    "world.evidence.ownWork: not supported for retro-defect",
+  ],
+] as const)("refuses an invalid own-work case (%#)", (staged, why) => {
+  const { result, output } = build(staged);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain(why);
+  expect(existsSync(output)).toBe(false);
+});
+
+test.each(["spec", "verification-md"])("own-work names the missing %s text read", (slug) => {
+  const staged = ownCase("own-work-3", "testing", "tester");
+  const { result } = build({
+    ...staged,
+    dispatch: staged.dispatch.filter(({ path }) =>
+      slug === "spec"
+        ? !path.includes("/artifacts/spec-id/")
+        : path !== `${issue}/artifacts/${slug}/text`
+    ),
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain(`${issue}/artifacts/${slug}/text`);
+});
+
+test("own-work seeds the CI and negative-control overrides in the Verification text", () => {
+  const staged = ownCase("own-work-3", "testing", "tester");
+  const { output, result } = build({
+    ...staged,
+    world: {
+      ...staged.world,
+      dispatch: [
+        {
+          path: `${issue}/artifacts/verification-md/blocks`,
+          body: JSON.stringify([
+            {
+              type: "check",
+              id: "unpassed",
+              attributes: [
+                { name: "ci_check", value: "unit" },
+                { name: "negative_control", value: 'Try "empty" input.' },
+              ],
+            },
+          ]),
+        },
+      ],
+    },
+  });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const markdown = readFileSync(path.join(output, "verification.md"), "utf8");
+  expect(markdown).toContain(
+    ':::check{#unpassed surface="cli" run="bun test" ci_check="unit" negative_control="Try \\"empty\\" input."}'
+  );
+  expect(
+    CaseDispatch.parse(JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8")))
+      .issues[0]?.documents
+  ).toContainEqual({ name: "verification.md", markdown });
 });
 
 test("a case id without a known kind is refused", () => {

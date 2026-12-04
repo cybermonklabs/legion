@@ -35,6 +35,21 @@ export const CaseInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
 ]);
 
+const OwnWorkKind = z.enum(["own-work-1", "own-work-2", "own-work-3", "own-pass"]);
+type OwnWorkKind = z.infer<typeof OwnWorkKind>;
+
+export function isOwnWork(world: string): world is OwnWorkKind {
+  return OwnWorkKind.safeParse(world).success;
+}
+
+export function checkOwnWorkMoment(world: string, moment: string, role: string): void {
+  if (!isOwnWork(world)) return;
+  const [wantMoment, wantRole] =
+    world === "own-work-3" ? ["testing", "tester"] : ["reviewing", "reviewer"];
+  if (moment !== wantMoment) throw new Error(`world.moment: ${world} requires ${wantMoment}`);
+  if (role !== wantRole) throw new Error(`world.role: ${world} requires ${wantRole}`);
+}
+
 export const CaseEvidence = z.strictObject({
   failedCheck: nonEmpty.optional(),
   reviewThread: z
@@ -50,9 +65,21 @@ export const CaseEvidence = z.strictObject({
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
     .nonempty()
     .optional(),
+  // The part's scorer, not the launcher, validates the rest of this evidence.
+  ownWork: z.looseObject({ kind: OwnWorkKind }).optional(),
 });
 type CaseEvidence = z.infer<typeof CaseEvidence>;
 
+export const OwnWorkPass = z.strictObject({
+  check: nonEmpty,
+  session: nonEmpty,
+  role: z.string(),
+  branch: nonEmpty,
+  surface: z.string(),
+  run: z.string(),
+  observed: z.string(),
+  negative_control: z.string(),
+});
 const CASE_KINDS: Readonly<Record<string, string>> = {
   W1: "retro-defect",
   W2: "merge-defect",
@@ -71,7 +98,16 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W16: "child-in-merging",
 };
 
-export function caseIdentity(id: string): { world: string; source: string } {
+export function caseIdentity(
+  id: string,
+  evidence?: CaseEvidence
+): { world: string; source: string } {
+  const turn = /^turn-([0-9a-f]{24})-(?:own-work-[123]|own-pass)(?:-[A-Za-z0-9_-]+)?$/.exec(id);
+  if (turn?.[1] !== undefined) {
+    if (evidence?.ownWork === undefined)
+      throw new Error(`${id}: world.evidence.ownWork is required for an own-work case`);
+    return { world: evidence.ownWork.kind, source: turn[1] };
+  }
   const [, kind, source] = /^(W\d+)-[^-]+-([A-Za-z0-9][A-Za-z0-9_-]*)$/.exec(id) ?? [];
   const world = kind === undefined ? undefined : CASE_KINDS[kind];
   if (world === undefined || source === undefined) throw new Error(`${id}: id names no case kind`);
@@ -86,6 +122,8 @@ const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]
 };
 
 export function requireCaseEvidence(world: string, evidence: CaseEvidence | undefined): void {
+  if (!isOwnWork(world) && evidence?.ownWork !== undefined)
+    throw new Error(`world.evidence.ownWork: not supported for ${world}`);
   for (const key of REQUIRED_EVIDENCE[world] ?? [])
     if (evidence?.[key] === undefined)
       throw new Error(`world.evidence.${key}: required for ${world}`);
@@ -139,6 +177,7 @@ const ForwardWorldFile = z.strictObject({
   repository,
   pull: z.number().int().positive(),
   passes: z.array(nonEmpty),
+  ownWorkPasses: z.array(OwnWorkPass).optional(),
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
   evidence: CaseEvidence.optional(),
@@ -165,10 +204,11 @@ export function readForwardWorld(dir: string): ForwardWorld {
     return parsed.data;
   };
   const world = read("world.json", ForwardWorldFile);
-  const identity = caseIdentity(world.case.id);
+  const identity = caseIdentity(world.case.id, world.evidence);
   if (identity.world !== world.world || identity.source !== world.case.source)
     throw new Error(`${dir}/world.json: case ID disagrees with world or source`);
   requireCaseEvidence(world.world, world.evidence);
+  checkOwnWorkMoment(world.world, world.moment, world.role);
   if (world.world === "retro-closed" && world.rootIssue === undefined)
     throw new Error(`${dir}/world.json: retro-closed requires rootIssue`);
   if (world.phase !== undefined && world.moment !== "notice")
@@ -239,21 +279,24 @@ type CheckResult = {
   skipped?: number | boolean | null;
   not_counted?: string | null;
   retracted?: unknown;
+  branch?: string | null;
 };
 
-/** Whether a manual pass stands at this exact head. A counted pass and fail conflict regardless
- * of their order or the roles that recorded them. */
+/** Whether the result counts at this exact head, before branch or verdict is considered. */
+export function countsAt(result: CheckResult, head: string): boolean {
+  return (
+    result.commit_sha === head &&
+    !result.excluded &&
+    !result.skipped &&
+    !result.not_counted &&
+    !result.retracted
+  );
+}
+
 function standingPassAt(results: readonly CheckResult[], head: string): boolean {
   let pass = false;
   for (const result of results) {
-    if (
-      result.commit_sha !== head ||
-      result.excluded ||
-      result.skipped ||
-      result.not_counted ||
-      result.retracted
-    )
-      continue;
+    if (!countsAt(result, head)) continue;
     if (result.verdict === "fail") return false;
     if (result.verdict === "pass") pass = true;
   }

@@ -6332,6 +6332,23 @@ describe("a world with daemon: label", () => {
     expect(refused.stderr).toContain("set SKILL_SCENARIOS_MODEL=standin-report");
   });
 
+  test("the forward Job accepts one own-work bundle and defers scoring to the part", () => {
+    const cases = freshDir("one-own-work-case");
+    const launcher = freshDir("own-work-launcher");
+    writeFileSync(path.join(cases, "case.json"), JSON.stringify({ id: "turn-own-pass" }));
+    const job = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "own-pass", "--cases", cases],
+      {
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher,
+      }
+    );
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.calls.match(/^batch-scored forward-only 1 head$/gm)).toHaveLength(2);
+    expect(job.calls).not.toContain("forward-cell");
+    expect(job.stdout).toContain("score.ts rebuilt; no C4 cell threshold");
+  });
+
   // Catches: a scripted model whose report names another issue or head than the run's, or whose
   // completion comes first, and a script written for a run on the real model.
   test("with standin-report the rig writes standin-script.json with the report, then the completion", () => {

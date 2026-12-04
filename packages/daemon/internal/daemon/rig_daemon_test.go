@@ -190,6 +190,7 @@ type rigDaemonWorld struct {
 	child        *rigDispatchIssue
 	number       int
 	head, base   string
+	branch       string
 	steps        []string
 }
 
@@ -291,9 +292,12 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	if r.world.base == "" {
 		r.world.base = "main"
 	}
+	if r.world.branch == "" {
+		r.world.branch = claim.IssueBranch(r.key)
+	}
 	r.stepRecordsRig.githubRepository = standIn.options.repository
 	// Dispatch checks that a result's commit exists before it records the world's passes.
-	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
+	r.standIn.openOn(r.number, r.world.branch, r.world.head, r.world.base)
 	return r
 }
 
@@ -307,7 +311,7 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t.Helper()
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	opened := r.publishPull(r.number, "opened")
-	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
+	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, r.world.branch, r.world.head, opened)
 	r.bootRig(o)
 	r.worker(claim.RoleArchitect)
 }
@@ -433,6 +437,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			return err
 		}
 		pull := stepRecordsPullRequest(r.key, r.number)
+		pull.Branch = r.world.branch
 		pull.HeadSHA = r.world.head
 		return r.records.PutPullRequest(ctx, tx, pull)
 	}); err != nil {

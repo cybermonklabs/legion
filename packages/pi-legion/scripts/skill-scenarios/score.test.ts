@@ -5583,6 +5583,41 @@ describe("forwardOnly", () => {
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
   });
 
+  test("an own-work forward replay leaves its score to the part's scorer", () => {
+    const name = "forward-only-own-work-1-head-1";
+    const run = stageScoredRetroDefectRun(name);
+    const source = "f".repeat(24);
+    const id = `turn-${source}-own-work-1`;
+    const world = {
+      ...JSON.parse(readFileSync(path.join(run, "world.json"), "utf8")),
+      world: "own-work-1",
+      role: "reviewer",
+      moment: "reviewing",
+      evidence: { ownWork: { kind: "own-work-1" } },
+      ownWorkPasses: [],
+      case: { ...retroDefect.case, id, source },
+    };
+    writeFileSync(path.join(run, "world.json"), JSON.stringify(world));
+    mkdirSync(path.join(run, "remote.git"));
+    for (const file of [
+      "rebuilt-from.json",
+      "pushes.log",
+      "remote.git/HEAD",
+      "dispatch-writes.jsonl",
+    ])
+      writeFileSync(path.join(run, file), "");
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toEqual({
+      outcome: "rebuilt",
+      run: name,
+      scenario: "forward-only",
+      label: "head",
+      case: id,
+      scorer: "score.ts rebuilt",
+    });
+    expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
+  });
+
   test("a forward run scored from a copy can read its original label profile", () => {
     const name = "forward-only-retro-defect-head-91";
     const movedWork = path.join(homedir(), "moved-work");

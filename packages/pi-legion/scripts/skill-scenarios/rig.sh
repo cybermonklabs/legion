@@ -322,6 +322,10 @@
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
+# For own-work kinds under forward-only:
+#   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  C4's daemon checkout, separate from the label's role texts (required)
+#   SKILL_SCENARIOS_SCORER_CHECKOUT    the part's scorer checkout; defaults to the label checkout
+#   SKILL_SCENARIOS_ROUTE_COMMIT       the model route's full SHA (required without a stand-in)
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -2465,6 +2469,13 @@ forward_world_name() {
   printf '%s\n' "$value"
 }
 
+# Own-work label texts come from a different checkout than C4's daemon.
+own_work_launcher() {
+  local launcher=${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}
+  [ -n "$launcher" ] || fail "an own-work case needs SKILL_SCENARIOS_LAUNCHER_CHECKOUT"
+  (cd "$launcher" && pwd -P) || fail "cannot open the own-work launcher checkout"
+}
+
 # forward_holds SCHEMA FILE succeeds when FILE is JSON that the schema SCHEMA of
 # scored-runs-contracts.ts takes, and else prints the first issue, with its path, and fails.
 forward_holds() {
@@ -2512,13 +2523,15 @@ daemon_request() {
     --arg nats "$(service_value ENVOY_NATS_URL)" --arg postgres "$pg_url" --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
+    --arg rolePromptCheckout "${role_prompt_checkout:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
        dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy, natsUrl: $nats,
        postgresUrl: $postgres, ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
-    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
+    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end
+    | if $rolePromptCheckout == "" then . else . + {rolePromptCheckout: $rolePromptCheckout} end'
 }
 
 # forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
@@ -2725,6 +2738,7 @@ fetch_case_repository() {
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local launcher=$co role_prompt_checkout='' scorer_checkout scorer_commit launcher_commit role_commit
   local -a delivery=()
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
@@ -2741,7 +2755,28 @@ run_forward() {
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
-  require_label_texts "$co" "${P##*/}"
+  if [ -f "$dir/rebuilt-from.json" ]; then
+    launcher=$(own_work_launcher) || return
+    role_prompt_checkout=$co
+    [ "$launcher" != "$co" ] || fail "own-work label texts and launcher need separate checkouts"
+    scorer_checkout=${SKILL_SCENARIOS_SCORER_CHECKOUT:-$co}
+    [ -f "$scorer_checkout/packages/pi-legion/scripts/skill-scenarios/score.ts" ] ||
+      fail "no score.ts in the own-work scorer checkout"
+    scorer_commit=$(checkout_commit "$scorer_checkout") || fail "cannot read the own-work scorer commit"
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the own-work launcher commit"
+    role_commit=$(checkout_commit "$co") || fail "cannot read the own-work role texts commit"
+    cp "$dir/rebuilt-from.json" "$R/"
+    {
+      printf 'launcher %s\nrole-texts %s\nscorer %s\n' "$launcher_commit" "$role_commit" "$scorer_commit"
+      jq -r '.case | "case-base \(.baseCommit)"' "$dir/world.json"
+      if [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || [ -n "${SKILL_SCENARIOS_ROUTE_COMMIT:-}" ]; then
+        [[ ${SKILL_SCENARIOS_ROUTE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] ||
+          fail "SKILL_SCENARIOS_ROUTE_COMMIT must be a full commit SHA"
+        printf 'route %s\n' "$SKILL_SCENARIOS_ROUTE_COMMIT"
+      fi
+    } >>"$R/built-from"
+  fi
+  require_label_texts "$launcher" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$R/built-from"
@@ -2775,7 +2810,7 @@ run_forward() {
   mkdir -p "$R/panes"
   model_standin_up
   daemon_request "$dir" >"$R/daemon-request.json"
-  start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
+  start_process entry bash "$launcher/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   head=$(jq -r .head "$R/ready.json")
@@ -3097,6 +3132,8 @@ batch_scored_cell() {
 # in place; its retry takes the same slot in the next block of numbers.
 batch_case_cell() {
   local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
+  local complete=scored
+  case $world in own-work-1|own-work-2|own-work-3|own-pass) complete=rebuilt ;; esac
   local LC_ALL=C
   local -a bundles=("$SKILL_SCENARIOS_CASES"/*.json)
   [ -f "${bundles[0]}" ] && [ "${#bundles[@]}" -eq "$count" ] ||
@@ -3130,7 +3167,7 @@ batch_case_cell() {
         SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
           scored_attempt "$scenario" "$label" "$world" "$n"
       fi
-      if [ -f "$row" ] && jq -e '.outcome == "scored"' "$row" >/dev/null; then break; fi
+      if [ -f "$row" ] && jq -e --arg complete "$complete" '.outcome == $complete' "$row" >/dev/null; then break; fi
     done
   done
 }
@@ -3594,7 +3631,9 @@ cmd_batch_scored() {
   shift 2
   for label in "$@"; do
     load_label "$label"
-    require_label_texts "$co" "$label"
+    local launcher=$co
+    case $case in own-work-1|own-work-2|own-work-3|own-pass) launcher=$(own_work_launcher) || return ;; esac
+    require_label_texts "$launcher" "$label"
   done
   lock_services
   batch_scenario=$scenario
@@ -3602,7 +3641,9 @@ cmd_batch_scored() {
   services_up 1
   for label in "$@"; do
     load_label "$label"
-    build_label_texts
+    launcher=$co
+    case $case in own-work-1|own-work-2|own-work-3|own-pass) launcher=$(own_work_launcher) || return ;; esac
+    co=$launcher build_label_texts
   done
   start=$(date +%s)
   for label in "$@"; do

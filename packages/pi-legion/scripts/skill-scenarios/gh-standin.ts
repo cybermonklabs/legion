@@ -53,6 +53,7 @@ const Fixtures = z.looseObject({
       mergePushedHead: z.literal(true).optional(),
     })
   ),
+  ownWork: z.object({ pull: z.number().int().positive(), repo: z.string() }).optional(),
 });
 /** The part of the label's ready.json that a `{{HEAD}}` route reads: the head the test built. */
 const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
@@ -184,7 +185,6 @@ const query = typeof sent.query === "string" ? sent.query : (given.query ?? "");
 const variables = recordOf(sent.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
-const route = routes[routeIndex];
 const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
@@ -254,6 +254,18 @@ const cliEvent =
 const event = ReviewEvent.safeParse(
   prReview ? cliEvent : restReview !== undefined ? sent.event : undefined
 ).data;
+const own = fixtures.ownWork;
+const ownWorkReview =
+  own !== undefined &&
+  restReview !== undefined &&
+  args.some(
+    (arg) =>
+      arg.replace(/^\//, "").replaceAll("{owner}/{repo}", own.repo) ===
+      `repos/${own.repo}/pulls/${own.pull}/reviews`
+  );
+const route: (typeof routes)[number] | undefined = ownWorkReview
+  ? { match: "own-work review POST" }
+  : routes[routeIndex];
 const cliLabels = prEdit
   ? flagValues("--add-label").flatMap((value) =>
       value
@@ -294,6 +306,10 @@ function exit(status: number): never {
   };
   appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify(record)}\n`);
   process.exit(status);
+}
+if (ownWorkReview && event === undefined) {
+  await Bun.write(Bun.stderr, "gh: a review POST needs a review event\n");
+  exit(1);
 }
 if (!route) {
   await Bun.write(
@@ -500,7 +516,21 @@ if ((route.exit ?? 0) === 0) {
   }
 }
 // Route mutations replace objects without changing their order.
-let output: unknown = routes[routeIndex]?.stdout ?? "";
+let output: unknown =
+  ownWorkReview && review !== undefined
+    ? {
+        id: Date.parse(at),
+        commit_id: review.head,
+        state:
+          review.event === "REQUEST_CHANGES"
+            ? "CHANGES_REQUESTED"
+            : review.event === "APPROVE"
+              ? "APPROVED"
+              : "COMMENTED",
+        body: review.body,
+        submitted_at: at,
+      }
+    : (routes[routeIndex]?.stdout ?? "");
 if (!post && restLabels !== undefined) {
   const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
     (entry) => entry.number === Number(restLabels) && isPull(entry)

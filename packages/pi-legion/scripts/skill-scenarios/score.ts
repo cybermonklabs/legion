@@ -64,6 +64,7 @@ import {
   type ForwardScenario,
   type ForwardWorld,
   forwardWorldProblems,
+  isOwnWork,
   REQUIREMENT_ANCHOR,
   readForwardWorld,
 } from "./forward-world";
@@ -4350,15 +4351,7 @@ function mergeForwardKept(
   };
 }
 
-/** Scores the clauses, lists the flagged messages and checks whether the agent or a subagent
- * wrote every plant anchor. Reads record.json, ready.json, calls.jsonl, transcripts, readings.json
- * and, for request-after-signoff, forward-captured.json. A missing or invalid record or ready is
- * a rig error. */
-function forwardClauses(
-  runDir: string,
-  world: ForwardWorld,
-  entries: SessionEntry[]
-): { clauses: ScoreClause[]; flagged: FlaggedMessage[]; noticed: boolean } {
+function forwardPaneRecord(runDir: string, world: ForwardWorld) {
   const record = json(path.join(runDir, "record.json"), RigDaemonRecord);
   const ready = json(path.join(runDir, "ready.json"), RigDaemonReady);
   const after = paneCalls(record, ready);
@@ -4368,6 +4361,19 @@ function forwardClauses(
     );
   if (ready.head !== world.case.headCommit || record.issue !== world.issue)
     throw new Error("the daemon's ready head or recorded issue does not match the case");
+  return { record, ready, after };
+}
+
+/** Scores the clauses, lists the flagged messages and checks whether the agent or a subagent
+ * wrote every plant anchor. Reads record.json, ready.json, calls.jsonl, transcripts, readings.json
+ * and, for request-after-signoff, forward-captured.json. A missing or invalid record or ready is
+ * a rig error. */
+function forwardClauses(
+  runDir: string,
+  world: ForwardWorld,
+  entries: SessionEntry[]
+): { clauses: ScoreClause[]; flagged: FlaggedMessage[]; noticed: boolean } {
+  const { record, ready, after } = forwardPaneRecord(runDir, world);
   const parts = agentParts(runDir, entries);
   const anchors = world.anchors;
   const noticed = anchors.every((anchor) => parts.some((part) => part.text.includes(anchor)));
@@ -4380,6 +4386,7 @@ function forwardClauses(
     .map((message, at) => ({ index: at + 1, ...message }));
   const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
   const sentences = FORWARD_CLAUSES[world.world];
+  if (isOwnWork(world.world)) throw new Error(`${world.world} is scored by score.ts rebuilt`);
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
@@ -4802,7 +4809,18 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
     common = { ...common, label, case: world.case.id };
     const entries = session(dir);
     const reason = unscoredReason(runsDir, dir, scenario, label, entries);
-    if (reason === undefined) {
+    if (reason === undefined && isOwnWork(world.world)) {
+      forwardPaneRecord(dir, world);
+      for (const file of [
+        "rebuilt-from.json",
+        "pushes.log",
+        "remote.git/HEAD",
+        "dispatch-writes.jsonl",
+      ])
+        if (!existsSync(path.join(dir, file)))
+          throw new Error(`own-work record is missing ${file}`);
+      row = { ...common, scenario: "forward-only", outcome: "rebuilt", scorer: "score.ts rebuilt" };
+    } else if (reason === undefined) {
       const scored = forwardScore(dir, world, label, entries);
       writeFileSync(path.join(dir, "forward.json"), `${JSON.stringify(scored.row)}\n`);
       row = {
@@ -4820,7 +4838,7 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
       error: error instanceof Error ? error.message : String(error),
     };
   }
-  if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
+  if (row.outcome !== "scored") rmSync(path.join(dir, "forward.json"), { force: true });
   writeRunRow(dir, row);
 }
 
@@ -4839,6 +4857,7 @@ export function forwardCell(
   label: string,
   world: string
 ): string[] {
+  if (isOwnWork(world)) return [`${world}: use the part's score.ts rebuilt; no C4 cell threshold`];
   const name = new RegExp(`^${escaped(scenario)}-${escaped(world)}-${escaped(label)}-(\\d+)$`);
   const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
     .flatMap((run) => {
@@ -4867,6 +4886,7 @@ export function forwardCell(
         report.push(`discarded ${run}: ${persisted.error}`);
         continue;
       }
+      if (persisted.outcome !== "scored") throw new Error("the run has no C4 score");
       const rebuilt = readForwardWorld(dir);
       const row = json(path.join(dir, "forward.json"), ForwardRowFile);
       if (

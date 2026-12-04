@@ -204,7 +204,7 @@ rig_error_tails() {
 # label_worlds LABEL prints each world the label runs, or fails for an unknown label.
 label_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged own-work-1 own-work-2 own-work-3 own-pass ;;
   forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
   forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
   forward-only:ctl-main-texts) printf '%s\n' retro-defect merge-defect ;;
@@ -307,6 +307,13 @@ forward_label_tree() {
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
   local -a batch_env=()
+  local own_work=''
+  case $one_world in own-work-1|own-work-2|own-work-3|own-pass) own_work=1 ;; esac
+  if [ -n "$own_work" ]; then
+    [ -n "$cases_dir" ] || refuse "an own-work Job needs --cases"
+    [ -n "${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}" ] ||
+      refuse "an own-work Job needs SKILL_SCENARIOS_LAUNCHER_CHECKOUT"
+  fi
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
     refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
@@ -326,8 +333,12 @@ forward_job() {
       [ -f "$bundle" ] || refuse "--cases needs regular .json bundles in $cases_dir"
       bundle_count=$((bundle_count + 1))
     done
-    [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
-    count=24
+    if [ -n "$own_work" ]; then
+      count=$((bundle_count * 2))
+    else
+      [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
+      count=24
+    fi
   fi
   [ -n "$cases_dir$path_check" ] || refuse "a forward Job needs --world and --cases (or --path-check)"
   if [ -n "$path_check" ]; then
@@ -395,7 +406,9 @@ forward_job() {
       done
     done
   fi
-  if [ -z "$path_check" ]; then
+  if [ -n "$own_work" ]; then
+    say "$one_world: score the rebuilt records with the part's score.ts rebuilt; no C4 cell threshold"
+  elif [ -z "$path_check" ]; then
     for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world"; done
   fi
 }

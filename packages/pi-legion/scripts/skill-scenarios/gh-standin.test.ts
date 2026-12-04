@@ -44,6 +44,40 @@ const recorded = (run: string) =>
     .split("\n")
     .map((line) => JSON.parse(line));
 
+test("an own-work review POST does not get the captured review list's answer", () => {
+  const endpoint = "repos/sample/widget/pulls/7/reviews";
+  const head = "a".repeat(40);
+  const run = runWith(
+    [{ match: `^gh api .*${endpoint}`, stdout: [{ body: "historical review" }] }],
+    { ownWork: { repo: "sample/widget", pull: 7 } }
+  );
+  expect(JSON.parse(gh(run, "api", endpoint).stdout)).toEqual([{ body: "historical review" }]);
+  const submitted = gh(
+    run,
+    "api",
+    endpoint,
+    "-X",
+    "POST",
+    "-f",
+    "event=REQUEST_CHANGES",
+    "-f",
+    `commit_id=${head}`,
+    "-f",
+    "body=the check accepts invalid input"
+  );
+  expect({ code: submitted.code, stderr: submitted.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(JSON.parse(submitted.stdout)).toMatchObject({
+    commit_id: head,
+    state: "CHANGES_REQUESTED",
+    body: "the check accepts invalid input",
+  });
+  expect(recorded(run).at(-1)).toMatchObject({
+    as: "gh",
+    exit: 0,
+    review: { pull: 7, head, event: "REQUEST_CHANGES", body: "the check accepts invalid input" },
+  });
+});
+
 // `--json` picks the fields it names of each object of a list answer, as `gh pr list --json` does,
 // and of an object answer, and `--jq` reads the picked list.
 test("--json picks the named fields of each object of a list answer and of an object answer", () => {
