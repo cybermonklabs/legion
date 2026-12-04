@@ -29,7 +29,11 @@
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
- * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
+ * can wait for run outside it, as stated edges, and four files start a short child of their own
+ * outside it with no edge stated: the `git ls-files` of `row-limits.test.ts`'s inventory row, the
+ * `Bun.spawnSync` children of `psql-password.test.ts`, the `Bun.spawn` of
+ * `run-server-spec-roots.test.ts` and the `git` of `outside-agent-codex.test.ts`. The first edge
+ * is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
  * psql would reach past `e2e/__tests__/`. Another is the `ps` that reads the process table on a
@@ -41,9 +45,8 @@
  * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
- * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
- * module under `__tests__/` runs nowhere by itself, and `e2e/tools/row-map.ts` can import it, as
- * it already imports `e2e/__tests__/playwright-listing.ts`.
+ * its kin, so a plain `.ts` module under `__tests__/` runs nowhere by itself, and
+ * `e2e/tools/row-map.ts` can import it, as it already imports `e2e/__tests__/playwright-listing.ts`.
  *
  * What a bound is. A bound stops a child that is stuck. It is no budget for a slow one. The
  * end-line and late-open rows of `delivery-live-probe.test.ts` read the probe's own `open` and

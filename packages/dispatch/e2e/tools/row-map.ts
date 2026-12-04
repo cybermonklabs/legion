@@ -257,9 +257,10 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 ## The rows that stayed, and the server behaviour they depend on
 
 One line per file, which is the granularity the reasons are written at
-(\`e2e/stub/real-stack-reasons.ts\`, or the file's own header). Every row of these files that
-the last table does not name runs on the full lane alone: at the merge queue, which gates
-\`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
+(\`e2e/stub/real-stack-reasons.ts\`, or the file's own header). Every row of these files whose
+title carries no \` @pr\` runs on the full lane alone: at the merge queue, which gates \`main\`,
+and on the nightly. What such a row loses is feedback on the pull request itself. A row whose
+title carries it runs on the pull-request lane too, with its \`// @pr: \` reason in the source.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;
