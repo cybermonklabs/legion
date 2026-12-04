@@ -194,6 +194,12 @@ window, and set the matrix's measurements and budgets from the new reading by th
 leg that ends by itself above a lane's `slowest_seconds` is read the same way: it moves the
 slowest, and the budgets follow it, so a budget never rests on a margin its own window breaks.
 
+Many of the 31 runs above were pull-request runs, and a push to a pull request now starts no run:
+the workflow has no `pull_request` trigger, and its head says why. A new reading comes from the
+weekly scheduled run on main, and from a run started by hand on a branch with
+`gh workflow run dispatch-unit-repeat.yaml --ref <branch>`, which is also how a change to the
+workflow, the tool, its progress preload or the web-cold lane's preload gets a run before its merge.
+
 ## A leg's deadline, and what a stopped leg names
 
 GitHub's runner ends a step that reaches its `timeout-minutes`, or that a cancel of the run
