@@ -3714,22 +3714,30 @@ mode, which the script's header describes in full:
   `pg_stat_user_indexes` of each of their indexes with its `pg_get_indexdef`, `pg_stat_wal` and `pg_current_wal_lsn()`,
   with nulls for a table the build has not, as the base has no `issue_last_event`
   (`step.tgz` carries both files).
-  Then the kinds phase, which tells the kinds of write apart:
-  `stack.sh reset` starts Dispatch again, which the step stopped, on a fresh clone of the seeded template,
-  and with no load each kind of write runs alone, `ISSUE_LIST_KIND_WRITES` times (default 200), one kind after another,
-  through Dispatch's HTTP API with `person-0`'s identity header, as the mix's writes by a person send it,
-  on issues of the corpus's largest project:
-  `append`, a comment on an issue (an event append and its update of `issues`);
-  `create`, an issue;
-  `status`, an open issue's status back and forth between `todo` and `backlog`;
-  and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
-  It reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`) and `pg_current_wal_lsn()`
-  around a quiet window of 60 s with no request before the kinds (Dispatch's own loops),
-  and around each kind, just before its first write and 12 s after its last,
-  once every backend has reported its WAL to `pg_stat_wal`.
-  A kind's records, full-page images and bytes for each write are its own, raw,
-  and corrected: less the quiet window's rate over the kind's span, divided by its writes.
-  A write not answered 2xx fails the run, naming its kind.
+
+  - Then the kinds phase, which tells the kinds of write apart:
+    `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the load left it,
+    with no clone of the seeded template, whose rows a new boot would state again
+    (at 37796d38 a reset's boot updated each of the corpus's 17,502 issues for its task progress, about 1,000 WAL records a second for over a minute),
+    and with no load each kind of write runs alone, `ISSUE_LIST_KIND_WRITES` times (default 200), one kind after another,
+    through Dispatch's HTTP API with `person-0`'s identity header, as the mix's writes by a person send it,
+    on issues of the corpus's largest project:
+    `append`, a comment on an issue (an event append and its update of `issues`);
+    `create`, an issue;
+    `status`, an open issue's status back and forth between `todo` and `backlog`;
+    and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
+    First the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
+    and goes on once a 30 s span holds at most 5 records a second
+    (the smallest kind of the four runs at 37796d38 wrote about 490 a second; the script's comment gives the reason),
+    for at most 10 minutes, past which the run fails (exit 4), naming the rate it read, rather than measure on noise.
+    Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`) and `pg_current_wal_lsn()`
+    around a quiet window of 60 s with no request (Dispatch's own loops),
+    and around each kind, just before its first write and 12 s after its last,
+    once every backend has reported its WAL to `pg_stat_wal`.
+    A kind's records, full-page images and bytes for each write are its own, raw,
+    and corrected: less the quiet window's rate over the kind's span, divided by its writes.
+    A write not answered 2xx fails the run, naming its kind.
+
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
@@ -3737,7 +3745,7 @@ mode, which the script's header describes in full:
   the WAL bytes (the LSN difference) and records, each per write request too, and its full-page images,
   for each table its updates, its heap-only (HOT) updates and their share,
   and its heap's, its indexes' and each index's size at both snapshots and each index's definition,
-  and `kinds`, the kinds phase's object (`kinds.json`: the quiet window, and each kind's request, issues, writes, answers, span and WAL).
+  and `kinds`, the kinds phase's object (`kinds.json`: the quiet gate, the quiet window, and each kind's request, issues, writes, answers, span and WAL).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
   before c-v2-tenfold's run, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
@@ -3849,7 +3857,8 @@ mode, which the script's header describes in full:
   its line giving the base values, that allowance with the count of indexes, the bound and each head run's value
   (the WAL records per write request of the step's window stay in the tables, unjudged);
   the heap of `issues` and each index of `issues` that the base has at its first snapshot
-  at most the larger base value plus the two base runs' difference of it
+  at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
+  its line giving the base values, which allowance it took and each head run's value
   (an index a run has not counts 0 there);
   each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
@@ -3859,6 +3868,8 @@ mode, which the script's header describes in full:
   Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1).
   It refuses (exit 2) four runs it cannot read, a run with no write request or no update of `issues` to judge,
   a run without the kinds phase's object (any run before the phase),
+  a kind of any run whose quiet window's records over the kind's span are more than a fifth of the kind's raw records,
+  naming the run and the kind, so that a noisy run can neither pass nor fail a term,
   and a head run whose snapshots hold no definition of an index the base lacks.
   It touches no cluster.
 
@@ -3893,7 +3904,7 @@ the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
-`heap-only` likewise with a 2-hour deadline, which holds two runs of about 38 minutes with the kinds phase among them (`render_mode`'s row),
+`heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 47 minutes with the kinds phase and its quiet gate's 10 minutes at most among them (`render_mode`'s row),
 `v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
 `v2-tenfold` likewise with a 4.5-hour deadline, which holds two runs of about 2 h 10 min: `v2-explain-1`'s measured seed, the step, the judge and the totals (`render_mode`'s row),
 and the other modes on Spot, `check-stream` with a 6-hour deadline and `v1-same` with a 6.5-hour one,
