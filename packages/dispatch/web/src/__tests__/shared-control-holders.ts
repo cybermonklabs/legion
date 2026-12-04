@@ -6,7 +6,7 @@ import { literalText, testCalls } from "../../../e2e/tools/census/rule";
 
 /**
  * Classification of every key in `web/src/__tests__/shared-control-keys.txt` (captured from the
- * `want` table of "the default shapes keep their recorded class strings" in
+ * `want` table of the deleted class-string test of
  * `web/src/features/issue-page/shared-controls.options.test.tsx`).
  *
  * `mount` names either an entry of `EVERY_MOUNT` in
