@@ -1190,7 +1190,8 @@ In an issue pod every role's tests share one budget, since every role's `$TMPDIR
 A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>` once it holds them.
 A binary that asks for more slots than the count takes every slot and runs fewer tests at once, and that line then ends `; -test.parallel <old> -> <new>`.
-`cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses`, the most that one of its tests holds at once: that is the one case where a binary can use more connections than its slots.
+`cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses`, the fewest at which every one of its tests can run (the slots of its tests that pause at `t.Parallel` holding a process, plus the most one other test holds at once).
+A binary uses more connections than its slots in two cases: `cmd/dispatch` at that floor, and a binary that takes one slot, which runs one test beside its harness.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take it writes the error alone.

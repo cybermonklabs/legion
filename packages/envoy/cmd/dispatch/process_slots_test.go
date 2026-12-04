@@ -13,10 +13,10 @@ import (
 // hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
 // every lane's server is sized to serve at once, and fewer where the binary's take of the test
 // connection budget took fewer slots than it asked (storetest.RunProcesses, which TestMain runs),
-// but never fewer than testlimits.FewestProcesses, the most one test holds at once. TestMain makes
-// the pool at that size before m.Run, so no test reads it before then. startDispatchProcessWith and
-// the memory harness take a process's slot with take; reserve and parallelHoldingItsProcesses are
-// the two other ways a test holds slots.
+// but never fewer than testlimits.FewestProcesses, the fewest at which every test can run. TestMain
+// makes the pool at that size before m.Run, so no test reads it before then.
+// startDispatchProcessWith and the memory harness take a process's slot with take; reserve and
+// parallelHoldingItsProcesses are the two other ways a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -174,7 +174,8 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		if s.pool.size < testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s runs %d Dispatch processes at once, and this binary may run %d: its take of the test "+
 				"connection budget lowered testlimits.MaxProcessesAtOnce's %d to no fewer than "+
-				"testlimits.FewestProcesses, the most one test holds at once: raise FewestProcesses to %d",
+				"testlimits.FewestProcesses, the fewest at which every test can run: raise FewestProcesses to cover "+
+				"these %d beside the slots of the tests that pause at t.Parallel holding processes",
 				name, n, s.pool.size, testlimits.MaxProcessesAtOnce, n)
 		}
 		t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
@@ -192,6 +193,12 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"first Dispatch start", name, holding)
 	}
 	if err := s.pool.take(n); err != nil {
+		if s.pool.size < testlimits.MaxProcessesAtOnce {
+			t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
+				"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
+				"FewestProcesses must cover the slots of the tests that pause at t.Parallel holding processes "+
+				"plus these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
+		}
 		t.Fatalf("%s cannot reserve %d process slots: %v", name, n, err)
 	}
 	own := line[0]

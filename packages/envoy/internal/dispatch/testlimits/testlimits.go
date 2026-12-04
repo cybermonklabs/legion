@@ -39,20 +39,27 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
 // (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
 // basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs. FewestProcesses is that peak over every build.
+// raised to what it runs. FewestProcesses is that peak over every build plus the slots of the
+// tests that pause at t.Parallel holding processes.
 const MaxProcessesAtOnce = 8
 
-// FewestProcesses is the most Dispatch processes any one test of cmd/dispatch holds at once, in any
-// of its builds: the floor below which the binary's take of the test connection budget never lowers
-// MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest), so every test can still
-// run however few slots the binary took. Three, which two tests of the multiprocess build reserve
-// (dispatchSlots.reserve(t, 3)): TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables
-// (the peer, the process waiting for admission and the standby) and
-// TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart (the pair, and each refused process
-// beside it). Every other test, in the plain build and under the multiprocess, twobuild, basebuild
-// and memory tags, reserves or holds two at most. A test that reserves more than the binary may
-// run is refused by name, naming this constant where the take lowered the count.
-const FewestProcesses = 3
+// FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
+// any of its builds, can run: the floor below which the binary's take of the test connection
+// budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest). It
+// counts the slots the tests paused at t.Parallel hold together plus the most any other test holds
+// at once, because a test that runs while the paused tests still hold theirs gets only the rest
+// (slotPool.take). The paused tests hold two:
+// TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses and
+// TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce each keep one process running
+// across the pause (dispatchSlots.parallelHoldingItsProcesses), so the claim lapse and sweep
+// interval they wait out pass while the serial tests run. Any other test holds three at most: two
+// tests of the multiprocess build reserve three (dispatchSlots.reserve(t, 3)),
+// TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables (the peer, the process waiting
+// for admission and the standby) and TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart
+// (the pair, and each refused process beside it), and every other test, in the plain build and
+// under the multiprocess, twobuild, basebuild and memory tags, reserves or holds two at most. A
+// reservation the lowered pool cannot give is refused by name, naming this constant.
+const FewestProcesses = 5
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
@@ -68,9 +75,6 @@ const SuiteHeadroom = 20
 
 // ServerConnections is what a test server must allow beyond its superuser reserve
 // (superuser_reserved_connections): the largest binary's need, cmd/dispatch's MaxProcessesAtOnce
-// processes at production's pool sizes and the headroom. It stays the server's size. The budget
-// every Dispatch test binary on a machine shares (testdb.TakeSlots) is counted in slots of
-// testdb.SlotConnections, a Dispatch process one slot as one test at work is, and is read from the
-// server's own max_connections: 48 slots on a pod's legion-testpg of this size, 49 on CI's
-// services' 1000.
+// processes at production's pool sizes and the headroom. testdb.TakeSlots holds the budget that
+// every Dispatch test binary on a machine shares.
 const ServerConnections = RequiredConnections + SuiteHeadroom

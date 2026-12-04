@@ -75,9 +75,10 @@ var heldSlots []*os.File
 // TakeSlots takes this test binary's slots of the budget of the server adminURL names
 // (DISPATCH_TEST_DATABASE_URL's value), for a binary that runs, beside its tests, up to processes
 // Dispatch server processes at once and can run with no fewer than fewest (0 and 0 for every
-// binary but cmd/dispatch's, 8 and 3 there). It parses the command line where nothing has
-// (flag.Parse), so a TestMain sets its own flag defaults before calling it. It is called once per
-// process, from TestMain before m.Run; a second call answers the first's result.
+// binary but cmd/dispatch's, testlimits.MaxProcessesAtOnce and testlimits.FewestProcesses there).
+// It parses the command line where nothing has (flag.Parse), so a TestMain sets its own flag
+// defaults before calling it. It is called once per process, from TestMain before m.Run; a second
+// call answers the first's result.
 //
 // Every test binary on a machine shares its server's budget: the slot count, the server's
 // connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
