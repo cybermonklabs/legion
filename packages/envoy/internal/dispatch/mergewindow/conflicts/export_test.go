@@ -24,43 +24,34 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
-// LandingMisses returns how many landings h computed across all repositories (excluding hits
-// served from the per-repository kept-landing cache).
-func LandingMisses(h http.Handler) int64 {
+// sumRepos adds count over every repository h holds.
+func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)
 	wh.reposMu.Lock()
 	defer wh.reposMu.Unlock()
 	var total int64
 	for _, r := range wh.repos {
-		total += r.landings.misses.Load()
+		total += count(r)
 	}
 	return total
+}
+
+// LandingMisses returns how many landings h computed across all repositories (excluding hits
+// served from the per-repository kept-landing cache).
+func LandingMisses(h http.Handler) int64 {
+	return sumRepos(h, func(r *repository) int64 { return r.landings.misses.Load() })
 }
 
 // BeforeMisses returns how many step-2 base merges h computed across all repositories (excluding
 // hits served from the per-repository kept-before cache).
 func BeforeMisses(h http.Handler) int64 {
-	wh := h.(*handler)
-	wh.reposMu.Lock()
-	defer wh.reposMu.Unlock()
-	var total int64
-	for _, r := range wh.repos {
-		total += r.befores.misses.Load()
-	}
-	return total
+	return sumRepos(h, func(r *repository) int64 { return r.befores.misses.Load() })
 }
 
 // ShortCircuitHits returns how many questions h answered via the exact disjoint-path
 // short-circuit across all repositories.
 func ShortCircuitHits(h http.Handler) int64 {
-	wh := h.(*handler)
-	wh.reposMu.Lock()
-	defer wh.reposMu.Unlock()
-	var total int64
-	for _, r := range wh.repos {
-		total += r.shortCircuits.Load()
-	}
-	return total
+	return sumRepos(h, func(r *repository) int64 { return r.shortCircuits.Load() })
 }
 
 // ParsedMergeResult exposes a parsed merge-tree --stdin record for unit tests.

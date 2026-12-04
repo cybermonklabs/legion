@@ -556,28 +556,24 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		return results
 	}
 
-	// Step A: Disjoint-path short-circuit (no deletions on either side, single merge base,
-	// exact path and directory/file disjointness).
+	// Step A: Disjoint-path short-circuit (canShortCircuitClean). It skips the change's own Step-1
+	// merge and Step 3, from raw-diff summaries kept per (parent, change) and per
+	// (parent, protected); the kept Step-2 merge of (parent, protected) still runs once per pair.
 	needMerge := make([]pendingStep, 0, len(toCheck))
 	for _, item := range toCheck {
 		if err := ctx.Err(); err != nil {
 			results[item.index].err = err
 			continue
 		}
-		cd, err := r.changeDiff(ctx, g, item.parent, item.change)
-		if err == nil && cd.eligible() {
-			ps, psErr := r.protSummary(ctx, g, item.parent, questions[item.index].Protected)
-			if psErr == nil && canShortCircuitClean(cd, ps) {
+		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
+			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
 				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
 				continue
 			}
-			if ctx.Err() != nil {
-				results[item.index].err = ctx.Err()
-				continue
-			}
-		} else if ctx.Err() != nil {
-			results[item.index].err = ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
 			continue
 		}
 		needMerge = append(needMerge, item)
@@ -592,7 +588,8 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		return results
 	}
 
-	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin.
+	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin. A failed batch sends every
+	// question to Step D.
 	var step1Stdin bytes.Buffer
 	step1Stdin.Grow(len(needMerge) * 82)
 	for _, item := range needMerge {
@@ -601,17 +598,10 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		step1Stdin.WriteString(questions[item.index].Protected)
 		step1Stdin.WriteByte('\n')
 	}
-	oursList, ok := g.mergeTreeFullBatch(ctx, step1Stdin.Bytes(), len(needMerge))
+	oursList, ok := g.mergeTreeFullBatch(ctx, step1Stdin.Bytes())
+	var fallbacks []pendingStep
 	if !ok {
-		for _, item := range needMerge {
-			if err := ctx.Err(); err != nil {
-				results[item.index].err = err
-				continue
-			}
-			v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
-			results[item.index] = judgeResult{verdict: v, files: files, err: err}
-		}
-		return results
+		fallbacks = needMerge
 	}
 
 	type pendingStep3 struct {
@@ -620,9 +610,8 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		before beforeEntry
 	}
 	var step3Items []pendingStep3
-	var fallbacks []pendingStep
-	for i, item := range needMerge {
-		ours := oursList[i]
+	for i, ours := range oursList {
+		item := needMerge[i]
 		prot := questions[item.index].Protected
 		if !ours.conflicted {
 			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
@@ -648,7 +637,9 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
 	}
 
-	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin.
+	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin. A step-3 conflict,
+	// a non-empty or failed step-3 comparison or a batch error falls back to Step D, as does a
+	// moved-aside path in Step B.
 	if len(step3Items) > 0 {
 		var step3Stdin bytes.Buffer
 		step3Stdin.Grow(len(step3Items) * 126)
@@ -660,7 +651,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			step3Stdin.WriteString(s.before.landed)
 			step3Stdin.WriteByte('\n')
 		}
-		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes(), len(step3Items))
+		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes())
 		for i, s := range step3Items {
 			if !step3OK || appliedList[i].conflicted {
 				fallbacks = append(fallbacks, s.item)

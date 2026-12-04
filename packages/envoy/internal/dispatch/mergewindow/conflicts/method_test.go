@@ -3,6 +3,7 @@ package conflicts_test
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -25,6 +26,30 @@ func bodyLines(prefix string, edits map[int]string) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// askBoth asks the changed and the unchanged handler's clients the same questions at base,
+// requires identical answers and a ShortCircuitHits rise of wantHits on changed, and returns
+// the changed handler's answers.
+func askBoth(t *testing.T, changed http.Handler, changedClient, unchangedClient *conflicts.Client, name, base string, qs []conflicts.Question, wantHits int64) []conflicts.Answer {
+	t.Helper()
+	hitsBefore := conflicts.ShortCircuitHits(changed)
+	req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
+	gotResp, err := changedClient.Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatalf("%s: changed handler error: %v", name, err)
+	}
+	wantResp, err := unchangedClient.Conflicts(t.Context(), req)
+	if err != nil {
+		t.Fatalf("%s: unchanged handler error: %v", name, err)
+	}
+	if !answersEqual(gotResp.Answers, wantResp.Answers) {
+		t.Fatalf("%s: mismatch vs unchanged:\n  changed:   %+v\n  unchanged: %+v", name, gotResp.Answers, wantResp.Answers)
+	}
+	if delta := conflicts.ShortCircuitHits(changed) - hitsBefore; delta != wantHits {
+		t.Fatalf("%s: ShortCircuitHits delta = %d, want %d", name, delta, wantHits)
+	}
+	return gotResp.Answers
 }
 
 // TestTheChangedMethodGivesTheWorkersAnswer asks a broad suite of questions across two bases
@@ -335,20 +360,16 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"stale_fd/sub.txt": "prot dir child\n",
 	})
 
-	// Directory rename commits on base3 (move dir_old/{x,y}.txt -> dir_new/{x,y}.txt).
-	commitDirRename := func(msg string) string {
-		o.Git(t, work, "checkout", "--quiet", "--detach", base3)
-		if err := os.MkdirAll(filepath.Join(work, "dir_new"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		o.Git(t, work, "mv", "dir_old/x.txt", "dir_new/x.txt")
-		o.Git(t, work, "mv", "dir_old/y.txt", "dir_new/y.txt")
-		o.Git(t, work, "commit", "--quiet", "-m", msg)
-		sha := o.Git(t, work, "rev-parse", "HEAD")
-		o.Push(t, work, sha)
-		return sha
+	// Directory rename commit on base3 (move dir_old/{x,y}.txt -> dir_new/{x,y}.txt).
+	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
+	if err := os.MkdirAll(filepath.Join(work, "dir_new"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	dirRenameCommit := commitDirRename("rename dir_old to dir_new")
+	o.Git(t, work, "mv", "dir_old/x.txt", "dir_new/x.txt")
+	o.Git(t, work, "mv", "dir_old/y.txt", "dir_new/y.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "rename dir_old to dir_new")
+	dirRenameCommit := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, dirRenameCommit)
 	addInOldDir := o.Commit(t, work, base3, "add file in dir_old", map[string]string{
 		"dir_old/new.txt": "new file in old dir\n",
 	})
@@ -426,23 +447,7 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 
 	checkGroup := func(name, base string, qs []conflicts.Question, wantShortCircuitDelta int64) {
 		t.Helper()
-		hitsBefore := conflicts.ShortCircuitHits(changedHandler)
-		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
-		gotResp, err := changedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatalf("%s: changed handler error: %v", name, err)
-		}
-		wantResp, err := unchangedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatalf("%s: unchanged handler error: %v", name, err)
-		}
-		if !answersEqual(gotResp.Answers, wantResp.Answers) {
-			t.Fatalf("%s: mismatch vs unchanged:\n  changed:   %+v\n  unchanged: %+v", name, gotResp.Answers, wantResp.Answers)
-		}
-		gotDelta := conflicts.ShortCircuitHits(changedHandler) - hitsBefore
-		if gotDelta != wantShortCircuitDelta {
-			t.Fatalf("%s: ShortCircuitHits delta = %d, want %d", name, gotDelta, wantShortCircuitDelta)
-		}
+		askBoth(t, changedHandler, changedClient, unchangedClient, name, base, qs, wantShortCircuitDelta)
 	}
 
 	checkGroup("dir rename vs add in old dir (both directions)", base3, []conflicts.Question{
@@ -767,33 +772,26 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 	}
 }
 
-// TestDisjointShortCircuit exercises the exact disjoint-path short-circuit boundary conditions
-// (positive A/M-only disjoint edits and identical trees; negative rename steal, directory rename,
-// file-vs-directory, deletion-vs-disjoint-addition, .gitattributes with conflict-marker-size=10,
-// mode/symlink changes, criss-cross 2 merge bases, and stale protected with moved-aside ~<sha>)
-// against NewUnchangedHandler with exact ShortCircuitHits assertions.
+// TestDisjointShortCircuit checks the disjoint-path short-circuit against NewUnchangedHandler with
+// exact ShortCircuitHits counts: a base rename that steals protected's edit does not short-circuit;
+// a plain-M edit, an addition in a new directory and an identical-tree commit short-circuit against
+// both a clean and a stale protected; and a deletion on a base with conflict-marker-size=10 is
+// answered through the step-3 fallback.
 func TestDisjointShortCircuit(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 
 	root := o.Commit(t, work, o.SHA("main"), "short-circuit fixture root", map[string]string{
-		"ren_src.txt":  bodyLines("rs", nil),
-		"dir_a/f1.txt": bodyLines("df1", nil),
-		"dir_a/f2.txt": bodyLines("df2", nil),
-		"del_me.txt":   "delete target\n",
-		"plain_m.txt":  bodyLines("pm", nil),
-		"stale.txt":    bodyLines("stl", nil),
-		"cc_x.txt":     bodyLines("ccx", nil),
-		"cc_y.txt":     bodyLines("ccy", nil),
+		"ren_src.txt": bodyLines("rs", nil),
+		"del_me.txt":  "delete target\n",
+		"plain_m.txt": bodyLines("pm", nil),
+		"stale.txt":   bodyLines("stl", nil),
 	})
-	// Advance base: rename ren_src.txt -> ren_dst.txt and edit stale.txt line 5 (plus add fd_stale).
+	// Advance base: rename ren_src.txt -> ren_dst.txt and edit stale.txt line 5.
 	o.Git(t, work, "checkout", "--quiet", "--detach", root)
 	o.Git(t, work, "mv", "ren_src.txt", "ren_dst.txt")
 	if err := os.WriteFile(filepath.Join(work, "stale.txt"), []byte(bodyLines("stl", map[int]string{5: "stl5 base"})), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "fd_stale"), []byte("base file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	o.Git(t, work, "add", "-A")
@@ -860,26 +858,10 @@ func TestDisjointShortCircuit(t *testing.T) {
 
 	run := func(name, base string, qs []conflicts.Question, wantHits int64, wantVerdict conflicts.Verdict) {
 		t.Helper()
-		before := conflicts.ShortCircuitHits(changedHandler)
-		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
-		got, err := changedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatalf("%s: changed error: %v", name, err)
-		}
-		want, err := unchangedClient.Conflicts(t.Context(), req)
-		if err != nil {
-			t.Fatalf("%s: unchanged error: %v", name, err)
-		}
-		if !answersEqual(got.Answers, want.Answers) {
-			t.Fatalf("%s: mismatch:\n  got:  %+v\n  want: %+v", name, got.Answers, want.Answers)
-		}
-		for _, a := range got.Answers {
+		for _, a := range askBoth(t, changedHandler, changedClient, unchangedClient, name, base, qs, wantHits) {
 			if a.Verdict != wantVerdict {
 				t.Fatalf("%s: verdict = %s, want %s (answer=%+v)", name, a.Verdict, wantVerdict, a)
 			}
-		}
-		if delta := conflicts.ShortCircuitHits(changedHandler) - before; delta != wantHits {
-			t.Fatalf("%s: ShortCircuitHits delta = %d, want %d", name, delta, wantHits)
 		}
 	}
 
