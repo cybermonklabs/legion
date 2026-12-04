@@ -7,10 +7,12 @@ body: |-
   spec, copies, removals or node visibility, or the project's access. The tag (`"qm3.…"`) is an
   AES-256-GCM seal under a key derived from `DISPATCH_SIGNING_KEY`: it opens only for the reader,
   the source, the build and the `Dispatch-Trees` variant it was sealed for, and keeps opening
-  through a key rotation. A read by an id prefix, a map holding a copy whose source only its
-  opening line names or whose source ask is missing or on no document, a comment whose reply chain
-  reads another owner's comment or ask, and a refusal carry no `ETag`. `GET /api/v2/asks?source=`
-  and `GET /api/v1/agents/{session_id}/answers` take no validator. Migration
+  through a key rotation. A read by an id prefix, a document that is not stored or that the reader
+  may not see (it answers `[]` as a document declaring none does), a map holding a copy whose
+  source only its opening line names or whose source ask is missing or on no document, a comment
+  whose reply chain reads another owner's comment or ask, and a refusal carry no `ETag`.
+  `GET /api/v2/asks?source=` and `GET /api/v1/agents/{session_id}/answers` take no validator.
+  Migration
   `20261203165018_question_map_revisions` adds the kept revisions the `304` reads: four tables with
   no foreign key, moved by 23 row triggers on the ten tables a map reads, whose bumps wait on no
   lock and read and write at most 17 rows each. It reads and rewrites no stored row, and its census
