@@ -123,6 +123,7 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 // that service: one it never decided is one it dropped without a word, which neither its log nor
 // its decided nonces could show.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
+	// Not parallel: it writes decideBudget itself, a package variable a replica reads
 	connections := 500
 	if raceEnabled {
 		connections = 200
@@ -346,10 +347,12 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 // service answers again it reconnects with the live token its client holds by then, and receives
 // again.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
-	a := newSession(t, "ses_a", 4*time.Second)
+	// ses_a's life starts here, not at the connect, and its user expires in whole seconds.
+	a := newSession(t, "ses_a", 2*time.Second)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
 	renewed.answer.ExpiresAt = time.Now().Add(15 * time.Minute).Unix()
@@ -380,7 +383,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		require.NoError(t, nc.Flush())
 		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
 		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsg(5 * time.Second)
+		msg, err := own.NextMsgWithContext(testwait.Context(t))
 		require.NoError(t, err, "ses_a received nothing on its own channel")
 		require.Equal(t, payload, string(msg.Data))
 	}
@@ -390,14 +393,14 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	require.True(t, nc.IsConnected())
 	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
 
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the server closing the connection when its user expires", func() bool {
+	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
 		return disconnected.Load() > 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the reconnect once the service answers again", func() bool {
+	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
 	receives("after the service is back")
@@ -636,6 +639,25 @@ func recordedFor(t *testing.T, registry *metrics.Registry) int {
 	})
 }
 
+// decisionCounts is every line of registry's decision and drop counters, joined on one line, for a
+// failure that says why a client was refused. A client refused under load was refused because the
+// decision or the hub ran out of a budget, and these counts say which: a hold read past the
+// decision's budget is refused hold_unknown, a decision past its own budget is refused budget, a
+// request the replica dropped unanswered, which the hub refuses at its own timeout, is counted
+// dropped, and an answer the hub got past that timeout is counted admitted although its client
+// was refused. The replica counts each request after it acts on it, so the counts are read at
+// once and can miss the request the failure is about.
+func decisionCounts(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(scrape(t, registry), "\n") {
+		if strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || strings.HasPrefix(line, "broker_nats_callout_dropped_total{") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "; ")
+}
+
 // countedFor is the sum of registry's counter lines that counts says to count.
 func countedFor(t *testing.T, registry *metrics.Registry, counts func(line string) bool) int {
 	t.Helper()
@@ -724,6 +746,7 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // waiting, so the storm is the regime a storm past the deployed bounds is, and each refusal's work
 // is scaled up (withRefusalWork).
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, refusalCost)
 	withDecisionSlots(t, 2)
 	withWaitingBound(t, 16)
@@ -745,6 +768,7 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 // storm sends past the waiting bound and refuses those clients itself, and its count holds every one
 // of them.
 func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond)
 	withDecisionSlots(t, 2)
 	withWaitingBound(t, 16)
@@ -769,6 +793,7 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 // waiting, as a flood outruns the cores of a replica, and what goes past them is refused off the
 // delivery goroutine.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, refusalCost)
 	withDecisionSlots(t, 1)
 	withWaitingBound(t, 16)

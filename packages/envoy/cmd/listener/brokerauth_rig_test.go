@@ -73,7 +73,7 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	// The rig mounts every v1 route, so it needs the delivery the real listener always carries:
-	// the roles/set handler drains the role's kept message through it (runKeptRoleDrain), and the
+	// the roles/set handler drains the role's kept message through it (runTakenRoleDrain), and the
 	// registration route gives the session its own consumer through the session-consumer
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
