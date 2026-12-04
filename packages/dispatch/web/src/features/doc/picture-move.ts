@@ -1,3 +1,4 @@
+import { inBrokenAsk } from "@legion/proof-editor/ask-content";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
@@ -64,12 +65,14 @@ function leafBefore(
 }
 
 /** Whether a drop of `slice` at `b` lands there as a block of its own: `b` is between blocks, in
- *  no table, and the drop point ProseMirror finds for it is `b` itself. A drop point that throws
- *  (an ask whose children broke its content rule after a concurrent edit,
- *  `packages/proof-editor/src/ask-content.ts`) makes `b` no boundary, and the search goes on. */
+ *  no table, in no ask a concurrent edit broke (`inBrokenAsk`,
+ *  `packages/proof-editor/src/ask-content.ts`: a drop inside one can split it in two asks of one
+ *  block id), and the drop point ProseMirror finds for it is `b` itself. A press passes a broken
+ *  ask whole, as it passes a table. A drop point that throws (a node whose children a concurrent
+ *  edit left off its content rule) makes `b` no boundary, and the search goes on. */
 function isBoundary(doc: ProseMirrorNode, b: number, slice: Slice): boolean {
   const $b = doc.resolve(b);
-  if ($b.parent.isTextblock) return false;
+  if ($b.parent.isTextblock || inBrokenAsk($b)) return false;
   for (let depth = $b.depth; depth >= 0; depth -= 1) {
     if (isTablePart($b.node(depth))) return false;
   }
@@ -133,11 +136,11 @@ function targetOf(
  * slice is the same `image` node, so its `src`, `alt`, `title` and marks are unchanged. The
  * deletion leaves the picture's textblock in place, empty when it held only the picture, as a drag
  * does; the drop wraps the picture in a new paragraph, and in a list item where a list needs one.
- * A press never drops a picture into a table: it passes a table whole, and a picture in a cell
- * leaves for the first boundary outside it. `newImagePos` is where the moved node stands in the
- * transaction's document. Undefined is no move, which holds the control: the picture has no
- * boundary that way, or the transaction throws (the picture or its target in an ask a concurrent
- * edit broke), where the native drop declines too.
+ * A press never drops a picture into a table or into an ask a concurrent edit broke: it passes
+ * either whole, and a picture in a cell leaves for the first boundary outside the table.
+ * `newImagePos` is where the moved node stands in the transaction's document. Undefined is no
+ * move, which holds the control: the picture has no boundary that way, or the transaction throws
+ * (the picture in an ask a concurrent edit broke), where the native drop declines too.
  */
 export function pictureMove(
   state: EditorState,

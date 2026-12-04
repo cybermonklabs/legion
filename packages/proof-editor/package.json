@@ -39,6 +39,11 @@
       "bun": "./src/raw-html.ts",
       "default": "./src/raw-html.ts"
     },
+    "./ask-content": {
+      "types": "./src/ask-content.ts",
+      "bun": "./src/ask-content.ts",
+      "default": "./src/ask-content.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./style.css": "./src/lib.css"
   },

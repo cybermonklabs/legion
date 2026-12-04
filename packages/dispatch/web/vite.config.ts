@@ -242,6 +242,9 @@ export default defineConfig({
       "@legion/proof-editor/raw-html": fileURLToPath(
         new URL("../../proof-editor/src/raw-html.ts", import.meta.url)
       ),
+      "@legion/proof-editor/ask-content": fileURLToPath(
+        new URL("../../proof-editor/src/ask-content.ts", import.meta.url)
+      ),
       "@legion/proof-editor": fileURLToPath(
         new URL("../../proof-editor/src/lib.ts", import.meta.url)
       ),

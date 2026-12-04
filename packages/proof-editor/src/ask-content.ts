@@ -45,7 +45,7 @@ export function relaxAskContentCheck(schema: Schema): void {
 }
 
 /** Whether `$pos` lies inside an ask whose content its own content rule refuses. */
-function inBrokenAsk($pos: ResolvedPos): boolean {
+export function inBrokenAsk($pos: ResolvedPos): boolean {
   for (let depth = $pos.depth; depth > 0; depth--) {
     const node = $pos.node(depth);
     if (node.type.name === "ask" && !node.type.contentMatch.matchFragment(node.content)?.validEnd)

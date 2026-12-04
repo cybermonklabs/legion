@@ -160,7 +160,7 @@ test("P10: a picture in a list item passes the next item's words down, and back 
   );
 });
 
-test("P11: an ask a concurrent edit broke stops no move beside it, and stays as it is", () => {
+test("P11: an ask a concurrent edit broke stops no move beside it, a press passes it whole, and it stays as it is", () => {
   // The ask the concurrent edit of `packages/proof-editor/tests/ask-concurrent-edit.test.ts`
   // leaves: an image-only paragraph after its option list, which its content rule refuses.
   const parsed = proof.parseMarkdown(
@@ -176,12 +176,21 @@ test("P11: an ask a concurrent edit broke stops no move beside it, and stays as 
   if (imageOnly === undefined) throw new Error("the schema has no paragraph");
   const broken = ask.copy(ask.content.addToEnd(imageOnly));
   expect(broken.type.contentMatch.matchFragment(broken.content)?.validEnd ?? false).toBe(false);
+  expect(broken.attrs.blockId).toBe("a1");
   const state = EditorState.create({
     doc: parsed.copy(parsed.content.replaceChild(askIndex, broken)),
   });
   // What the picture's controls read after each press: both ways, neither throwing.
   const both = (at: EditorState, pos: number) =>
     ([-1, 1] as const).map((direction) => pictureMove(at, pos, direction) !== undefined);
+  // The types of the nodes of `doc` that carry the ask's block id.
+  const withAskId = (doc: ProseMirrorNode) => {
+    const types: string[] = [];
+    doc.descendants((node) => {
+      if (node.attrs.blockId === broken.attrs.blockId) types.push(node.type.name);
+    });
+    return types;
+  };
 
   // The broken ask as it stands in every document of the row.
   const brokenOutline = [
@@ -216,6 +225,42 @@ test("P11: an ask a concurrent edit broke stops no move beside it, and stays as 
   ]);
   expect(up.doc.lastChild?.eq(broken)).toBe(true);
   expect(() => both(up.state, up.pos)).not.toThrow();
+
+  // From just before the broken ask, Down passes the whole ask to the boundary after it, since no
+  // gap inside an ask its content rule refuses is a boundary; Up from there passes it back. Each
+  // press writes the picture's line once, as it was (`press`).
+  const past = press(down.state, down.pos, 1);
+  expect(outline(past.doc)).toEqual([
+    "doc",
+    "paragraph: Intro",
+    "paragraph: ",
+    "paragraph: Next",
+    "paragraph: ",
+    brokenOutline,
+    "paragraph: [picture]",
+  ]);
+  expect(past.doc.child(4).eq(broken)).toBe(true);
+  expect(withAskId(past.doc)).toEqual(["ask"]);
+  expect(past.doc.toJSON()).toEqual(dropped(down.state, down.pos, down.doc.content.size).toJSON());
+  expect(() => both(past.state, past.pos)).not.toThrow();
+
+  const back = press(past.state, past.pos, -1);
+  expect(outline(back.doc)).toEqual([
+    "doc",
+    "paragraph: Intro",
+    "paragraph: ",
+    "paragraph: Next",
+    "paragraph: ",
+    "paragraph: [picture]",
+    brokenOutline,
+    "paragraph: ",
+  ]);
+  expect(back.doc.child(5).eq(broken)).toBe(true);
+  expect(withAskId(back.doc)).toEqual(["ask"]);
+  expect(back.doc.toJSON()).toEqual(
+    dropped(past.state, past.pos, block(past.doc, "Which one?").start - 1).toJSON()
+  );
+  expect(() => both(back.state, back.pos)).not.toThrow();
 });
 
 test("P13: a picture after a table passes the whole table up, every cell as it was", () => {
