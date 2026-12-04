@@ -83,7 +83,7 @@ internal/dispatch/docs/room_change_test.go 1
 internal/dispatch/docs/room_recovery_test.go 1
 internal/dispatch/docs/room_release_test.go 2
 internal/dispatch/docs/room_residency_test.go 3
-internal/dispatch/docs/schema_admission_test.go 5
+internal/dispatch/docs/schema_admission_test.go 7
 internal/dispatch/docs/service_leak_check_test.go 3
 internal/dispatch/docs/service_leak_test.go 1
 internal/dispatch/docs/service_test.go 6

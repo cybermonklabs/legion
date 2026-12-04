@@ -58,6 +58,7 @@ var Packages = []string{
 	"github.com/sjawhar/envoy/internal/bus",
 	"github.com/sjawhar/envoy/internal/cipher/api",
 	"github.com/sjawhar/envoy/internal/cipher/helper",
+	"github.com/sjawhar/envoy/internal/cipher/natscallout",
 	"github.com/sjawhar/envoy/internal/cipher/requests",
 	"github.com/sjawhar/envoy/internal/cipherclient",
 	"github.com/sjawhar/envoy/internal/cmdtest",

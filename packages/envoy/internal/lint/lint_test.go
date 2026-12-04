@@ -97,6 +97,7 @@ var deletedTests = []deletedTest{
 	{"internal/bus/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/cipher/api/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/cipher/helper/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
+	{"internal/cipher/natscallout/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/cipher/requests/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/cipherclient/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/cmdtest/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
