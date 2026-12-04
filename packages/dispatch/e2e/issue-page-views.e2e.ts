@@ -1506,12 +1506,16 @@ test("A9 the heading line under the view row names the group at the column's top
           // page scrolled back by the push, as A1 reads it (`controlTargets`), and the line must
           // still name the same group there.
           const pushed = await settledValue("how far the heading line is pushed", () =>
-            headingLine(page, named).evaluate((line) => {
-              const shift = /translateY\((-?[\d.]+)px\)/.exec(
-                (line as HTMLElement).style.transform
-              );
-              return shift === null ? 0 : Number(shift[1]);
-            })
+            // The line is the first element that carries its group's id: a block inside it, such
+            // as Verification's group's own line, carries it too.
+            headingLine(page, named)
+              .first()
+              .evaluate((line) => {
+                const shift = /translateY\((-?[\d.]+)px\)/.exec(
+                  (line as HTMLElement).style.transform
+                );
+                return shift === null ? 0 : Number(shift[1]);
+              })
           );
           if (pushed < 0) {
             await scrollDocumentTo(
