@@ -2622,8 +2622,7 @@ DAEMON_STAMPED_GATE_SCRIPT = (
 # neither, so a cached pass would say nothing about the text as it now stands.
 TEXT_CHECK_JOB = "text-checks"
 TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
-TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
-# The modules whose text checks the job runs, in the order its steps run them: each step's
+# The modules whose text checks the job runs, in the order its steps queue them: each step's
 # name carries the module path, so the path is written once and the name is built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
@@ -2749,9 +2748,42 @@ LOADTEST_CLUSTER = "Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl
 # The step of envoy-go-checks that runs the scan tests of approve-check's session, which spawn
 # scripts/approve/scan.ts.
 SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispatch, no stack)"
-# The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
-# and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
+# The pool a job's steps queue independent commands through, each step's command running beside
+# the others on the runner's cores (.github/ci-notes/ci.md#the-harness-pool).
+HARNESS_POOL = ".github/scripts/harness-pool.sh"
+# The step that waits for the commands a job queued through HARNESS_POOL and is the verdict on
+# them; envoy-go-checks, the test job, envoy-session-stall and text-checks each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+
+
+def pooled(workdir, name, command, minutes=None):
+    """The run: of a step in `workdir` that queues `command` in the job's pool as the entry `name`:
+    HARNESS_POOL's path from that directory (as darwin_vet_script writes BUILD_TAGS's), `start`,
+    `--minutes <n>` where the command has a bound of its own (what a step's timeout-minutes was),
+    the name and the command. The name is one word with no quote, so a reader cuts it off the line
+    at its spaces (go-test-step-expansion.py's go_command); a gotestsum command's entry is the name
+    of its jsonl file. A pooled go command is outside the simple form check-ci-filters.sh reduces,
+    so its step is pinned whole (pinned_step) to this text."""
+    if not re.fullmatch(r"[^\s'\"\\]+", name):
+        raise ValueError(f"the pool entry name {name!r} is not one word with no quote")
+    up = "/".join([".."] * len(Path(workdir).parts))
+    bound = f"--minutes {minutes} " if minutes is not None else ""
+    return f"{up + '/' if up else ''}{HARNESS_POOL} start {bound}{name} {command}"
+
+
+def harness_pool_reads(job):
+    """What every gate of a job that queues commands through HARNESS_POOL reads: the pool, whose
+    wait step is the verdict on them, the stamper it starts beside each, and the action that keeps
+    the stamper's record. A change to any of them must start the job."""
+    wait = at(job, HARNESS_POOL_WAIT_STEP)
+    return reads(
+        (HARNESS_POOL, f"{wait}, the verdict on each command a step above it queues through it"),
+        (".github/scripts/harness_line_times.py",
+         f"{wait}: {HARNESS_POOL} starts it beside each command it runs, on that command's log"),
+        (".github/actions/harness-times-upload/**", at(job, "Upload the harness case times")),
+    )
+
+
 # The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
 # envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
 GO_CPU_START = "Record the runner's facts and start its CPU sample"

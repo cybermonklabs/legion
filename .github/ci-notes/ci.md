@@ -3153,7 +3153,15 @@ the first four hold every slot: the one that generates en_US.UTF-8 where the run
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
 fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks queues
+its six `go test` calls, each through gotestsum into its own events file, which no other call
+writes: the three modules' text checks, the Dispatch API's source guards and the supervise
+table's two pure pins after setup-go and the gotestsum install, and the tools module's tests
+after the jj install and the step that points origin/main at the commit TestRegistryMoves reads.
+Those three setup steps and that one stay plain steps: a pooled call takes the PATH the steps
+before its own left, and the origin/main step's fetch is the job's one fetch with a depth. The
+wait comes before the job's upload of the go test events, since a call's events file is whole
+only once the call has ended.
 
 Each job that queues harnesses also keeps a record of when each line of each harness's log was
 written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
