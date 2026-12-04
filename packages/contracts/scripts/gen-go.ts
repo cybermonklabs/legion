@@ -31,6 +31,9 @@ import {
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
+  EPOCH_NOT_RAISED_CODE,
+  FENCE_BUSY_CODE,
+  FENCE_NOT_CHECKED_CODE,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   ID_AMBIGUOUS,
@@ -51,6 +54,7 @@ import {
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
+  LEGION_EPOCH_HEADER,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
@@ -72,6 +76,7 @@ import {
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
+  ROLE_HOLDERS_CHANGED_CODE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
@@ -82,6 +87,7 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
   SPEC_CHECK_RESULT_BOUND_MS,
+  STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
@@ -976,6 +982,23 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// LegionEpochHeader is the request header a Legion daemon puts on each write, naming its project
+// and its epoch (<project>/<epoch>), which Dispatch compares with the project's fence. The codes
+// beside it are the refusals the daemon acts on: StaleEpochCode, a write below the fence or with no
+// header above 0; EpochNotRaisedCode, a write above the fence; FenceBusyCode and
+// FenceNotCheckedCode, a raise of the fence to send again after its Retry-After; and
+// RoleHoldersChangedCode, a write of an issue's role-holder set whose expected_revision is not the
+// stored set's. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}
+	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
+	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
+	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
+	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
+	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
+)
 
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should

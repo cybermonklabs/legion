@@ -133,6 +133,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", fromMemory: "the new-issue settings are the deployment's configuration, held in memory"},
 	"GET /api/v1/settings/delivery":            {target: "/api/v1/settings/delivery", statement: statementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
+	// The fence's read answers a caller that sees the project (access.Resolve), and every
+	// credential of the drive acts as P, who sees the public drive project; its statement is
+	// legion.ReadFence's, the one read of the fence's row.
+	"GET /api/v1/projects/{key}/legion/fence": {target: "/api/v1/projects/$project/legion/fence",
+		statement: statementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
 		volatile: []volatileMember{{"computed_at", readTime}}},
 	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",

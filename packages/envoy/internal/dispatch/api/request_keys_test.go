@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -770,7 +772,8 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 
 // A holder that was only slow - its lease lapsed while it held its write open - loses its key to
 // the repeat past the lease, which runs the request and commits its write. The slow holder's commit
-// is then refused and its write rolls back, so the request is written once.
+// is then refused and its write rolls back before its COMMIT (store.RolledBackBeforeCommit), so the
+// request is written once.
 func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	t.Parallel()
 	holding := make(chan struct{})
@@ -808,8 +811,9 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
-		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
+	var rolledBack *store.RolledBackBeforeCommit
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.As(err, &rolledBack) || rolledBack.Err != errRequestKeyTakenOver {
+		t.Fatalf("the slow holder's commit = %v, want %v rolled back before its COMMIT", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
 		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
@@ -1016,9 +1020,24 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
+//
+// A raise of the Legion fence (routeRow.RaisesFence, fenceRaiseRoutes) checks its caller before
+// the keyed layer, so that no caller but the project's own daemon is answered from a key the
+// daemon's raise holds (refuseFenceRaiseByAnother). The person's
+// write is answered 403 FENCE_WRITER there, its key never judged; the walk then sends the same key
+// as the caller that may raise, the daemon of a project the server holds (fenceDaemonToken), whose
+// project check passes, with an epoch the raise's body check passes (refuseFenceInput), and that
+// write is held to keyedMethod as every other row's is. The walk must meet both raise rows.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	const raiseProject, daemonToken = "RAISE", "the-keyed-walk-daemon-token"
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": raiseProject, "name": raiseProject}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", raiseProject, created.Code, created.Body.String())
+	}
+	daemon := newBrokerCaller(t)
+	rig.broker.Says(daemonToken, fenceDaemonToken(daemon.jkt, raiseProject))
+	raises := 0
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
@@ -1028,12 +1047,18 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		if union {
 			body = probe
 		}
+		if route.RaisesFence {
+			body = `{"epoch":1}`
+		}
 		target := route.Pattern
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
 			if union && name == member {
 				// A union keyed by a mark's kind reads the kind from the path where it holds one.
 				value = arm
+			}
+			if route.RaisesFence && name == "key" {
+				value = raiseProject
 			}
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
@@ -1042,13 +1067,25 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		response := rig.serve(request)
+		if route.RaisesFence {
+			raises++
+			if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.FenceWriter.Name() {
+				t.Errorf("%s %s as a person: status=%d body=%.200s, want 403 %s before the keyed layer judges the key",
+					route.Method, route.Pattern, response.Code, response.Body.String(), apicode.FenceWriter.Name())
+			}
+			request = daemon.presenting(t, route.Method, target, daemonToken, json.RawMessage(body))
+			request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
+			response = rig.serve(request)
+		}
 		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
 				route.Method, route.Pattern, response.Code, response.Body.String())
 		}
+	}
+	if raises != len(fenceRaiseRoutes) {
+		t.Errorf("the walk met %d raise rows of the Legion fence, want %d (%v)", raises, len(fenceRaiseRoutes), fenceRaiseRoutes)
 	}
 }
 

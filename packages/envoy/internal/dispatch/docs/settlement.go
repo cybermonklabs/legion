@@ -481,9 +481,12 @@ func (st *settlement) roomRefusedUpdate() bool {
 	return instance != nil && instance.issueCloseStarted.Load()
 }
 
-// commitFailed ends a settlement whose commit returned an error. Its outcome is unknown, and the
-// room's cursor took in the versions it appended (commitSettlement), so a room it stored any
-// update of fails too, and reloads the durable document whichever way the commit went.
+// commitFailed ends a settlement whose commit returned an error. Where a step refused the commit
+// before its COMMIT (store.RolledBackBeforeCommit), the transaction is known to have rolled back:
+// commitSettlement has set the room's cursor back and reports advanced false, so the settlement
+// ends as one that failed before its commit (abandon). Any other error leaves the outcome unknown,
+// and the room's cursor took in the versions it appended (commitSettlement), so a room it stored
+// any update of fails too, and reloads the durable document whichever way the commit went.
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
 		st.service.failRoom(st.room, err)

@@ -1,0 +1,42 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Auth: authAny,
+		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
+			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +
+			"its first write. Only that daemon raises it, with a credential that proves the session " +
+			"legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller is 403 " +
+			"FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. An epoch at or below the fence " +
+			"changes nothing and answers the fence at once. A higher epoch returns once every transaction of the " +
+			"project that passed its check under an older epoch has committed or rolled back, and answers the fence " +
+			"as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that " +
+			"wait passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
+			"process of a build that does not check the fence may still serve: neither changes the fence, and a " +
+			"repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. " +
+			"Every other write of the daemon, to an issue of its own project or of another one, carries " +
+			"Legion-Epoch: <project>/<epoch>, which Dispatch compares with this fence before the write has any " +
+			"effect and again before each of its transactions commits: 409 STALE_EPOCH below it, or with none once " +
+			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
+			"another project.",
+		Handler:  s.putLegionFence,
+		Resource: "fence", Kind: kindSingleton,
+		Body:  requestBody{Kind: bodyJSON, Type: putLegionFenceInput{}},
+		Shape: routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
+		Scope: scopeProject, ProjectOf: projectPathProject,
+		RaisesFence: true,
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal,
+			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},
+			{Condition: apicode.FenceEpochInvalid, Code: apicode.FenceInput},
+			{Condition: apicode.FenceGateHeld, Code: apicode.FenceBusy},
+			{Condition: apicode.FenceUncheckedBuildServes, Code: apicode.FenceNotChecked},
+		},
+	}
+})

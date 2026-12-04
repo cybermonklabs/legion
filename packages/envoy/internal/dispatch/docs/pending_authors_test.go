@@ -801,6 +801,21 @@ func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	return errors.New("injected commit refusal")
 }
 
+// beginRefusedAtItsStep begins a transaction on service's pool that a step refuses just before its
+// COMMIT (store.WithFenceStep), as the Legion fence's step refuses a deposed daemon's write: its
+// Commit rolls it back and answers a *store.RolledBackBeforeCommit. The test's end rolls back one
+// it did not commit.
+func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
+	t.Helper()
+	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
+	tx, err := service.store.Pool.Begin(store.WithFenceStep(context.Background(), refuse))
+	if err != nil {
+		t.Fatalf("begin the write: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
 // An upload whose commit fails leaves its room's record of the updates it holds exactly as it was,
 // folded run included, and deletes no pending author: the record moves only with a commit that
 // deleted the rows. A later upload that commits still deletes exactly the rows that record covers.
@@ -881,6 +896,147 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded again on task A.\n", uploader)
 	if owed := pendingAuthorRows(t, database, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after the upload that committed = %+v, want none: it was made on the stored document, which holds every append", owed)
+	}
+}
+
+// A commit that a step refused before its COMMIT (a *store.RolledBackBeforeCommit, as the Legion
+// fence's step refuses one) is known to have rolled back, which a commit that failed otherwise is
+// not: the room the write was made on, whose cursor the commit advanced through the write's version
+// before it committed (takeRoomCursors), stands where it stood and holds its text, no room fails,
+// and the write's slot is released. A commit that failed otherwise still fails the room, which
+// reloads the durable document (TestFailedLiveWritesReloadTheDurableDocument).
+func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fails bool
+	}{
+		{name: "refused before its COMMIT"},
+		{name: "failed at its COMMIT", fails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			// The test hooks count each room failure (RoomCounters.RoomFailures).
+			service.hooks = newTestHooks()
+			seedServiceText(t, service, artifactID, "before")
+			ctx := context.Background()
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			live := service.srv.GetDoc(artifactID)
+			cursor := service.cursorOf(live)
+			if cursor == nil {
+				t.Fatal("the room keeps no cursor")
+			}
+			through, above := cursor.held()
+			var tx pgx.Tx
+			if row.fails {
+				plain, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the write: %v", err)
+				}
+				defer plain.Rollback(ctx)
+				tx = refusedCommitTx{Tx: plain}
+			} else {
+				tx = beginRefusedAtItsStep(t, service)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				t.Fatalf("apply the write: %v", err)
+			}
+			write := ledger.live[artifactID]
+			if write == nil || write.point.cursor != cursor || len(write.versions) == 0 {
+				t.Fatal("the write appended no update on the room's own fork, so its commit advances no cursor of the room")
+			}
+			err := ledger.Commit(ctx)
+			counters, countErr := service.RoomCounters(artifactID)
+			if countErr != nil {
+				t.Fatalf("read the room's counters: %v", countErr)
+			}
+			if row.fails {
+				if err == nil || errors.As(err, new(*store.RolledBackBeforeCommit)) || counters.RoomFailures != 1 {
+					t.Fatalf("the commit answered %v and failed %d rooms, want its failure and the room failed", err, counters.RoomFailures)
+				}
+				return
+			}
+			if !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+				t.Fatalf("the commit answered %v, want the step's refusal", err)
+			}
+			if counters.RoomFailures != 0 {
+				t.Fatalf("the refused commit failed %d rooms, want none", counters.RoomFailures)
+			}
+			if gotThrough, gotAbove := cursor.held(); gotThrough != through || !slices.Equal(gotAbove, above) {
+				t.Fatalf("the room's cursor holds every update through %d and %v after the refused commit, want %d and %v as before it",
+					gotThrough, gotAbove, through, above)
+			}
+			if !write.finished {
+				t.Fatal("the refused write still holds its room's slot")
+			}
+			if service.srv.GetDoc(artifactID) != live {
+				t.Fatal("the room was replaced after the refused commit")
+			}
+			if text, err := service.Text(ctx, artifactID); err != nil || text != "before\n" {
+				t.Fatalf("the live document reads %q (%v) after the refused commit, want %q as before it", text, err, "before\n")
+			}
+		})
+	}
+}
+
+// A browser's append waits on the document's advisory lock while a transaction of this process
+// writes the same document, and takes that lock the instant the transaction drops it. A step that
+// refuses the transaction before its COMMIT rolls it back, which drops the lock with nothing
+// written, and the cursor its commit advanced (takeRoomCursors) is set back before that rollback
+// (store.WithStepRefused), while the lock is still held. So a browser's append made in the moment
+// after the rollback (afterRefusedCommit), before the refused write has even released its slot,
+// finds its room's cursor at the head the rollback left, is stored, and fails no room. Set back
+// after the rollback instead, the append read a cursor past the head, was refused as a replaced
+// history and failed the room.
+func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	// The test hooks count each room failure (RoomCounters.RoomFailures).
+	service.hooks = newTestHooks()
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	ctx := context.Background()
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	appended := false
+	service.afterRefusedCommit = func(room string) {
+		if room != artifactID || appended {
+			return
+		}
+		appended = true
+		// The lock's next holder, in the window it takes it in: the refused write's transaction
+		// has rolled back and its slot is still held.
+		requireRoomStillWrites(t, service, artifactID, 1)
+	}
+	joined, ledger := service.Join(ctx, beginRefusedAtItsStep(t, service))
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
+		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
+	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+		t.Fatalf("an agent's edit into the resident room: %v", err)
+	}
+	if err := ledger.Commit(ctx); !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+		t.Fatalf("the agent's commit answered %v, want the step's refusal", err)
+	}
+	if !appended {
+		t.Fatal("nothing appended between the refused write's rollback and the release of its slot, so nothing here is tested")
+	}
+	counters, err := service.RoomCounters(artifactID)
+	if err != nil {
+		t.Fatalf("read the room's counters: %v", err)
+	}
+	if counters.RoomFailures != 0 {
+		t.Fatalf("%d rooms failed around the refused write, want none", counters.RoomFailures)
+	}
+	stored := storedMarkdown(t, service.store, artifactID)
+	if !strings.Contains(stored, "Writing again as peer 1.") || strings.Contains(stored, "Agent's paragraph.") {
+		t.Fatalf("the stored document = %q, want the browser's paragraph and not the refused write's", stored)
 	}
 }
 

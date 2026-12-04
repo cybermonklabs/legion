@@ -941,3 +941,89 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
+
+// A process registers at this build's fence protocol (FenceProtocol), which no Instance carries, so
+// neither a registration that names nothing but its build and keys nor the heartbeat that writes
+// its pruned row again reads as a build that does not check the Legion fence: the row reads 1 both
+// times, and EarlierFenceBuilds lists neither. A row at the column's default, 0, would hold every
+// raise of a project's fence at 503 FENCE_NOT_CHECKED (legion.RaiseFence), and once a fence stands
+// the database refuses its insert (migration 20261202165325_legion_fences).
+func TestAProcessRegistersTheFenceProtocol(t *testing.T) {
+	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
+	// registration's heartbeat reads.
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
+	database := storetest.Open(t)
+	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	checksTheFence := func(what string) {
+		t.Helper()
+		var protocol int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select fence_protocol from server_processes where instance = $1`, registration.ID).Scan(&protocol); err != nil {
+			t.Fatalf("read %s's fence protocol: %v", what, err)
+		}
+		if protocol != FenceProtocol {
+			t.Errorf("%s: fence_protocol %d, want this build's %d", what, protocol, FenceProtocol)
+		}
+		earlier, err := EarlierFenceBuilds(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the processes of a build that does not check the fence: %v", what, err)
+		}
+		if len(earlier) != 0 {
+			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want none", what, earlier)
+		}
+	}
+	checksTheFence("the registered row")
+
+	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
+	waitForLive(t, database, registration.ID, "a process whose row was pruned")
+	requireNotLost(t, registration, "a process whose row was pruned")
+	checksTheFence("the row written again after a prune")
+}
+
+// A row of a build before this one names no fence_protocol and reads the column's default, 0:
+// EarlierFenceBuilds lists it, by its instance and its build, live or lapsed, for as long as it is
+// in the registry, and not once it is gone (deregistered, or pruned after PruneAge). It lists no
+// row of this build.
+func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustRegister(t, database, "c1", "K0")
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
+		t.Fatalf("insert a row as the build before this one writes it: %v", err)
+	}
+	earlier := func(what string) []Process {
+		t.Helper()
+		found, err := EarlierFenceBuilds(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the processes of a build that does not check the fence: %v", what, err)
+		}
+		return found
+	}
+	for _, row := range []struct {
+		what string
+		age  time.Duration
+	}{
+		{"a live row of an earlier build", 0},
+		{"a row of an earlier build silent past the live window", LiveWindow + time.Minute},
+		{"a row of an earlier build silent past the prune age, not yet pruned", PruneAge + time.Minute},
+	} {
+		ageHeartbeat(t, database, id, row.age)
+		if found := earlier(row.what); len(found) != 1 || found[0].ID != id || found[0].Build() != "commit c0" {
+			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want %s of commit c0 alone", row.what, found, id)
+		}
+	}
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, id); err != nil {
+		t.Fatalf("prune the earlier build's row: %v", err)
+	}
+	if found := earlier("a fleet whose earlier build's row is gone"); len(found) != 0 {
+		t.Errorf("once the earlier build's row is gone, the processes of a build that does not check the fence are %+v, want none", found)
+	}
+}
