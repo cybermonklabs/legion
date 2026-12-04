@@ -1,14 +1,12 @@
 import {
   relatedCheckFormOf,
   relatedCheckSearchWords,
-  type SearchAsk,
   type Suggestions,
   type WriteAdvice,
   type WriteSuggestion,
 } from "@legion/contracts";
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
-import { askStateLines } from "./search-answer";
 
 export interface RelatedCheckContext {
   readonly project: string;
@@ -237,13 +235,16 @@ function relatedItemLines(
   }
 }
 
-function askLines(ask: SearchAsk | null | undefined): string[] {
-  try {
-    const lines = askStateLines(ask ?? undefined);
-    if (!Array.isArray(lines)) throw new Error(`unknown ask state ${String(ask?.state)}`);
-    return lines;
-  } catch (error) {
-    return [`  This client could not show where the ask stands: ${messageFor(error)}`];
+function askLines(ask: WriteSuggestion["ask"]): string[] {
+  switch (ask?.state) {
+    case "open":
+      return ["  Open: no answer yet."];
+    case "answered":
+      return ["  Answered. Open the link to read the answer."];
+    case "resolved":
+      return ["  Closed. Open the link to read the ask."];
+    default:
+      return ["  Answer state not reported. Open the link to read the ask."];
   }
 }
 
