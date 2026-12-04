@@ -33,7 +33,7 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Steps
 
-1. **Read the evidence**: the issue, `dispatch results --issue <issue>`, the pull request, and the thread of each plan task in `plan.md`.
+1. **Read the evidence**: the issue, the results recorded against its checks (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
@@ -80,7 +80,7 @@ send the command and its output to the architect's topic on your `Legion address
 
    **Declined threads:** <with no reviewer step, each bot thread step 1 declined, by node id with its reason, or none>
 
-   **Runs still going:** <each run whose check had not concluded when you read `dispatch results`, by its name with the time you read it, and that it may open more bot threads; or none>
+   **Runs still going:** <each run whose check had not concluded when you read the results in step 1, by its name with the time you read it, and that it may open more bot threads; or none>
 
    **Defects reported:** <each defect you sent, and to whom; or none>
 
