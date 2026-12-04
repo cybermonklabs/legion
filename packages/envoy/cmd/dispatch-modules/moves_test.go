@@ -665,17 +665,15 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("row 24, row 1 in a tree of the modules that prove's named rows need, which prove plants with no problem", func(t *testing.T) {
+	t.Run("row 24, row 1 in a tree of the modules that prove's named rows need, which prove plants with no problem and the inventory holds", func(t *testing.T) {
 		t.Parallel()
-		root := writeRepo(t, moduleRepo(namedRowModules(), namedRowFiles()))
+		root := proofRepo(t, namedRowModules(), namedRowFiles())
 		mustWrite(t, root)
 		_, exact := checkBoth(t, root)
 		requirePasses(t, exact)
 		renameMap(t, root, apicode, "internal/dispatch/platform/apicode")
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check)
-		gitIn(t, root, "init", "-q")
-		gitIn(t, root, "add", "-A")
 		p := mustProve(t, root)
 		if len(p.problems) > 0 {
 			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
@@ -685,6 +683,12 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
 			}
 		}
+		// The inventory, which reads the notes at the move's head, holds every row: identity's named
+		// rows among them, whose preferred paths no longer fill their role.
+		in := newProofInventory(t, p)
+		in.all(t)
+		in.report(t)
+		requireNamedGaps(t, in)
 		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
 		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
 		for _, want := range []struct {

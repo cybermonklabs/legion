@@ -26,26 +26,12 @@ type namedProofRow struct {
 	refusedBy []string
 }
 
-// namedProofRows are the named rows, with their results stated here apart from prove_rows.go's.
+// namedProofRows are the named rows whose import and file stand for no role of the notes, with
+// their results stated here apart from prove_rows.go's.
 func namedProofRows(modulePath string) []namedProofRow {
 	own := func(rel string) string { return modulePath + "/" + rel }
 	order := func(m string) string { return orderPrefix + m }
 	rows := []namedProofRow{
-		{1, "platform to internal/dispatch/retry", own("internal/dispatch/retry"), nil},
-		{1, "identity to internal/dispatch/api/apicode", own("internal/dispatch/api/apicode"), nil},
-		{1, "identity to internal/dispatch/api", own("internal/dispatch/api"), []string{order("identity")}},
-		{1, "platform to internal/dispatch/pmdoc", own("internal/dispatch/pmdoc"), nil},
-		{1, "platform to internal/dispatch/pmdoc/schemanodes", own("internal/dispatch/pmdoc/schemanodes"), []string{order("platform")}},
-		{1, "graph to internal/dispatch/legion/metrics", own("internal/dispatch/legion/metrics"), []string{order("graph")}},
-		{1, "issues to internal/dispatch/pmdoc/heavybodies", own("internal/dispatch/pmdoc/heavybodies"), nil},
-		{1, "platform to internal/dispatch/accesslog", own("internal/dispatch/accesslog"), nil},
-		{1, "platform to internal/dispatch/access", own("internal/dispatch/access"), []string{order("platform")}},
-		{1, "lib to internal/dispatch/texttrees", own("internal/dispatch/texttrees"), []string{order("lib")}},
-		{1, "platform to internal/dispatch/text", own("internal/dispatch/text"), nil},
-		{1, "app to internal/dispatch/api", own("internal/dispatch/api"), nil},
-		{1, "app to internal/dispatch/model", own("internal/dispatch/model"), nil},
-		{1, "api to internal/dispatch/model", own("internal/dispatch/model"), nil},
-		{1, "graph to internal/dispatch/model", own("internal/dispatch/model"), []string{order("graph")}},
 		{1, "lib to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{order("lib")}},
 		{1, "lib to net/http", "net/http", []string{order("lib")}},
 		{1, "lib to internal/pglisten", own("internal/pglisten"), []string{libEnvoyRule}},
@@ -63,7 +49,6 @@ func namedProofRows(modulePath string) []namedProofRow {
 		{2, "asks' family to dispatchwire", own("dispatchwire"), nil},
 		{2, "asks' family to dispatchwire/issues", own("dispatchwire/issues"), nil},
 		{2, "asks' family to dispatchwire/posts", own("dispatchwire/posts"), []string{order("asks")}},
-		{2, "outbox to dispatchwire/events", own("dispatchwire/events"), nil},
 		{2, "events/asks.go to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{wireRule}},
 		{2, "events/asks.go to internal/dispatch/zzprove/appp", own("internal/dispatch/zzprove/appp"), []string{order("asks"), wireRule}},
 		{2, "events/zz_generated.go to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{order("lib")}},
@@ -74,12 +59,6 @@ func namedProofRows(modulePath string) []namedProofRow {
 		{2, "the file beside zz_{key}.go to internal/dispatch/zzprove/projectsp", own("internal/dispatch/zzprove/projectsp"), []string{order("github")}},
 		{2, "events/zzfileonly.go to dispatchwire/issues", own("dispatchwire/issues"), []string{order(fileOnlyModule)}},
 		{2, "asks to internal/cipher/oauthwire", own("internal/cipher/oauthwire"), []string{cipherRule}},
-		{2, "asks to internal/dispatch/store/storetest", own("internal/dispatch/store/storetest"), []string{testSupportRule}},
-		{2, "going to internal/explaintest", own("internal/explaintest"), []string{testSupportRule}},
-		{2, "test support of asks to internal/dispatch/store/storetest", own("internal/dispatch/store/storetest"), nil},
-		{2, "test support of going to internal/explaintest", own("internal/explaintest"), nil},
-		{2, "use case zzalpha to internal/dispatch/usecases/zzbeta", own("internal/dispatch/usecases/zzbeta"), []string{usecasePrefix + "zzalpha"}},
-		{2, "use case zzalpha to internal/dispatch/retry", own("internal/dispatch/retry"), nil},
 		{2, "use case zzbeta to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{usecasePrefix + "zzbeta"}},
 		{2, "use case zzgroup/zzop to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{usecasePrefix + "zzgroup-zzop"}},
 		{2, "generated file of graph to internal/dispatch/zzprove/appp", own("internal/dispatch/zzprove/appp"), []string{order("graph")}},
@@ -87,11 +66,174 @@ func namedProofRows(modulePath string) []namedProofRow {
 	for _, m := range []string{"api", "asks", "documents"} {
 		contract := []string{contractPrefix + m}
 		rows = append(rows,
-			namedProofRow{2, "contract of " + m + " to internal/dispatch/api", own("internal/dispatch/api"), contract},
 			namedProofRow{2, "contract of " + m + " to net/http", "net/http", contract},
 			namedProofRow{2, "contract of " + m + " to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", contract},
 			namedProofRow{2, "contract of " + m + " to internal/dispatch/model", own("internal/dispatch/model"), nil},
 			namedProofRow{2, "contract of " + m + " to dispatchwire/issues", own("dispatchwire/issues"), nil})
+	}
+	return rows
+}
+
+// dirRole is a role of the notes that a directory fills, as the inventory reads it from the
+// checkout's notes and walk: the directory that a named row prefers for it, whether that directory
+// fills it, and fills, which says whether a directory does.
+type dirRole struct {
+	prefer    string
+	preferred bool
+	fills     func(dir string) bool
+}
+
+// roleProofRow is a named row whose import or file stands for a role of the notes: the row that it
+// prefers, its kind, whether the path that it prefers fills its role, and fits, which says whether
+// a row of the proof, with one import, is one that stands for the role: its import, or its file,
+// lies in a directory that fills the role or under the scratch root.
+type roleProofRow struct {
+	namedProofRow
+	kind      string
+	preferred bool
+	fits      func(r *proofRow) bool
+}
+
+// roleProofRows are the named rows whose import or file stands for a role of the notes, with their
+// results stated here apart from prove_rows.go's, and their roles as the inventory reads them.
+func (in *proofInventory) roleProofRows() []roleProofRow {
+	order := func(m string) []string { return []string{orderPrefix + m} }
+	dispatch := func(rel string) string { return tables.EnvoyTree + "/internal/dispatch/" + rel }
+	// target is the role of a real target that fits holds for.
+	target := func(prefer string, fits func(dir string) bool) dirRole {
+		fills := func(dir string) bool { return in.targets[dir] && fits(dir) }
+		return dirRole{prefer, fills(prefer), fills}
+	}
+	// held is the role of a package of m that is neither test support nor in the wire kit.
+	held := func(m, prefer string) dirRole {
+		return target(prefer, func(dir string) bool {
+			return in.holder(dir) == m && !tables.IsTestSupport(dir) && !under(dir, tables.WireRoot)
+		})
+	}
+	// below is the role of a package below a directory claim, with no claim of its own and not test
+	// support, whose holder fits holds for.
+	below := func(prefer string, fits func(holder string) bool) dirRole {
+		return target(prefer, func(dir string) bool {
+			_, claimed := in.dirClaims[dir]
+			holder := in.holder(dir)
+			return holder != "" && !claimed && !tables.IsTestSupport(dir) && fits(holder)
+		})
+	}
+	// support is the role of a package of test support outside Cipher's packages whose holder, ""
+	// for none, fits holds for.
+	support := func(prefer string, fits func(holder string) bool) dirRole {
+		return target(prefer, func(dir string) bool {
+			return tables.IsTestSupport(dir) && !cipherPackage(dir) && fits(in.holder(dir))
+		})
+	}
+	// claimed is the role of a directory under packages/envoy that m claims, neither test support
+	// nor in the wire kit.
+	claimed := func(m, prefer string) dirRole {
+		fills := func(dir string) bool {
+			_, envoy := tables.EnvoyRel(dir)
+			return envoy && in.dirClaims[dir] == m && !tables.IsTestSupport(dir) && !under(dir, tables.WireRoot)
+		}
+		return dirRole{prefer, fills(prefer), fills}
+	}
+	// dirs are the directory claims of real targets that are not test support.
+	var dirs []tables.ModuleClaim
+	for _, c := range in.claims {
+		if c.Kind == tables.DirectoryClaim && in.targets[c.Path] && !tables.IsTestSupport(c.Path) {
+			dirs = append(dirs, c)
+		}
+	}
+	// pair gives the roles of the two claims of dirs, a and b, of a pair of two modules that fits
+	// holds for; the paths that the rows prefer fill them where they are such a pair.
+	pair := func(preferA, preferB string, fits func(a, b tables.ModuleClaim) bool) (dirRole, dirRole) {
+		var pairs [][2]string
+		for _, a := range dirs {
+			for _, b := range dirs {
+				if a.Module != b.Module && fits(a, b) {
+					pairs = append(pairs, [2]string{a.Path, b.Path})
+				}
+			}
+		}
+		preferred := slices.Contains(pairs, [2]string{preferA, preferB})
+		role := func(i int, prefer string) dirRole {
+			return dirRole{prefer, preferred, func(dir string) bool {
+				return slices.ContainsFunc(pairs, func(p [2]string) bool { return p[i] == dir })
+			}}
+		}
+		return role(0, preferA), role(1, preferB)
+	}
+	// starts says whether short's path is the start of long's text and is not above it.
+	starts := func(short, long tables.ModuleClaim) bool {
+		return long.Path != short.Path && strings.HasPrefix(long.Path, short.Path) && !strings.HasPrefix(long.Path, short.Path+"/")
+	}
+	// from is a row from who whose import stands for role.
+	from := func(run int, kind, who string, role dirRole, refusedBy []string) roleProofRow {
+		rel, _ := tables.EnvoyRel(role.prefer)
+		return roleProofRow{namedProofRow{run, who + " to " + rel, in.own(role.prefer), refusedBy}, kind, role.preferred, func(r *proofRow) bool {
+			dir, own := in.packageDir(r.Imports[0])
+			return strings.HasPrefix(r.Name, who+" to ") && own && (role.fills(dir) || under(dir, scratchRoot))
+		}}
+	}
+
+	lib, api, model := held("lib", dispatch("retry")), held("api", dispatch("api")), held("model", dispatch("model"))
+	idInner, idOuter := pair(dispatch("api/apicode"), dispatch("api"), func(inner, outer tables.ModuleClaim) bool {
+		return holds(outer, inner) && in.reaches("identity", inner.Module) && !in.reaches("identity", outer.Module)
+	})
+	pfInner, pfOuter := pair(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), func(inner, outer tables.ModuleClaim) bool {
+		return holds(outer, inner) && in.reaches("platform", outer.Module) && !in.reaches("platform", inner.Module)
+	})
+	pfShort, pfLong := pair(dispatch("access"), dispatch("accesslog"), func(short, long tables.ModuleClaim) bool {
+		return starts(short, long) && in.reaches("platform", long.Module) && !in.reaches("platform", short.Module)
+	})
+	libShort, libLong := pair(dispatch("text"), dispatch("texttrees"), func(short, long tables.ModuleClaim) bool {
+		return starts(short, long) && in.reaches("platform", short.Module) && !in.reaches("lib", long.Module)
+	})
+	graphBelow := below(dispatch("legion/metrics"), func(holder string) bool { return !in.reaches("graph", holder) })
+	issuesBelow := below(dispatch("pmdoc/heavybodies"), func(holder string) bool { return holder != "issues" && in.reaches("issues", holder) })
+	storetest := support(dispatch("store/storetest"), func(holder string) bool { return holder != "" && in.reaches("asks", holder) })
+	explaintest := support(tables.EnvoyTree+"/internal/explaintest", func(holder string) bool { return holder == "" })
+	// zzbeta is the use case zzbeta, directly under a directory that usecases claims.
+	usecases := claimed("usecases", dispatch("usecases"))
+	zzbeta := dirRole{usecases.prefer + "/zzbeta", usecases.preferred, func(dir string) bool {
+		return path.Base(dir) == "zzbeta" && usecases.fills(path.Dir(dir))
+	}}
+	// outbox's row stands for a directory that platform claims by its file, which it writes under
+	// that directory, and imports the wire kit's events.
+	outbox, events := claimed("platform", dispatch("outbox")), in.own(tables.WireRoot+"/events")
+	eventsRow := roleProofRow{namedProofRow{2, path.Base(outbox.prefer) + " to dispatchwire/events", events, nil}, kindEvents, outbox.preferred, func(r *proofRow) bool {
+		for dir := path.Dir(r.File); dir != "."; dir = path.Dir(dir) {
+			if outbox.fills(dir) || dir == scratchRoot {
+				return r.Imports[0] == events
+			}
+		}
+		return false
+	}}
+
+	rows := []roleProofRow{
+		from(1, kindLibPlatform, "platform", lib, nil),
+		from(1, kindNest, "identity", idInner, nil),
+		from(1, kindNest, "identity", idOuter, order("identity")),
+		from(1, kindNest, "platform", pfOuter, nil),
+		from(1, kindNest, "platform", pfInner, order("platform")),
+		from(1, kindBelow, "graph", graphBelow, order("graph")),
+		from(1, kindBelow, "issues", issuesBelow, nil),
+		from(1, kindStarts, "platform", pfLong, nil),
+		from(1, kindStarts, "platform", pfShort, order("platform")),
+		from(1, kindStarts, "lib", libLong, order("lib")),
+		from(1, kindStarts, "platform", libShort, nil),
+		from(1, kindLegacy, "app", api, nil),
+		from(1, kindLegacy, "app", model, nil),
+		from(1, kindLegacy, "api", model, nil),
+		from(1, kindLegacy, "graph", model, order("graph")),
+		eventsRow,
+		from(2, kindTestSupport, "asks", storetest, []string{testSupportRule}),
+		from(2, kindTestSupport, "going", explaintest, []string{testSupportRule}),
+		from(2, kindTestSupport, "test support of asks", storetest, nil),
+		from(2, kindTestSupport, "test support of going", explaintest, nil),
+		from(2, kindUsecase, "use case zzalpha", zzbeta, []string{usecasePrefix + "zzalpha"}),
+		from(2, kindUsecase, "use case zzalpha", lib, nil),
+	}
+	for _, m := range []string{"api", "asks", "documents"} {
+		rows = append(rows, from(2, kindContract, "contract of "+m, api, []string{contractPrefix + m}))
 	}
 	return rows
 }
@@ -166,6 +308,13 @@ func (in *proofInventory) gap(kind, format string, args ...any) {
 func (in *proofInventory) own(dir string) string {
 	rel, _ := tables.EnvoyRel(dir)
 	return in.p.repo.modulePath + "/" + rel
+}
+
+// packageDir gives the directory under packages/envoy of an import of this Go module, and false for
+// another import.
+func (in *proofInventory) packageDir(imp string) (string, bool) {
+	rel, ok := strings.CutPrefix(imp, in.p.repo.modulePath+"/")
+	return tables.EnvoyTree + "/" + rel, ok
 }
 
 func (in *proofInventory) reaches(m, n string) bool {
@@ -436,13 +585,23 @@ func (in *proofInventory) fileOnly() {
 }
 
 // named: each named row, with its literal in the row table and the expected set that
-// namedProofRows states; and the baseline row.
+// namedProofRows and roleProofRows state: under the name and with the import that the row prefers
+// where the path it prefers fills its role, and else as a row of its run and kind that its role
+// fits; and the baseline row.
 func (in *proofInventory) named() {
 	byName := map[string]*proofRow{}
 	for _, r := range in.p.rows() {
 		byName[r.Name] = r
 	}
-	for _, n := range namedProofRows(in.p.repo.modulePath) {
+	exact := namedProofRows(in.p.repo.modulePath)
+	for _, n := range in.roleProofRows() {
+		if n.preferred {
+			exact = append(exact, n.namedProofRow)
+		} else {
+			in.roleRow(n)
+		}
+	}
+	for _, n := range exact {
 		r, ok := byName[n.name]
 		switch {
 		case !ok:
@@ -473,6 +632,27 @@ func (in *proofInventory) named() {
 			in.gap("named row", "the baseline row %q: want a literal, the line's import dropped by its exclusion and another import refused", r.Name)
 		}
 	}
+}
+
+// roleRow checks a named row whose preferred path no longer fills its role: a row of its run and
+// kind that its role fits has the literal and the expected set that the named row states.
+func (in *proofInventory) roleRow(n roleProofRow) {
+	var fitting []string
+	for _, r := range in.p.rows() {
+		if r.Run != n.run || r.Kind != n.kind || len(r.Imports) != 1 || !n.fits(r) {
+			continue
+		}
+		imp := r.Imports[0]
+		if r.Want != nil && slices.Equal(r.Want[imp], n.refusedBy) && slices.Equal(r.Expected(imp), n.refusedBy) {
+			return
+		}
+		fitting = append(fitting, fmt.Sprintf("%q, with the literal %s, expects %s", r.Name, verdict(r.Want[imp]), verdict(r.Expected(imp))))
+	}
+	if len(fitting) == 0 {
+		fitting = append(fitting, "none")
+	}
+	in.gap("named row", "the named row %q, whose preferred path no longer fills its role, has no row of run %d of the kind %s that fills the role with the literal %s and expects it; the rows that fill it: %s",
+		n.name, n.run, n.kind, verdict(n.refusedBy), strings.Join(fitting, "; "))
 }
 
 // ruleKind gives the kind of a rule's name.
@@ -693,6 +873,42 @@ func withRows(p *proof, keep func(*proofRow) bool) *proof {
 	return &copied
 }
 
+// requireNamedGaps holds that named names a gap where the proof leaves out any one row that has a
+// literal, but the baseline row, and where such a row's literal or its expected set differs.
+func requireNamedGaps(t *testing.T, in *proofInventory) {
+	t.Helper()
+	another := func(rules []string) []string {
+		if len(rules) > 0 {
+			return nil
+		}
+		return []string{"zz-another-rule"}
+	}
+	for _, r := range in.p.rows() {
+		if r.Want == nil || r.Kind == kindBaseline {
+			continue
+		}
+		imp := r.Imports[0]
+		literal, expected := *r, *r
+		literal.Want = map[string][]string{imp: another(r.Want[imp])}
+		expected.Refused, expected.Dropped = map[string][]string{imp: another(r.Expected(imp))}, nil
+		for _, edit := range []struct {
+			what string
+			row  *proofRow // nil for none
+		}{{"left out", nil}, {"with another literal", &literal}, {"with another expected set", &expected}} {
+			check := *in
+			check.gaps = nil
+			check.p = withRows(in.p, func(row *proofRow) bool { return row != r })
+			if edit.row != nil {
+				check.p.runs[r.Run-1].Rows = append(check.p.runs[r.Run-1].Rows, edit.row)
+			}
+			check.named()
+			if len(check.gapsOf("named row")) == 0 {
+				t.Errorf("with the row %q %s, the inventory names no gap of a named row", r.Name, edit.what)
+			}
+		}
+	}
+}
+
 // proofRepo writes a fixture repository for the proof, with git's repository in its root so that
 // prove lists the tracked files, and returns its root.
 func proofRepo(t *testing.T, modules map[string]*moduleSpec, files map[string]string) string {
@@ -843,6 +1059,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		in := newProofInventory(t, p)
 		in.all(t)
 		in.report(t)
+		requireNamedGaps(t, in)
 
 		for _, name := range []string{contractPrefix + "api", contractPrefix + "asks", contractPrefix + "documents"} {
 			if !slices.Contains(p.runs[1].Rules, name) {

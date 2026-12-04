@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"go/build"
-	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -95,16 +94,14 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	at := func(run int, kind, who, file, imp string, want []string, needs ...string) namedRow {
 		return namedRow{run: run, kind: kind, who: who, file: file, imp: imp, want: want, needs: needs}
 	}
-	// fromRole and atRole are from and at for an import of the package that fills a role.
-	fromRole := func(run int, kind, m, group string, t roleTarget, want []string) namedRow {
-		n := from(run, kind, m, group, t.imp, want)
-		n.needs, n.scratch = append(n.needs, t.needs...), t.scratch
-		return n
-	}
+	// atRole and fromRole are at and from for an import of the package that fills a role.
 	atRole := func(run int, kind, who, file string, t roleTarget, want []string, needs ...string) namedRow {
 		n := at(run, kind, who, file, t.imp, want, needs...)
 		n.needs, n.scratch = append(n.needs, t.needs...), t.scratch
 		return n
+	}
+	fromRole := func(run int, kind, m, group string, t roleTarget, want []string) namedRow {
+		return atRole(run, kind, m, pl.fixture(m, group), t, want, m)
 	}
 
 	// A package each of lib, api and model.
@@ -163,7 +160,7 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		from(1, kindLibPlatform, "lib", "zznamed", "./internal/pglisten", []string{libEnvoyRule}),
 		from(1, kindLibPlatform, "lib", "zznamed", "./internal/weborigin", nil),
 		from(1, kindLibPlatform, "lib", "zznamed", "./internal/clock", nil),
-		from(1, kindLibPlatform, "lib", "zznamed", "./internal/contracts", nil),
+		from(1, kindLibPlatform, "lib", "zznamed", rowImport(contractsDir), nil),
 
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/blocks", nil),
@@ -200,11 +197,12 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	for _, c := range contractPlaces {
 		file, want := pl.moduleDir(c.module, c.prefer)+"/contract/contract.go", []string{contractPrefix + c.module}
 		who := "contract of " + c.module
+		// The contract rule allows internal/dispatch/model by its path, so that row's import is no role.
 		rows = append(rows,
 			atRole(2, kindContract, who, file, apiPkg, want, c.module),
 			at(2, kindContract, who, file, httpImport, want, c.module),
 			at(2, kindContract, who, file, pgxImport, want, c.module),
-			atRole(2, kindContract, who, file, modelPkg, nil, c.module),
+			at(2, kindContract, who, file, "./internal/dispatch/model", nil, c.module),
 			at(2, kindContract, who, file, "./dispatchwire/issues", nil, c.module, "issues"))
 	}
 	return rows
@@ -220,7 +218,7 @@ func (pl *proofPlanner) planNamed() {
 		written[n.run][path.Dir(n.file)] = true
 	}
 	planted := map[string]bool{}
-	claimed := map[scratchClaim]bool{}
+	claimed := map[int]map[scratchClaim]bool{1: {}, 2: {}}
 	for _, n := range rows {
 		rel := strings.TrimPrefix(n.imp, "./")
 		name := n.who + " to " + rel
@@ -238,8 +236,8 @@ func (pl *proofPlanner) planNamed() {
 			}
 		}
 		for _, c := range n.scratch {
-			if !claimed[c] {
-				claimed[c] = true
+			if !claimed[n.run][c] {
+				claimed[n.run][c] = true
 				pl.scratchNote(n.run, c.module, c.path)
 			}
 		}
@@ -263,7 +261,7 @@ func (pl *proofPlanner) firstTarget(prefer string, fits func(dir string) bool) (
 	if _, real := pl.targets[prefer]; real && fits(prefer) {
 		return prefer, true
 	}
-	for _, dir := range slices.Sorted(maps.Keys(pl.targets)) {
+	for _, dir := range pl.targetDirs {
 		if fits(dir) {
 			return dir, true
 		}
@@ -300,7 +298,7 @@ func (pl *proofPlanner) belowTarget(prefer string, fits func(holder string) bool
 // none, fits holds for: prefer where it is one, else the first, sorted, else fallback.
 func (pl *proofPlanner) supportTarget(prefer string, fits func(holder string) bool, fallback roleTarget) roleTarget {
 	if dir, ok := pl.firstTarget(prefer, func(dir string) bool {
-		return tables.IsTestSupport(dir) && !under(dir, tables.EnvoyTree+"/internal/cipher") && !under(dir, tables.EnvoyTree+"/internal/ciphertoken") && fits(pl.holder(dir))
+		return tables.IsTestSupport(dir) && !cipherPackage(dir) && fits(pl.holder(dir))
 	}); ok {
 		return realTarget(dir)
 	}
@@ -329,7 +327,7 @@ func (pl *proofPlanner) nestTargets(preferInner, preferOuter, innerModule, outer
 // root, which the row's run adds.
 func (pl *proofPlanner) prefixTargets(preferShort, preferLong, shortModule, longModule string, fits func(short, long string) bool) (roleTarget, roleTarget) {
 	short, long, ok := pl.claimPair(preferShort, preferLong, func(short, long tables.ModuleClaim) bool {
-		return strings.HasPrefix(long.Path, short.Path) && !under(long.Path, short.Path) && fits(short.Module, long.Module)
+		return startsBeside(short.Path, long.Path) && fits(short.Module, long.Module)
 	})
 	if ok {
 		return realTarget(short.Path), realTarget(long.Path)
@@ -340,22 +338,26 @@ func (pl *proofPlanner) prefixTargets(preferShort, preferLong, shortModule, long
 	return roleTarget{rowImport(shortDir), needs, scratch}, roleTarget{rowImport(longDir), needs, scratch}
 }
 
+// startsBeside says whether short, a path, is the start of long's text and is not above it.
+func startsBeside(short, long string) bool {
+	return strings.HasPrefix(long, short) && !under(long, short)
+}
+
 // claimPair gives two directory claims of two modules, a and b, each the directory of a real
 // target that is not test support, that fits holds for: the claims of preferA and preferB where it
 // holds for them, else the first such pair of the notes, or false where none is.
 func (pl *proofPlanner) claimPair(preferA, preferB string, fits func(a, b tables.ModuleClaim) bool) (tables.ModuleClaim, tables.ModuleClaim, bool) {
-	usable := func(c tables.ModuleClaim) bool {
-		_, real := pl.targets[c.Path]
-		return c.Kind == tables.DirectoryClaim && real && !tables.IsTestSupport(c.Path)
+	var dirs []tables.ModuleClaim
+	for _, c := range pl.claims {
+		if _, real := pl.targets[c.Path]; c.Kind == tables.DirectoryClaim && real && !tables.IsTestSupport(c.Path) {
+			dirs = append(dirs, c)
+		}
 	}
 	var firstA, firstB tables.ModuleClaim
 	found := false
-	for _, a := range pl.claims {
-		if !usable(a) {
-			continue
-		}
-		for _, b := range pl.claims {
-			if a.Module == b.Module || !usable(b) || !fits(a, b) {
+	for _, a := range dirs {
+		for _, b := range dirs {
+			if a.Module == b.Module || !fits(a, b) {
 				continue
 			}
 			if a.Path == preferA && b.Path == preferB {
@@ -414,8 +416,7 @@ func (pl *proofPlanner) starts() {
 		for _, q := range pl.claims {
 			_, pIn := tables.EnvoyRel(p.Path)
 			_, qIn := tables.EnvoyRel(q.Path)
-			if !pIn || !qIn || p.Kind != tables.DirectoryClaim || q.Kind != tables.DirectoryClaim || p.Module == q.Module ||
-				q.Path == p.Path || !strings.HasPrefix(q.Path, p.Path) || strings.HasPrefix(q.Path, p.Path+"/") {
+			if !pIn || !qIn || p.Kind != tables.DirectoryClaim || q.Kind != tables.DirectoryClaim || p.Module == q.Module || !startsBeside(p.Path, q.Path) {
 				continue
 			}
 			pl.twoPackages(kindStarts, fmt.Sprintf("the paths %s and %s", p.Path, q.Path), "zzstarts", p, q)
@@ -450,7 +451,7 @@ func (pl *proofPlanner) twoPackages(kind, what, group string, a, b tables.Module
 // order rule; where every other module's closure holds the owner, from another module, and for test
 // support also from a fixture of test support.
 func (pl *proofPlanner) below() {
-	for _, dir := range slices.Sorted(maps.Keys(pl.targets)) {
+	for _, dir := range pl.targetDirs {
 		owner := pl.holder(dir)
 		if _, claimed := pl.dirClaims[dir]; owner == "" || claimed {
 			continue

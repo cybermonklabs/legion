@@ -49,6 +49,8 @@ type proofPlanner struct {
 	// targets are the real targets, each a package that Go can import (a non-test .go file and a
 	// package clause other than main), with its package name.
 	targets map[string]string
+	// targetDirs are the directories of targets, sorted.
+	targetDirs []string
 	// notTargets give the reason that a walked package is no target.
 	notTargets map[string]string
 	// includes caches whether a target holds a non-test file that a build context includes.
@@ -86,6 +88,7 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 			pl.targets[pkg.Dir] = name
 		}
 	}
+	pl.targetDirs = slices.Sorted(maps.Keys(pl.targets))
 	for _, dir := range slices.Sorted(maps.Keys(pl.notTargets)) {
 		if pl.holder(dir) != "" {
 			pl.leftOut = append(pl.leftOut, leftOut{dir, pl.notTargets[dir]})
@@ -235,7 +238,6 @@ func (pl *proofPlanner) fixture(m, group string) string {
 	return scratchDir(m) + "/" + group + "/" + group + ".go"
 }
 
-// importPath gives the import path of a directory under packages/envoy (envoyImportPath).
 func (pl *proofPlanner) importPath(dir string) string {
 	return envoyImportPath(pl.repo.modulePath, dir)
 }

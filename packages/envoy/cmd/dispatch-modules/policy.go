@@ -110,7 +110,7 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 	if p.inWireRule(file) && !p.wireAllows(imp) {
 		refused = append(refused, wireRule)
 	}
-	if rel, _ := tables.EnvoyRel(target); own && (under(rel, "internal/cipher") || under(rel, "internal/ciphertoken")) {
+	if own && cipherPackage(target) {
 		refused = append(refused, cipherRule)
 	}
 	if own && p.importable[target] && tables.IsTestSupport(target) && !tables.IsTestSupport(dir) {
@@ -338,3 +338,8 @@ func standard(imp string) bool {
 func pgx(imp string) bool { return strings.HasPrefix(imp, "github.com/jackc/pgx/") }
 
 func netHTTP(imp string) bool { return imp == "net/http" || strings.HasPrefix(imp, "net/http/") }
+
+// cipherPackage says whether dir, a directory under packages/envoy, is one of Cipher's packages.
+func cipherPackage(dir string) bool {
+	return under(dir, tables.EnvoyTree+"/internal/cipher") || under(dir, tables.EnvoyTree+"/internal/ciphertoken")
+}
