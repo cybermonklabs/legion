@@ -271,6 +271,55 @@ func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
 	}
 }
 
+func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	rig.driftsBy(runtime.DriftReason{
+		Kind: runtime.DriftSessionStore,
+		Text: "the session store cloudsql-iam, now postgres",
+	})
+	at := podUpdateStart.Add(-time.Hour)
+	pause := openLegionPause(t, rig.pool, at)
+	holdLegionPod(t, rig.st, pause, podUpdateIssue, at)
+	recordPodWake(t, rig.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue,
+		Role: string(role), Kind: pods.WakePause, At: at, Pause: pause})
+	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
+
+	// A claim still trying to start in the old pod prevents a round from opening.
+	rig.tick()
+	if c := rig.claimOf(role); c.UpdateRound != "" {
+		t.Fatalf("round = %q while the old pod's role has not yielded, want no round", c.UpdateRound)
+	}
+	if len(loggedLines(t, rig.logs.String(), "a project's pause holds this drifted issue's pod")) == 0 {
+		t.Fatal("the old launch did not keep the pod's pause hold")
+	}
+
+	rig.rt.OnResume = func(context.Context) error {
+		launches := rig.rt.CallsOf("Resume")
+		spec := launches[len(launches)-1].Spec
+		return &runtime.AwaitingPodRound{
+			Pod:    awaitedLocator(spec.Claim, podUpdatePod, spec.Generation),
+			Reason: "the old pod uses a different session store",
+		}
+	}
+	rig.diesRefused(role)
+	rig.tick()
+	rig.awaitRound(role, podUpdateRound)
+	if calls := rig.rt.CallsOf("ReplacePod"); len(calls) != 0 {
+		t.Fatalf("replaced the held pod before the round's bound: %+v", calls)
+	}
+
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.awaitReplacement(1, "after the owed launch and workspace check")
+	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
+		t.Fatalf("the held disk was read %+v, want one read of every head", calls)
+	}
+	if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
+		t.Fatalf("the replaced pod's hold ended %q, want deleted", end)
+	}
+}
+
 // The round over a held pod that only its own waiting launch keeps reads every head of the disk
 // first, as TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps shows, and a read that
 // finds work origin lacks, or fails, keeps the pod and its disk and ends the round. The launch still
@@ -855,7 +904,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 		rt := fake.NewRuntime()
 		rt.ScriptPodDrift(waiting.Token, runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)})
 		s := &supervision{runtime: rt, log: quietLogger()}
-		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting})
+		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, podUpdatePod, nil)
 		if drift.reading != podRead || drift.reasons.String() != podUpdateExchangeDrift {
 			t.Fatalf("groupDrift = %q, reading %d; want %q, podRead", drift.reasons, drift.reading, podUpdateExchangeDrift)
 		}
@@ -864,7 +913,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 			t.Fatalf("PodDrift was asked %+v, want the waiting claim's awaited pod %+v once", asked, waiting.AwaitsPod)
 		}
 		rt.ScriptPodGone(waiting.Token, true)
-		if drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}); drift.reading != podGone {
+		if drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, podUpdatePod, nil); drift.reading != podGone {
 			t.Fatalf("groupDrift of an awaited pod that is gone reads %d, want podGone", drift.reading)
 		}
 	})
