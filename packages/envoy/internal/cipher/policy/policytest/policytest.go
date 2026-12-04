@@ -27,8 +27,9 @@ import (
 // Prefix is the namespace every Secret sits under.
 const Prefix = "example/agent-secrets/"
 
-// Secret is the namespace secret a session asks for as name (an environment-variable name such as
-// DEEL_API_KEY), tagged with owner and tier, holding value, on the agent-secrets key.
+// Secret is the namespace secret a session asks for as name (an uppercase name such as
+// DEEL_API_KEY, or a dotted name such as github.legion), tagged with owner and tier, holding
+// value, on the agent-secrets key.
 func Secret(name, owner, tier, value string) memory.Secret {
 	return memory.Secret{
 		Name:  ID(name),
@@ -257,8 +258,8 @@ func ProfiledCurrent(t testing.TB, store secretstore.Store, file string, service
 }
 
 // AppProfile is the profile that serves the github-app secret name by its own name, as the
-// broker serves every App it releases (policy.ReasonGitHubAppNoProfile refuses one no profile
-// names): a github block on the accounts TypeSecret's github-owners tag names
+// broker serves every uppercase App it releases (policy.ReasonGitHubAppByName refuses one no
+// profile names): a github block on the accounts TypeSecret's github-owners tag names
 // (FixtureGitHubOwners), with the metadata read GitHub gives every App, and no proxy block.
 func AppProfile(name string) string {
 	return `{"name": "` + name + `", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`
@@ -296,6 +297,17 @@ func KindsFile(profiles ...string) string {
 // JSON list of kinds, after them on the line they end on.
 func KindsFileOf(kinds string, profiles ...string) string {
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `], "kinds": ` + kinds + `}`
+}
+
+// Declaring is file, a profiles file's text as ProfilesFile, KindsFile and KindsFileOf write it,
+// one JSON object, with namespaces declared in its namespaces list, as a deployment declares the
+// namespaces that are its own and no person's.
+func Declaring(file string, namespaces ...string) string {
+	quoted := make([]string, len(namespaces))
+	for i, namespace := range namespaces {
+		quoted[i] = fmt.Sprintf("%q", namespace)
+	}
+	return `{"namespaces": [` + strings.Join(quoted, ", ") + `], ` + strings.TrimPrefix(file, "{")
 }
 
 // Proxied is s with a proxy tag naming kind (policy.TagProxy), which puts it behind Cipher's proxy
