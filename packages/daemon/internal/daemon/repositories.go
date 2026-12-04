@@ -630,7 +630,7 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 		answered, err := installed(read, role, name)
 		cancel()
 		if err != nil {
-			appauth.TellStopped(ctx, w.installs, err)
+			appauth.TellStopped(ctx, err)
 		}
 		switch {
 		case err == nil:

@@ -986,6 +986,7 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	}
 	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, err)
 		return "", err
 	}
 	return lease.Token, nil
@@ -1035,7 +1036,7 @@ func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(cont
 		case appauth.NarrowingRefused(err):
 			return "", fmt.Errorf("GitHub refused the daemon's implement App the reading permissions on %s, and the daemon reads %s with no wider token: %w", repository.Owner(), repository, err)
 		default:
-			appauth.TellStopped(ctx, apps, err)
+			appauth.TellStopped(ctx, err)
 			return "", fmt.Errorf("the daemon could not mint its read-only token for %s: %w", repository, err)
 		}
 	}

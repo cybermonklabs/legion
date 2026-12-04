@@ -301,7 +301,7 @@ func (r *rateReader) pass(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			appauth.TellStopped(ctx, r.apps, err)
+			appauth.TellStopped(ctx, err)
 			r.refusedList(app, err)
 			continue
 		}
@@ -441,7 +441,7 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	}
 	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
 	if err != nil {
-		appauth.TellStopped(ctx, r.apps, err)
+		appauth.TellStopped(ctx, err)
 		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
 	}
 	if lease.Installation != installation.ID {

@@ -710,7 +710,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, s.tokens, err)
+		appauth.TellStopped(ctx, err)
 		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
