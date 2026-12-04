@@ -2,7 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,6 +102,10 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}
 	branch := task.BranchOf(issue.Key)
 	conflicts, unmerged, err := r.joinBranch(ctx, issue, branch, needs)
+	var missing *needBranchMissing
+	if errors.As(err, &missing) {
+		return r.joinCannotEnd(ctx, row, issue, task, missing)
+	}
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
@@ -122,7 +130,9 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 // or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
 // is returned by task ID. unmerged says GitHub refused as a conflict the merge of the join branch
 // into branch, which only the task's own work on branch makes: the two conflicts are told apart,
-// since the first step repairs each on another branch (workflow's joinToRepair).
+// since the first step repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a
+// need's branch, to the read of the first need's head or to the merge of a need, is a
+// *needBranchMissing naming that need.
 func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
@@ -139,12 +149,19 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 		base = needs[0].BranchOf(issue.Key)
 	}
 	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
+		if len(needs) > 0 && githubAnswered(err, http.StatusNotFound) {
+			return nil, false, &needBranchMissing{need: needs[0].Task, branch: base, err: err}
+		}
 		return nil, false, err
 	}
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
-		joined, err := ghbranch.Merge(ctx, github, repo, onto, need.BranchOf(issue.Key), message, r.privateNameRules)
+		head := need.BranchOf(issue.Key)
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, head, message, r.privateNameRules)
 		if err != nil {
+			if githubAnswered(err, http.StatusNotFound) && !mergeBaseMissing(err) {
+				return nil, false, &needBranchMissing{need: need.Task, branch: head, err: err}
+			}
 			return nil, false, err
 		}
 		if joined == ghbranch.MergeConflict {
@@ -162,4 +179,64 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 		return nil, false, err
 	}
 	return conflicts, result == ghbranch.MergeConflict, nil
+}
+
+// needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so
+// the row waits for that branch on its backoff (joinCannotEnd).
+type needBranchMissing struct {
+	need, branch string
+	err          error
+}
+
+func (e *needBranchMissing) Error() string {
+	return fmt.Sprintf("GitHub has no branch %s of the need %s: %v", e.branch, e.need, e.err)
+}
+
+func (e *needBranchMissing) Unwrap() error { return e.err }
+
+// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
+func githubAnswered(err error, status int) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == status
+}
+
+// mergeBaseMissing says whether err is GitHub's 404 to a merge whose base, not its head, it lacks
+// ("Base does not exist"): the task's own branch, which names no need.
+func mergeBaseMissing(err error) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && strings.Contains(answer.Body, "Base does not exist")
+}
+
+// taskJoinToldPrefix begins the last error of a task_branch row whose join cannot end once its
+// task's owner is told (joinCannotEnd), the one record that the notice was written, so the row's
+// next 404 tells nobody again; a try that fails for another cause between two such answers
+// replaces the last error, and the next 404 tells again.
+const taskJoinToldPrefix = "the owner is told: "
+
+// joinCannotEnd is the failure of the row of task of issue whose join waits for missing, a need's
+// branch GitHub does not have: the row tries again on its backoff, the task's step keeps its wait
+// for the join, and at the row's first such answer the issue's architect, the task's owner, is told
+// once, in a task-join-failed notice that names the task, the need and the branch.
+func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue record.Issue, task record.PlanTask, missing *needBranchMissing) error {
+	words := fmt.Sprintf("task %s of %s waits for the join of its needs: GitHub has no branch %s of its need %s", task.Task, issue.Key, missing.branch, missing.need)
+	if !strings.HasPrefix(row.LastError, taskJoinToldPrefix) {
+		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or stop the task with stop_task."}
+		if err := r.enqueueNotice(ctx, issue.Key, notice); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%s%s: %w", taskJoinToldPrefix, words, missing.err)
+}
+
+// enqueueNotice writes one notice of issue in a transaction of its own on the pool, waking its
+// lane as it commits (store.Transact).
+func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.Notice) error {
+	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	return nil
 }

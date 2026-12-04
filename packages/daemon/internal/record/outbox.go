@@ -4214,6 +4214,13 @@ func designReview(decision DecisionKind) bool {
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+//
+// `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
+// its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
+// a need's branch (the daemon's taskBranch, joinCannotEnd): the task's step waits for its join, the
+// row tries again on its backoff, and the reason names the task, the need and the branch GitHub
+// lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
+// deletes its unsent rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4226,7 +4233,7 @@ var validNoticeKinds = []NoticeKind{
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
-	OwnerStepNotice, BaseMergedNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
@@ -4242,6 +4249,10 @@ const OwnerStepNotice NoticeKind = "owner-step"
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
+
+// TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end
+// (validNoticeKinds says when it is written).
+const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
