@@ -975,8 +975,7 @@ test("a newer landed pick of the same field carries an earlier stopped pick out 
   const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
   const writes = writesOf(client);
   try {
-    const select = prioritySelects()[0] as HTMLSelectElement;
-    await user.selectOptions(select, "0");
+    await pickPriority(user, "P0");
     await stopTheLateWrite(client);
     const [stopped] = writes.rows();
     expect(stopped).toMatchObject({
@@ -989,7 +988,7 @@ test("a newer landed pick of the same field carries an earlier stopped pick out 
     window.dispatchEvent(before);
     expect(before.defaultPrevented).toBe(true);
 
-    await user.selectOptions(select, "2");
+    await pickPriority(user, "P2");
     await tick(0);
     expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
     await act(async () => newer.resolve({ ...issue, priority: 2 }));
@@ -1026,15 +1025,14 @@ test("a newer pick of the same field replaces an unsent older pick: after a relo
   const user = userEvent.setup();
   const writes = writesOf(client);
   try {
-    const select = prioritySelects()[0] as HTMLSelectElement;
-    await user.selectOptions(select, "0");
-    await user.selectOptions(select, "3");
+    await pickPriority(user, "P0");
+    await pickPriority(user, "P3");
     const older = writes.rows().find((row) => row.label === "CORE-1 set to P3");
     expect(older).toMatchObject({ sent: false, status: "queued" });
     const oldSlot = `dispatch.write:${older?.key}`;
     expect(window.sessionStorage.getItem(oldSlot)).not.toBeNull();
 
-    await user.selectOptions(select, "2");
+    await pickPriority(user, "P2");
     expect(writes.rows()).not.toContain(older);
     expect(window.sessionStorage.getItem(oldSlot)).toBeNull();
     expect(bodies(patchIssue)).toEqual([{ priority: 0 }]);
