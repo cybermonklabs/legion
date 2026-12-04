@@ -45,7 +45,8 @@ string, boolean, number and null literals; the contexts `github.event_name`, `gi
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, and under --steps an input of the called
-workflow), `steps.<id>.outputs.<name>` and `steps.<id>.outputs`, and under --jobs and --steps
+workflow), `steps.<id>.outputs.<name>`, `steps.<id>.outputs` and `steps.<id>.outcome`, and under
+--jobs and --steps
 `needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; `!`, `==`, `!=`, `&&`,
 `||` and parentheses; the functions `contains`, `toJSON` and `format`; and in job and step `if:`
 conditions the status functions `always()`, `cancelled()`, `success()` and `failure()`, with
@@ -152,8 +153,8 @@ class Refused(Exception):
 # The contexts an expression may read, whole: the event's name, the run's ref, commit and id, the
 # run attempt, token, repository and repository owner, the pull request's number, draft flag, label
 # names and base commit, the merge group's base commit, the runner's temporary directory, an input,
-# and a step's outputs or one of them; and under --jobs and --steps a needed job's result and
-# outputs, which only those modes' contexts hold. A read of anything else,
+# and a step's outputs or one of them, or its outcome; and under --jobs and --steps a needed job's
+# result and outputs, which only those modes' contexts hold. A read of anything else,
 # `github.event.pull_request` or `github.event` as a whole among them, is refused.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id"
                       r"|github\.run_attempt|github\.token|github\.repository|github\.repository_owner"
@@ -161,7 +162,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
-                      r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
+                      r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
 # reads, as .github/scripts/ci_filter_coverage.py resolves a called file's gates. GitHub reads
@@ -624,7 +625,10 @@ def run_steps(job, context, filter_outputs, base, given, run_root, fail_step=Non
                 if kept_outputs is not None:
                     outputs = {name: value for name, value in outputs.items() if name in kept_outputs}
                 job_failed = True
-        context["steps"][step_id] = {"outputs": outputs}
+        # A step's outcome, as GitHub's steps context gives it: success, failure (the --fail-step
+        # step) or skipped; a step that has not run yet reads as null.
+        context["steps"][step_id] = {"outputs": outputs,
+                                     "outcome": "failure" if ran and is_fail else "success" if ran else "skipped"}
     return started
 
 
@@ -925,7 +929,7 @@ def main():
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
                                  "merge_group": {"base_sha": args.base if args.event == "merge_group" else None}}},
             "inputs": dispatch_inputs(document, args.event, args.input),
-            "steps": {step_id: {"outputs": {}} for step_id in ids},
+            "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
         }
         evaluator = Evaluator(context)
         if args.concurrency:

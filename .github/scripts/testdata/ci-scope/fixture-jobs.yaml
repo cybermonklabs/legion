@@ -1,0 +1,35 @@
+  # Jobs that ci-router-outputs.test.sh and ci-scope.test.sh add to a copy of ci.yaml, never to
+  # ci.yaml itself, before the ci-ok job; the README beside this file says what each one proves.
+  exempt-report:
+    needs: [changes, dispatch-browser]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && needs.changes.outputs.exempt_report == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: echo exempt-report
+  pr-report:
+    needs: [changes, dispatch-browser-pr]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: echo pr-report
+  pr-only:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.typecheck == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: echo pr-only
+  no-dispatch:
+    needs: changes
+    if: github.event_name != 'workflow_dispatch' && needs.changes.outputs.typecheck == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: echo no-dispatch
+  after-no-dispatch:
+    needs: [changes, no-dispatch]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - run: echo after-no-dispatch

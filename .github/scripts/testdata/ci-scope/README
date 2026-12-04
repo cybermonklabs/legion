@@ -81,6 +81,26 @@ gh api repos/cybermonklabs/legion/pulls/7153 \
     > .github/scripts/testdata/ci-scope/pulls-page-one.json
   ```
 
+## Fixture jobs
+
+`fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-router-outputs.test.sh` and
+`ci-scope.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with `exempt-report` named
+in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to its `changes` job in the flag
+shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`).
+Each holds one rule of which jobs a request may name, read off each job's own `if:` and `needs:`:
+
+- `exempt-report`: a job `CI_OK_EXEMPT` names, which needs `dispatch-browser`, a job a request may
+  name, and starts on an output of its own with the dispatch term. A request of it is accepted and
+  starts it and `dispatch-browser`; a request of any other job leaves its output off.
+- `pr-report`: needs `dispatch-browser-pr`, whose `if:` admits no `workflow_dispatch`, so a request
+  of it is refused with `dispatch-browser-pr`'s reason.
+- `pr-only`: its `if:` admits `pull_request` alone, by a `github.event_name == 'pull_request'`
+  conjunct, so a request of it is refused with its own reason.
+- `no-dispatch`: its `if:` holds a lone `github.event_name != 'workflow_dispatch'` conjunct, so a
+  request of it is refused with its own reason.
+- `after-no-dispatch`: needs `no-dispatch`, so a request of it is refused with `no-dispatch`'s
+  reason.
+
 ## Stand-in `gh`
 
 `gh` in this directory is the one stand-in `gh` that `ci_router_outputs.py` (its run root) and the
