@@ -994,7 +994,8 @@ type Health struct {
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.
 	CICache string `json:"ci_cache,omitempty"`
-	// Error names what made the answer waiting, degraded, or unhealthy.
+	// Error names what made the answer waiting, degraded or unhealthy; a degraded answer carries
+	// each report after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

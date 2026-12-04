@@ -218,7 +218,7 @@ func listenerCopiedBuckets(ci bool) []string {
 
 // monitoredBuckets are the copied buckets the self-health monitor reads at a tick: copied, less the
 // known-session bucket while that store cannot read it (session.KnownSessions.Unreadable), a hub
-// whose users were rendered before that bucket's grant (#2643). There the server refuses and drops
+// whose users were rendered before that bucket's grant. There the server refuses and drops
 // the read, so it can find the bucket neither present nor missing: it would cost the tick
 // bucketCheckTimeout and log, every tick, the connection's `envoy nats async error` ERROR for
 // the refused publish and checkCopiedBuckets' WARN for a failed read, ten times the store's own

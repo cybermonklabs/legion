@@ -96,8 +96,8 @@ func (w *world) run(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 // A kubectl or ssh call that stops answering is ended at subprocessTimeout and blocks the proof,
-// so the command answers, refused, rather than waiting until the operator interrupts it. At
-// 7b262c2e0a the calls had no deadline and the command never returned.
+// so the command answers, refused, rather than waiting until the operator interrupts it. A call
+// with no deadline fails this test: the command would never return.
 func TestACallThatStopsAnsweringBlocksTheProofWithinItsBound(t *testing.T) {
 	saved := subprocessTimeout
 	subprocessTimeout = 200 * time.Millisecond
@@ -337,7 +337,8 @@ func bucketFlags(buckets ...string) []string {
 // exits 0: it changes nothing, so it runs no proof - the fake runner records no call - says that
 // every bucket exists, and leaves each as it was. That holds for the four buckets a listener with
 // no GitHub route copies, the single-node compose file's, named with --bucket, and for every
-// copied bucket, named by none. At 036c9e7a60 the create took the proof and refused, exit 1.
+// copied bucket, named by none. A create that takes the proof anyway fails this test: the writer
+// refuses it, exit 1.
 func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 	uri, js := server(t)
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
@@ -376,8 +377,9 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 // A create with one named bucket missing takes the whole proof: while a writer runs it refuses
 // naming it and makes nothing, and once none runs it makes the missing bucket alone. The control
 // is the same writer once every bucket exists: that create exits 0 with no proof, so the refusal
-// was the missing bucket's (at 036c9e7a60 the control fails, refused). --first-deployment, which
-// says the server holds no bucket, keeps its proof with every bucket there, and refuses.
+// was the missing bucket's (a create that takes the proof with every bucket there fails the
+// control, refused). --first-deployment, which says the server holds no bucket, keeps its proof
+// with every bucket there, and refuses.
 func TestACreateWithABucketMissingTakesTheProof(t *testing.T) {
 	uri, js := server(t)
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
@@ -414,9 +416,9 @@ func TestACreateWithABucketMissingTakesTheProof(t *testing.T) {
 
 // No inventory is a usage error, with --first-deployment as without it: an empty server is no
 // proof that no writer runs (a hub on a new disk is empty while its old clients still run), so
-// nothing would be proven. At 7b262c2e0a --first-deployment alone was accepted and created the
-// buckets with no writer proof. --this-machine alone is an inventory, of the machine the command
-// runs on; at 1160350af8 it was no flag at all.
+// nothing would be proven. A command that accepts --first-deployment alone and creates the
+// buckets with no writer proof fails this test. --this-machine alone is an inventory, of the
+// machine the command runs on, and a command that takes no such flag fails here too.
 func TestTheCommandNeedsAnInventory(t *testing.T) {
 	for _, args := range [][]string{{"create", "--nats", "nats://127.0.0.1:1"}, {"create", "--nats", "nats://127.0.0.1:1", "--first-deployment"}} {
 		code, _, stderr := runCommand(t, &world{}, nil, args...)
@@ -453,9 +455,9 @@ func fixtureSecret(tag string) string {
 // parse with that *url.Error, which the command prints as the first's fixed text. The command
 // reaches nats.go with any URL, since it sets bus.AllowRemoteEnvVar. Both connects, the normal
 // path's and --break-glass's, print the same text for each: no part of the URL, not even the host.
-// At ff9c03a4a0 the two URLs that parse printed `lookup <the credential's head>: no such host`, and
-// at 1b40766dfc a URL with white space at either end was tried ten times, a second apart, and then
-// refused with the first's text, which does not name the white space.
+// A connect that prints `lookup <the credential's head>: no such host` for the two URLs that parse
+// fails this test, and so does one that tries a URL with white space at either end ten times, a
+// second apart, and then refuses it with the first's text, which does not name the white space.
 func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 	at := string(rune(64))
 	user, head, tail := fixtureSecret("user"), fixtureSecret("head"), fixtureSecret("tail")
@@ -494,7 +496,8 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 // sh -c, judged as a host's. It refuses while a writer process runs, naming it under "this
 // machine", passes on a machine where none runs, and blocks on a query that failed, did not run to
 // its end or read no process. No ssh is run. The session bucket alone is named, so the writers are
-// the listener's names alone. At 1160350af8 there was no such flag, and every case is a usage error.
+// the listener's names alone. A command that takes no --this-machine fails every case, a usage
+// error.
 func TestThisMachineIsQueriedHereWithNoSSH(t *testing.T) {
 	uri, _ := server(t)
 	query := "sh -c " + hostQuery(fence{}.writerProcesses())
@@ -554,8 +557,8 @@ func TestThisMachineBlocksAsProcessOneOfItsNamespace(t *testing.T) {
 // --this-machine runs the real host query here: it refuses while a real stand-in named
 // envoy-listener runs, naming its pid, and passes once the stand-in has ended. The query is the
 // one --host sends (TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds), and only
-// the stand-in's own line is judged, since this machine may run writers of its own. At 1160350af8
-// the flag did not exist and the run was a usage error.
+// the stand-in's own line is judged, since this machine may run writers of its own. A command that
+// takes no --this-machine fails this test with a usage error.
 func TestThisMachineRefusesARealWriterProcessUntilItEnds(t *testing.T) {
 	uri, _ := server(t)
 	writer := startStandIn(t, "envoy-listener")
@@ -578,7 +581,8 @@ func TestThisMachineRefusesARealWriterProcessUntilItEnds(t *testing.T) {
 // another machine: it connects to such a server rather than refusing it as bus.Connect refuses a
 // non-loopback server by default (ENVOY_ALLOW_REMOTE_NATS). The control is bus.Connect itself with
 // the process environment, which refuses the same URL. The .invalid name never resolves, so the
-// command's connect fails, for its own reason, not the refusal's. At 7b262c2e0a it was refused.
+// command's connect fails, for its own reason, not the refusal's. A command that refuses a
+// non-loopback server as bus.Connect does fails this test.
 func TestTheCommandReachesAServerOnAnotherMachine(t *testing.T) {
 	const remote = "nats://envoy-buckets-test.invalid:4222"
 	if _, err := bus.Connect([]string{remote}); !errors.Is(err, bus.ErrRemoteNATS) {
@@ -594,8 +598,8 @@ func TestTheCommandReachesAServerOnAnotherMachine(t *testing.T) {
 // The command takes its replies under its own inbox prefix (InboxPrefix), so a NATS user granted
 // subscribe on _INBOX_envoy_buckets.> alone - the deployment's buckets user - can run it: here it
 // creates a bucket through that user. The control is the same user on a connection with nats.go's
-// default _INBOX prefix, which gets no JetStream answer: the grant bites. At 7b262c2e0a the
-// command used the default prefix and failed as the control does.
+// default _INBOX prefix, which gets no JetStream answer: the grant bites. A command that takes its
+// replies on the default prefix fails this test as the control does.
 func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, InboxPrefix+".>"), []string{"-js"}, false)
@@ -641,8 +645,8 @@ func grantConfig(t *testing.T, public string, publish, subscribe []string, unres
 // A NATS user granted exactly Grant() - the deployment's buckets user - runs every step the command
 // has, against a real server, with no refusal: create --first-deployment, check, recreate and
 // create. The control removes one subject at a time from the grant and runs the step that needs
-// it, which is refused, and the test names the subject. At 7b262c2e0a no such grant existed, and
-// the command's default _INBOX prefix was refused by any user granted its own inbox alone.
+// it, which is refused, and the test names the subject. A command that takes its replies on
+// nats.go's default _INBOX prefix fails this test: a user granted its own inbox alone is refused.
 func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	publish, subscribe := Grant()
 	run := func(t *testing.T, publish []string, args ...string) (int, string) {
@@ -703,8 +707,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 // command, through an ssh that runs the query here, refuses while each runs and names it. Other
 // writers may run on the machine, so only each started process's own line is judged.
 //
-// At 7b262c2e0a the query knew only envoy-listener and envoy-dispatch, and the listener and
-// dispatch cases fail.
+// A query that knows only envoy-listener and envoy-dispatch fails the listener and dispatch cases.
 func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *testing.T) {
 	ssh := localSSH(t)
 	uri, _ := server(t)
@@ -801,7 +804,7 @@ func ownProcesses(own func() []*exec.Cmd) Runner {
 // Every run but a break-glass create prints the best-effort warning first, on standard error,
 // whatever it then does: a run whose proof holds, a refused one, a usage error. A break-glass
 // create takes no proof, and TestBreakGlassCreatesAMissingBucketAsAListenersUser asserts it prints
-// no warning. At 7b262c2e0a no run printed it.
+// no warning. A run that prints no warning fails its row.
 func TestEveryRunPrintsTheBestEffortWarning(t *testing.T) {
 	uri, _ := server(t)
 	for _, c := range []struct {
@@ -830,8 +833,8 @@ func TestEveryRunPrintsTheBestEffortWarning(t *testing.T) {
 
 // `envoy-infra buckets --help` lists every flag the command takes. The usage is written by hand,
 // so each flag of the flag set, read from the flag package's own listing (an action's --help), is
-// looked for in it as a line of its own. At 69ddf68a60 the usage had lost --ssh, which the command
-// still took and infra/README.md documents.
+// looked for in it as a line of its own. A usage that leaves out a flag the command takes, such as
+// --ssh, which infra/README.md documents, fails this test.
 func TestTheUsageListsEveryFlag(t *testing.T) {
 	_, _, listing := runCommand(t, &world{}, nil, "check", "--help")
 	defined := regexp.MustCompile(`(?m)^  -([a-z-]+)`).FindAllStringSubmatch(listing, -1)
@@ -1038,9 +1041,9 @@ func (r *streamRequests) take(t *testing.T) []string {
 // A --nats URL may carry its credential in its userinfo, a token or a user and password, which
 // nats.go authenticates with, and bus.Connect takes it without a scheme too. No line the command
 // writes carries that credential: neither the break-glass line, which names the hub, nor the
-// connect failure of either path. At 0668a6db6e the break-glass line named the scheme-less URL
-// whole, token included, since it parses as the scheme "user" with no host, and both connect
-// failures printed --nats as it was given.
+// connect failure of either path. A break-glass line that names the scheme-less URL whole fails
+// this test, since that URL parses as the scheme "user" with no host and the whole carries the
+// token, and so does a connect failure that prints --nats as it was given.
 func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	// No nkey seed, from either variable: the run connects with the URL's userinfo alone. t.Setenv
@@ -1082,9 +1085,9 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 // pasted there: a stray argument is named by its position, a value its flag cannot parse by the
 // flag, an unknown or malformed flag not at all, and a flag value that holds a seed by the flag.
 // Each is a usage error, 2, before any proof. The seed is a real one (testnats.User), so the
-// seeded-value rows read it as bus.HoldsSeed does. At d92d4615cf the stray argument and every
-// parse error printed the word, and a seeded --host or --bucket went on (a --bucket refusal quoting
-// it, a --host into the proof).
+// seeded-value rows read it as bus.HoldsSeed does. A command that prints the stray argument or the
+// word a parse error is about fails its row, and so does one that goes on with a seeded --host or
+// --bucket (a --bucket refusal quoting it, a --host into the proof).
 func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 	seed, _ := testnats.User(t)
 	const nowhere = "nats://127.0.0.1:1"
@@ -1119,9 +1122,9 @@ func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 // The replica count a bucket is created with is the deployment's, read as every program of it
 // reads ENVOY_NATS_REPLICAS (bus.ParseNATSReplicas): a count outside 1 to bus.MaxReplicas, from
 // --replicas or from the variable, is refused as a usage error, with 2, before the command
-// connects. The URL names no server, so a run that went on would fail to connect, with 1. At
-// 0668a6db6e --replicas was not checked at all and the variable was read by a parser of the
-// command's own that took any count above 0, so both went on to the server.
+// connects. The URL names no server, so a run that went on would fail to connect, with 1. A
+// command that does not check --replicas, or that reads the variable with a parser of its own that
+// takes any count above 0, fails its rows: the run goes on to the server.
 func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	for _, c := range []struct {
@@ -1198,9 +1201,9 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 }
 
 // A --bucket named twice is one bucket: a break-glass create reads, logs and creates it once, as
-// one named once. At 47e78cf03a each name was a bucket of its own: the run read the bucket twice
-// before its create, and the second create, through the create-only open, found the first's bucket
-// and refused the run.
+// one named once. A run that takes each name for a bucket of its own fails this test: it reads the
+// bucket twice before its create, and its second create, through the create-only open, finds the
+// first's bucket and refuses the run.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, seed := listenerUserServer(t)

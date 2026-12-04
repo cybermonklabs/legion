@@ -123,10 +123,11 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 // bucket takes no write (its stream's largest message is one byte), so the registration's
 // admission reads the record at the bucket's leader (session.KnownSessions.AdmitRegistration) and
 // only its write fails, after the entry, the interests and the consumer have landed, which stand.
-// A store that read a refused write as a missing bucket (session's knownBucketGone) would answer
-// it 200 with that warning. At 999fd607c2 every failed write was the bus-unavailable 503; then a
-// failed write was answered 200 with a WARN; since #4194 a refused write that leaves no record is
-// the store's refusal, since a 200 would tell the session it is registered with no record of it.
+// A store that reads a refused write as a missing bucket (session's knownBucketGone) answers it
+// 200 with that warning and fails this test. So does a registration that answers every failed
+// write the bus-unavailable 503, or a failed write 200 with a WARN: a refused write that leaves
+// no record is the store's refusal, since a 200 would tell the session it is registered with no
+// record of it.
 func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_record_refused"

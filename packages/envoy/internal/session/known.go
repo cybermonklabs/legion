@@ -615,7 +615,7 @@ func (s *KnownSessions) Opened() bool {
 
 // Unreadable reports whether the store's bucket is not open and its last attempt found it not
 // missing but unreadable: the listener's NATS user may not read it yet, a hub whose users were
-// rendered before that bucket's grant (#2643). The server refuses and drops a request for that
+// rendered before that bucket's grant. The server refuses and drops a request for that
 // bucket's stream, so a read of it can find nothing, present or missing; the store's own retry
 // asks again (repairUntilStopped), and the listener's self-health monitor leaves the bucket to it.
 // A store whose bucket is open, or whose last attempt found it missing, answers false, and so does
@@ -741,7 +741,7 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // internal/bus/kv_leader_read.go names it among the deletes a copy decides, and why it is safe.
 //
 // A store whose bucket is not open - its user may not read it yet, a hub whose users were rendered
-// before that bucket's grant (#2643), or its last attempt found it missing - writes nothing and
+// before that bucket's grant, or its last attempt found it missing - writes nothing and
 // answers nil, as a nil store does: its reads answer no record either, so nothing it could write
 // would be read, and the listener serves without the bucket. So does a write that failed where a
 // read of the bucket's stream then finds none, a bucket deleted under the store's watcher: nothing

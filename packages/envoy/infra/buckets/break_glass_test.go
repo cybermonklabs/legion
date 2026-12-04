@@ -34,8 +34,8 @@ import (
 // The control is the same user's create without the flag: the normal path takes its replies under
 // _INBOX_envoy_buckets, whose subscription the server refuses a listener's grant ("Permissions
 // Violation for Subscription to _INBOX_envoy_buckets..."), so its read of the bucket gets no answer
-// ("read envoy_sessions: context deadline exceeded") and nothing is created. At 7b0c789c53 that was
-// the one create a listener's user had.
+// ("read envoy_sessions: context deadline exceeded") and nothing is created. A command with no
+// create but that normal path fails this test: a listener's user could then create no bucket.
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	stream := "KV_" + bus.SessionBucket

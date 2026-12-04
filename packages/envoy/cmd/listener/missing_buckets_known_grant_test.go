@@ -22,11 +22,11 @@ import (
 // monitor leaves that bucket out of its tick while the store cannot read it (monitoredBuckets):
 // the server refuses and drops the read, so the tick could learn nothing from it, and each tick
 // would cost the server's permissions violation, the connection's `envoy nats async error` ERROR
-// and checkCopiedBuckets' WARN for a failed read - every 30 s, ten times the store's own retry. At
-// 66dc40e22d each of three ticks made one refused read and logged one WARN. The second half is the
-// control that the instrument can see: once the grant arrives the store's next attempt finds the
-// bucket (missing here, since the user may not create it), and the tick reads it again and names
-// it.
+// and checkCopiedBuckets' WARN for a failed read - every 30 s, ten times the store's own retry. A
+// tick that reads that bucket while the store cannot fails this test: three ticks would make three
+// refused reads and log three WARNs. The second half is the control that the instrument can see:
+// once the grant arrives the store's next attempt finds the bucket (missing here, since the user
+// may not create it), and the tick reads it again and names it.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
@@ -111,10 +111,11 @@ func refusedKnownReads(grant *testnats.NkeyGrant, cid uint64) int {
 // A start on a hub whose users were rendered before the known-session bucket's grant, with every
 // other copied bucket there, goes on at once, and never asks for the known-session bucket: the
 // start's wait does not read that bucket at all (awaitCopiedBuckets, optionalCopiedBucket), so the
-// server refuses it no read. At b20f45e30a the wait read it once, the server refused that read
-// (1 here), and the wait then left the bucket to its store; at c024fc6da2 the refused read waited
-// out its whole ten-second bound, so such a listener opened /v1 about 12 s after it began
-// listening (TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet: 12090 ms, want within 5000).
+// server refuses it no read. A wait that reads that bucket even once fails this test: the server
+// refuses the read (1 here). So does a wait that waits a refused read out for its whole
+// ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
+// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
+// (v1OpenWithoutTheBucket).
 func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
@@ -164,8 +165,8 @@ const (
 	readSlow
 )
 
-// slowRead is how long a readSlow read takes: past the one-second bound the known-session read
-// had before, well inside bucketCheckTimeout.
+// slowRead is how long a readSlow read takes: past a one-second bound on the known-session read,
+// well inside bucketCheckTimeout.
 const slowRead = 2 * time.Second
 
 // scriptedJetStream answers each read of a bucket's stream (StreamInfo, the one call readBuckets
@@ -202,9 +203,9 @@ func (s *scriptedJetStream) StreamInfo(stream string, opts ...natsgo.JSOpt) (*na
 
 // A hub that is slower than one second on the known-session bucket's read holds no start: the
 // start's wait does not read that bucket (awaitCopiedBuckets, optionalCopiedBucket). Here every
-// read of that bucket would take slowRead, and the others answer at once. At ee51690e89 that read
-// alone was bounded at one second, and since round 4 a failed read with no refusal held the turn,
-// so the start was held for good on such a hub; until b20f45e30a the wait read it on every turn.
+// read of that bucket would take slowRead, and the others answer at once. A wait that bounds that
+// read alone at one second and holds its turn on a failed read with no refusal fails this test: it
+// holds the start for good on such a hub. So does a wait that reads that bucket at all.
 func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	t.Parallel()
 	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName("slow-known-read"))

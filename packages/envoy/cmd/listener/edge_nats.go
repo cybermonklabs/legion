@@ -45,9 +45,10 @@ import (
 // out (edgeStreamRead, on the start's clock), or any other error ends the start at once, naming
 // the stream. A try that failed closed its client, which stops everything it ran. Its grant
 // creates and raises no bucket's stream either, and no listener creates a bucket it copies.
-// A missing copied bucket holds the start (awaitCopiedBuckets), except the known-session bucket
-// (optionalCopiedBucket). For other buckets, a refused create or replica increase ends the open
-// (bus.EnsureKeyValue); no keeper raises a bucket later.
+// A copied bucket the server lacks holds the start (awaitCopiedBuckets), except the known-session
+// bucket (optionalCopiedBucket). A bucket held at fewer copies than ENVOY_NATS_REPLICAS, and a
+// bucket the listener does not copy that the server lacks, end the open, naming the raise or the
+// create the server refused (bus.EnsureKeyValue); no keeper raises a bucket later.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
