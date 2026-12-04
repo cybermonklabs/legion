@@ -29,8 +29,9 @@
 #                                   one prompt; last, the hold-end line names the end `result`
 #   the turn that never starts      the run ends and no turn starts: nothing is sent within one wait
 #                                   of the run's end; the daemon then asks get_state, the shim
-#                                   answers not streaming, and only then does the task go again,
-#                                   under the same delivery id
+#                                   answers not streaming, and the claim counts one failed send;
+#                                   nothing is sent within one wait of that answer, and the next
+#                                   sweep sends the task again, under the same delivery id
 #   the late busy refusal           during the run the shim refuses the prompt with code
 #                                   session_busy: the hold-end line names the end `refusal`, and the
 #                                   task goes again when the run ends, charged nothing

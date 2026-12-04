@@ -1555,7 +1555,8 @@ kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
   -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
-  -e 'held as the task' -e 'held prompt is no longer held'
+  -e 'held as the task' -e 'held prompt is no longer held' \
+  -e 'held prompt the daemon released' -e 'stored confirmation rested'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1598,8 +1599,16 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: the task's held prompt is no longer held` ends that hold, and `end` says how: `result`, `refusal`, `the agent in no prompt`, `death`, `let-go`, `the end of the claim`, `the task's retirement by the workflow` or `the claim's rebuild`.
   One wait after the agent's own run ends, or at the next sweep, the daemon asks the agent whether it is in a prompt, and ends the hold with `the agent in no prompt` when the agent says that it is not.
-  The task then goes again under its delivery ID, so the shim answers it from the prompt it still holds, unless new text or news of the task takes a new ID.
+  That release counts one failed send on the pending task, with `lastSendError` `the held prompt started no turn, and the agent says that it is in no prompt`, and the task goes again at the next sweep, hello or turn end, not at once.
+  The one exception is a hold that a compaction alone made: its task goes again at once and counts no failed send, as before.
+  The task goes under its delivery ID, so the shim answers it from the prompt it still holds, unless new text or news of the task takes a new ID.
   A held line with no hold-end line after it, for the same claim and delivery, is a prompt the agent still holds: its own run has not ended.
+
+- `supervise: a refusal of a held prompt the daemon released names no later send of the task; it is dropped` is Oh My Pi's refusal of a prompt whose hold ended with `the agent in no prompt`, which reached the daemon after that release.
+  It names the refused prompt by its `request` ID, which is not the ID of the send that went after the release, so it charges nothing, moves no delivery ID and sends nothing.
+
+- `supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back` is a daemon start, or a claim's rebuild after the store refused a write of it, that read a confirmation marked as resting on held prompts alone or on a send with no answer.
+  The new machine holds neither that prompt nor that send, so the task is unconfirmed again and goes again under its delivery ID.
 
 Compare the time of the commit with these lines.
 An adoption line for another role of the issue just before the commit shows that the adoption moved the author.
