@@ -128,7 +128,7 @@ import {
   RegisterDocument,
   RegisterRouteDocument,
   replyField,
-  STOPPED_NOTE,
+  STOPPED_NOTES,
   signedInAsReader,
   threadA,
   threadB,
@@ -692,7 +692,7 @@ for (const held of HELD) {
       const after = {
         compose: screen.queryAllByRole("textbox", { name: "Comment" }).length,
         refused: screen.queryAllByText(REFUSED_NOTE).length,
-        stopped: screen.queryAllByText(STOPPED_NOTE).length,
+        stopped: screen.queryAllByText(STOPPED_NOTES.comment).length,
       };
       expect({ after, asked }).toEqual({
         after: { compose: 0, refused: 0, stopped: 0 },

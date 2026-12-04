@@ -50,6 +50,7 @@ import { writesOf } from "../features/writes/write-store";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
+import { sameKeyRetryWords } from "./kept-sends-harness";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
 export const REFUSAL = new ApiError(400, {
@@ -58,9 +59,13 @@ export const REFUSAL = new ApiError(400, {
 });
 
 /** What a composer says of a send Dispatch refused, and of a send the reader stopped, at the
- *  send's own address. */
+ *  send's own address: a stopped send in the words of what it is (`sendKind`) - a comment, an
+ *  edit of one among them, or a message to a session or in answer to a message. */
 export const REFUSED_NOTE = "Couldn't send — Dispatch refused the message";
-export const STOPPED_NOTE = new SendStoppedError().message;
+export const STOPPED_NOTES = {
+  comment: `Dispatch has not confirmed your comment: it may have been posted. ${sameKeyRetryWords("posted")}`,
+  message: new SendStoppedError().message,
+} as const;
 
 /** What a composer says of a stopped send the reader took to another address with its own
  *  control, the send having gone `sent`: as a reply, or as a direct message (`SendMovedError`). */
@@ -79,11 +84,13 @@ export const BODY = "Draft the reader wrote";
 export type Held = "typed" | "refused" | "stopped";
 export const HELD: readonly Held[] = ["typed", "refused", "stopped"];
 
-/** Which note `place` shows about a send it holds. */
+/** Which note `place` shows about a send it holds: a stopped one in the words of either kind. */
 export function noteIn(place: HTMLElement): Held | "none" {
   const shown = within(place);
   if (shown.queryByText(REFUSED_NOTE) !== null) return "refused";
-  return shown.queryByText(STOPPED_NOTE) === null ? "none" : "stopped";
+  return Object.values(STOPPED_NOTES).some((note) => shown.queryByText(note) !== null)
+    ? "stopped"
+    : "none";
 }
 
 /** What a composer that comes back after a host's move holds: `BODY`, with the note its refused

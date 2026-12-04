@@ -9,11 +9,11 @@ import {
   linkText,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { CHANGED_EDIT_LEAD, OFFER_LABELS } from "./composer-words";
+import { CHANGED_EDIT_LEAD, KEPT_REPLY_NOTE, OFFER_LABELS } from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
 import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
@@ -107,8 +107,10 @@ export function DraftOffer({
  * from where the thread's reply composer kept them under `mutationKey` - typed and never sent
  * (`unsent-drafts.ts`, an inline reply's or a standing box's), or a send Dispatch refused or the
  * reader stopped (`held-sends.ts`) - saying the post was deleted and giving no word of it, with
- * Discard my draft, which drops them where they are kept. Nothing is sent. The margin's thread
- * card draws it under a deleted root (`ThreadCard`), and so does the Inbox's thread
+ * Discard my draft, which drops them where they are kept. A send that ended without Dispatch's
+ * verdict says what became of it (`KEPT_REPLY_NOTE`): one a reload interrupted before any request
+ * of it went out was not sent, and any other may have been posted. Nothing is sent. The margin's
+ * thread card draws it under a deleted root (`ThreadCard`), and so does the Inbox's thread
  * (`ThreadBody`).
  */
 export function KeptReplyToDeleted({
@@ -133,6 +135,12 @@ export function KeptReplyToDeleted({
   const refused = held?.status === "refused" ? held : undefined;
   const draft = refused?.draft.draft ?? typed;
   if (draft === undefined) return null;
+  const note =
+    refused?.refusal instanceof SendInterruptedError
+      ? KEPT_REPLY_NOTE.interrupted
+      : refused?.refusal instanceof SendStoppedError
+        ? KEPT_REPLY_NOTE.unconfirmed
+        : undefined;
   if (agentNames === "cache") {
     return (
       <div className="mt-2">
@@ -146,11 +154,7 @@ export function KeptReplyToDeleted({
             },
           }}
           lead={<GoneReply actor={actor} agentNames="cache" deleted parentKind={parentKind} />}
-          note={
-            refused?.refusal instanceof SendStoppedError
-              ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-              : undefined
-          }
+          note={note}
           replacement={draft.replacement}
         />
       </div>
@@ -168,11 +172,7 @@ export function KeptReplyToDeleted({
           },
         }}
         lead={<GoneReply actor={actor} deleted parentKind={parentKind} />}
-        note={
-          refused?.refusal instanceof SendStoppedError
-            ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-            : undefined
-        }
+        note={note}
         replacement={draft.replacement}
       />
     </div>

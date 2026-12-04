@@ -25,6 +25,7 @@ import {
   type Writes,
   writesOf,
 } from "../writes/write-store";
+import { SEND_KIND_WORDS } from "../writes/write-words";
 import { commentListKey, type ReplyTarget } from "./composer-model";
 import {
   type Address,
@@ -38,6 +39,7 @@ import {
   sameAddress,
   saveCommentEdit,
   sendAttempt,
+  sendKind,
 } from "./send-request";
 
 /** A held send's draft as its composer restores it: the text, a suggestion's replacement, and
@@ -646,7 +648,10 @@ export class HeldSends {
         issue: owner.kind === "issue" ? owner.issueKey : undefined,
         key: request.sendKey,
         kind: composerSend,
-        label: "Message",
+        // What a row names the send, and what it says the send may have been once it ends
+        // without Dispatch's verdict: a message delivered, a comment posted.
+        label: SEND_KIND_WORDS[sendKind(request)].label,
+        made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
         target:
           owner.kind === "session" && request.edit === undefined

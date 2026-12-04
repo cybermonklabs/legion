@@ -1,5 +1,5 @@
 import { STOPPED_UPLOAD_WORDS } from "../artifacts/upload-words";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, notSentText } from "../writes/write-words";
 
 /**
  * The sentences the mention composer and the parts it draws say in answer to the reader's act, in
@@ -85,6 +85,16 @@ export const KEPT_REPLY_WORDS = {
   before: { comment: "Your reply to the comment by ", message: "Your reply to the message by " },
   control: { comment: "Reply on that comment", message: "Reply on that message" },
   end: " to go on with it.",
+} as const;
+
+/** What a reply kept under a post deleted since says of its send, where that send ended without
+ *  Dispatch's verdict (`KeptReplyToDeleted`): one a reload interrupted before any request of it
+ *  went out was not sent (`SendInterruptedError`, `notSentText`); one that stopped after its
+ *  request went out may have been posted, and is then listed in its thread. */
+export const KEPT_REPLY_NOTE = {
+  interrupted: notSentText("your reply"),
+  unconfirmed:
+    "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread.",
 } as const;
 
 /** The words of `GoneReply` around the author's name: by the kind of post the reply answered,

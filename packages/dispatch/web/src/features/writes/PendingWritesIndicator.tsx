@@ -31,6 +31,7 @@ import {
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { DISCARD_LABEL } from "./write-words";
 
 /** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
  *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
@@ -325,7 +326,7 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
                 ) : heldForSignOut(row) ? (
@@ -339,7 +340,7 @@ export function PendingWritesIndicator(): ReactNode {
                         onClick={() => writes.discard(row.id)}
                         type="button"
                       >
-                        Discard
+                        {DISCARD_LABEL}
                       </button>
                     ) : null}
                   </>
@@ -353,7 +354,7 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
                 ) : (

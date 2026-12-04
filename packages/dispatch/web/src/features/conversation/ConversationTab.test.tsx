@@ -8,7 +8,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import {
+  type Lists,
+  newQueryClient,
+  STOPPED_NOTES,
+  stubLists,
+  tab,
+} from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
 import {
   dwellOn,
@@ -50,7 +56,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
@@ -2014,9 +2019,10 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];

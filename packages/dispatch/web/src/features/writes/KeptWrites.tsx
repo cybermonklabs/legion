@@ -7,6 +7,7 @@ import {
 } from "../../theme/shell-classes";
 import { notConfirmedRowNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
+import { DISCARD_LABEL } from "./write-words";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that
  *  Dispatch has not made. A read mark is never shown. */
@@ -60,7 +61,7 @@ export function KeptWrites(): ReactNode {
                         onClick={() => writes.discard(row.id)}
                         type="button"
                       >
-                        Discard
+                        {DISCARD_LABEL}
                       </button>
                     </>
                   ) : (

@@ -39,6 +39,11 @@ export function expiredRetryNote(made: string): string {
 export const UNKEYED_RETRY_NOTE =
   "A Retry sends the same change again, which is the same however often it is made.";
 
+/** What an unkeyed write (`PUT` or `DELETE`) that ended without Dispatch's verdict after its
+ *  request went out is called, and what it may have been (`unkeyedStoppedError`): a change, which
+ *  may have been made. */
+export const UNKEYED_CHANGE_WORDS = { made: "made", what: "this change" } as const;
+
 /** What a write does once it lands, in the reader's words, where its spec names no word of its own
  *  (`WriteSpec.made`): the word every write said before writes named their own, so an entry an
  *  older release kept, which names none, is read back as this one (`WriteStorage.load`). */
@@ -53,10 +58,11 @@ export function notConfirmedText(what: string, made: string): string {
 
 /** What a composer's send is, in the reader's words, and what it does once it lands: a comment,
  *  posted on an issue or a document - a suggestion, a question and an edit of a comment among
- *  them - or a message, delivered to a session or as a reply to a message. */
+ *  them - or a message, delivered to a session or as a reply to a message. `label` names the send
+ *  on its own, as a row of Kept changes does (`Write.label`). */
 export const SEND_KIND_WORDS = {
-  comment: { made: "posted", what: "your comment" },
-  message: { made: "delivered", what: "your message" },
+  comment: { label: "Comment", made: "posted", what: "your comment" },
+  message: { label: "Message", made: "delivered", what: "your message" },
 } as const;
 
 /** What a composer's send says once it ended without Dispatch's verdict after a request of it
@@ -121,6 +127,7 @@ export const STOPPING_REASON = "The attempt already sent is still out.";
 export const STOP_TRYING_LABEL = "Stop trying";
 export const STOPPING_LABEL = "Stopping…";
 
-/** The words of the control that drops a write a surface took up after it ended without
- *  Dispatch's verdict (`KeptWriteNotice`). */
+/** The words of the control that drops a write that has not landed: on a surface that took it up
+ *  after it ended without Dispatch's verdict (`KeptWriteNotice`), in a row of Pending changes or
+ *  of Kept changes, and in a broadcast's row. */
 export const DISCARD_LABEL = "Discard";

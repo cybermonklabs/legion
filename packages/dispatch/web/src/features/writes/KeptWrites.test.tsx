@@ -1,11 +1,14 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
-import { ApiError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { enqueueBroadcast } from "../agents/broadcast-queue";
+import { heldSends } from "../conversation/held-sends";
+import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
 import { KeptWrites } from "./KeptWrites";
 import { SEND_DEADLINE_MS } from "./keyed-write";
 import { plainWrite, writesOf } from "./write-store";
@@ -74,6 +77,69 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
     ).toBeTruthy();
     expect(within(kept).queryByText(/Not saved/)).toBeNull();
   } finally {
+    unmount();
+    realClock();
+  }
+});
+
+// A composer's send and a broadcast name what each does once it lands: a message is delivered, a
+// comment posted, and a broadcast made. Stopped before the session lapsed, each may have landed,
+// and the sign-in page says it may have been that, in that word, and what its Retry does - never
+// that it may have been saved.
+test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and made", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountKept();
+  const writes = writesOf(client);
+  const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+  // Each attempt tells its request before anything goes out, as the client's routes do: the
+  // request went out, so the write may have landed.
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (sessionID, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      return down();
+    }
+  );
+  const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
+    bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+    return down();
+  });
+  const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+    return down();
+  });
+  try {
+    act(() => {
+      heldSends(client).send(agentKey, agentSend);
+      heldSends(client).send(["conversation-composer", "CORE-1"], request);
+      enqueueBroadcast(writes, {
+        input: { body: "Status, everyone", delivery: "btw", session_ids: ["planner-session"] },
+        key: "broadcast-1",
+        picked: false,
+        selected: ["planner-session"],
+      });
+    });
+    await settle();
+    await jump(SEND_DEADLINE_MS);
+    act(() => {
+      for (const row of writes.rows()) writes.stop(row.id);
+    });
+    await jump(30 * 60_000);
+    lapse(client);
+
+    // Every row's line in one comparison, so a row that fails says what the page drew instead.
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const drawn = within(kept)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector("span")?.textContent ?? "");
+    expect(drawn.sort()).toEqual([
+      `Not confirmed: Broadcast to 1 — it may have been made. ${sameKeyRetryWords("made")}`,
+      `Not confirmed: Comment — it may have been posted. ${sameKeyRetryWords("posted")}`,
+      `Not confirmed: Message — it may have been delivered. ${sameKeyRetryWords("delivered")}`,
+    ]);
+  } finally {
+    createAgentMessage.mockRestore();
+    createComment.mockRestore();
+    createBroadcast.mockRestore();
     unmount();
     realClock();
   }

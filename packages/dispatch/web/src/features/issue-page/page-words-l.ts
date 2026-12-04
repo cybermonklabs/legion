@@ -248,9 +248,9 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   stopped: {
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
-    // The box says S4 alone, in one sentence as each of its answers is, and not the sentence of
-    // what a Retry does that every other surface says after it: nothing of such a send went out,
-    // so there is no first copy for that sentence to speak of.
+    // The box says the not-sent sentence alone, in one sentence as each of its answers is, and not
+    // the retry sentence every other surface says after it: nothing of such a send went out, so
+    // there is no first copy for that sentence to speak of.
     interrupted: {
       comment: notSentText(SEND_KIND_WORDS.comment.what),
       message: notSentText(SEND_KIND_WORDS.message.what),

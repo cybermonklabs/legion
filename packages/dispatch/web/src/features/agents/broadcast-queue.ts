@@ -143,6 +143,9 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
       key: send.key,
       kind: broadcastSend,
       label: `Broadcast to ${send.input.session_ids.length}`,
+      // Dispatch answers as soon as it has made the broadcast and delivers behind that answer, so
+      // a row of one it has not confirmed says it may have been made, not delivered.
+      made: "made",
       presentation: "composer",
       target: "broadcast",
       method: "POST",

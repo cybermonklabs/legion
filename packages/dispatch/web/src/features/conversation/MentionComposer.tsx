@@ -96,7 +96,14 @@ import {
 } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS, notSentSendNote, SEND_KIND_WORDS } from "../writes/write-words";
+import {
+  expiredRetryNote,
+  KEY_HOURS,
+  notConfirmedText,
+  notSentSendNote,
+  SEND_KIND_WORDS,
+  sameKeyRetryNote,
+} from "../writes/write-words";
 import {
   carriedIdsOf,
   type FollowedBlocks,
@@ -157,6 +164,7 @@ import {
   type StatementAnchor,
   sameAddress,
   saveCommentEdit,
+  sendKind,
   unedited,
 } from "./send-request";
 import { DELIVERY_COMMANDS } from "./send-words";
@@ -214,24 +222,16 @@ function draftRefusal(
   return undefined;
 }
 
-/** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
- *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
- *  of a comment among them. */
-function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
-  return request.edit === undefined &&
-    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
-    ? "message"
-    : "comment";
-}
-
 /** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
  *  where it has some about the mark this send names - the margin's, when the server refused the
  *  send for a mark it cannot see and the margin could not write that mark again - else, for a send
- *  a reload interrupted before any request of it went out, that it was not sent, in the words of
- *  what it is (`sendKind`), since the refusal's own words are a message's; else the words of a
- *  refusal written for the reader (the server's missing anchor, a send they stopped, a text past
- *  a bound Dispatch holds it to, a text holding a decision block), else the page's wording around
- *  what went wrong (`COMPOSER_WORDS.refused`). */
+ *  that ended without Dispatch's verdict, what became of it in the words of what it is
+ *  (`sendKind`), since the refusal's own words are a message's: a reload interrupted it before any
+ *  request of it went out, so it was not sent; its key is spent, so a Retry is a new write; or it
+ *  stopped after its request went out, so Dispatch has not confirmed it; else the words of a
+ *  refusal written for the reader (the server's missing anchor, a stopped send the reader carried
+ *  to another address, a text past a bound Dispatch holds it to, a text holding a decision block),
+ *  else the page's wording around what went wrong (`COMPOSER_WORDS.refused`). */
 function refusalMessage(
   refusal: Error,
   request: SentRequest,
@@ -242,11 +242,18 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
+  const words = SEND_KIND_WORDS[sendKind(request)];
   if (refusal instanceof SendInterruptedError) {
-    return notSentSendNote(SEND_KIND_WORDS[sendKind(request)]);
+    return notSentSendNote(words);
+  }
+  if (refusal instanceof SendExpiredError) {
+    return `${notConfirmedText(words.what, words.made)} ${expiredRetryNote(words.made)}`;
+  }
+  if (refusal instanceof SendStoppedError && !(refusal instanceof SendMovedError)) {
+    return `${notConfirmedText(words.what, words.made)} ${sameKeyRetryNote(words.made)}`;
   }
   return anchorMissing ||
-    refusal instanceof SendStoppedError ||
+    refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
     ? refusal.message

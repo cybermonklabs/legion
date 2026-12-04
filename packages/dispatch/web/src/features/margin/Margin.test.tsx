@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
+import { RegisterRouteDocument, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -22,7 +22,6 @@ import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -1980,7 +1979,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
     realClock();
   }
   const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = new SendStoppedError().message;
+  const stoppedNote = STOPPED_NOTES.comment;
   const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
   try {

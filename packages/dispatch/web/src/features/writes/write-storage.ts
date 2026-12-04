@@ -5,9 +5,15 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  keySpent,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  unkeyedStoppedError,
+} from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
-import { DEFAULT_MADE, notConfirmedText, UNKEYED_RETRY_NOTE } from "./write-words";
+import { DEFAULT_MADE } from "./write-words";
 
 /**
  * Where every write to Dispatch waits out a reload (`write-store.ts`). Every `POST` and `PATCH`
@@ -211,11 +217,10 @@ export function keptRefusal(error: Error): KeptRefusal {
 
 /** The `SendStoppedError` for a write that ended without Dispatch's verdict after a request of it
  *  went out: an unkeyed write (`PUT` or `DELETE`) says the change may have been made and promises
- *  no same-key Retry, while a keyed write keeps the default keyed message wording. */
+ *  no same-key Retry (`unkeyedStoppedError`), while a keyed write keeps the default keyed message
+ *  wording. */
 function stoppedErrorFor(carried: WriteMethod | null): SendStoppedError {
-  if (carried !== null && !goesUnderKey(carried)) {
-    return new SendStoppedError(`${notConfirmedText("this change", "made")} ${UNKEYED_RETRY_NOTE}`);
-  }
+  if (carried !== null && !goesUnderKey(carried)) return unkeyedStoppedError();
   return new SendStoppedError();
 }
 
@@ -228,7 +233,7 @@ function stoppedErrorFor(carried: WriteMethod | null): SendStoppedError {
  *  one whose request went out may have landed, so it comes back as one the reader stopped
  *  (`SendStoppedError`), with a Retry under the same key for a keyed method and, for a `PUT` or a
  *  `DELETE` (which sends no key and may have been made all the same), the unkeyed change and
- *  Retry wording (`UNKEYED_RETRY_NOTE`). A write that ended without Dispatch's
+ *  Retry wording (`unkeyedStoppedError`). A write that ended without Dispatch's
  *  verdict under a key Dispatch has forgotten since comes back expired, since a Retry of it is
  *  now a new write rather than the same one asked again. Which writes those are is `keySpent`'s
  *  to say, the same question the retry loop asks before each attempt: a `PUT` or a `DELETE`

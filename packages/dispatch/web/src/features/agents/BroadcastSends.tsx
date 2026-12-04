@@ -22,6 +22,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
+import { DISCARD_LABEL } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -245,7 +246,7 @@ export function BroadcastSends({
                   onClick={() => onDiscard(row)}
                   type="button"
                 >
-                  Discard
+                  {DISCARD_LABEL}
                 </button>
               ) : null}
               {row.status === "failed" ? (
@@ -271,7 +272,7 @@ export function BroadcastSends({
                       onClick={() => onDiscard(row)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   ) : null}
                   {restoreRefusal === null ? null : (

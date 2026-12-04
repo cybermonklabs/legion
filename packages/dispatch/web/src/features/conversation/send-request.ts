@@ -11,6 +11,7 @@ import type {
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import type { SEND_KIND_WORDS } from "../writes/write-words";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
@@ -141,6 +142,18 @@ export interface SentRequest {
  *  draft as it went (`HeldSends.carry`). */
 export function heldSeeds(request: SentRequest | undefined): readonly SeededMention[] {
   return request?.seeds ?? [];
+}
+
+/** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
+ *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
+ *  of a comment among them. Its composer says in that kind's words what became of a send that
+ *  ended without Dispatch's verdict, and its write names by it what it does once it lands
+ *  (`HeldSends.send`, `WriteSpec.made`). */
+export function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+  return request.edit === undefined &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
+    ? "message"
+    : "comment";
 }
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {

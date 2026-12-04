@@ -28,6 +28,7 @@ import {
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
+  UNKEYED_CHANGE_WORDS,
   UNKEYED_RETRY_NOTE,
 } from "./write-words";
 
@@ -102,6 +103,16 @@ export class SendStoppedError extends Error {
     super(message);
     this.name = "SendStoppedError";
   }
+}
+
+/** The `SendStoppedError` of an unkeyed write (`PUT` or `DELETE`) that ended without Dispatch's
+ *  verdict after its request went out (`refusalFrom`): the change may have been made
+ *  (`UNKEYED_CHANGE_WORDS`), and its Retry makes the same change again rather than asking under a
+ *  key, which it sends none of (`UNKEYED_RETRY_NOTE`). */
+export function unkeyedStoppedError(): SendStoppedError {
+  return new SendStoppedError(
+    `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
+  );
 }
 
 /** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`) before
