@@ -2694,9 +2694,9 @@ type Ask struct {
 	// a reply newer than the one it answered decides it. Set on ask reads only (inbox rows, ask lists,
 	// the ask detail), never on the ask.* event payloads; empty for answered and resolved asks.
 	WaitingOn string `json:"waiting_on,omitempty"`
-	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf once somebody has
-	// handed the ask on, then the assignee of its issue, then the default assignee of its
-	// project (api.askedOfPersonExpression), which every project names, so every ask names a
+	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf when set,
+	// then its issue's assignee, then its project's default assignee
+	// (api.askedOfPersonExpression), which every project names, so every ask names a
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`

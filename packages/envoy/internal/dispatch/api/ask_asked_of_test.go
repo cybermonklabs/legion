@@ -244,7 +244,7 @@ func TestAskAskedOf(t *testing.T) {
 	// Creating an ask can select its first recipient without claiming a person handed it on.
 	t.Run("a create names its recipient without hand-on attribution", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
-		issue := createInteractionIssue(t, handler, "CREATE", "An ask opens on nobody", "A spec")
+		issue := createInteractionIssue(t, handler, "CREATE", "An ask names a recipient", "A spec")
 		document := createProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
 
 		for _, target := range []string{
