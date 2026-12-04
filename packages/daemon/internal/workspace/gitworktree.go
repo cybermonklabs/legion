@@ -579,11 +579,9 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 
 // restoredHead uses the git HEAD recorded by jj (recordedGitHead). Another workspace can rebase @
 // without updating this workspace's git HEAD. Restoring at the new parent would look like a
-// checkout made in git, and jj would replace @ with a new snapshot on its next command. Where jj's
-// view has a git_heads map that holds no entry for this workspace (an empty map included), the
-// first parent of @ is the fallback. Missing or unclosed git_heads output, or an entry for this
-// workspace that does not parse as one resolved commit id (a conflicted head included), is returned
-// as an error rather than falling back.
+// checkout made in git, and jj would replace @ with a new snapshot on its next command. Where
+// recordedGitHead reports no entry for the workspace, the first parent of @ is the fallback;
+// recordedGitHead's errors are returned as they are, with no fallback.
 func restoredHead(ctx context.Context, run Runner, workspace Workspace) (string, error) {
 	if recorded, ok, err := recordedGitHead(ctx, run, workspace); err != nil || ok {
 		return recorded, err
