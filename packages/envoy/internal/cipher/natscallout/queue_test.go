@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -71,163 +73,257 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 	return sessions
 }
 
-// The budget counts from when the request arrives, not from when a decision slot frees up: a
-// request that waited for a slot gets what is left of its budget, and one already past it is
-// refused at once, so every client hears inside the budget, admitted or refused, and none waits
-// out the server's own timeout. With one slot and a 700 ms broker, the third request of three
-// waits 1.4 s for its slot: counted from its slot it would be answered at 2.1 s, after the server
-// had given up on it.
+// The budget starts at delivery, not when a decision slot opens. Waiting for the first
+// introspection to arm and two requests to queue proves all three budgets have started.
+// Two 710 ms introspections leave less than the minimum time to decide; two 700 ms
+// introspections would leave exactly the minimum. The budget counter must record a refusal
+// before a third introspection starts. The client results show that the other two were
+// admitted, and the histogram counts the wait as well as the work.
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
-	// Not parallel: the test measures each connect against decideBudget plus 400 ms of wall-clock time.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	sessions := sessionsNamed(t, "ses_queued", 3)
-	startTuned(t, url, keys, slowIntrospect(700*time.Millisecond, sessions...), Decide, replicaSlots(1))
+	start := time.Now()
+	fake := clocktest.New(start)
+	const introspectionTime = 710 * time.Millisecond
+	registry := metrics.New()
+	introspect := introspector(sessions...)
+	var asked atomic.Int32
+	deps := Deps{
+		Clock:   fake,
+		Metrics: NewMetrics(registry),
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			asked.Add(1)
+			select {
+			case <-fake.After(introspectionTime):
+				return introspect(ctx, token)
+			case <-ctx.Done():
+				return oauthwire.Introspection{}, ctx.Err()
+			}
+		},
+	}
+	service := startTuned(t, url, keys, deps, Decide, replicaSlots(1))
+	// If an assertion fails, expire the requests before Close waits for their goroutines.
+	t.Cleanup(func() { fake.Advance(decideBudget) })
 
-	errs, took := connectAll(t, url, sessions)
-	admitted := 0
-	for index := range sessions {
-		require.Less(t, took[index], decideBudget+400*time.Millisecond,
-			"session %d heard after %s (err %v): its budget was counted from its slot, not from its arrival", index, took[index], errs[index])
-		if errs[index] == nil {
+	results := make(chan []error, 1)
+	go func() {
+		errs, _ := connectAll(t, url, sessions)
+		results <- errs
+	}()
+	fake.AwaitArmedAt(t, "first introspection", start.Add(introspectionTime))
+	testwait.Until(t, "two requests waiting for the slot", func() (int64, bool) {
+		n := service.waiting.Load()
+		return n, n == 2
+	})
+	fake.Advance(introspectionTime)
+	fake.AwaitArmedAt(t, "second introspection", start.Add(2*introspectionTime))
+	fake.Advance(introspectionTime)
+	refused := testwait.Until(t, "a budget refusal or a third introspection", func() (int, bool) {
+		n := refusedFor(t, registry, labelBudget)
+		return n, n > 0 || asked.Load() >= 3
+	})
+	require.Equal(t, 1, refused, "the third request started introspection instead of being refused under budget")
+
+	errs := testwait.Receive(t, "three client results", results)
+	admitted, denied := 0, 0
+	for _, err := range errs {
+		if err == nil {
 			admitted++
+		} else {
+			require.ErrorIs(t, err, nats.ErrAuthorization)
+			denied++
 		}
 	}
-	require.GreaterOrEqual(t, admitted, 2, "the requests that fit their budget were not admitted: %v", errs)
+	require.Equal(t, 2, admitted, "the requests that fit their budget were not admitted: %v", errs)
+	require.Equal(t, 1, denied, "the request that spent its budget waiting was not refused: %v", errs)
+
+	// The answer goes out before the histogram update. Close waits for all three updates.
+	service.Close()
+	text := scrape(t, registry)
+	for line := range strings.Lines(text) {
+		if value, ok := strings.CutPrefix(line, "broker_nats_callout_seconds_sum "); ok {
+			sum, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			require.NoError(t, err)
+			require.InDelta(t, 3.55, sum, 1e-9, "total decision time from delivery on the replica clock")
+			return
+		}
+	}
+	t.Fatalf("scrape did not contain broker_nats_callout_seconds_sum:\n%s", text)
 }
 
-// A request waiting for a decision slot is refused when its own budget is spent, whatever the
-// slot's holder is doing: one slot is held by a decision that ignores its context and runs three
-// seconds, as a broker call that does not honour cancellation would, and a request arriving behind
-// it is refused inside the budget instead of waiting for the slot. Without the wait's deadline it
-// would wait the three seconds, past the two its client's connect allows.
+// A waiting request is refused when its budget ends, even if the holder ignores cancellation.
+// The entry signal proves the slot is held, and the waiting count and both armed deadlines prove
+// the waiter has arrived before the clock moves. The client error alone could be the hub's own
+// timeout: the hub log must show it read the replica's budget refusal before the gate opens.
 func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
-	// Not parallel: the test measures the waiter's connect against decideBudget plus 400 ms of wall-clock time.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
-	stuck, waiting := newSession(t, "ses_stuck", 15*time.Minute), newSession(t, "ses_waiting", 15*time.Minute)
-	deps := Deps{Introspect: introspector(stuck, waiting)}
-	startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Token == stuck.token {
-			time.Sleep(3 * time.Second)
+	server, url := startDebugCalloutServer(t, keys)
+	holder, waiter := newSession(t, "ses_stuck", 15*time.Minute), newSession(t, "ses_waiting", 15*time.Minute)
+	start := time.Now()
+	fake := clocktest.New(start)
+	deps := Deps{Clock: fake, Introspect: introspector(holder, waiter)}
+	entered, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if req.Token == holder.token {
+			close(entered)
+			<-gate
 		}
 		return Decide(ctx, deps, services, req)
 	}, replicaSlots(1))
+	t.Cleanup(release)
 
-	go func() { _, _ = connectSession(t, url, stuck, nil) }()
-	time.Sleep(200 * time.Millisecond)
-	began := time.Now()
-	_, err := connectSession(t, url, waiting, nil)
-	took := time.Since(began)
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the request behind a stuck slot was not refused")
-	require.Less(t, took, decideBudget+400*time.Millisecond,
-		"the request behind a stuck slot was heard after %s: it waited for the slot past its own budget", took)
+	held := connectSessionInBackground(t, url, holder)
+	testwait.Receive(t, "holder entered the decision slot", entered)
+	waited := connectSessionInBackground(t, url, waiter)
+	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
+		n := service.waiting.Load()
+		return n, n == 1
+	})
+	fake.AwaitArmedCountAt(t, "holder and waiter budgets", start.Add(decideBudget), 2)
+	fake.Advance(decideBudget)
+	require.ErrorIs(t, testwait.Receive(t, "waiter's client result", waited), nats.ErrAuthorization,
+		"the request behind a stuck slot was not refused")
+	reason := budgetRefusal("the wait for a decision slot").Reason
+	read := testwait.Until(t, "the hub reads the budget refusal or gives up", func() (int, bool) {
+		n := hubReadRefusals(server, reason)
+		return n, n > 0 || hubGaveUps(server) > 0
+	})
+	require.Equal(t, 1, read, "the hub gave up instead of reading the replica's budget refusal")
+	release()
+	testwait.Receive(t, "holder's client result after release", held)
 }
 
-// A request whose wait for a slot spent its budget is refused naming the wait, not the step its
-// decision would have reached. The one slot is held by a decision that waits until the waiter's
-// refusal is counted, so the request behind it spends its whole budget waiting for the slot.
-// Started, its 200 ms introspection would be cancelled and named; it is refused naming the wait
-// instead, and the broker is never asked about its token.
+// A request that spends its budget waiting for a slot is refused naming the wait, without
+// introspecting its token. The entry signal, waiting count and armed deadlines prove the holder
+// and waiter are in place before the clock moves. Waiting for the budget refusal before releasing
+// the holder makes the waiter's reason the first recorded; Close writes it if no tick did.
 func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
-	// Not parallel: a wall-clock sleep gives the holder time to take the slot before the waiter connects.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	holder, waiter := newSession(t, "ses_holder", 15*time.Minute), newSession(t, "ses_waiter", 15*time.Minute)
+	start := time.Now()
+	fake := clocktest.New(start)
 	var asked atomic.Int32
-	deps := slowIntrospect(200*time.Millisecond, holder, waiter)
-	introspect := deps.Introspect
-	deps.Introspect = func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		if token == waiter.token {
-			asked.Add(1)
-		}
-		return introspect(ctx, token)
-	}
+	introspect := introspector(holder, waiter)
 	log := &logtest.Buffer{}
-	deps.Log = slog.New(slog.NewTextHandler(log, nil))
 	registry := metrics.New()
-	deps.Metrics = NewMetrics(registry)
-	// The holder keeps the one slot until the waiter's refusal is counted, so the waiter's is the
-	// first refusal, whose detail the reporter's line carries (report).
-	release := make(chan struct{})
-	startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	deps := Deps{
+		Clock:   fake,
+		Log:     slog.New(slog.NewTextHandler(log, nil)),
+		Metrics: NewMetrics(registry),
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			if token == waiter.token {
+				asked.Add(1)
+			}
+			return introspect(ctx, token)
+		},
+	}
+	entered, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == holder.token {
-			<-release
+			close(entered)
+			<-gate
 		}
 		return Decide(ctx, deps, services, req)
 	}, replicaSlots(1))
+	t.Cleanup(release)
 
-	go func() { _, _ = connectSession(t, url, holder, nil) }()
-	time.Sleep(30 * time.Millisecond)
-	_, err := connectSession(t, url, waiter, nil)
-	require.ErrorIs(t, err, nats.ErrAuthorization)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the waiter's refusal counted", func() bool {
-		return refusedFor(t, registry, labelBudget) == 1
+	held := connectSessionInBackground(t, url, holder)
+	testwait.Receive(t, "holder entered the decision slot", entered)
+	waited := connectSessionInBackground(t, url, waiter)
+	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
+		n := service.waiting.Load()
+		return n, n == 1
 	})
-	close(release)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the refusal in the broker's log", func() bool {
-		return strings.Contains(log.String(), "budget=")
+	fake.AwaitArmedCountAt(t, "holder and waiter budgets", start.Add(decideBudget), 2)
+	fake.Advance(decideBudget)
+	require.ErrorIs(t, testwait.Receive(t, "waiter's client result", waited), nats.ErrAuthorization)
+	testwait.Until(t, "the waiter's refusal counted for metrics and reporting", func() (int, bool) {
+		n := refusedFor(t, registry, labelBudget)
+		// The metric updates first. Wait for the tally too, so the holder's later budget
+		// refusal cannot take the first detail in the report.
+		tally := service.answer.refusals
+		tally.mu.Lock()
+		counted := tally.counts[labelBudget]
+		tally.mu.Unlock()
+		return n, n == 1 && (counted == 1 || strings.Contains(log.String(), "budget="))
 	})
+	release()
+	testwait.Receive(t, "holder's client result after release", held)
+	service.Close()
+	require.Contains(t, log.String(), "budget=")
 	require.Contains(t, log.String(), "budget at the wait for a decision slot", "no refusal named the wait:\n%s", log.String())
 	require.Zero(t, asked.Load(), "the broker was asked about a token whose wait had spent its budget:\n%s", log.String())
 }
 
-// A replica holds at most maxWaiting requests waiting for a decision slot, and refuses the one past
-// the bound at once, naming the bound, while the ones it holds wait on and are decided. One slot is
-// held by a decision until that refusal is heard; two requests, the bound, wait behind it; a third
-// is refused within half a second rather than waiting, and the holder and the two held are then
-// admitted. With no bound the third waits behind the slot too, past half a second.
-//
-// The refusal's reason is read after Close, whose last report writes whatever is still counted
-// (report), so it is in the log whether a tick's line or that last one carried it, and the test
-// waits on no tick of the reporter.
+// A replica with one occupied slot and two queued requests refuses the next request within half
+// a second, naming the waiting bound. The entry signal and waiting count prove the slot and queue
+// are full before the extra client connects. The hub must log the replica's refusal, not its own
+// timeout, with both requests still queued. Releasing the holder then lets all three clients in;
+// Close makes the replica's own refusal log available even if the reporter has not yet written it.
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
-	// Not parallel: the request past the waiting bound must be refused within 500 ms of wall-clock time.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := startDebugCalloutServer(t, keys)
 	holder, extra := newSession(t, "ses_holder", 15*time.Minute), newSession(t, "ses_extra", 15*time.Minute)
 	waiters := sessionsNamed(t, "ses_waiting", 2)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
-	deps := Deps{Introspect: introspector(append([]*session{holder, extra}, waiters...)...), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry)}
-	holding, release := make(chan struct{}), make(chan struct{})
+	start := time.Now()
+	deps := Deps{
+		Clock:      clocktest.New(start),
+		Introspect: introspector(append([]*session{holder, extra}, waiters...)...),
+		Log:        slog.New(slog.NewTextHandler(log, nil)),
+		Metrics:    NewMetrics(registry),
+	}
+	holding, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
 	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == holder.token {
 			close(holding)
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
+			<-gate
 		}
 		return Decide(ctx, deps, services, req)
 	}, replicaSlots(1), replicaWaitingBound(2))
+	t.Cleanup(release)
 
-	held := make(chan error, 1)
-	go func() {
-		nc, err := connectSession(t, url, holder, nil)
-		if err == nil {
-			nc.Close()
-		}
-		held <- err
-	}()
-	<-holding
+	held := connectSessionInBackground(t, url, holder)
+	testwait.Receive(t, "holder entered the decision slot", holding)
 	results := make(chan []error, 1)
 	go func() {
 		errs, _ := connectAll(t, url, waiters)
 		results <- errs
 	}()
-	testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "both waiters waiting for the slot", func() bool {
-		return service.waiting.Load() == int64(len(waiters))
+	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
+		n := service.waiting.Load()
+		return n, n == int64(len(waiters))
 	})
 
-	began := time.Now()
-	_, err := connectSession(t, url, extra, nil)
-	took := time.Since(began)
-	close(release)
+	var err error
+	var took time.Duration
+	testwait.Returns(t, "extra client's refusal", func() {
+		began := time.Now()
+		_, err = connectSession(t, url, extra, nil)
+		took = time.Since(began)
+	})
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the request past the waiting bound was admitted after %s", took)
 	require.Less(t, took, 500*time.Millisecond, "the request past the waiting bound was answered after %s: it waited rather than being refused at once", took)
-	require.NoError(t, <-held, "the slot's holder was refused")
-	for index, err := range <-results {
+	reason := waitingRefusal(2).Reason
+	read := testwait.Until(t, "the hub reads the waiting-bound refusal or gives up", func() (int, bool) {
+		n := hubReadRefusals(server, reason)
+		return n, n > 0 || hubGaveUps(server) > 0
+	})
+	require.Equal(t, 1, read, "the hub gave up instead of reading the replica's waiting-bound refusal")
+	require.EqualValues(t, len(waiters), service.waiting.Load(), "the queued requests stopped waiting before release")
+	release()
+	require.NoError(t, testwait.Receive(t, "holder's client result", held), "the slot's holder was refused")
+	for index, err := range testwait.Receive(t, "both waiters' client results", results) {
 		require.NoError(t, err, "waiter %d of the bound was refused", index)
 	}
 	service.Close()
@@ -236,17 +332,17 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	require.Contains(t, log.String(), "2 requests already wait for a decision slot", "the refusal did not name the bound:\n%s", log.String())
 }
 
-// A request past both bounds, the requests waiting for a decision slot and the requests being
-// refused, is dropped unanswered, the hub refuses its client itself at its authorization timeout,
-// and the replica counts each drop under its reason and logs the first in a minute: not from the
-// delivery goroutine, which writes no log line (deliver), but at the reporter's next tick, so a
-// flood of drops is a counter and a line a minute rather than a line a request. Both bounds are
-// zero here, so the replica drops every request it is sent; of two, both are counted and the
-// first alone is logged.
+// A request past both bounds goes unanswered. With both bounds zero, the hub's two give-up
+// lines prove it refused both clients at its own timeout. The first metric and report establish
+// when the log interval starts; the second metric and tally prove the next drop is counted and
+// ready to report. A report at 59 seconds must leave the line count and tally unchanged. Waiting
+// for the reporter's own line after 61 seconds proves it writes the held count after the minute.
 func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T) {
-	// Not parallel: the test measures when the hub refuses dropped requests on the wall clock.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := startQuickDebugCalloutServer(t, keys)
+	start := time.Now()
+	fake := clocktest.New(start)
 	dropped := newSession(t, "ses_dropped", 15*time.Minute)
 	var asked atomic.Int32
 	introspect := introspector(dropped)
@@ -258,25 +354,74 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 			return introspect(ctx, token)
 		},
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
+		Clock:   fake,
 		Metrics: NewMetrics(registry),
 	}
 	service := startTuned(t, url, keys, deps, Decide, replicaWaitingBound(0), replicaRefusingBound(0), replicaLiveness(20*time.Millisecond, 10*time.Second))
 
-	for attempt := range 2 {
-		began := time.Now()
-		_, err := connectSession(t, url, dropped, nil)
-		took := time.Since(began)
-		require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted a client whose request was dropped")
-		require.Greater(t, took, time.Second, "the client heard after %s: the replica answered a request past both bounds", took)
-		testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the drop counted under its reason", func() bool {
-			return strings.Contains(scrape(t, registry), fmt.Sprintf(`broker_nats_callout_dropped_total{reason="past_bounds"} %d`, attempt+1))
-		})
+	const dropLine = "dropped authorization requests"
+	countLines := func() int { return strings.Count(log.String(), dropLine) }
+	countHeld := func() int64 {
+		tally := service.answer.dropped
+		tally.mu.Lock()
+		defer tally.mu.Unlock()
+		return tally.counts["past_bounds"]
 	}
-	require.Equal(t, 1, strings.Count(log.String(), "dropped authorization requests"), "the drops were not logged once in the minute:\n%s", log.String())
-	require.Contains(t, log.String(), "past_bounds=1")
+	first := connectSessionInBackground(t, url, dropped)
+	testwait.Until(t, "first drop counted and logged", func() ([2]int, bool) {
+		drops, lines := pastBoundsDrops(t, registry), countLines()
+		return [2]int{drops, lines}, drops == 1 && lines == 1
+	})
+	require.Contains(t, log.Lines(dropLine), "past_bounds=1")
+	second := connectSessionInBackground(t, url, dropped)
+	testwait.Until(t, "second drop counted and held for the next report", func() ([2]int64, bool) {
+		drops, held := pastBoundsDrops(t, registry), countHeld()
+		return [2]int64{int64(drops), held}, drops == 2 && held == 1
+	})
+	for _, result := range []<-chan error{first, second} {
+		require.ErrorIs(t, testwait.Receive(t, "dropped client's result", result), nats.ErrAuthorization,
+			"the hub admitted a client whose request was dropped")
+	}
+	gaveUp := testwait.Until(t, "the hub gives up on both drops", func() (int, bool) {
+		n := hubGaveUps(server)
+		return n, n >= 2
+	})
+	require.Equal(t, 2, gaveUp)
+
+	fake.Advance(59 * time.Second)
+	service.report(false)
+	require.Equal(t, 1, countLines(), "the reporter logged a second drop line before a minute passed:\n%s", log.String())
+	require.EqualValues(t, 1, countHeld(), "the second drop left the tally before a minute passed")
+	fake.Advance(2 * time.Second)
+	testwait.Until(t, "the second drop reported after a minute", func() (string, bool) {
+		lines := log.Lines(dropLine)
+		return lines, strings.Count(lines, dropLine) == 2 && strings.Count(lines, "past_bounds=1") == 2
+	})
 	require.Zero(t, asked.Load(), "the broker was asked about a dropped request")
 	require.Zero(t, service.waiting.Load(), "a dropped request is still counted waiting")
 	require.Zero(t, service.refusing.Load(), "a dropped request is still counted being refused")
+}
+
+// connectSessionInBackground lets the test act on the request before the client gets its answer.
+func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
+	t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		nc, err := connectSession(t, url, s, nil)
+		if err == nil {
+			nc.Close()
+		}
+		result <- err
+	}()
+	return result
+}
+
+// pastBoundsDrops reads the drop counter for requests the replica received past both bounds.
+func pastBoundsDrops(t *testing.T, registry *metrics.Registry) int {
+	t.Helper()
+	return countedFor(t, registry, func(line string) bool {
+		return strings.HasPrefix(line, `broker_nats_callout_dropped_total{reason="past_bounds"} `)
+	})
 }
 
 // deliveryHold is one replica's delivery hold (replicaHoldDelivery): made before the replica and
