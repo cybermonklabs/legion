@@ -109,10 +109,14 @@ func (s Spec) scaled(count float64, floor int) int {
 type Counts map[string]int64
 
 // countedTables are the tables Counts reads, in the order it prints them; `main`'s tip lacks the
-// last three.
+// last three, and a build before dispatch://INFRA-7766 lacks issue_sessions. issue_sessions holds
+// each (issue, session) pair a session event names (store migration 20261204124950): the COPY of
+// the events writes it through the events' insert trigger (20261204124951), and a database the
+// server migrated on an empty log owes no fill of it (20261204124952), so its count is the pairs
+// of the loaded log.
 var countedTables = []string{
 	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
-	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles",
+	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
 	"issue_facts", "issue_facts_computed", "delivery_changes_pending",
 }
 
@@ -287,7 +291,12 @@ func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]s
 
 // count reads how many rows each of countedTables holds, those the database has.
 func count(ctx context.Context, pool *store.Pool) (Counts, error) {
-	held, err := existingTables(ctx, pool, countedTables)
+	return countRows(ctx, pool, countedTables)
+}
+
+// countRows reads how many rows each of tables holds, those the database has (existingTables).
+func countRows(ctx context.Context, pool *store.Pool, tables []string) (Counts, error) {
+	held, err := existingTables(ctx, pool, tables)
 	if err != nil {
 		return nil, err
 	}

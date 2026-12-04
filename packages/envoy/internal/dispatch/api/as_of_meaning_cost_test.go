@@ -517,7 +517,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
 
 	started = time.Now()
-	if !deriveAsOfCorpus(t, database) {
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	// A session's answers are the ask.answered events whose published_destinations hold its
