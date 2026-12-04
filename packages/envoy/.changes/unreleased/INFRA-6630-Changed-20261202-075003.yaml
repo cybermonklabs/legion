@@ -28,7 +28,10 @@ body: |-
     names its cause in the optional `cause` field, `expired`, `delivery_mode` (with the mode in
     `mode`) or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store
     migration `20261202123931_kept_delivery_expiry_causes`) and words the attempt's failure by it;
-    a notice with no cause, from an earlier listener, reads as the end of the hour. Before this,
+    a notice with no cause, from an earlier listener, reads as the end of the hour. An attempt whose
+    copy's forward to the holder may have reached it fails with `The listener deferred the
+    message, and its forward to the holder of role:<token> was not confirmed. The holder may
+    already have the message.` Before this,
     such a delivery failed at the role lookup with no holder, a kept attempt that asked for no
     reply stayed queued after the session had it, and every kept attempt that ended failed with
     one text whatever the reason.

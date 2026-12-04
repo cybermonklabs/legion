@@ -57,8 +57,6 @@ export const STORE_UNCONFIRMED_CAUSE =
  * The holder may already have the message.`, ending in this literal, and the dashboard gives it
  * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
  * into Go as `contracts.KeptForwardUnconfirmedCause`.
- *
- * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE = "The holder may already have the message.";
 
@@ -73,6 +71,14 @@ export const KEPT_FORWARD_UNCONFIRMED_CAUSE = "The holder may already have the m
 export const SENT_NOTHING_CAUSE = "The Dispatch server sent nothing.";
 
 /**
+ * The failure Dispatch of the release before settled an attempt with when a deferred copy's forward
+ * to the role's holder was not confirmed. Attempts that release stored still carry it, so the
+ * dashboard still warns of a second delivery for it; this build never writes it.
+ */
+const EARLIER_RELEASE_KEPT_FORWARD_UNCONFIRMED_CAUSE =
+  "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+
+/**
  * The causes whose send may already have reached the recipient, so that re-sending it in another
  * mode delivers it a second time: the one list the dashboard keys that warning on (by exact match
  * or by sentence-ending match, since `KEPT_FORWARD_UNCONFIRMED_CAUSE` is the last sentence of a
@@ -82,6 +88,5 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
-  // Matches pre-rename stored attempts from earlier servers only; never emitted by this build.
-  "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.",
+  EARLIER_RELEASE_KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];

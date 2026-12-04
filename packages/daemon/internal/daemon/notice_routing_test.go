@@ -130,8 +130,9 @@ func (p *holderPublisher) keptCopies() []outboxPublish {
 	return append([]outboxPublish(nil), p.kept...)
 }
 
-// noticeTree records a root, its child and the child's child, all of tree LEGION-1.
-func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) {
+// noticeTree records a root, its child and the child's child, all of tree LEGION-1, and returns
+// the root's record as it wrote it.
+func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
 	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
@@ -142,6 +143,7 @@ func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bo
 	putOutboxIssue(t, pool, records, rootIssue)
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &root, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &child, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
+	return rootIssue
 }
 
 func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState) claim.Token {
@@ -726,10 +728,10 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			root := noticeTree(t, pool, records, tc.lingers)
 			if tc.leftWorkflow {
-				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-					Tree: "LEGION-1", Title: "Root", Phase: phase.Held, Generation: 1, Status: "backlog"})
+				root.Phase, root.Status = phase.Held, "backlog"
+				putOutboxIssue(t, pool, records, root)
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.paused {

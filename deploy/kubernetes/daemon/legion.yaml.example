@@ -74,7 +74,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
 #                                      # no task may go with no recorded step before the daemon sends it
-#                                      # its phase's task again; 30 by default, and a value under 16 is
+#                                      # its phase's task again, and how long a child issue's own
+#                                      # architect may start no turn after the daemon owes it a notice,
+#                                      # a role message or a task before the daemon reports it silent to
+#                                      # the architect above it; 30 by default, and a value under 16 is
 #                                      # refused, since a healthy worker that says it is waiting stays
 #                                      # quiet for 15 minutes before its own reminder comes again
 # worker_background_hours: 4           # age of a running activity report before the daemon tells the

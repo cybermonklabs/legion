@@ -42,9 +42,9 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		phaseTask bool
 		// resumed is whether the start resumes the architect's session.
 		resumed bool
-		// held is the hold a start that resumes nothing waits on (supervise.Claim.RuleHoldError),
+		// hold is the hold a start that resumes nothing waits on (supervise.Claim.RuleHoldError),
 		// nil for a start that finishes without acting.
-		held error
+		hold error
 	}{
 		{name: "its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, resumed: true},
 		{name: "the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator},
@@ -53,9 +53,9 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		{name: "a resume that came first", state: supervise.StateIdle},
 		{name: "a phase task's start, its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, phaseTask: true, resumed: true},
 		{name: "a phase task's start, the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator, phaseTask: true,
-			held: supervise.ErrHeldByOperator},
+			hold: supervise.ErrHeldByOperator},
 		{name: "a phase task's start, the controller", state: supervise.StateSuspended, source: supervise.SuspendedByController, phaseTask: true,
-			held: supervise.ErrHeldByController},
+			hold: supervise.ErrHeldByController},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
@@ -82,10 +82,10 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			}
 			machine.Wait()
 			held := machine.Claim()
-			if tc.held != nil && (!errors.Is(err, tc.held) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
+			if tc.hold != nil && (!errors.Is(err, tc.hold) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
 				t.Fatalf("the start of an architect %s by %q: error %v; want it waiting on the hold: %v", tc.state, tc.source, err, held.RuleHoldError())
 			}
-			if tc.held == nil && err != nil {
+			if tc.hold == nil && err != nil {
 				t.Fatalf("the start of an architect %s by %q: error %v; want it finished without acting", tc.state, tc.source, err)
 			}
 			if len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
