@@ -181,7 +181,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "first start":
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
 					case "restart", "retry":
-						return engine.restart(ctx, tx, s, role, func(at Standing) string {
+						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
 							return resumeText(s.issue, at)
 						}, kind == "retry")
 					case "resume":

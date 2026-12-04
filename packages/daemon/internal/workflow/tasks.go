@@ -163,8 +163,8 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report or reason.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}); err != nil {
+		// one, and no report or reason (readPull(nil)).
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}, readPull(nil)); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
@@ -195,7 +195,7 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, nil)
+	at, err := e.standingPart(ctx, tx, moved, nil, readPull(nil))
 	if err != nil {
 		return err
 	}
@@ -204,5 +204,5 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the copy as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, ""), Cause: cause, Open: open})
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, ""), Cause: cause, Open: open})
 }

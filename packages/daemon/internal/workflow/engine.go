@@ -2829,12 +2829,12 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 		return "", err
 	}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s, nil)
+		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
 			return "", err
 		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open})
+			Task: task(issue, at, record.PhaseRow{}, reason), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err
@@ -2863,8 +2863,8 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 			reason += ": " + r.reason
 		}
 	}
-	if err := e.restart(ctx, tx, s, role, func(at Standing) string {
-		return task(issue, at, record.PhaseRow{}, pr, reason)
+	if err := e.restart(ctx, tx, s, role, readPull(pr), func(at Standing) string {
+		return task(issue, at, record.PhaseRow{}, reason)
 	}, freshSession); err != nil {
 		return "", err
 	}
@@ -3503,16 +3503,18 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step. Where the step's agent does a
-	// step of another task, the step waits for it (waitForAgent) and keeps this start whole: the
-	// report of the step that ended and the pull request, the move's reason, and its mark of a move
-	// back with the phase it left, which the start after the wait tells and raises in its turn.
+	// child's failed architect started again and the accepting step. The start names pr, the pull
+	// request of the task as the move read it (readPull), with no read of its own. Where the step's
+	// agent does a step of another task, the step waits for it (waitForAgent) and keeps this start
+	// whole: the report of the step that ended, the move's reason, and its mark of a move back with
+	// the phase it left, which the start after the wait tells and raises in its turn, naming the pull
+	// request as its own standing reads it then.
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff, pr), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}); err != nil {
+	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack}, readPull(pr)); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

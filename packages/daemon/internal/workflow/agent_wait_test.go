@@ -482,7 +482,9 @@ type moveBack struct {
 // moveBackStart is the start of w's first step, `implementer:k`, after back moved w there, and the
 // implementer's phases row after that start. Task m, `implementer:k`, holds k at its step where
 // busy, and w's step waits for k until m passes; else m is done and w's step starts at once. z,
-// which needs m and w, is of a role neither runs.
+// which needs m and w, is of a role neither runs. w holds the issue's own branch, so stepRoot's
+// pull request #42 there is w's own (record.StoredPlan.TaskOfBranch), which the move names and the
+// start after the wait reads again (standingPart).
 func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.PhaseRow) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -499,6 +501,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	seedKeyed(t, pool, root.Key, root.Generation, m,
 		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "z", steps: []string{last}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
 	if back.report != nil {
 		row := *back.report
 		row.Issue, row.Claim = root.Key, agentClaim(t, root.Key, claim.Agent(back.second))

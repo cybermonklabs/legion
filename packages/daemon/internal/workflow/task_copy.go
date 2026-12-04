@@ -114,7 +114,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a task's join ended, and its step starts", "issue", issue.Key, "tree", issue.Tree, "task", fact.Task,
 		"place", placeWords(w.Place), "role", role, "branch", fact.Branch, "needs", fact.Needs, "conflicts", fact.Conflicts, "unmerged", fact.Unmerged)
-	return intake.Result{}, e.start(ctx, tx, s, role, joined.WaitedStart)
+	return intake.Result{}, e.start(ctx, tx, s, role, joined.WaitedStart, taskPull{})
 }
 
 // nameStartBranch reads the task named by the start producer from stored, or

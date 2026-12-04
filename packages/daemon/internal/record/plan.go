@@ -298,7 +298,8 @@ type PlanTask struct {
 // the phase the start moved the issue from, which its entry names (PhaseRow.EntryFrom), and
 // StartMovedBack whether that move was a move back
 // (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
-// its reason: the report of the step before it and the task's pull request, as the move read them;
+// the task's pull request: the report of the step before it, as the move read it, since the start
+// after the wait names the task's pull request as it reads it then (the workflow's standingPart);
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Each is empty, or false,
