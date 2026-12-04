@@ -95,9 +95,11 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Route != "/api/v1/whoami" {
 		t.Fatalf("a log of mixed lines read as %+v, %v; want the one request line", got, err)
 	}
-	broken := mixed + "\n" + strings.Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3), "elapsed_ms=3", "elapsed_ms=three", 1)
-	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") || !strings.Contains(err.Error(), "elapsed_ms") {
-		t.Fatalf("a request line whose elapsed_ms does not read was refused with %v, want its line and field", err)
+	// A line with two fields that do not read is refused naming the first in the log's order.
+	broken := mixed + "\n" + strings.NewReplacer("elapsed_ms=3", "elapsed_ms=three", "db_ms=1", "db_ms=one").Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3))
+	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") ||
+		!strings.Contains(err.Error(), `elapsed_ms "three"`) || strings.Contains(err.Error(), "db_ms") {
+		t.Fatalf("a request line whose elapsed_ms and db_ms do not read was refused with %v, want its line and its first field, elapsed_ms", err)
 	}
 	// The window keeps the lines whose time is in it, its bounds included.
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)

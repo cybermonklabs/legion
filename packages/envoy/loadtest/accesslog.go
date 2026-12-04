@@ -125,17 +125,31 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 		return accessLine{}, false, fmt.Errorf("a request line whose status %q does not read", fields["status"])
 	}
 	l.Status = status
-	for key, into := range map[string]*int64{"elapsed_ms": &l.ElapsedMs, "bytes": &l.Bytes, "db_ms": &l.DBMs,
-		"db_calls": &l.DBCalls, "db_wait_ms": &l.DBWaitMs, "roster_wait_ms": &l.RosterWaitMs} {
-		value, ok := fields[key]
+	for _, number := range accessLineNumbers {
+		value, ok := fields[number.key]
 		if !ok {
 			continue
 		}
-		if *into, err = strconv.ParseInt(value, 10, 64); err != nil {
-			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", key, value)
+		if *number.at(&l), err = strconv.ParseInt(value, 10, 64); err != nil {
+			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", number.key, value)
 		}
 	}
 	return l, true, nil
+}
+
+// accessLineNumbers are the whole-number fields of a request line, in the order Dispatch's access
+// log writes them, each with where parseAccessLine stores it: one list for every line, read in
+// order, so a line with two fields that do not read is refused naming the first.
+var accessLineNumbers = []struct {
+	key string
+	at  func(*accessLine) *int64
+}{
+	{"elapsed_ms", func(l *accessLine) *int64 { return &l.ElapsedMs }},
+	{"bytes", func(l *accessLine) *int64 { return &l.Bytes }},
+	{"db_ms", func(l *accessLine) *int64 { return &l.DBMs }},
+	{"db_calls", func(l *accessLine) *int64 { return &l.DBCalls }},
+	{"db_wait_ms", func(l *accessLine) *int64 { return &l.DBWaitMs }},
+	{"roster_wait_ms", func(l *accessLine) *int64 { return &l.RosterWaitMs }},
 }
 
 // readAccessLog reads every request line of r whose time is in [from, to]; a zero bound is no

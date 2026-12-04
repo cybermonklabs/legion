@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -17,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -131,7 +131,10 @@ func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // sessions asks the listener for its sessions with the request's own query and headers (the
 // bearer among them) and answers its rows, each as the listener wrote it, followed by as many
 // synthetic ones as make the pad. An answer other than 200 - a refill's 503, a refused bearer -
-// passes through as it came, and so does the listener's failure to answer at all, as a 502.
+// passes through as it came, and so does the listener's failure to answer at all, as a 502. The
+// synthetic rows, most of the answer (about 11 MB at the list seed's pad), are written from the
+// slice the front encoded at start, never copied: Dispatch fetches the roster every few seconds,
+// on the machine whose server the run measures.
 func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 	target := *f.upstream
 	target.Path = strings.TrimRight(target.Path, "/") + r.URL.Path
@@ -164,26 +167,30 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "roster-front: the listener's sessions do not decode: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	var answer bytes.Buffer
-	answer.Grow(len(body) + len(f.synthetic) + 2)
-	answer.WriteByte('[')
+	head := make([]byte, 0, len(body)+2)
+	head = append(head, '[')
 	for index, row := range rows {
 		if index > 0 {
-			answer.WriteByte(',')
+			head = append(head, ',')
 		}
-		answer.Write(row)
+		head = append(head, row...)
 	}
+	var synthetic []byte
 	if n := f.pad - len(rows); n > 0 {
 		if len(rows) > 0 {
-			answer.WriteByte(',')
+			head = append(head, ',')
 		}
 		// The synthetic rows end in a comma, which the closing bracket takes the place of.
-		answer.Write(f.synthetic[:f.ends[n-1]-1])
+		synthetic = f.synthetic[:f.ends[n-1]-1]
 	}
-	answer.WriteByte(']')
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(head)+len(synthetic)+1))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(answer.Bytes())
+	for _, part := range [][]byte{head, synthetic, []byte("]")} {
+		if _, err := w.Write(part); err != nil {
+			return
+		}
+	}
 }
 
 // runRosterFront is `loadgen roster-front`: the front of the stack's listener that Dispatch's
