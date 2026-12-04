@@ -2809,17 +2809,17 @@
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. ",
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "Tell the implementer with `envoy_publish` to the topic the notice names (`topic`), the role topic of the claim that works the implementer's step, to open the pull request from that branch."
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. ",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "Once it is open, the daemon records it and moves the issue to the task's next step."
+      "quote": "Once the pull request is open at the commit the completion reports, the daemon records it and moves the issue to the task's next step."
     },
     {
       "kind": "pull-request-missing",
@@ -2827,6 +2827,34 @@
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "When the work should not go on, decide the issue's phase as for a `pr-closed-unmerged` notice."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A notice that names the pull request (`pull_request`) open at another head (`head`) is the same wait: the daemon moves the issue on only on a pull request at the commit the completion reports."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Pass the implementer, on that topic, the way on for the two heads it names: where `head` holds the handoff commit, stand on that head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/<issue>@origin`) and complete there with a handoff record whose `head` names it"
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "where the handoff commit is newer, GitHub did not move the pull request onto the push, so carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), push it and complete at that new commit, the new `@-`, with a handoff record that names it."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Once the pull request is open at the commit the completion reports, the daemon records it and moves the issue to the task's next step."
     },
     {
       "kind": "message-refused",

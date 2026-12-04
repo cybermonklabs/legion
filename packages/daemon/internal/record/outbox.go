@@ -799,7 +799,8 @@ type Notice struct {
 	// checks and the commit statuses of its head, the checks GitHub skipped among them, beside the
 	// field that says once that a skipped check ran nothing on the head, and the counts of the
 	// checks (Passed) and of the commit statuses (PassedStatuses) that passed. Why is also why the
-	// first step of an issue took no plan (plan-not-taken).
+	// first step of an issue took no plan (plan-not-taken). Head is also the head a
+	// pull-request-missing notice's pull request stands at, another than the handoff commit.
 	ConflictsWith     string                  `json:"conflicts_with,omitempty"`
 	Head              string                  `json:"head,omitempty"`
 	Why               string                  `json:"why,omitempty"`

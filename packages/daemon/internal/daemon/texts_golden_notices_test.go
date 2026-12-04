@@ -260,6 +260,13 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	implementerTopic := "notifications.role." + string(r.token(t, issue.Key, claim.RoleImplementer))
 	b.notice(r, "missing", arch, workflow.PullRequestMissingNotice(issue.Key, commit, r.repo, claim.IssueBranch(issue.Key), implementerTopic),
 		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", claim.IssueBranch(issue.Key), "topic", implementerTopic))
+	// The same kind of a completion that waits while the pull request the record holds open on the
+	// branch stands at another head (workflow's tellPullRequestAtAnotherHead): it names that pull
+	// request and its head too.
+	atHead := record.PullRequest{Issue: issue.Key, Repo: r.repo, Number: 710 + r.n, Branch: claim.IssueBranch(issue.Key), HeadSHA: r.sha("missing/head")}
+	b.notice(r, "at-another-head", arch, workflow.PullRequestAtAnotherHeadNotice(issue.Key, commit, atHead, implementerTopic),
+		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", atHead.Branch, "topic", implementerTopic,
+			"pull_request", texts.PullRequestRef(r.repo, atHead.Number), "head", atHead.HeadSHA))
 
 	// message-refused: a worker's backward move whose reason went as a message of its own (the
 	// move wrote no status), a status write whose reason Dispatch refused beside it, of a close and

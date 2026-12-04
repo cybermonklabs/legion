@@ -4531,6 +4531,46 @@
     },
     {
       "kind": "pull-request-missing",
+      "variant": "at-another-head",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "pull-request-missing on ALPHA-1100",
+      "payload": {
+        "kind": "pull-request-missing",
+        "issue": "ALPHA-1100",
+        "topic": "notifications.role.legion-alpha-alpha-1100-implementer",
+        "handoff_commit": "1c9b55605200c30c59c9c007466e631766ce6894",
+        "pull_request": "alpha-works/alpha-tower#711",
+        "repo": "alpha-works/alpha-tower",
+        "branch": "legion/ALPHA-1100",
+        "head": "e060c21d9a6154fb8e0d96370c5173ffa8fcd75f"
+      }
+    },
+    {
+      "kind": "pull-request-missing",
+      "variant": "at-another-head",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "pull-request-missing on BRAVO-2100",
+      "payload": {
+        "kind": "pull-request-missing",
+        "issue": "BRAVO-2100",
+        "topic": "notifications.role.legion-bravo-bravo-2100-implementer",
+        "handoff_commit": "9254a9bfa3f1ef758be3b616982ff4fa54d76570",
+        "pull_request": "bravo-labs/bravo-yard#712",
+        "repo": "bravo-labs/bravo-yard",
+        "branch": "legion/BRAVO-2100",
+        "head": "28c61404d2a0f0e4664d12281b98c706b66d972c"
+      }
+    },
+    {
+      "kind": "pull-request-missing",
       "variant": "missing",
       "sample": 1,
       "reader": "architect",

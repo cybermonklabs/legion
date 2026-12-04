@@ -341,14 +341,20 @@ type PRClosedUnmergedRecord struct {
 // PullRequestMissingRecord is the notice that the implementer completed and GitHub shows no open
 // pull request on its branch (workflow's pullRequestMissing): the handoff commit, the repository,
 // the branch, and the topic of the implementer to tell (Topic): the role topic of the claim that
-// works the implementer's step, not a topic spelled from the role.
-// Its builder is workflow's PullRequestMissingNotice.
+// works the implementer's step, not a topic spelled from the role. The same kind tells of a
+// completion that waits while the pull request the daemon records open on the branch stands at
+// another head than the handoff commit (workflow's tellPullRequestAtAnotherHead): that notice also
+// names the pull request (PullRequest) and the head it stands at (Head), which the first notice
+// never names, so the two are told apart by their fields.
+// Its builders are workflow's PullRequestMissingNotice and PullRequestAtAnotherHeadNotice.
 type PullRequestMissingRecord struct {
 	NoticeHead
 	HandoffCommit string `json:"handoff_commit,omitempty"`
 	Repo          string `json:"repo"`
 	Branch        string `json:"branch"`
 	Topic         string `json:"topic,omitempty"`
+	PullRequest   string `json:"pull_request,omitempty"`
+	Head          string `json:"head,omitempty"`
 }
 
 // The words of what Dispatch refused (MessageRefusedRecord.Refused).

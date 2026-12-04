@@ -4,6 +4,9 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -11,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The pass lists GitHub before it applies what it found, and the record can change in between, so
@@ -51,6 +55,88 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 			}
 		})
 	}
+}
+
+// An implementer's completion the workflow holds for a pull request at its own commit is told to
+// the architect as a missing pull request is (pull-request-missing) when the pull request it waits
+// on stands at another head: one recorded there after the completion, by its opened or by a push,
+// and one the record held there when a completion the route applied with GitHub unread arrived.
+// The notice names both heads as its fields, the handoff commit (handoff_commit) and the head the
+// pull request stands at (head), with the pull request (pull_request), its branch and the issue;
+// what moves the issue on in a way the `legion` tool takes is the architect's prompt's
+// (go/architect-common.md, which the daemon package's
+// TestEveryStepTakenOutOfATextIsInItsReadersPrompt holds to it): where the pull request's head
+// holds the completion's commit, the implementer stands on that head and completes there; where
+// the commit is newer, it carries the pull request with an empty commit, pushes it and completes
+// there. A synchronize that moves no head tells nothing
+// again, and the push of the completion's commit moves the issue on and tells nothing.
+func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	const handoff, pushed, later = "handoff", "pushed", "later"
+	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
+	told := func(t *testing.T, pool *pgxpool.Pool) []record.Notice {
+		t.Helper()
+		return noticesOfKind(t, pool, "LEGION-208", texts.PullRequestMissing)
+	}
+	namesBoth := func(t *testing.T, notice record.Notice, head string) {
+		t.Helper()
+		got := []string{notice.HandoffCommit, notice.Head, notice.PullRequest, notice.Branch, notice.Issue}
+		if want := []string{handoff, head, "sjawhar/legion#42", "legion/LEGION-208", "LEGION-208"}; !slices.Equal(got, want) {
+			t.Fatalf("the pull-request-missing notice names handoff_commit, head, pull_request, branch and issue %q, want %q: %+v", got, want, notice)
+		}
+	}
+	seed := func(t *testing.T, implementer record.PhaseRow) *pgxpool.Pool {
+		t.Helper()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedPhase(t, pool, implementer)
+		return pool
+	}
+	t.Run("a pull request recorded at another head after the completion", func(t *testing.T) {
+		t.Parallel()
+		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		synchronized := func(before, head string, after time.Duration) intake.Fact {
+			return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: before, HeadSHA: head, UpdatedAt: opened.Add(after)}
+		}
+		applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushed, UpdatedAt: opened})
+		assertPhase(t, pool, phase.Implementing)
+		notices := told(t, pool)
+		if len(notices) != 1 {
+			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %+v", pushed, len(notices), notices)
+		}
+		namesBoth(t, notices[0], pushed)
+
+		// The synchronize of the head the record holds moves nothing and tells nothing again; the
+		// one that moves it to another head tells that head.
+		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
+		assertPhase(t, pool, phase.Implementing)
+		if notices = told(t, pool); len(notices) != 2 {
+			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %+v", pushed, later, len(notices), notices)
+		}
+		namesBoth(t, notices[1], later)
+
+		applyRefusingNothing(t, pool, engine, synchronized(later, handoff, 3*time.Minute))
+		assertPhase(t, pool, phase.Testing)
+		if notices = told(t, pool); len(notices) != 2 {
+			t.Fatalf("after #42 moved to %s the architect was told pull-request-missing %d times, want the two before it: %+v", handoff, len(notices), notices)
+		}
+	})
+	t.Run("a completion applied with GitHub unread on a pull request recorded at another head", func(t *testing.T) {
+		t.Parallel()
+		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+			HeadSHA: pushed, HeadUpdatedAt: opened, Failing: []string{}})
+		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+			Claim: "implement-claim", Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true})
+		assertPhase(t, pool, phase.Implementing)
+		notices := told(t, pool)
+		if len(notices) != 1 {
+			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %+v", handoff, len(notices), notices)
+		}
+		namesBoth(t, notices[0], pushed)
+	})
 }
 
 // The notice names the topic of the implementer to tell: the claim that works the implementer's

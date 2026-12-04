@@ -277,8 +277,15 @@ var goldenSteps = []goldenStep{
 	{texts.PRMergedIntoBase, " The production check waits for a later merge of `%s` that reaches `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.", "architect"},
 	{texts.PRMergedIntoBase, " The production check waits for `%s` to merge into `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.", "architect"},
 	{texts.PRMergedIntoBase, " A person closes the root issue. `close_root` refuses it once its phase has started.", "architect"},
-	{texts.PullRequestMissing, "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ", "architect"},
+	{texts.PullRequestMissing, "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. ", "architect"},
 	{texts.PullRequestMissing, "When the work should not go on, decide %s's phase as for a pull request closed without merging.", "architect"},
+	// The steps an earlier release's notice of a completion that waits on a pull request open at
+	// another head said (workflow/pullrequest.go:tellPullRequestAtAnotherHead), whose record names
+	// both heads and the pull request as fields now.
+	{texts.PullRequestMissing, "so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. ", "architect"},
+	{texts.PullRequestMissing, "Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; ", "architect"},
+	{texts.PullRequestMissing, "if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. ", "architect"},
+	{texts.PullRequestMissing, "The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. ", "architect"},
 	{texts.MessageRefused, " settling that is yours — ask a person with `dispatch ask` to set the status on the issue.", "architect"},
 	{texts.MessageRefused, "; post what a person still needs yourself.", "architect"},
 	{texts.MessageRefused, " The reason the write posts beside the status is on the issue already, so no one need post it again.", "architect"},
