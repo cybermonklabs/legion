@@ -136,6 +136,55 @@ func TestATestersCompletionNamingNoHeadIsRefused(t *testing.T) {
 	}
 }
 
+// When the issue has already left testing, a tester's completion whose test record names no head
+// (as packages/pi-shared/src/handoff-record.ts sends for a left phase) must reach the engine's
+// left-phase handling rather than being refused 400 TESTED_HEAD_REQUIRED with instructions to
+// write a new test handoff and complete again.
+func TestATestersCompletionOfALeftPhaseWithoutACommitIsNotRefusedTestedHeadRequired(t *testing.T) {
+	const issue = "LEGION-208"
+
+	t.Run("its completion of testing taken, the issue in reviewing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Testing)
+		seedPullRequest(t, h, issue, headSHA)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		testedAs(t, h, issue, headSHA, true)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+			Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		assertIssuePhase(t, h, phase.Reviewing)
+
+		written := tester.writeHandoff("test", 2)
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late note",
+			HandoffID: written, HandoffVersion: 2}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		assertIssuePhase(t, h, phase.Reviewing)
+	})
+
+	t.Run("the issue held from testing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Testing)
+		seedPullRequest(t, h, issue, headSHA)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		holdFrom(t, h, issue, phase.Testing)
+		assertIssuePhase(t, h, phase.Held)
+
+		written := tester.writeHandoff("test", 1)
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late note",
+			HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		assertIssuePhase(t, h, phase.Held)
+	})
+
+	t.Run("unreported testing step after issue moved to implementing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Implementing)
+		seedEntry(t, h, issue, claim.RoleTester, 1)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		written := tester.writeHandoff("test", 1)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late report",
+			HandoffID: written, HandoffVersion: 1}))
+		assertIssuePhase(t, h, phase.Implementing)
+	})
+}
+
 // A completion waits for its record's check states serial even when the held check already has a
 // result. Once that serial arrives, the state decides the move.
 func TestATestersMoveFollowsTheStatesOfItsCompletion(t *testing.T) {
