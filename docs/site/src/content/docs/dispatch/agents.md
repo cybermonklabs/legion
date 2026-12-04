@@ -395,6 +395,7 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   The control goes away at the first turn.
   While the view is open, reconnecting to the same conversation keeps the turns it showed.
   If turns are missing between those turns and the latest replay, the view loads them from the host.
+  If the first replay does not arrive, **Load earlier turns** can still work after you reconnect.
   If the replay has no turns, the view puts any gap notice above the next new turn.
   If a page fails, choose **Retry missing turns** at the gap, just above the first turn after it.
   If the reconnecting session cannot send those turns, the view marks the possible gap in the

@@ -13,6 +13,7 @@ import {
   publishAgentStreamFrame,
   publishAgentStreamHistory,
   rebuildThroughResubscribe,
+  setAgentStreamResponder,
 } from "./api";
 import { frontLiveView } from "./live-views";
 import { expandedState } from "./settled";
@@ -326,6 +327,90 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     expect(requested).toEqual([initial, bridge, retryCursor, retryCursor, fresh, top]);
   } finally {
     releaseFirstPage.resolve();
+    await context.close();
+  }
+});
+
+// At 390 px the top button must fit in the thread viewport when scrolled to the top.
+test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
+  browser,
+}, testInfo) => {
+  // Fresh for each run: a replay left by another project would skip the responder-only state.
+  const id = crypto.randomUUID();
+  await setLiveSessions([{ ...session, session_id: id }]);
+  await setAgentStreamResponder(id, true);
+  const beforeFive = "before turn 5";
+  const beforeThree = "before turn 3";
+  const [t1, t2, t3, t4, t5, t6] = [
+    "First turn of the session.",
+    "Second turn of the session.",
+    "First turn received live.",
+    "Turn missed while disconnected.",
+    "First turn replayed on reconnect.",
+    "Latest turn replayed on reconnect.",
+  ] as const;
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
+    await expect(thread.getByTestId("agent-thread-empty")).toHaveText(
+      "Nothing yet. This session's next turn appears here as it happens."
+    );
+    await publishAgentStreamFrame(id, turn(3, t3));
+    await expect(turns).toHaveText([t3]);
+
+    // Leave the bridge page unstaged until the ordinary automatic request fails.
+    const [automatic] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === `/api/v1/agents/${id}/stream/history` &&
+          url.searchParams.get("before") === beforeFive
+        );
+      }),
+      rebuildThroughResubscribe(id, {
+        earlier: beforeFive,
+        frames: [turn(5, t5), turn(6, t6)],
+        session_id: id,
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+    ]);
+    expect(automatic.status()).toBe(409);
+    const gap = thread.getByTestId("agent-history-gap");
+    await expect(
+      gap.getByRole("button", { exact: true, name: "Retry missing turns" })
+    ).toBeVisible();
+    await expect(turns).toHaveText([t3, t5, t6]);
+    const line = thread.getByText("Earlier turns are available.", { exact: true });
+    const load = thread.getByRole("button", { exact: true, name: "Load earlier turns" });
+    await expect(line).toBeVisible();
+    await expect(load).toBeEnabled();
+
+    await publishAgentStreamHistory(id, beforeFive, [turn(3, t3), turn(4, t4)], beforeThree);
+    await publishAgentStreamHistory(id, beforeThree, [turn(1, t1), turn(2, t2)]);
+    await thread.evaluate((box) => box.scrollTo(0, 0));
+    await expect(load).toBeInViewport({ ratio: 1 });
+    await load.click();
+    await expect(turns).toHaveText([t3, t4, t5, t6]);
+    await expect(gap).toHaveCount(0);
+    await expect(line).toBeVisible();
+    await expect(load).toBeEnabled();
+
+    await load.click();
+    await expect(turns).toHaveText([t1, t2, t3, t4, t5, t6]);
+    await expect(gap).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    await expect(load).toHaveCount(0);
+    await expect(
+      thread.getByText("This session cannot send earlier turns.", { exact: true })
+    ).toHaveCount(0);
+  } finally {
     await context.close();
   }
 });
