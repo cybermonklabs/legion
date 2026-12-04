@@ -308,6 +308,118 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	}
 }
 
+// A held start of a plan of one task that names its claim is weighed against the claim of its
+// role's worker, the one the implementer's phases row names (record.WorkerClaimOf), as it was
+// before claims went by task, and not against the claim the start names. LEGION-317's plan holds
+// one task, a, at its implementer's step, whose row names impl-row, while the held start names
+// impl-named, another claim of the role:
+//   - when impl-named was retired after the start while impl-row is ready, the start stays owed;
+//   - when impl-row was retired after the start while impl-named is ready, the start is finished.
+//
+// The assertion reads the held start's own row, by its id.
+//
+// The fault it catches is a plan of one task weighing the claim its start names, as a plan of
+// several tasks does (its control: owedStartClaim in internal/admit/admit.go returning owed.Claim
+// for every plan, `if owed.Claim != "" && issue.ClaimsByTask {` read as `if owed.Claim != "" {`,
+// under which subtest 1 finishes the start and subtest 2 keeps it).
+func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		namedState string
+		rowState   string
+		wantHeld   bool
+	}{
+		{
+			name:       "the claim the start names was retired after it while the role's row names a ready one",
+			namedState: "retired",
+			rowState:   "ready",
+			wantHeld:   true,
+		},
+		{
+			name:       "the claim the role's row names was retired after the start while the claim the start names is ready",
+			namedState: "ready",
+			rowState:   "retired",
+			wantHeld:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			const key = "LEGION-317"
+			seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
+			named := keyedToken(t, key, "impl-named")
+			row := keyedToken(t, key, "impl-row")
+			architect := keyedToken(t, key, claim.Agent(claim.RoleArchitect))
+			var heldID int64
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
+				tasks := []record.PlanTask{
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+				}
+				steps := []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-row"},
+				}
+				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+					t.Fatalf("seed the one-task plan: %v", err)
+				}
+				if err := records.PutPhase(context.Background(), tx,
+					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: row, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
+					t.Fatalf("seed a's implementer row: %v", err)
+				}
+				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
+					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: named, PlanTask: "a",
+					Generation: 1, Phase: phase.Implementing, Task: "Build a.", NeedsSlot: true,
+				}, fixedNow); err != nil {
+					t.Fatalf("queue task a's held start: %v", err)
+				}
+				if err := tx.QueryRow(context.Background(), `select id from outbox where kind = 'supervise' and issue = $1
+					and payload->>'planTask' = 'a' and payload->>'task' = 'Build a.'`, key).Scan(&heldID); err != nil {
+					t.Fatalf("read task a's held start: %v", err)
+				}
+			})
+			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState, "")
+			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState, "")
+			for _, retired := range []struct {
+				token claim.Token
+				state string
+			}{{named, tc.namedState}, {row, tc.rowState}} {
+				if retired.state == "retired" {
+					if _, err := pool.Exec(context.Background(),
+						`update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
+						string(retired.token)); err != nil {
+						t.Fatalf("mark %s retired after the held start: %v", retired.token, err)
+					}
+				}
+			}
+			a := newAdmission(t, 1, nil)
+			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				ctx = a.OpenFact(ctx)
+				issues, _, facts, err := a.reread(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if _, err := a.finishFencedStarts(ctx, tx, issues, facts); err != nil {
+					return err
+				}
+				return a.SettleFact(ctx, tx)
+			}); err != nil {
+				t.Fatalf("finish fenced starts: %v", err)
+			}
+
+			var held bool
+			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, heldID).Scan(&held); err != nil {
+				t.Fatalf("read task a's held start of %s: %v", key, err)
+			}
+			if held != tc.wantHeld {
+				t.Fatalf("task a's held start of %s stands %t after the pass, want %t", key, held, tc.wantHeld)
+			}
+		})
+	}
+}
+
 // putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
 // its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as plan rows
 // (register_plan refuses a plan of several tasks in this release). It answers the two agents'

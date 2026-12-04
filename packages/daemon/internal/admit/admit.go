@@ -4980,12 +4980,14 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 }
 
 // owedStartClaim is the claim token a held start row owed targets: owed.Claim where the start named
-// its claim directly, else the worker of the running step matching owed.PlanTask and owed.Role
+// its claim directly and the issue's claims go by task (record.Issue.ClaimsByTask: a plan of several
+// tasks), else the worker of the running step matching owed.PlanTask and owed.Role
 // (record.StepWorkerClaimOf: on a plan of several tasks the agent the plan names for that step),
 // and otherwise the claim of the role's worker (record.WorkerClaimOf), each over entries, the
-// rows' phases rows.
+// rows' phases rows. A plan of one task, and a run with no plan rows, weigh a held start against
+// the role's worker whatever claim it names, as they always have.
 func owedStartClaim(project string, issue record.Issue, owed record.OwedStart, entries map[record.PhaseRole]record.PhaseEntry) (claim.Token, error) {
-	if owed.Claim != "" {
+	if owed.Claim != "" && issue.ClaimsByTask {
 		return owed.Claim, nil
 	}
 	if owed.PlanTask != "" {
