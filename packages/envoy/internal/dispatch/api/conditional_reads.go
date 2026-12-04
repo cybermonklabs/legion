@@ -77,8 +77,11 @@ func (route apiRoute) tagsItsAnswers() bool {
 // it - an unquoted token, a `*` inside a list, an unterminated quote - matches nothing, and so does
 // an empty or absent field, and an empty tag.
 //
-// It is the one reading of the field for every route: the layer's tags (taggingWriter.finish) and
-// the validators the five lists read for themselves (answerNotModified).
+// It is the one reading of the field for every /api/v2 route: the layer's tags
+// (taggingWriter.finish), a file version's and a document's Markdown download's
+// (versionNotModified), and the validators the five lists read for themselves (answerNotModified).
+// On /api/v1 those five lists keep the exact match of the whole field they have always made
+// (answerNotModified), and no other /api/v1 route reads the field.
 func ifNoneMatchMatches(values []string, tag string) bool {
 	if tag == "" {
 		return false
