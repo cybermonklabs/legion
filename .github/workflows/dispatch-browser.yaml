@@ -478,10 +478,11 @@ jobs:
         timeout-minutes: 3
         run: |
           report="$RUNNER_TEMP/retention-pair.txt"
-          status=0
+          set +e
           bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" > "$report" || status=$?
-          cat "$report"
+            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
+          status=${PIPESTATUS[0]}
+          set -e
           [[ "$status" -eq 0 ]] || exit "$status"
           echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
         working-directory: packages/dispatch
