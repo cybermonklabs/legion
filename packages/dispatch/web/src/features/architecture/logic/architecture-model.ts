@@ -117,7 +117,7 @@ export function sourceState(source: ArchitectureTreeSource, now: number): Source
     return "never-synced";
   }
   const checkedAt = new Date(source.last_sync_at).getTime();
-  return architectureStaleAfter.exceeded(now - checkedAt, checkedAt) ? "stale" : "fresh";
+  return architectureStaleAfter.exceeded(now - checkedAt) ? "stale" : "fresh";
 }
 
 /** The repositories whose components wear the hatched outline: the source's last import failed,

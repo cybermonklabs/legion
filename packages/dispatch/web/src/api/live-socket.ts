@@ -253,13 +253,13 @@ function after(ms: number, fn: () => void): () => void {
   return () => clearTimeout(handle);
 }
 
+const resubscribeBase = definePeriod("resubscribeBase", reconnectBase.defaultMs);
+const resubscribeMax = definePeriod("resubscribeMax", reconnectMax.defaultMs);
+
 /** The wait before an events subscription Dispatch refused or ended unstarted is sent again, the
  *  `refusals`-th in a row: 1 s doubling to 30 s, give or take a quarter, so pages Dispatch refused
  *  together do not all ask again at the same moment. The socket is still open, so this is not a
  *  reconnect and keeps no first-attempt spread. */
-const resubscribeBase = definePeriod("resubscribeBase", reconnectBase.defaultMs);
-const resubscribeMax = definePeriod("resubscribeMax", reconnectMax.defaultMs);
-
 function resubscribeDelayMs(refusals: number): number {
   const ceiling = Math.min(resubscribeBase() * 2 ** refusals, resubscribeMax());
   return ceiling * (0.75 + Math.random() * 0.5);
@@ -564,7 +564,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
    *  page (`AuthGate`), at any point of an outage. */
   const checkSignIn = () => {
     const now = Date.now();
-    if (!signInCheckInterval.reached(now - signInCheckedAt, signInCheckedAt)) return;
+    if (!signInCheckInterval.reached(now - signInCheckedAt)) return;
     signInCheckedAt = now;
     void askSignInAgain(queryClient);
   };
@@ -599,8 +599,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const replaceIfSilent = () => {
-    if (socket === null || !liveSocketSilent.exceeded(Date.now() - lastFrameAt, lastFrameAt))
-      return;
+    if (socket === null || !liveSocketSilent.exceeded(Date.now() - lastFrameAt)) return;
     letGo();
     open();
   };

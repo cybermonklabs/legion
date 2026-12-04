@@ -356,7 +356,7 @@ export function setParseWorkerFactory(factory: ParseWorkerFactory | undefined): 
  *  `resetMermaidDiagrams` does for the diagram renderer's limit. With no argument it puts the
  *  page's own deadline back. */
 export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
-  setPeriodForTests("parseDeadline", limitMs);
+  setPeriodForTests(parseDeadline.periodName, limitMs);
 }
 
 /** What a caller of `renderWithEngine` wants beyond the rendering itself. */

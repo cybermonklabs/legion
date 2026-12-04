@@ -34,6 +34,7 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
@@ -61,6 +62,8 @@ let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
   // These rows open a settled document, or assert that a selection has not settled yet.
   jest.useFakeTimers();
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));

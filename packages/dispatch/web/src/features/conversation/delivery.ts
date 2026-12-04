@@ -217,7 +217,7 @@ const deliveryDuplicateWindow = definePeriod(
 function insideDuplicateWindow(createdAt: string, now: number): boolean {
   const created = Date.parse(createdAt);
   const age = now - created;
-  return Number.isFinite(age) && !deliveryDuplicateWindow.reached(age, created);
+  return Number.isFinite(age) && !deliveryDuplicateWindow.reached(age);
 }
 
 /**

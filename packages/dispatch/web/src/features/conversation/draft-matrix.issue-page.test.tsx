@@ -46,7 +46,7 @@
  * in `draft-matrix.issue-page.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -63,6 +63,7 @@ import {
   expectedBack,
   HELD,
   type Held,
+  holdDraftPeriods,
   listTurn,
   newQueryClient,
   noteIn,
@@ -93,6 +94,8 @@ import type { SentRequest } from "./send-request";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 /** The docked composer's send name (`ConversationTab`'s `sendKey`), and the phone thread
  *  composer's (`usePhoneThread`'s `composerKey`). */

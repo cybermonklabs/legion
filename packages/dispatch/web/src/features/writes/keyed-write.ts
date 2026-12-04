@@ -88,7 +88,7 @@ export function expiredRetryNote(made: string): string {
  */
 export function keyExpired(key: string, now: number): boolean {
   const minted = keyMintedAt(key);
-  return minted !== undefined && idempotencyKeyTtl.reached(now - minted, minted);
+  return minted !== undefined && idempotencyKeyTtl.reached(now - minted);
 }
 
 /**

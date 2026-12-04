@@ -107,8 +107,7 @@ function BroadcastRecipientRow({
   // early - and a same-mode retry of a send that landed is recognised as a repeat and dropped
   // (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), so early is safe.
   const claimedAt = latest?.state === "pending" ? Date.parse(latest.createdAt) : undefined;
-  const stranded =
-    claimedAt !== undefined && claimLease.exceeded(Date.now() - claimedAt, claimedAt);
+  const stranded = claimedAt !== undefined && claimLease.exceeded(Date.now() - claimedAt);
   const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>

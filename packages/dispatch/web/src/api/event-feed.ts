@@ -141,15 +141,9 @@ function eventPosition(id: string): bigint | null {
 
 /**
  * Keeps the query cache current from the workspace's event feed, one subscription on the page's
- * live socket (`api/live-socket.ts`). `wholeCacheRefreshMs` overrides the whole-cache refresh
- * throttle; the only callers that set it are tests that would otherwise have to wait out the real
- * 5 s window. Production calls this with no argument.
+ * live socket (`api/live-socket.ts`).
  */
-export function useEventFeed({
-  wholeCacheRefreshMs = wholeCacheRefresh(),
-}: {
-  wholeCacheRefreshMs?: number;
-} = {}): void {
+export function useEventFeed(): void {
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -203,7 +197,7 @@ export function useEventFeed({
       // the runtime from warning about it.
       const remaining = Math.max(
         0,
-        wholeCacheRefreshMs - (performance.now() - lastWholeCacheRefresh)
+        wholeCacheRefresh() - (performance.now() - lastWholeCacheRefresh)
       );
       wholeCacheTrailing = window.setTimeout(() => {
         wholeCacheTrailing = undefined;
@@ -305,5 +299,5 @@ export function useEventFeed({
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
     };
-  }, [queryClient, wholeCacheRefreshMs]);
+  }, [queryClient]);
 }

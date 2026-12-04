@@ -4319,6 +4319,9 @@ for (const [how, untick] of [
   ],
 ] as const) {
   test(`with Take out of epic's writes held and both marks then unticked by ${how}, the List names the rows from the press and the focus ends on the checkbox of the row now at their place`, async () => {
+    // The hand-off should run on the rendered frame. The missing-frame fallback is not
+    // the subject of this row and must not race the frame on a loaded runner.
+    setPeriodForTests("frameWait", 60_000);
     const user = userEvent.setup();
     const rows = [
       issue("CORE-1", { labels: ["epic"], title: "Table epic" }),

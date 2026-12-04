@@ -68,7 +68,7 @@
  * `draft-matrix.docked.coverage.ts`, which holds each census item this file answers for to a test
  * above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -82,6 +82,7 @@ import {
   goneLead,
   HELD,
   type Held,
+  holdDraftPeriods,
   inTheTab,
   keptLineNaming,
   listTurn,
@@ -109,6 +110,8 @@ import type { SentRequest } from "./send-request";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 // The composer draws a message's text, the quote of the message it answers among it, through the
 // Markdown engine, a module loaded on first use (`markdown-engine.ts`). A cell reads what the

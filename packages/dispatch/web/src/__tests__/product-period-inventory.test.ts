@@ -233,21 +233,6 @@ function periodAnalysis(): PeriodAnalysis {
     ) {
       return [owner.parent.expression.expression];
     }
-    if (
-      ts.isArrowFunction(owner) &&
-      ts.isBinaryExpression(owner.parent.parent) &&
-      ts.isVariableDeclaration(owner.parent.parent.parent) &&
-      ts.isIdentifier(owner.parent.parent.parent.name)
-    ) {
-      // keymap's fallback scheduler calls window.setTimeout with the caller's delay.
-      const variable = owner.parent.parent.parent;
-      if (
-        variable.name.getText() === "schedule" &&
-        owner.body.getText().startsWith("window.setTimeout(")
-      ) {
-        return (calls.get("schedule") ?? []).flatMap((call) => call.arguments[index] ?? []);
-      }
-    }
     const ownerName = owner.name && memberName(owner.name as ts.Expression);
     if (!ownerName) {
       if (
@@ -271,15 +256,13 @@ function periodAnalysis(): PeriodAnalysis {
   function registered(expression: ts.Expression, seen = new Set<ts.Node>()): boolean {
     const value = unwrap(expression);
     if (seen.has(value)) return false;
-    // These values are already supplied by the browser suite, an editor host, or the
-    // server's Retry-After header. Their product fallbacks still have to register.
+    // These values come from the browser suite or the server's Retry-After header.
+    // Their product fallbacks still have to register.
     if (ts.isPropertyAccessExpression(value)) {
       const file = value.getSourceFile().fileName;
       if (
         (file.endsWith("/features/refs/agent-registry.ts") &&
           value.getText() === "window.__dispatchAgentRegistryPollMs") ||
-        (file.endsWith("/features/doc/editor.ts") &&
-          value.getText() === "options.touchSelectionSettleMs") ||
         (file.endsWith("/features/writes/keyed-write.ts") &&
           value.getText() === "error.retryAfterMs")
       ) {
@@ -1019,11 +1002,17 @@ for (const delay of [1, 0]) {
 
 function productTimerRow(fake: boolean): string {
   const module = join(webSrc, "features/shell/sign-in-channel.ts");
+  const periods = join(webSrc, "lib/periods.ts");
   // The other tab never answers. Only the product's own timer can finish the ask.
   return `
-    import { expect, jest, test } from "bun:test";
+    import { afterAll, expect, jest, test } from "bun:test";
+    import { definePeriod, setPeriodForTests } from ${JSON.stringify(periods)};
     import { SignInChannel } from ${JSON.stringify(module)};
+    const guardProbe = definePeriod("timer-guard-teardown-probe", 7);
+    // The failed row must still restore the period override before the file ends.
+    afterAll(() => expect(guardProbe()).toBe(7));
     test("planted product timer", async () => {
+      setPeriodForTests(guardProbe.periodName, 17);
       ${fake ? "jest.useFakeTimers();" : ""}
       const channel = Object.assign(new EventTarget(), { postMessage() {} });
       try {

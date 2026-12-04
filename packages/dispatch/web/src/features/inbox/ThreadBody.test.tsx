@@ -48,6 +48,7 @@ afterEach(() => {
 // machine, with the act environment on and no act scope open, and React reports the setState as an
 // update outside act in `MentionComposer` (run 45797205847, job 139830890038).
 beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
   setPeriodForTests("draftPillsDebounce", 60_000);
 });
 

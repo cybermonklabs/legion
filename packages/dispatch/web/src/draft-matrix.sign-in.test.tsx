@@ -55,7 +55,7 @@
  * make - are `REASONS` in `draft-matrix.sign-in.coverage.ts`, which holds each census item this
  * file answers for to a test above or to one of them.
  */
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -65,6 +65,7 @@ import {
   commentA,
   commentB,
   endAsAReload,
+  holdDraftPeriods,
   listTurn,
   planner,
   replyField,
@@ -91,6 +92,8 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 /** When the page's first sign-in check answers, on the held clock. It is later than every wait
  *  before bob types moves that clock (a `findBy` moves it 50 ms a step), and within the 10 s a

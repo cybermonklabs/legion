@@ -1,4 +1,13 @@
-import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -68,6 +77,11 @@ import { SnoozeControl } from "./SnoozeControl";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
 });
 
 // A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches

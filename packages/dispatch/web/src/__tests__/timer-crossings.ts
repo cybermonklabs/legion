@@ -1,13 +1,13 @@
-import { afterEach, jest } from "bun:test";
+import { jest } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import ts from "typescript";
-import { collectedTestFile, memberName, parseSource, visitSource } from "./clock-movers";
+import type { hasZeroDelaySlot } from "./zero-delay-slot";
 
 const root = resolve(import.meta.dir, "../../../../..");
 const dispatch = join(root, "packages/dispatch");
 const modules = "/node_modules/";
+const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 const productPath =
   /^packages\/(?:dispatch\/web\/src|proof-editor\/src|contracts\/src|envoy-client\/src)\//;
 const retrySleep = /\n\s*at sleep \([^)]*@tanstack\/query-core\/build\/modern\/utils\.js:/;
@@ -47,40 +47,18 @@ export function decide(stack: string | undefined): Decision {
   return { kind: "no frame" };
 }
 
-const zeroSlots = new Map<string, boolean>();
+let inspectZeroDelaySlot: typeof hasZeroDelaySlot | undefined;
 
 function zeroDelaySlot(site: string): boolean {
-  const cached = zeroSlots.get(site);
-  if (cached !== undefined) return cached;
   const colon = site.lastIndexOf(":");
   const relative = site.slice(0, colon);
   const line = Number(site.slice(colon + 1)) - 1;
   const path = join(relative.startsWith("web/src/") ? dispatch : root, relative);
-  let counts = false;
-  let smallest = Infinity;
-  try {
-    const source = parseSource(path, readFileSync(path, "utf8"));
-    visitSource(source, (node) => {
-      if (!ts.isCallExpression(node)) return;
-      const name = memberName(node.expression);
-      if (name !== "setTimeout" && name !== "setInterval") return;
-      const start = node.getStart(source);
-      const end = node.getEnd();
-      if (
-        end - start >= smallest ||
-        source.getLineAndCharacterOfPosition(start).line > line ||
-        source.getLineAndCharacterOfPosition(end).line < line
-      )
-        return;
-      smallest = end - start;
-      const delay = node.arguments[1];
-      counts = delay !== undefined && !(ts.isNumericLiteral(delay) && Number(delay.text) === 0);
-    });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  if (inspectZeroDelaySlot === undefined) {
+    const helper = require("./zero-delay-slot") as { hasZeroDelaySlot: typeof hasZeroDelaySlot };
+    inspectZeroDelaySlot = helper.hasZeroDelaySlot;
   }
-  zeroSlots.set(site, counts);
-  return counts;
+  return inspectZeroDelaySlot(path, line);
 }
 
 export function isCountedTimerArm(
@@ -97,8 +75,16 @@ export function isCountedTimerArm(
   return { ...decision, counted };
 }
 
+const fired: string[] = [];
+
+export function failOnRealClockProductTimers(where: string): void {
+  if (fired.length === 0) return;
+  const sites = fired.join("\n");
+  fired.length = 0;
+  throw new Error(`Product timers fired on the real clock: ${where}\n${sites}`);
+}
+
 function install(): void {
-  const fired: string[] = [];
   const dumped = new Set<string>();
   const dumpDir = process.env.DISPATCH_TIMER_STACK_DUMP;
   if (dumpDir) mkdirSync(dumpDir, { recursive: true });
@@ -137,12 +123,6 @@ function install(): void {
 
   globalThis.setTimeout = wrap(globalThis.setTimeout);
   globalThis.setInterval = wrap(globalThis.setInterval);
-  afterEach(() => {
-    if (fired.length === 0) return;
-    const sites = fired.join("\n");
-    fired.length = 0;
-    throw new Error(`Product timers fired on the real clock:\n${sites}`);
-  });
 }
 
 if (collectedTestFile.test(Bun.main)) install();

@@ -171,7 +171,7 @@ export function indexedDbFiles(): KeptFiles {
       // What this sweep takes out: a file of another person, or one older than the day a key
       // lives. One rule, asked of the rows and of the puts still on their way.
       const sweeps = (file: { readonly at: number; readonly login: string }): boolean =>
-        file.login !== login || idempotencyKeyTtl.exceeded(now - file.at, file.at);
+        file.login !== login || idempotencyKeyTtl.exceeded(now - file.at);
       await run("readwrite", async (store) => {
         // Both shapes name the three fields this reads, so a row of either answers for them.
         const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "at" | "key" | "login">[];

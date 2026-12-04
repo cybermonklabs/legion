@@ -541,6 +541,7 @@ interface HeldReads {
   holding: boolean;
   /** Whether its write's answer or refusal is in. */
   answered: boolean;
+  ends: NodeJS.Timeout | undefined;
   /** Ends it whole: it lets the reads it held go, and waits for no event any more. */
   readonly drop: () => void;
 }
@@ -554,7 +555,18 @@ interface ReadHolds {
   readonly givenUp: Map<string, QueryKey>;
 }
 
-const readHolds = new WeakMap<QueryClient, ReadHolds>();
+let readHolds = new WeakMap<QueryClient, ReadHolds>();
+const activeReadHolds = new Set<HeldReads>();
+
+/** Discards the tests' holds without resuming reads on clients the row has left behind. */
+export function resetReadHolds(): void {
+  for (const hold of activeReadHolds) {
+    clearTimeout(hold.ends);
+    hold.answered = true;
+  }
+  activeReadHolds.clear();
+  readHolds = new WeakMap();
+}
 
 /** Whether one of `holds` still holds back the query `queryKey`, by its exact key. */
 function holdsRead(holds: ReadHolds, queryKey: QueryKey): boolean {
@@ -662,25 +674,28 @@ export function holdBackReads(client: QueryClient, hold: ReadHold): EndReadHold 
     answered: false,
     drop: () => {
       ours.held.delete(held);
-      clearTimeout(ends);
+      activeReadHolds.delete(held);
+      clearTimeout(held.ends);
       letReadsGo(client, ours, held);
     },
+    ends: undefined,
     endsOn: hold.endsOn,
     eventsDue: hold.endsOn === undefined ? 0 : (hold.events ?? 1),
     hashes: new Set(hold.keys.map((key) => hashKey(key))),
     holding: true,
   };
   ours.held.add(held);
+  activeReadHolds.add(held);
   // What ends it short of its events: its deadline, then for a write still out the key's lifetime,
   // and once the answer is in, `SEND_DEADLINE_MS` after it.
   const limit = sendDeadline();
-  let ends = setTimeout(() => {
+  held.ends = setTimeout(() => {
     if (held.eventsDue === 0) {
       held.drop();
       return;
     }
     letReadsGo(client, ours, held);
-    ends = setTimeout(held.drop, idempotencyKeyTtl() - limit);
+    held.ends = setTimeout(held.drop, idempotencyKeyTtl() - limit);
   }, limit);
   return (refused = 0) => {
     if (held.answered) return;
@@ -691,8 +706,8 @@ export function holdBackReads(client: QueryClient, hold: ReadHold): EndReadHold 
       return;
     }
     letReadsGo(client, ours, held);
-    clearTimeout(ends);
-    ends = setTimeout(held.drop, sendDeadline());
+    clearTimeout(held.ends);
+    held.ends = setTimeout(held.drop, sendDeadline());
   };
 }
 

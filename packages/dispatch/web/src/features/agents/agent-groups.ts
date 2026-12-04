@@ -65,5 +65,5 @@ export function agentGroup(
   if (active) {
     return "active";
   }
-  return !agentQuietAfter.reached(now - agent.last_seen, agent.last_seen) ? "idle" : "quiet";
+  return !agentQuietAfter.reached(now - agent.last_seen) ? "idle" : "quiet";
 }

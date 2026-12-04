@@ -767,7 +767,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     kind: "user",
     login: "alice",
   });
-  const feed = correctionFeed(queryClient, { fakeClock: true });
+  const feed = correctionFeed(queryClient);
   const hook = renderHook(
     () => {
       useEventFeed();

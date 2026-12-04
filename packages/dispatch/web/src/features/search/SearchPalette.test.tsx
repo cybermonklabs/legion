@@ -379,7 +379,7 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     return searchAnswer([hit, standing]);
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const feed = correctionFeed(queryClient, { fakeClock: true });
+  const feed = correctionFeed(queryClient);
   const view = renderPalette({ control: <EventFeed />, queryClient });
   const option = (result: SearchResult) => document.getElementById(optionId(result));
 

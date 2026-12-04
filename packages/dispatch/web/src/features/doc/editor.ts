@@ -30,7 +30,7 @@ export type EditorHandle = ProofEditorHandle;
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
-export type EditorOptions = CreateProofEditorOptions & {
+export type EditorOptions = Omit<CreateProofEditorOptions, "touchSelectionSettleMs"> & {
   /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
    *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a
    *  document's own page passes none, and then no such view is installed at all. */
@@ -85,7 +85,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
     ...options,
-    touchSelectionSettleMs: options.touchSelectionSettleMs ?? touchSelectionSettle(),
+    touchSelectionSettleMs: touchSelectionSettle(),
     beforeBuild: (view) => {
       installTypedBlocks(
         view,

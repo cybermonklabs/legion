@@ -7,13 +7,9 @@ const motionHold = definePeriod("motionHold", 400);
 
 /**
  * Holds list data while a pointer is travelling across the list. Adoption happens once the
- * pointer has been still for `settleMs`, leaves the list, or presses inside it.
+ * pointer has been still for `motionHold()`, leaves the list, or presses inside it.
  */
-export function useMotionHold<T>(
-  data: T,
-  root: RefObject<HTMLElement | null>,
-  settleMs = motionHold()
-): T {
+export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>): T {
   const [adopted, setAdopted] = useState(data);
   const [moving, setMoving] = useState(false);
   const movingNow = useRef(false);
@@ -33,8 +29,8 @@ export function useMotionHold<T>(
       movingNow.current = true;
       setMoving(true);
     }
-    timer.current = window.setTimeout(stopMoving, settleMs);
-  }, [settleMs, stopMoving]);
+    timer.current = window.setTimeout(stopMoving, motionHold());
+  }, [stopMoving]);
   /**
    * The pointer crossed the list's edge. Moving onto the hover card the list's own content
    * opened is not leaving it: a reference in a row opens a card that is `fixed` over the page

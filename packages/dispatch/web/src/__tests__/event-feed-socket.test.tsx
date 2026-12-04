@@ -580,7 +580,8 @@ test("ended frames with no events_start back off and cost one refresh once the f
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
   // A window shorter than every backoff, so a refresh at each send would show as one each.
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+  setPeriodForTests("wholeCacheRefresh", 100);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
   const ended = (sub: string) => ({ type: "ended", sub, reason: "behind" }) as const;
@@ -949,7 +950,8 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+  setPeriodForTests("wholeCacheRefresh", 100);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
   try {
@@ -991,7 +993,8 @@ test("a backwards system-clock step does not park the whole-cache throttle", asy
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 1_000 }), {
+  setPeriodForTests("wholeCacheRefresh", 1_000);
+  const hook = renderHook(() => useEventFeed(), {
     wrapper: wrapperFor(queryClient),
   });
 

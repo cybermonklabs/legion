@@ -103,7 +103,7 @@
  * margin, in the shell - are `REASONS` in `draft-matrix.margin.coverage.ts`, which holds each
  * census item this file answers for to a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -117,6 +117,7 @@ import {
   HELD,
   type Held,
   heldIn,
+  holdDraftPeriods,
   keptInSight,
   marginCard,
   marginClient,
@@ -155,6 +156,8 @@ import {
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 const HOST = "margin thread";
 

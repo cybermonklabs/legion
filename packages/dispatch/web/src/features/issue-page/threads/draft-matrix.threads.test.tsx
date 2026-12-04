@@ -18,7 +18,7 @@
  *
  * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
  */
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -26,6 +26,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   BODY,
   endAsAReload,
+  holdDraftPeriods,
   newQueryClient,
   signedInAsReader,
 } from "../../../__tests__/draft-matrix-fixture";
@@ -88,6 +89,8 @@ async function write(user: UserEvent, target: HTMLTextAreaElement, words = BODY)
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 for (const kind of ["comment", "ask"] as const) {
   test(`${HOST} · a reply box goes for another entry's, then opens again · ${kind} · typed`, async () => {

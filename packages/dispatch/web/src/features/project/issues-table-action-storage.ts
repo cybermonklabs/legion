@@ -66,7 +66,7 @@ export function readTableAction(project: string): TableAction | undefined {
     (action.target === undefined || typeof action.target === "string") &&
     (action.startedAt === undefined ||
       (typeof action.startedAt === "number" &&
-        !actionLifetime.reached(Date.now() - action.startedAt, action.startedAt))) &&
+        !actionLifetime.reached(Date.now() - action.startedAt))) &&
     (action.reasonBody === undefined || typeof action.reasonBody === "string") &&
     (action.title === undefined || typeof action.title === "string") &&
     (action.kind !== "merge" ||

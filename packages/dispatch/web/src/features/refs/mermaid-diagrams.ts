@@ -398,5 +398,5 @@ export function resetMermaidDiagrams(limitMs = RENDER_TIME_LIMIT_MS): void {
   window.removeEventListener("online", recover);
   drawings.clear();
   opened.clear();
-  setPeriodForTests("mermaidRenderLimit", limitMs);
+  setPeriodForTests(mermaidRenderLimit.periodName, limitMs);
 }

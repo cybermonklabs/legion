@@ -1,8 +1,8 @@
 export type Period = (() => number) & {
   readonly periodName: string;
   readonly defaultMs: number;
-  readonly reached: (elapsed: number, reference?: number) => boolean;
-  readonly exceeded: (elapsed: number, reference?: number) => boolean;
+  readonly reached: (elapsed: number) => boolean;
+  readonly exceeded: (elapsed: number) => boolean;
 };
 
 export type Schedule = (() => readonly number[]) & {

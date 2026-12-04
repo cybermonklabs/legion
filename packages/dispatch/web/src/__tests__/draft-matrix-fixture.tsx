@@ -47,9 +47,16 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
+import { setPeriodForTests } from "../lib/periods";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
+
+/** These rows read drafts across changes of view, not while background persistence or pills run. */
+export function holdDraftPeriods(): void {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
+}
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
 export const REFUSAL = new ApiError(400, {

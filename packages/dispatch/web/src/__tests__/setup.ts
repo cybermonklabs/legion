@@ -218,7 +218,6 @@
 // - web/src/features/writes/useSendMarkOnce.test.ts
 // - web/src/features/writes/write-store.test.ts
 // - web/src/hooks/useSettled.test.ts
-// - web/src/lib/periods.test.ts
 // - web/src/lib/send-key.test.ts
 // End clock-moving web unit test files.
 
@@ -231,6 +230,7 @@ import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
+import { resetReadHolds } from "../api/query-client";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -253,6 +253,7 @@ import {
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
+import { failOnRealClockProductTimers } from "./timer-crossings";
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
 // says what it asks for and prints the element it read when it fails, in place of a hand-written
@@ -280,21 +281,15 @@ expect.extend(reportableJestDomMatchers());
 // rows. `asyncWrapper` still runs React Testing Library's wrapper, which leaves React's act
 // environment for the wait and drains the microtasks it left.
 const WAIT_BUDGET_MS = 5_000;
+// A wait that starts with less than half its budget left can run past the row guard.
+const REFUSE_BELOW_MS = WAIT_BUDGET_MS / 2;
 const reactAsyncWrapper = getConfig().asyncWrapper;
 configure({
   asyncUtilTimeout: WAIT_BUDGET_MS,
   asyncWrapper: (wait) => {
     if (jest.isFakeTimers()) return reactAsyncWrapper(wait);
     const left = timeLeft();
-    if (left === 0) {
-      return Promise.reject(
-        new Error(
-          "a wait or user action began with no time left before its row's deadline, a margin " +
-            "before the row's --timeout: refused, so the row ends here, at this line, inside its guard"
-        )
-      );
-    }
-    if (left < 2_500) {
+    if (left < REFUSE_BELOW_MS) {
       return Promise.reject(
         new Error(
           `a wait or user action began with only ${left} ms left before its row's deadline: ` +
@@ -381,6 +376,7 @@ afterEach(() => {
   madeStores.clear();
 });
 afterEach(resetWriteStorage);
+afterEach(resetReadHolds);
 afterEach(resetPinState);
 // Whether Dispatch could be reached is the page's to learn afresh: a request one test failed would
 // otherwise make the next test's first answer start every waiting write's backoff over.
@@ -442,10 +438,10 @@ afterEach(restoreQuietConsoleError);
 // preload `afterAll` that throws is reported as `(fail) (unnamed)` under the file and skips every
 // preload `afterAll` after it.
 //
-// So the `afterEach` below, the preload's last, runs the network report and then the act check,
-// and throws what failed, as one error when both did: as two `afterEach` hooks, the first to throw
-// would skip the other. Placed earlier, a check that throws would leave the next row what every
-// reset above clears, the fake clock and the quiet spy. That hook charges an act message to the
+// So the `afterEach` below, the preload's last, checks for network requests, act messages and
+// real-clock product timers together. As separate hooks, the first to throw would skip the rest.
+// Placed earlier, a check that throws would leave the next row what every reset above clears,
+// the fake clock and the quiet spy. That hook charges an act message to the
 // row that printed it, that row's earlier `afterEach` hooks included. A message printed between
 // two rows, or in a row whose check was skipped because one of the file's own `afterEach` hooks
 // threw first, is charged to the next row, hence "in or before this row"; the failure's test
@@ -481,11 +477,14 @@ const reportReachedNetwork = () => {
   throw new Error(`requests reached the network, answered by nothing: ${reached.join(", ")}`);
 };
 
-/** Runs the network report and then the act check, which charges what it found to `where`, and
- *  throws what failed: one error when both did. */
+/** Runs all three checks and reports their failures together. */
 function runChecks(where: string): void {
   const failures: Error[] = [];
-  for (const check of [reportReachedNetwork, () => failOnActMessages(where)]) {
+  for (const check of [
+    reportReachedNetwork,
+    () => failOnActMessages(where),
+    () => failOnRealClockProductTimers(where),
+  ]) {
     try {
       check();
     } catch (failure) {

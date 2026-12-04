@@ -157,8 +157,7 @@ function recentChunkReloads(now: number): number[] {
     return [];
   }
   return stored.filter(
-    (time): time is number =>
-      typeof time === "number" && !chunkReloadWindow.reached(now - time, time)
+    (time): time is number => typeof time === "number" && !chunkReloadWindow.reached(now - time)
   );
 }
 
@@ -370,8 +369,7 @@ export function DeploymentResilience(): ReactNode {
   useEffect(() => {
     const checkForUpdate = () => {
       const now = Date.now();
-      const lastCheck = lastVersionCheckAt.current;
-      if (!versionCheckInterval.reached(now - lastCheck, lastCheck)) {
+      if (!versionCheckInterval.reached(now - lastVersionCheckAt.current)) {
         return;
       }
       lastVersionCheckAt.current = now;

@@ -11,8 +11,9 @@ import type { IssueUpdateInput } from "./useIssueDrafts";
 // particular order of typing, saving, escaping and answers from Dispatch. Rather than wait for the
 // next order to be found by hand, this file explores orders up to five events long and checks,
 // after every event, the seven things decisions 316, 324 and 332 say a reader can rely on. The
-// ordinary run draws a fixed sample; the scheduled run explores every order. The orders found in
-// reviews or sweeps of the pages have their own named rows in useIssueDrafts.test.ts.
+// ordinary run draws a fixed sample; web round 1 of dispatch-unit-repeat.yaml explores every
+// order. The orders found in reviews or sweeps of the pages have their own named rows in
+// useIssueDrafts.test.ts.
 
 const alphabet = [
   "typeNew",
@@ -688,10 +689,12 @@ test("the sweep judges the expected number of distinct nonempty sequences", asyn
   expect((await exploration()).judged).toBe(full ? 186_538 : 2_206);
 });
 
-test("the fixed seed selects the same nonempty sequences whatever order the rows run in", async () => {
-  const { sampleFingerprint } = await exploration();
-  // Hash the judged event names in first-visit order so a different sample with the same count fails.
-  expect(sampleFingerprint).toBe(
-    full ? undefined : "03128ce47241e03caf68441d957010392b68d5eeb942f238a937637254d98fca"
-  );
-});
+if (!full) {
+  test("the fixed seed selects the same nonempty sequences whatever order the rows run in", async () => {
+    const { sampleFingerprint } = await exploration();
+    // Hash the judged event names in first-visit order so a different sample with the same count fails.
+    expect(sampleFingerprint).toBe(
+      "03128ce47241e03caf68441d957010392b68d5eeb942f238a937637254d98fca"
+    );
+  });
+}

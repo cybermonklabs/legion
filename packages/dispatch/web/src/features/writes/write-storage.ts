@@ -40,7 +40,7 @@ export const keptSendResume = definePeriod("keptSendResume", KEPT_SEND_RESUME_MS
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
 export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
-  return !keptSendResume.exceeded(now - pressedAt, pressedAt);
+  return !keptSendResume.exceeded(now - pressedAt);
 }
 
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes

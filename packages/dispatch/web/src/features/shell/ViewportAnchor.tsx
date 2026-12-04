@@ -1116,7 +1116,7 @@ export class ViewportAnchor extends Component<
   private readerScrolls(): boolean {
     const at = this.readerActedAt;
     const now = performance.now();
-    const reader = this.readerPressing || (at !== null && !readerScroll.exceeded(now - at, at));
+    const reader = this.readerPressing || (at !== null && !readerScroll.exceeded(now - at));
     if (reader) this.readerActedAt = now;
     return reader;
   }

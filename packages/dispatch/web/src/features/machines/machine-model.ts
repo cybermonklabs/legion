@@ -272,7 +272,7 @@ export function machineDrawingAge(
   if (oldestSeen === undefined) {
     return undefined;
   }
-  return { oldestSeen, stale: machineDrawingStaleAfter.exceeded(now - oldestSeen, oldestSeen) };
+  return { oldestSeen, stale: machineDrawingStaleAfter.exceeded(now - oldestSeen) };
 }
 
 /** Every machine the agent list names, by name, with how many of its sessions are in tmux. */

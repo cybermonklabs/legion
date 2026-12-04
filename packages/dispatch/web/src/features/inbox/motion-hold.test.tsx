@@ -1,8 +1,9 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the hold is armed by raw pointermove/pointerleave/pointerdown on the list root, a hover-intent timer user-event's hover/unhover cannot send.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 
+import { setPeriodForTests } from "../../lib/periods";
 import { useMotionHold } from "./motion-hold";
 
 /**
@@ -11,17 +12,9 @@ import { useMotionHold } from "./motion-hold";
  * while its card is shown), or a card some other surface opened. The card itself is never
  * inside the list - it is `fixed` over the page - so it is rendered beside the root here too.
  */
-function Harness({
-  card = "none",
-  data,
-  settleMs = 400,
-}: {
-  card?: "none" | "other" | "own";
-  data: string;
-  settleMs?: number;
-}) {
+function Harness({ card = "none", data }: { card?: "none" | "other" | "own"; data: string }) {
   const root = useRef<HTMLDivElement>(null);
-  const listed = useMotionHold(data, root, settleMs);
+  const listed = useMotionHold(data, root);
   return (
     <>
       <div data-testid="motion-root" ref={root}>
@@ -43,6 +36,10 @@ function Harness({
 function shown(): string | null {
   return screen.getByTestId("motion-data").textContent;
 }
+
+beforeEach(() => {
+  setPeriodForTests("motionHold", 400);
+});
 
 afterEach(() => {
   jest.useRealTimers();

@@ -373,9 +373,6 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 export interface KeymapOptions {
   /** Whether Alt combos may match a physical key; production follows the browser's Mac identity. */
   isMac?: boolean;
-  /** Timer seam for the chord timeout; tests drive it without real waits. */
-  clearTimeout?: (handle: number) => void;
-  setTimeout?: (callback: () => void, ms: number) => number;
   /** Throw on a prefix conflict (development); otherwise report it and keep going. */
   strict?: boolean;
 }
@@ -412,8 +409,6 @@ interface Resolution {
 
 export function createKeymap(options: KeymapOptions = {}): Keymap {
   const isMac = options.isMac ?? IS_MAC;
-  const schedule = options.setTimeout ?? ((callback, ms) => window.setTimeout(callback, ms));
-  const unschedule = options.clearTimeout ?? ((handle) => window.clearTimeout(handle));
   const strict = options.strict ?? false;
 
   const registrations: Registration[] = [];
@@ -432,7 +427,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
   const clearPending = () => {
     if (pendingTimer !== undefined) {
-      unschedule(pendingTimer);
+      window.clearTimeout(pendingTimer);
       pendingTimer = undefined;
     }
     if (pending.length > 0) {
@@ -625,10 +620,10 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.partial) {
         event.preventDefault();
         if (pendingTimer !== undefined) {
-          unschedule(pendingTimer);
+          window.clearTimeout(pendingTimer);
         }
         pending = presses;
-        pendingTimer = schedule(() => {
+        pendingTimer = window.setTimeout(() => {
           pendingTimer = undefined;
           clearPending();
         }, chordTimeout());
