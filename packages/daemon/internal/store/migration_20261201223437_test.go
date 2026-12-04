@@ -336,18 +336,18 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Eight migrations stand above
+// the rows the release before cannot decode and keeps every other. Nine migrations stand above
 // this one. The test migrates the store through the outbox kinds' 20261203030347, so it holds six
 // of them, and their ways back run first, newest first: the outbox kinds', which replaced
 // outbox_kind_check with a foreign key and writes the check again from its table,
 // 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
 // check last, and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. The store holds no migration above 20261203030347, so not the seventh,
-// 20261203085337_phase_step_key, or the eighth, 20261204000100_task_held, whose own ways back
-// would run before theirs. Block B then leaves the store exactly as the store of every migration
-// below this one, which is the store the release before boots on: each column, constraint,
-// function, index and version recorded. That includes 20261201022639's outbox check, with
+// defects. The store holds no migration above 20261203030347; the ways back of
+// 20261204000100_task_held, 20261203110224_claim_session_agent and 20261203085337_phase_step_key
+// would run before theirs if present. Block B then leaves the store exactly as the store of
+// every migration below this one, which is the store the release before boots on: each column,
+// constraint, function, index and version recorded. That includes 20261201022639's outbox check, with
 // project_controller_publish among its kinds. A difference shows what the block leaves of this
 // migration or what it takes from the earlier store.
 //
@@ -418,10 +418,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds 20261203085337_phase_step_key and 20261204000100_task_held, and seeded runs
-	// neither way back: the held task's touches only plan_tasks, pending_task_deliveries and the
-	// queued supervise starts, the phase step key's touches only phases, and this test compares the
-	// store with no store that lacks either, only with itself before block B.
+	// The store holds 20261204000100_task_held, 20261203110224_claim_session_agent and
+	// 20261203085337_phase_step_key. None of their ways back runs: this test compares the store
+	// with itself before block B, not with a store without those migrations.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -509,9 +508,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the eight above it, merged_new_work,
+// version recorded. The migrations it lacks are this one and the nine above it: merged_new_work,
 // task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
-// 20261203085337_phase_step_key and the held task's 20261204000100_task_held, with any later one,
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent and 20261204000100_task_held,
 // and the upgrade applies them in version order, as a fresh database does. A database of every
 // migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
