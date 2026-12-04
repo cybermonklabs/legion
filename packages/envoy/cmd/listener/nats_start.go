@@ -69,13 +69,15 @@ func newNATSStart(wait time.Duration) *natsStart {
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
 // bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
-// request wait (bus.WithRequestWait: its JetStream requests, its subscription flushes and its
-// later reads of the deployed stream's subjects), as the start's hang guard of each bucket opened
-// on its connection, its stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as
-// the bound of each bucket read the bus bounds itself on it (bus.WithBucketReadTimeout): a test
-// build's wait (storeRequestWaitBuild), and 0 in every deployed build, which keeps the bus's 10 s,
-// 36 s and 10 s; in a build whose route budget is above production, listenerRequestWaitOptions'
-// scaled bus.WithRequestWait comes later in s.extra and wins over it for the request wait.
+// request wait (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang
+// guard of each bucket opened on its connection, its stream's ensure and its keeper's steps
+// (bus.WithStartHangGuard), and as the bound of each bucket read the bus bounds itself on it
+// (bus.WithBucketReadTimeout): a test build's wait (storeRequestWaitBuild), and 0 in every deployed
+// build, which keeps the bus's own waits: 10 s for the request wait (and, through the same option,
+// 10 s for a requestConfirmed with no deadline and 5 s for the stream read SessionConsumers
+// shares), 36 s for the start's hang guard and 10 s for the bucket reads; in a build whose route
+// budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes later in
+// s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
 	wait := storeRequestWait()

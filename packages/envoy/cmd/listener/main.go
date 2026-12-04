@@ -255,12 +255,11 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // session.WithKnownSessionServeWait), interest and role claim registry (store.WithRequestWait) and
 // Legion agent registry store (legionagents.WithOpenWait, legionagents.WithReadWait), and for each
 // bus connection of the start (natsStart.options), as the client's request wait
-// (bus.WithRequestWait: its JetStream requests, its subscription flushes and its later reads of
-// the deployed stream's subjects), as the start's hang guard of each bucket opened on it, its
-// stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as the bound of each bucket
-// read the bus bounds itself on it (bus.WithBucketReadTimeout). In a build whose route budget is
-// above production (the alone rigs: aloneListenerBinary sets both storeRequestWaitBuild and
-// sendRequestBudgetBuild to 2 h), listenerRequestWaitOptions' scaled
+// (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang guard of each
+// bucket opened on it, its stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as
+// the bound of each bucket read the bus bounds itself on it (bus.WithBucketReadTimeout). In a build
+// whose route budget is above production (the alone rigs: aloneListenerBinary sets both
+// storeRequestWaitBuild and sendRequestBudgetBuild to 2 h), listenerRequestWaitOptions' scaled
 // bus.WithRequestWait(sendRequestBound(bus.RequestTimeout)) comes later in start.extra and wins
 // over storeRequestWaitBuild for that request wait (about 5.7 h), while the start's hang guard and
 // bucket-read bound stay storeRequestWaitBuild's. It is also a registration's budget
@@ -284,9 +283,10 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
-// 10 s for its request wait and bucket reads and 36 s for the start's hang guard, a registration
-// the route's budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s), and each
-// other bound its own value.
+// 10 s for its request wait and bucket reads (and 10 s and 5 s for the requestConfirmed and the
+// session-consumer stream read that bus.WithRequestWait also bounds) and 36 s for the start's hang
+// guard, a registration the route's budget (3.5 s) and its consumer call
+// sessionConsumerCallTimeout (5 s), and each other bound its own value.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves

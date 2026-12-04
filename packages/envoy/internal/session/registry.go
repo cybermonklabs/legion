@@ -248,7 +248,11 @@ type SessionRegistryOption func(*sessionRegistryOpts)
 // sessionBucketRequestWait is the wait every JetStream request the session registry makes gets
 // unless a test sets another (WithSessionRequestWait), which no deployment does: the open, writes,
 // reads (Refresh, RefreshFromLeader), bucket age updates and the cache watcher all go through that
-// handle, while callers' own contexts bound them besides (bus.BoundedOn).
+// handle, while callers' own contexts bound them besides (bus.BoundedOn). The one exception is the
+// delete-marker read of a key a read found missing (bus.KeyValue.GetLatest, through readLatest): it
+// waits the request wait of the bus client that owns the handle's connection
+// (bus.WithRequestWait), or bus.RequestTimeout where none does, so a test whose rows reach it
+// gives that client the same wait.
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {
@@ -328,9 +332,12 @@ func WithSessionClock(now func() time.Time) SessionRegistryOption {
 
 // WithSessionRequestWait sets the JetStream MaxWait OpenSessionRegistry gives its handle, which
 // bounds every bucket open, read, write, age update and cache watch the registry makes on it,
-// sessionBucketRequestWait (10 s) unless a test sets it: a test whose rows need each call answered
-// sets the time left to its shared give-up, so a call the server answers late is not ended at 10 s.
-// A d of zero or less keeps sessionBucketRequestWait. No deployment sets it.
+// sessionBucketRequestWait (10 s) unless a test sets it, except the delete-marker read of
+// GetLatest on a key that is missing, which waits the owning bus client's request wait
+// (bus.WithRequestWait) and bus.RequestTimeout where none owns the connection: a test whose rows
+// need each call answered sets the time left to its shared give-up here and on that client, so a
+// call the server answers late is not ended at 10 s. A d of zero or less keeps
+// sessionBucketRequestWait. No deployment sets it.
 func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
 		if d > 0 {

@@ -851,10 +851,9 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary, and 2h, the alone rigs'
 // aloneListenerBinary, which new_durable_replay_test.go's rig builds too), so the routes and the
 // bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
-// the bus clients' request wait (listenerRequestWaitOptions: their JetStream requests,
-// subscription flushes and later reads of the deployed stream's subjects) outlast every guard that
-// runs the rows on a loaded node: envoy-go-race's 30-minute -timeout for cmd/listener
-// (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's 20-minute one
+// the bus clients' request wait (listenerRequestWaitOptions: what bus.WithRequestWait names)
+// outlast every guard that runs the rows on a loaded node: envoy-go-race's 30-minute -timeout for
+// cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past 2 h moves the alone rigs'
 // value. No verdict reads the overridden value. It is empty in every other build, and a build that
 // set it to no positive duration stops at the start.
@@ -888,15 +887,14 @@ func boundScaledTo(bound, budget time.Duration) time.Duration {
 }
 
 // listenerRequestWaitOptions are the options that set each bus client's request wait
-// (bus.WithRequestWait): the JetStream requests nats.go runs for it, the core flushes it makes for
-// its own subscriptions, and its later reads of the deployed stream's subjects. In a build whose
-// route budget is above production (heldWindowsListenerBinary, aloneListenerBinary), that wait is
-// bus.RequestTimeout scaled by the budget's factor (sendRequestBound), so none of those waits ends
-// at 10 s inside a step that build's test waits on; none in production or in a build whose budget
-// is shorter (shortBudgetListenerBinary), whose clients keep the bus's 10 s. listenerDialOptions
-// hands them to every bus client the listener connects (after natsStart.options'
-// storeRequestWaitBuild wait, so they win in the alone rigs). They reach the waits
-// bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
+// (bus.WithRequestWait, whose doc names each wait it bounds). In a build whose route budget is
+// above production (heldWindowsListenerBinary, aloneListenerBinary), that wait is
+// bus.RequestTimeout scaled by the budget's factor (sendRequestBound), so none of the waits the
+// option bounds ends at its default inside a step that build's test waits on; none in production or
+// in a build whose budget is shorter (shortBudgetListenerBinary), whose clients keep the bus's own
+// waits. listenerDialOptions hands them to every bus client the listener connects (after
+// natsStart.options' storeRequestWaitBuild wait, so they win in the alone rigs). They reach the
+// waits bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
 // connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a deadline
 // the bus arms from bus.RequestTimeout itself.
 func listenerRequestWaitOptions() []bus.ConnectOption {
