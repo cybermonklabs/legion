@@ -580,8 +580,8 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // private IP on network through connection, the private services peering, and on it Database and
 // User <hostname>, the database dispatch and the login dispatch with password. connection is nil
 // with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
-// and the instance waits for nothing of it. It returns the instance, plus the database and
-// login when the migration Job needs to wait for them.
+// and the instance waits for nothing of it. It returns the instance and the two resources
+// the migration Job waits for: the database and its login.
 func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {
 	// databaseWaitsFor names a value of a resource the consumer wants the instance's update to
 	// follow, its own step before the restart (deleting the old tailnet device, say). The value
@@ -628,10 +628,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if err != nil {
 		return nil, nil, err
 	}
-	if s.migrateStep {
-		return instance, []pulumi.Resource{database, user}, nil
-	}
-	return instance, nil, nil
+	return instance, []pulumi.Resource{database, user}, nil
 }
 
 // dispatchDatabaseConnectionName is existingDatabaseInstance, the connection name of a Cloud SQL

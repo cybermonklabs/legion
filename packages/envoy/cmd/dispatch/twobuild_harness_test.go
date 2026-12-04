@@ -46,6 +46,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,18 +247,20 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) {
 	defer db.Pool.Close()
 	migrateSQL(t, db, `create schema twobuild_harness;
 		create table twobuild_harness.lane_steps (
-			seq int primary key, build_commit text not null, step text not null, exit_code int not null
+			seq int primary key, build_commit text not null, step text not null
 		)`)
-	page := lanePage(t)
 	for i, step := range steps {
 		var commit string
 		kind := step.step
 		if supported := hasLaneMigrate(t, step.binary); supported && kind == "migrate" {
+			page := lanePage(t)
 			p := startLaneMigrate(t, step.binary, dsn, page)
-			commit = requireLaneMigrate(t, p)
+			commit = requireLaneMigrate(t, db, page, p)
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
+			// The earlier boot must not publish the candidate's build and mask a missing step.
+			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			p := startDispatchProcessWith(t, dsn, dispatchOptions{
 				NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: step.binary, WebDist: page,
 			})
@@ -267,7 +271,7 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) {
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 		}
-		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3, 0)`, i+1, commit, kind)
+		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
 	}
 }
 
@@ -302,25 +306,35 @@ func startLaneMigrate(t *testing.T, binary, dsn, webDist string) *cmdtest.Proces
 	return cmdtest.Start(t, "Dispatch migrate", cmd)
 }
 
-// requireLaneMigrate requires both successful process exit and publication by that process. The
-// completion line identifies the stamped commit or, for a local unstamped binary, its hash.
-func requireLaneMigrate(t *testing.T, p *cmdtest.Process) string {
+// requireLaneMigrate checks that migrate exited successfully and the lane holds its dashboard
+// build and asset links. The completion line identifies the stamped commit or executable hash.
+func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *cmdtest.Process) string {
 	t.Helper()
 	releaseProcessExit(t, p, 0)
 	const completed = "migrate: completed release build "
 	var commit string
-	published := false
 	for line := range strings.SplitSeq(p.Output.String(), "\n") {
 		if build, ok := strings.CutPrefix(line, completed); ok {
 			commit = build
 		}
-		if strings.Contains(line, `msg="dispatch: published dashboard assets"`) &&
-			strings.Contains(line, "entry="+lanePageEntry+" ") {
-			published = true
-		}
 	}
-	if commit == "" || !published {
-		t.Fatalf("migrate did not identify its release and publish %s:\n%s", lanePageEntry, p.Output)
+	if commit == "" {
+		t.Fatalf("migrate did not identify its release:\n%s", p.Output)
+	}
+	build, _, err := dashboard.BuildID(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := dashboard.ListAssets(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := readiness.CheckAssets(testwait.Context(t), db.Pool, build, assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !published {
+		t.Fatalf("migrate did not publish dashboard build %s with assets %v:\n%s", build, assets, p.Output)
 	}
 	return commit
 }
@@ -329,15 +343,20 @@ func requireLaneMigrate(t *testing.T, p *cmdtest.Process) string {
 // that its migrate step published, even when the database was cloned from a lane template.
 func lanePage(t *testing.T) string {
 	t.Helper()
+	return writeLanePage(t, lanePageEntry)
+}
+
+func writeLanePage(t *testing.T, entryPath string) string {
+	t.Helper()
 	dir := t.TempDir()
-	entry := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(lanePageEntry, "/")))
+	entry := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(entryPath, "/")))
 	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(entry, []byte("// the two-build lane's page\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	page := `<!doctype html><script type="module" src="` + lanePageEntry + `"></script>` + "\n"
+	page := `<!doctype html><script type="module" src="` + entryPath + `"></script>` + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(page), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -358,9 +377,8 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 		Seq         int
 		BuildCommit string
 		Step        string
-		ExitCode    int
 	}
-	rows, err := db.Pool.Query(ctx, `select seq, build_commit, step, exit_code from twobuild_harness.lane_steps order by seq`)
+	rows, err := db.Pool.Query(ctx, `select seq, build_commit, step from twobuild_harness.lane_steps order by seq`)
 	if err != nil {
 		return fmt.Errorf("read the two-build order witness: %w", err)
 	}
@@ -368,8 +386,8 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 	if err != nil {
 		return fmt.Errorf("read the two-build order witness: %w", err)
 	}
-	if len(steps) != 2 || steps[0] != (record{1, earlierCommit, "boot", 0}) ||
-		steps[1].Seq != 2 || steps[1].Step != "migrate" || steps[1].BuildCommit == "" || steps[1].ExitCode != 0 {
+	if len(steps) != 2 || steps[0] != (record{1, earlierCommit, "boot"}) ||
+		steps[1].Seq != 2 || steps[1].Step != "migrate" || steps[1].BuildCommit == "" {
 		return fmt.Errorf("two-build order witness = %+v; want successful boot of %q, then successful candidate migrate", steps, earlierCommit)
 	}
 	return nil

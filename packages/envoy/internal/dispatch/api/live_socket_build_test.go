@@ -246,9 +246,9 @@ func TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage(t *testing.T) {
 				}
 				registration, err := processes.Register(ctx, db.Pool, processes.Instance{
 					DashboardBuild: candidate, SigningKeys: []string{"fingerprint"},
-				}, processes.WithPrecondition(func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				}, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 					return readiness.CheckAssets(ctx, tx, candidate, assets)
-				}))
+				})
 				if registration != nil {
 					t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 				}

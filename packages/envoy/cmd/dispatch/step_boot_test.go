@@ -1,11 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -329,7 +325,8 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch")
-	b := buildDifferentRelease(t)
+	// A non-commit stamp changes the binary but leaves releaseBuild on the executable-hash path.
+	b := cmdtest.BuildStamped(t, "envoy-dispatch", "decisions-build-b")
 	aID, err := resolveReleaseBuild("", a)
 	if err != nil {
 		t.Fatal(err)
@@ -395,33 +392,4 @@ func startForReleaseBuild(t *testing.T, binary string, env map[string]string, ar
 	cmd := releaseCommand(t, env, args...)
 	cmd.Path, cmd.Args[0] = binary, binary
 	return cmdtest.Start(t, strings.Join(args, " "), cmd)
-}
-
-func buildDifferentRelease(t *testing.T) string {
-	t.Helper()
-	source, err := filepath.Abs("settings.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := bytes.Replace(body, []byte("Postgres connection string."), []byte("The Postgres connection string."), 1)
-	if bytes.Equal(changed, body) {
-		t.Fatal("could not change the description of DATABASE_URL for the second build")
-	}
-	dir := t.TempDir()
-	copyPath, overlayPath := filepath.Join(dir, "settings.go"), filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(copyPath, changed, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {source: copyPath}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(overlayPath, overlay, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlayPath}})
 }

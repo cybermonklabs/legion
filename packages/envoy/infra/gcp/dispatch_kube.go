@@ -504,10 +504,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
-	var migratePrerequisites []pulumi.Resource
-	if s.migrateStep {
-		migratePrerequisites = append(migratePrerequisites, appAccount)
-	}
+	// The migration Job, made only with migrateStep, waits for these and for its own policy.
+	migratePrerequisites := []pulumi.Resource{appAccount}
 
 	// One SecretProviderClass for each secret mountedSecrets lists, in its order, and none for any
 	// other, the classes differing in nothing else: the CSI driver reads the Secret Manager secret
@@ -528,9 +526,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		if s.migrateStep {
-			migratePrerequisites = append(migratePrerequisites, class)
-		}
+		migratePrerequisites = append(migratePrerequisites, class)
 	}
 
 	// Every pod reaches the listener, and in the SOCKS5 mode the front door's proxy, over the

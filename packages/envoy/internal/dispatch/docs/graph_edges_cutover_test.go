@@ -830,7 +830,7 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
 		Commit: thisBuild, SigningKeys: []string{"graph-edges-test-key"}, SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving this build: %v", err)
 	}

@@ -1723,10 +1723,6 @@ template does.
 `migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
 before updating the app Deployment and sets `DISPATCH_MIGRATE_STEP=on` on both workloads.
 Set it only with an `envoyImage` that contains the migrate command.
-`mergeWindowImage` still makes the component set `DISPATCH_MERGE_WINDOW_WORKER_URL`.
-Until the server reads that setting ([#6695](https://github.com/cybermonklabs/legion/pull/6695)),
-`migrate` runs the same validation as `envoy-dispatch config check`, which refuses the unknown setting and fails the Job.
-Wait for a server image that includes that change before setting both inputs.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
 The Job can use up to one app pod's Postgres connections while the existing pods still serve:
 allow for that demand when sizing the instance. With `clusterOnly`, the component refuses

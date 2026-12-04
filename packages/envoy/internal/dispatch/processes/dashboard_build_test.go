@@ -45,7 +45,7 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 			}
 			r, err := processes.Register(ctx, db.Pool, processes.Instance{
 				Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"},
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -49,12 +49,13 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		// The candidate waits to publish, so the old build's read and write must finish while
 		// migrate is still running, regardless of how fast the rest of the step is.
 		unlock := holdReleaseAssetLock(t, b.database)
-		step := startLaneMigrate(t, b.binary, b.databaseURL(t), lanePage(t))
+		page := lanePage(t)
+		step := startLaneMigrate(t, b.binary, b.databaseURL(t), page)
 		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
 		unlock()
-		requireLaneMigrate(t, step)
+		requireLaneMigrate(t, b.database, page, step)
 		if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
 			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
 		}
@@ -76,7 +77,8 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		stop(t, old)
-		requireLaneMigrate(t, startLaneMigrate(t, b.binary, b.databaseURL(t), lanePage(t)))
+		page := lanePage(t)
+		requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.binary, b.databaseURL(t), page))
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")
 		before := laneRegistry(t, b.database)
@@ -154,7 +156,8 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := candidateWithLaneMigration(t, "unreadable", `alter table projects rename column name to lane_project_name;`)
-	requireLaneMigrate(t, startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t)))
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 	if code, err := readLaneProjects(old, "[]"); code != http.StatusInternalServerError || err == nil {
 		t.Fatalf("pair verdict after renaming projects.name = %d, %v; want the earlier build's HTTP 500", code, err)
 	}

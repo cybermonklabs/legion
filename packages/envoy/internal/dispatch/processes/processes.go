@@ -290,21 +290,9 @@ type Registration struct {
 // It must not take the dashboard asset lock. A false result makes Register return ErrNotYet.
 type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 
-// RegisterOption configures a registration attempt.
-type RegisterOption func(*registerOptions)
-
-type registerOptions struct {
-	precondition Precondition
-}
-
-// WithPrecondition checks a prerequisite before admission writes a registry row. A nil
-// precondition leaves admission unchanged.
-func WithPrecondition(check Precondition) RegisterOption {
-	return func(options *registerOptions) { options.precondition = check }
-}
-
-// Register records this process and starts its heartbeat. If the admission prerequisite or the
-// dashboard build row is missing, it returns ErrNotYet without recording a process.
+// Register records this process and starts its heartbeat. A nil check skips the admission
+// prerequisite. If the prerequisite or a named dashboard build is missing, Register returns
+// ErrNotYet without recording a process.
 //
 // If a live process's signing key set does not share this one's, Register records nothing and returns an error wrapping
 // ErrKeySetMismatch. Sharing means both ways: the other process's current key (the one its new
@@ -337,13 +325,9 @@ func WithPrecondition(check Precondition) RegisterOption {
 // cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
-func Register(ctx context.Context, pool *store.Pool, instance Instance, opts ...RegisterOption) (*Registration, error) {
+func Register(ctx context.Context, pool *store.Pool, instance Instance, check Precondition) (*Registration, error) {
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
-	}
-	var options registerOptions
-	for _, opt := range opts {
-		opt(&options)
 	}
 	config := pool.Config()
 	config.MaxConns = 1
@@ -355,7 +339,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance, opts ...
 	}
 	id := uuid.NewString()
 	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
-	if err := waitForAdmission(ctx, clk, own, id, instance, options.precondition); err != nil {
+	if err := waitForAdmission(ctx, clk, own, id, instance, check); err != nil {
 		own.Close()
 		return nil, err
 	}
@@ -385,7 +369,7 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 	logged := ""
 	for {
 		refusal, err := tryRegister(ctx, pool, id, instance, check)
-		if err == ErrNotYet {
+		if errors.Is(err, ErrNotYet) {
 			return err
 		}
 		if err != nil {

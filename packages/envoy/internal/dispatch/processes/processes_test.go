@@ -80,7 +80,7 @@ func registerInstance(t *testing.T, database *store.Store, instance Instance) (*
 			return nil, fmt.Errorf("publish test build %s: %w", instance.DashboardBuild, err)
 		}
 	}
-	registration, err := Register(context.Background(), database.Pool, instance)
+	registration, err := Register(context.Background(), database.Pool, instance, nil)
 	if err == nil {
 		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 	}
@@ -247,7 +247,7 @@ func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
 		}
 		return false, nil
 	}
-	r, err := Register(ctx, db.Pool, Instance{DashboardBuild: "candidate", SigningKeys: fingerprints(t, "K0")}, WithPrecondition(check))
+	r, err := Register(ctx, db.Pool, Instance{DashboardBuild: "candidate", SigningKeys: fingerprints(t, "K0")}, check)
 	if r != nil {
 		t.Cleanup(func() { _ = r.Deregister(context.Background()) })
 	}
@@ -299,7 +299,7 @@ func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			r, err := Register(ctx, db.Pool, Instance{DashboardBuild: build, SigningKeys: []string{"shared-key"}})
+			r, err := Register(ctx, db.Pool, Instance{DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
 			done <- result{r, err}
 		}()
 	}
@@ -359,7 +359,7 @@ func dashboardStarts(t *testing.T, db *store.Store, build string) (first, last t
 
 func registerDashboard(t *testing.T, db *store.Store, build string) *Registration {
 	t.Helper()
-	r, err := Register(t.Context(), db.Pool, Instance{Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"}})
+	r, err := Register(t.Context(), db.Pool, Instance{Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
 		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -426,7 +426,7 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
 		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -812,7 +812,7 @@ func TestRegistersWaitEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Register(ctx, database.Pool, Instance{Commit: "c2", SigningKeys: fingerprints(t, "K0")})
+	_, err := Register(ctx, database.Pool, Instance{Commit: "c2", SigningKeys: fingerprints(t, "K0")}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Register beside a refusing peer, its context ended, returned %v; want the context's error", err)
 	}
@@ -1147,7 +1147,7 @@ func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
-	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
+	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")}, nil)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}

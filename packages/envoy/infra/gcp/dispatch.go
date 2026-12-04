@@ -257,7 +257,7 @@ type DispatchArgs struct {
 	SignInOutside          *bool    `pulumi:"signInOutside,optional"`
 	SignInPasskey          *bool    `pulumi:"signInPasskey,optional"`
 	// MigrateStep runs this build's migrations and release passes in a Job before updating
-	// the app Deployment. Unset or false, the app runs them at boot as before.
+	// the app Deployment. Unset or false, the app runs them at boot.
 	MigrateStep bool `pulumi:"migrateStep,optional"`
 	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
 	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with

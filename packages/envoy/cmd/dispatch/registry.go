@@ -74,9 +74,9 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
-	precondition := processes.WithPrecondition(func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
-	})
+	}
 	for first := true; ; first = false {
 		registration, err := processes.Register(ctx, database.Pool, instance, precondition)
 		if !errors.Is(err, processes.ErrNotYet) {
