@@ -78,7 +78,7 @@ function mountPaint(markdown: string, Body: PaintBody) {
   };
   const view = renderWithQueries(<Body markdown={markdown} onRendered={onRendered} />);
   const body = view.container.querySelector(".dispatch-markdown");
-  if (body === null) {
+  if (!(body instanceof HTMLElement)) {
     view.unmount();
     throw new Error("MarkdownBody did not mount a paint target.");
   }
