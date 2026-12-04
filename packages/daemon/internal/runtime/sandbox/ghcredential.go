@@ -157,21 +157,22 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if owner == nil {
 			continue
 		}
-		// Read the pod's own repository once, for its boot Secret's two tokens and for every
-		// role's bundle (refreshGitHubCredential). It is the pod's repository, not the role's.
-		// Refresh only roles both built into the pod and still configured. A newly added role has
-		// no Secret in an old pod, and a dropped role's GitHub lease should expire without another
-		// mint.
+		// The pod's own repository, read once for its boot Secret's two tokens and every slot's
+		// bundle (refreshGitHubCredential), is the pod's, not the slot's.
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
-			if !slices.Contains(configuredRoles, role) {
-				continue
-			}
 			if holdersErr != nil && role != claim.RoleController {
 				continue
 			}
-			r.refreshGitHubCredential(ctx, pod, owner.UID, claim.Agent(role), holders, repo, bundles)
+			// A slot no stored claim runs in is refreshed only where its role is still configured:
+			// a newly added role has no Secret in an old pod, and a dropped role's or a plan agent's
+			// lease expires without another mint until a claim of it runs in the slot.
+			slot := slotOf(role)
+			if _, runs := holders[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
+				continue
+			}
+			r.refreshGitHubCredential(ctx, pod, owner.UID, slot, holders, repo, bundles)
 		}
 		if _, issue := kind.(issuePod); !issue || !named {
 			continue

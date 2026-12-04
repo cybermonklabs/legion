@@ -359,20 +359,6 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
-# run_processes prints the pid of every process of this run still alive: each that carries the run's
-# mark (marked_processes and run_marks, lib/process-tree.sh), which the run exports as LEGION_E2E_RUN
-# once its transcript runs. A process that works under $work or names it on its command line and
-# carries no mark, a person's shell or `tail -f` watching the run among them, is none of the run's.
-# It prints why and fails with 2 when the run's processes could not be read, so no caller reads an
-# unread machine as one with nothing left. stop_marked_processes "$work" ends what it names.
-run_processes() {
-  local pairs pid
-  pairs=$(marked_processes "$work") || return 2
-  while read -r pid _; do
-    [ -z "$pid" ] || printf '%s\n' "$pid"
-  done <<<"$pairs"
-}
-
 # provision_fixture_buckets BIN URL [LOG] runs BIN, a build of envoy's fixturebuckets command, on
 # the run's own NATS server at URL, which then holds every bucket a listener copies: no listener
 # creates one, so a run provisions its server after it starts and before any listener
