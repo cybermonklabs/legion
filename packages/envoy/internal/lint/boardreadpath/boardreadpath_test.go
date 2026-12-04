@@ -13,13 +13,18 @@ import (
 // On the board's read path, a
 // line that calls into the fact computation is reported (the plant in readLegionBoard, a call of
 // legionfacts.ComputeProject; an exported function of metrics; a bare ComputeProject in
-// legionfacts), and so are a line that adds elapsed time to a stored value outside the close and a
+// legionfacts), and so are a line that adds elapsed time to a stored value outside the close, a
 // field of server whose type holds the facts or their population (a map of legionfacts.Row, a
-// *metrics.Population, a slice of Row, a struct holding a map of Row). The close's own lines, a
-// length that names no stored fact, a method call through a value, a field of a type other than
-// server, a field a comment names the facts beside, the files off the read path
-// (legionfacts/facts.go, legion/legiontest), and a close whose length is made in
-// legion/metrics' grow.go, which legionfacts reads through its fact, are not.
+// *metrics.Population, a slice of Row, a struct holding a map of Row, an embedded legionfacts.Row
+// under its own name Row), and such a field of a struct server embeds, at any depth, under its
+// path from server (a map of legionfacts.Row in serverSearchState, a *metrics.Population in the
+// serverInnerState that serverSearchState embeds). The close's own lines, a length that names no
+// stored fact, a method call through a value, a field of a type other than server, a field a
+// comment names the facts beside, a field of an embedded struct that holds no fact, the
+// *serverSearchState and *server that serverInnerState embeds back, cycles whose fields are
+// reported once, an embedded sync.Mutex of another package, the files off the read path
+// (legionfacts/facts.go, legion/legiontest), and a close whose length is made in legion/metrics'
+// grow.go, which legionfacts reads through its fact, are not.
 func TestAFactComputedOnTheReadPathIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), boardreadpath.Analyzer,

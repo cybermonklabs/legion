@@ -17,7 +17,8 @@
 //     legionfacts/store.go closes the rows it reads at the read's clock (`.At(at)`);
 //   - no field of api's type server, what the process keeps between requests, holds the facts or
 //     the population they are computed from (cachedFacts, read off each field's type as go/types
-//     writes it, each package by its name).
+//     writes it, each package by its name); a field of a struct server embeds, at any depth, counts
+//     as server's own, as Go promotes it.
 //
 // Each rule is judged in the pass of the package whose files it reads. The close's two files are
 // in two packages: legion/metrics gives the pass of legionfacts, which imports it, the count of
@@ -212,7 +213,10 @@ func packageClause(files map[string]*ast.File, file string) token.Pos {
 }
 
 // judgeServer reports each field of api's type server whose type holds the facts or their
-// population, and a server with no field to read.
+// population, and a server with no field to read. A field of a struct server embeds, at any depth,
+// counts as server's own, as Go promotes it, and is named by its path from server, the embedded
+// fields' names joined by dots. A field whose type holds the facts is reported and not read into;
+// each embedded struct of any package is read once, so a cycle of embedded structs ends.
 func judgeServer(pass *analysis.Pass) {
 	named, _ := pass.Pkg.Scope().Lookup(serverType).(*types.TypeName)
 	var fields *types.Struct
@@ -233,11 +237,36 @@ func judgeServer(pass *analysis.Pass) {
 		}
 		return other.Name()
 	}
-	for field := range fields.Fields() {
-		written := types.TypeString(field.Type(), qualifier)
-		if cachedFacts.MatchString(written) {
-			report.Reportf(pass, field.Pos(), "the server holds the facts between requests: its field %s is a %s, and the board reads the facts per request, so a process keeps no population of them",
-				field.Name(), written)
+	walked := map[*types.Named]bool{}
+	if self, ok := types.Unalias(named.Type()).(*types.Named); ok {
+		walked[self] = true
+	}
+	var judge func(fields *types.Struct, path string)
+	judge = func(fields *types.Struct, path string) {
+		for field := range fields.Fields() {
+			name := path + field.Name()
+			written := types.TypeString(field.Type(), qualifier)
+			if cachedFacts.MatchString(written) {
+				report.Reportf(pass, field.Pos(), "the server holds the facts between requests: its field %s is a %s, and the board reads the facts per request, so a process keeps no population of them",
+					name, written)
+				continue
+			}
+			if !field.Embedded() {
+				continue
+			}
+			embedded := types.Unalias(field.Type())
+			if pointer, ok := embedded.(*types.Pointer); ok {
+				embedded = types.Unalias(pointer.Elem())
+			}
+			declared, ok := embedded.(*types.Named)
+			if !ok || walked[declared] {
+				continue
+			}
+			if inner, ok := declared.Underlying().(*types.Struct); ok {
+				walked[declared] = true
+				judge(inner, name+".")
+			}
 		}
 	}
+	judge(fields, "")
 }
