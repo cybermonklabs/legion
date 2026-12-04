@@ -43,8 +43,11 @@ Intake matches an event's repository to the heard set by `strings.EqualFold` alo
 When the daemon publishes the whole set, at boot or again after a refused update, the set holds the other name of each pair that a record names (`heardRepositories`).
 When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
-The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
+The engine's `basePush` lists the open pull requests on a base under the push's own name alone, compared without regard to case (`record.Store.OpenPullRequestsOnBase`), and moves the base of each by its repository and its number.
 The engine's `merged` lists, through the same lookup, the open pull requests on the merged pull request's head branch under the record's name of the repository, and writes a `base-merged` notice on the issue of each whose issue is the daemon's own on that repository and project (`tellBaseMerged`, through `ownPullRequest`), after its guard for a merge that is already recorded, so a redelivered merge writes none, and before the close and the `pr-merged` notice; the notice changes no phase, slot or hold.
+An issue's pull requests are the own pull request of its task and each pull request it links in Dispatch by its URL, in any repository, each one row of `pull_requests` keyed by its repository and its number with the issue as a column (migration `20261204192929_pull_requests_by_repository_and_number`), so a second pull request from one branch replaces none; a pull request whose head is in a fork is in no issue's set.
+The engine takes an issue's links from its Dispatch events and from the boot's read of the links of each issue in the workflow (`takeLinks`).
+A merge does not close the issue while a pull request of its set that holds the close is open: a linked one still open, a link whose read is owed, or a link into a repository the daemon does not serve or cannot read (`setHolds`); the architect is told once of each (`pr-holds-close`), and each place that closes an issue on a merge judges that condition (`judgeClose`).
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
 It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which a backfill fills: the boot's, or the refresher's while such a record is left (`backfillLater`).
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
@@ -73,13 +76,13 @@ The check's own agent is the role that the check records (`record.ProductionChec
 A check that this release opens takes that role from the project's `production_check` (`openCheck`).
 So `projects.<KEY>.deploys` is read for nothing and only warned about.
 
-Six reads look up one pull request by its repository in the `pull_requests` table and ask under each name that `ghrepo.Under` gives: the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository`, and intake's `recordedPullRequest`.
+Six reads look up pull requests by their repository in the `pull_requests` table and ask under each name that `ghrepo.Under` gives: the engine's `pullRequest` and `pullRequestRow`, which read one pull request by its repository and its number, its `pullRequestsOnBranch` and `pullRequestRowsOnBranch`, which read each open pull request on a branch, `internal/daemon`'s `reviewedRepository`, and intake's `recordedPullRequest`.
 The fact's own name is first, and the pair's other name is read only when the first finds nothing.
 This lets a pull request already open at the transfer go on taking its CI, its review and its merge.
-The rename pass reads that table without `ghrepo.Under`: it reads an issue's own row under the pair's `from`, and another issue's row that holds the same branch under the pair's `to` alone (`record.RenameIssueRepository`).
+The rename pass reads that table without `ghrepo.Under`: it reads an issue's own rows under the pair's `from`, and a row that holds the same number under the pair's `to` alone (`record.RenameIssueRepository`).
 After a transfer, an opened or reopened pull request event under the `to` can write the `to` over a pull request row that holds the `from` (`pullRequestOpened`).
-The rename pass of `internal/daemon` (`record.RenameIssueRepository`) writes a pair's `to` over its `from` on these rows of an issue: its record, its pull request, its cleared pull requests, its production check and its repository note.
-Where another issue's pull request row holds the same branch under the `to`, the pass deletes the issue's pull request row instead.
+The rename pass of `internal/daemon` (`record.RenameIssueRepository`) writes a pair's `to` over its `from` on these rows of an issue: its record, its pull requests, its cleared pull requests, its production check, its repository note, its merge snapshot, its links to pull requests and its queued outbox rows that name the repository of a pull request.
+Where a pull request row of the same number stands under the `to`, the pass deletes the issue's row of that number under the `from` instead, and so for a link.
 It runs at boot over every issue of the project.
 It also runs over an issue after the daemon removes the issue's pod at a release of the pod or at a suspension of the issue, and over each issue of a tree after the tree's cleanup (`podEnded`).
 It does not run when a pod update replaces the pod.
@@ -168,9 +171,9 @@ A member is owed news of a step only when all of these are true:
 - The step's approved version is above the told one, or the record does not know the told one.
 - The step concerns the member: `spec` and `decisions` concern every member, and `criteria` only the tree root.
 - The member is in the workflow, in a phase that has a holder.
-- The member's pull request has not merged.
+- The member's merge has not landed: the pull request of its merge, which `record.Store.PullRequestsOf` answers for it, has not merged, whatever other pull requests it has.
 
-`Engine.backward` also refuses to move back a member whose pull request merged: with `WAITING_ON_CHILDREN` where it waits in `awaiting_children`, and otherwise with `BACKWARD_REFUSED`.
+`Engine.backward` also refuses to move back a member whose own pull request merged (`record.Store.PullRequestRow`): with `WAITING_ON_CHILDREN` where it waits in `awaiting_children`, and otherwise with `BACKWARD_REFUSED`.
 The change set of a pair whose earlier version is above 0 is Dispatch's, read from `GET /api/v1/artifacts/{id}/changes` and kept in `design_changes` once per document and version pair, `read` or `unavailable` with its reason, since two stored versions never change.
 A pair from version 0 has no earlier approved version: the daemon records it `read` with no change and does not ask Dispatch.
 The outbox kind `design_changes` (`record.DesignNewsReconcile`, one unrun row per tree) runs on a lane of its own, `record.LaneDocuments`, so its Dispatch read holds back no start, stop or suspend of the lifecycle lane and waits behind no architect notice of the board lane.

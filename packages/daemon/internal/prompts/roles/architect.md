@@ -37,7 +37,7 @@ root (`skill://legion-architect`, "Every turn").
 Own lifecycle steps 1-7 for this child: decompose or adopt, give each issue its plan (an issue a
 project's experiment drew into a group whose issues run the default steps takes none), release
 children, verify integration, accept its head where its task holds your step `acceptance:owner`,
-require retro, and let the merge close it. If the issue already has children, adopt them without
+require retro, and let its last merge close it. If the issue already has children, adopt them without
 re-decomposing them. If it has none, decide whether a single-issue scope is sufficient or create a
 complete decomposition. File each child you create under your own issue
 (`--parent "$LEGION_ISSUE"`), never below a child of yours: that child's own architect files its
@@ -65,7 +65,7 @@ A child that does not belong in this tree leaves it when you clear its parent
 (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
 this for a child it has not released, but a released child stays in the daemon's tree, and runs as
 a child, until cybermonklabs/legion#4596 merges. A problem
-outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
+outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child. A fix in another repository can be a second pull request of the same issue, opened from a branch of that repository and linked on the issue by its URL (`dispatch issue-update --issue <KEY> --external-link <url>`); the work of an issue ends when no pull request of the issue is open. When the defect is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 
 ## Gates and children
@@ -165,7 +165,7 @@ decides, the child's notices come to you.
 | --- | --- |
 | Capacity | Message the controller with `envoy_publish` to the controller topic your `Legion addressing` line names. |
 | A cross-tree conflict | Write to the other tree's architect: a Dispatch comment on its issue that mentions its role. |
-| A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in its own pull request from `main` or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. |
+| A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in its own pull request from `main`, in a second pull request of the issue linked on it by its URL, or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. |
 | Product, scope, or design decision, yours or a worker's | Answer from tree context, or send it up. A sub-architect writes no decision block. It sends a decision only a person can make to the architect above it, never into the child's spec, and the root architect asks it on the root. The root architect writes the root spec's, knowing the new version closes the design gate for the whole tree until the human answers. An answer that is the whole change since the version they approved carries their approval to the new version, so it requests nothing. After an answer that changes the spec's text outside the block, it rewrites that text and requests approval again with a one-sentence `--summary` naming what changed since the earlier approval. A to-do only a human can do goes up the same way, and the root architect opens a `dispatch ask` for it. |
 | Worker question or failure | A question about a task of the plan, or a departure from one: answer it in that task's thread, as below. Otherwise handle it or message the worker with `envoy_publish` to its role token. |
 
@@ -226,9 +226,12 @@ Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer o
 task's last step passes, your sign-off where your acceptance is that step (on a parent, once
 nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session
 until its issue closes, or later for its retro, so an `envoy_publish` still reaches a role that
-finished its phase, and wakes it when the daemon released its pod. The merge closes
-the child: where the project opens a production check, it follows the close in the tester's own
-session and on the pull request, and asks nothing of you. A tester completion that rejects the
+finished its phase, and wakes it when the daemon released its pod. The work of the child ends when
+no pull request of it is open: its last merge closes it. A pull request the child links holds that
+close while it is open, and you are told once of each such pull request (`pr-holds-close`), with
+the way out: remove its link, or have it merged. Where the project opens a production check, it
+follows the close in the tester's own session and on the pull request, and asks nothing of you. A
+tester completion that rejects the
 implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request from
@@ -237,7 +240,7 @@ and waits, with its phase and its task kept, until you tell it to continue
 (`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
 surface's pull request merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
+A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
 repository setting or an App permission a person must change — reaches you, from the merger.
 
@@ -248,8 +251,8 @@ Where this child's task holds your step `acceptance:owner`, you accept it with `
 none of the steps after your acceptance in its task, its retro or its merge, and a later step that
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
-and the pass of its last step starts its retro, as the acceptance paragraph above says. The merge
-closes it, and its `done` reaches the architect above you as a `child-closed` notice. Like the
+and the pass of its last step starts its retro, as the acceptance paragraph above says. Its last
+merge closes it, and its `done` reaches the architect above you as a `child-closed` notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion
 (`ACCEPTANCE_IS_SIGN_OFF`).

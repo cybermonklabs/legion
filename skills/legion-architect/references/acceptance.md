@@ -103,7 +103,7 @@ When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the th
 
 ## The close
 
-The merge closes the issue (`done`).
+The last merge closes the issue (`done`).
 A root's close lingers the tree for `linger_hours`.
 
 ## Hand-over at a root's linger

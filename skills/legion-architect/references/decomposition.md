@@ -48,7 +48,7 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 3. Review the version you filed ("Reviewing a child's spec") before `release_children`.
 
 - `--project` is the key's prefix (`LEGSMOKE-3` → `LEGSMOKE`).
-  `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
+  `--parent` is `$LEGION_ISSUE`, never a child of yours.
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
@@ -91,7 +91,7 @@ A decision only a person can make goes to the architect above you, never into yo
 
 ## Across repositories
 
-Split a change across repositories into children of one repository each, choosing it at creation (`dispatch issue … --repo <owner/name>`).
+Split a change across repositories into children of one repository each (`dispatch issue … --repo <owner/name>`), or make a fix in another repository a second pull request of the same issue, linked on it by its URL (`dispatch issue-update --issue <KEY> --external-link <url>`); the work of an issue ends when no pull request of the issue is open.
 Release a child that builds on another repository's change only after that pull request merges, never by `--blocked-by`, which starts it at the blocker's close, and name the merged commit in its task (`gh api repos/<owner>/<repo>/pulls/<n> --jq .merge_commit_sha`);
 for a repository that pins the other one by commit (a lock file or dependency pin), the pin is that merged commit.
 Your `gh` reads every repository your App is installed on (`-R owner/repo`).
