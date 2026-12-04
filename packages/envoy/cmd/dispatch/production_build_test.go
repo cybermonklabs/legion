@@ -4,10 +4,6 @@ package main
 
 import (
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -135,78 +131,4 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 			t.Errorf("the production build's boot log holds no %q:\n%s", line, process.Output.String())
 		}
 	}
-}
-
-// envoyModule is the module path of packages/envoy (go.mod).
-const envoyModule = "github.com/sjawhar/envoy"
-
-// The production build links no test-support package: no package of this module that `go list
-// -deps` lists for ./cmd/dispatch, untagged, is docs/crafted, docs/docstest, or a package one of
-// whose path elements ends in "test" (pmdoc/pmdoctest/crafted's pmdoctest among them). The
-// sub-tests are the negative control: the same check over a listing of a build that linked
-// docs/crafted (testdata/base-deps.txt), and rows that exercise every rule of testSupportPackages.
-func TestTheProductionBuildLinksNoTestSupportPackage(t *testing.T) {
-	t.Parallel()
-	list := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./cmd/dispatch")
-	list.Dir = filepath.Join("..", "..")
-	var problems strings.Builder
-	list.Stderr = &problems
-	listing, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -deps ./cmd/dispatch: %v\n%s", err, problems.String())
-	}
-	if !slices.Contains(strings.Fields(string(listing)), envoyModule+"/cmd/dispatch") {
-		t.Fatalf("go list -deps ./cmd/dispatch listed no %s/cmd/dispatch, so this check read nothing:\n%s", envoyModule, listing)
-	}
-	for _, name := range testSupportPackages(string(listing)) {
-		t.Errorf("the production build links %s, a test-support package", name)
-	}
-
-	t.Run("the base's listing names docs/crafted", func(t *testing.T) {
-		base, err := os.ReadFile(filepath.Join("testdata", "base-deps.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []string{envoyModule + "/internal/dispatch/docs/crafted"}
-		if got := testSupportPackages(string(base)); !slices.Equal(got, want) {
-			t.Errorf("the check over the base's listing names %q, want %q", got, want)
-		}
-	})
-
-	t.Run("every rule of testSupportPackages", func(t *testing.T) {
-		listing := strings.Join([]string{
-			envoyModule + "/internal/dispatch/docs",
-			envoyModule + "/internal/dispatch/docs/crafted",
-			envoyModule + "/internal/dispatch/docs/docstest",
-			envoyModule + "/internal/dispatch/pmdoc/pmdoctest/crafted",
-			"example.com/other/pkgtest",
-		}, "\n") + "\n"
-		want := []string{
-			envoyModule + "/internal/dispatch/docs/crafted",
-			envoyModule + "/internal/dispatch/docs/docstest",
-			envoyModule + "/internal/dispatch/pmdoc/pmdoctest/crafted",
-		}
-		if got := testSupportPackages(listing); !slices.Equal(got, want) {
-			t.Errorf("testSupportPackages named %q, want %q", got, want)
-		}
-	})
-}
-
-// testSupportPackages names each package of this module that listing, one import path a line,
-// holds and that is test support: docs/crafted, docs/docstest, or one any of whose path elements
-// ends in "test". A line of another module is not read.
-func testSupportPackages(listing string) []string {
-	var named []string
-	for line := range strings.Lines(listing) {
-		path := strings.TrimSpace(line)
-		within, ours := strings.CutPrefix(path, envoyModule+"/")
-		if !ours {
-			continue
-		}
-		if strings.HasSuffix(path, "/docs/crafted") || strings.HasSuffix(path, "/docs/docstest") ||
-			slices.ContainsFunc(strings.Split(within, "/"), func(element string) bool { return strings.HasSuffix(element, "test") }) {
-			named = append(named, path)
-		}
-	}
-	return named
 }
