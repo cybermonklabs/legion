@@ -73,7 +73,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 // whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
 // With no reviewer claim, the notice has no topic.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	reviewer, err := e.stepWorker(ctx, tx, issue, nil, claim.RoleReviewer, nil)
 	if err != nil {
 		return err
 	}

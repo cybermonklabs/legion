@@ -577,7 +577,11 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 			issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
 			before := len(mergeForwardMessages(t, pool))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.holdStartedWorker(ctx, tx, issue, &pr, nil); err != nil {
+				s, err := engine.standingScope(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				if err := engine.holdStartedWorker(ctx, tx, s, &pr, nil); err != nil {
 					return err
 				}
 				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
@@ -590,18 +594,14 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, _, err := engine.holdOf(ctx, tx, issue, pr, nil)
+				hold, _, err := engine.holdOf(ctx, tx, s, pr, nil)
 				if err != nil {
 					return err
 				}
-				if want := (mergeHold{worker: claim.RolePlanner, own: tc.one}); hold != want {
-					t.Errorf("the hold decision is %+v, want %+v", hold, want)
+				if got, want := (mergeHold{worker: hold.worker, own: hold.own}), (mergeHold{worker: claim.RolePlanner, own: tc.one}); got != want {
+					t.Errorf("the hold decision is %+v, want %+v", got, want)
 				}
-				s, err := engine.standingScope(ctx, tx, issue)
-				if err != nil {
-					return err
-				}
-				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer); err != nil || clause == "" {
+				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer, ""); err != nil || clause == "" {
 					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
 				}
 				return nil
@@ -1350,7 +1350,7 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 		if err != nil {
 			return err
 		}
-		return engine.mergeForward(ctx, tx, issue, s.walk.Line, pr, why)
+		return engine.mergeForward(ctx, tx, s, pr, why)
 	})
 	pr := recordedPR(t, pool, "LEGION-208")
 	if mf := pr.MergeForward; mf == nil || mf.Head != pr.HeadSHA || mf.Asked() != claim.RoleImplementer || mf.Landed != "" || mf.Why != why ||
