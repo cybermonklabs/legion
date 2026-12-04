@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { isShellCommandReport, isTypableCommandName } from "./agent-stream";
+import {
+  isShellCommandReport,
+  isTypableCommandName,
+  shellCommandReportOutput,
+} from "./agent-stream";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
 // person types after the slash, as one token.
@@ -40,4 +44,11 @@ test("a turn's text is the report of the `!` message whose body it carries", () 
   );
   expect(isShellCommandReport("!ls\t\n\nThe command printed nothing.", "!ls\t")).toBe(true);
   expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
+});
+
+test("a shell command report keeps everything after the original command and separator", () => {
+  const output = "```\none.txt\n```\n\nThe command printed one line.";
+  expect(shellCommandReportOutput(`! ls\t\n\n${output}`, "! ls\t")).toBe(output);
+  expect(shellCommandReportOutput(`!ls\n\n${output}`, "! ls\t")).toBeUndefined();
+  expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
 });

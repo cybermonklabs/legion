@@ -1,7 +1,6 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
 import type { Actor } from "../../api/types";
-import type { HeldSend } from "../conversation/held-sends";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -36,7 +35,8 @@ export interface DispatchMarks {
   readonly dispatchTurn?: string;
   readonly dispatch?: true;
   readonly edited?: string;
-  readonly heldSend?: HeldSend;
+  /** The stable row key used to find the held Send's controls in the live view. */
+  readonly heldSendRowKey?: string;
   readonly model?: string;
   readonly turn?: string;
 }
@@ -81,6 +81,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     dispatchTurn: typeof custom.dispatchTurn === "string" ? custom.dispatchTurn : undefined,
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
+    heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
   };

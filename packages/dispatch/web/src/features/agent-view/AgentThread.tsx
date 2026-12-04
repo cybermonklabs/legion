@@ -57,7 +57,6 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import type { HeldSend } from "../conversation/held-sends";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -185,9 +184,12 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
 
 const SendControls = createContext<SessionSends | null>(null);
 
-function LiveSendStatus({ held }: { held: HeldSend }): ReactNode {
+function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
   const sends = useContext(SendControls);
-  return sends === null ? null : <PendingSendStatus held={held} sends={sends} />;
+  if (sends === null) throw new Error("A held Send row needs SendControls");
+  // The write can settle before the runtime publishes the updated marks for this row.
+  const held = sends.pending.find((send) => send.rowKey === rowKey);
+  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
 }
 
 function UserMessage(): ReactNode {
@@ -209,9 +211,10 @@ function UserMessage(): ReactNode {
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
-  const held = useAuiState(
-    (state) => state.message.metadata.custom.heldSend as HeldSend | undefined
+  const heldSendRowKey = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
+  const held = heldSendRowKey !== undefined;
   if (actor !== undefined) {
     return (
       <div
@@ -233,16 +236,16 @@ function UserMessage(): ReactNode {
       className="mt-4 flex flex-col items-end gap-1"
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
-      data-testid={held === undefined ? "agent-message-user" : "agent-send-held"}
-      {...(held === undefined ? {} : ROW_MARKER)}
+      data-testid={held ? "agent-send-held" : "agent-message-user"}
+      {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held === undefined ? "" : " opacity-80"}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
-        {held === undefined ? null : <PendingSendLabel />}
+        {held ? <PendingSendLabel /> : null}
         <CorrectedParts deleted={deleted} />
       </div>
-      {held === undefined ? null : <LiveSendStatus held={held} />}
+      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
   );
 }

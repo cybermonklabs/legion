@@ -5,7 +5,6 @@
 // printed Oh My Pi and Claude Code session IDs. Set PLAYWRIGHT_BROWSERS_PATH to $TMPDIR/ms-playwright.
 // From packages/dispatch, install Chromium if needed: bunx playwright install --only-shell chromium
 // Run this case alone: bunx playwright test e2e/acceptance/send-row.spec.ts --workers=1
-// For the negative control, run the same case against the merge-base stack.
 
 import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";

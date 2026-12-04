@@ -1094,6 +1094,68 @@ test("Send stays open with text while an earlier send is out or late, and each p
   expect(second).not.toBe(first);
 });
 
+test.each(["already held", "restored after mount"] as const)(
+  "a refused Send %s stays after the initial replay",
+  async (origin) => {
+    const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
+    answerAgentMessages().mockRejectedValue(refused);
+    const stored = "Already in the stored conversation";
+    const history = [{ message: message("stored-before-replay", stored), replies: [] }];
+    mockDispatch({
+      agentState: {},
+      agents: [agent],
+      messages: () => history,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    });
+    const before = newClient();
+    before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
+    const store = heldSends(before);
+    const sendKey = newSendKey();
+    const mutationKey = ["agent-composer", SESSION, sendKey];
+    store.send(mutationKey, {
+      ...agentSend,
+      owner: { kind: "session", sessionId: SESSION },
+      sendKey,
+    });
+    await waitFor(() => expect(store.get(mutationKey)?.status).toBe("refused"));
+
+    const client = origin === "already held" ? before : newClient();
+    client.setQueryData(["agents", SESSION, "messages"], history);
+    renderPage(client, SESSION);
+    if (origin === "restored after mount") {
+      await screen.findByText(stored);
+      expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      act(() => writesOf(client).resume("sami"));
+    }
+    const row = await screen.findByTestId("agent-send-held");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(
+      screen.getByText(stored).compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const socket = sockets.latest();
+    act(() => socket.open());
+    answer(socket, []);
+    const at = Date.parse("2026-09-27T21:17:00Z");
+    answer(socket, [userFrame(1, at, "Last turn in the replay")]);
+    const replayed = await screen.findByText("Last turn in the replay");
+    expect(screen.getByTestId("agent-send-held")).toBe(row);
+    expect(replayed.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    act(() =>
+      socket.receive({
+        data: userFrame(2, at + 1, "New turn after replay"),
+        event: "frame",
+        sub: agentSubscription(socket),
+        type: "agent",
+      })
+    );
+    const next = await screen.findByText("New turn after replay");
+    expect(row.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => void heldSends(client).discard(mutationKey));
+  }
+);
+
 test("queued Sends stay ahead of a same-millisecond reply despite a fast browser clock", async () => {
   const at = Date.now();
   const { held: answers } = holdSends();
@@ -1146,66 +1208,79 @@ test("queued Sends stay ahead of a same-millisecond reply despite a fast browser
   });
 });
 
-test("a Send with no POST answer binds on GET and temporary acknowledgements keep only 50 Sends", async () => {
-  const committed = new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
-  const { promise, reject } = Promise.withResolvers<Message>();
-  const post = answerAgentMessages()
-    .mockImplementationOnce(() => promise)
-    .mockImplementation(async (_session, { body }) => {
-      if (body === "Unseen acknowledgement") throw committed;
-      return message(body, body);
-    });
-  const unread = { message: message("unread", "Older unread thread"), replies: [], unread: true };
-  const view = renderLiveView({
-    agentState: {},
-    messages: [unread],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-  });
-  await modeSettled("steer");
-  const body = "Acknowledged before the read";
-  await sendFromLiveView(userEvent.setup(), body);
-  const original = screen.getByTestId("agent-send-held");
-  await act(async () => {
-    reject(committed);
-  });
-  await waitFor(() => expect(original).toHaveAttribute("data-testid", "agent-message-user"));
-  expect(original).not.toHaveAttribute("data-dispatch-turn");
-  const [key] = sentKeys(post);
-  if (key === undefined) throw new Error("Send did not reach Dispatch");
-  const read: AgentConversationRead = {
-    message: { ...message("confirmed", body), send_request_key: key },
-    replies: [],
-  };
-  await view.storeThread([unread, read]);
-  await waitFor(() => expect(original).toHaveAttribute("data-dispatch-turn", "dispatch:confirmed"));
-  expect(screen.getAllByText(body)).toHaveLength(1);
-
-  const store = heldSends(view);
-  await act(async () => {
-    for (let index = 0; index < 52; index += 1) {
-      const sendKey = newSendKey();
-      store.send(["agent-composer", SESSION, sendKey], {
-        ...agentSend,
-        draft: {
-          body: index === 0 ? "Unseen acknowledgement" : `Temporary Send ${index}`,
-          replacement: "",
-        },
-        owner: { kind: "session", sessionId: SESSION },
-        sendKey,
+test.each(["before", "after"] as const)(
+  "a Send with no POST answer binds on GET with the tagged frame %s the answer and caps temporary acknowledgements at 50",
+  async (frameOrder) => {
+    const committed = new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
+    const { promise, reject } = Promise.withResolvers<Message>();
+    const post = answerAgentMessages()
+      .mockImplementationOnce(() => promise)
+      .mockImplementation(async (_session, { body }) => {
+        if (body === "Unseen acknowledgement") throw committed;
+        return message(body, body);
       });
-    }
-  });
-  await waitFor(() => {
-    expect(post).toHaveBeenCalledTimes(53);
-    expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-  });
-  expect(screen.getAllByTestId("agent-message-user")).toHaveLength(52);
-  expect(screen.queryByText("Unseen acknowledgement")).not.toBeInTheDocument();
-  expect(screen.queryByText("Temporary Send 1")).not.toBeInTheDocument();
-  expect(screen.getByText("Temporary Send 2")).toBeInTheDocument();
-  expect(screen.getByText("Temporary Send 51")).toBeInTheDocument();
-  expect(screen.getByText("Older unread thread")).toBeInTheDocument();
-});
+    const unread = { message: message("unread", "Older unread thread"), replies: [], unread: true };
+    const view = renderLiveView({
+      agentState: {},
+      messages: [unread],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    await modeSettled("steer");
+    const body = "Acknowledged before the read";
+    await sendFromLiveView(userEvent.setup(), body);
+    const original = screen.getByTestId("agent-send-held");
+    const text = within(original).getByText(body);
+    const frame = userFrame(1, Date.now(), body, "confirmed");
+    if (frameOrder === "before") view.frame(frame);
+    expect(screen.getByText(body)).toBe(text);
+    await act(async () => {
+      reject(committed);
+    });
+    await waitFor(() => expect(original).toHaveAttribute("data-testid", "agent-message-user"));
+    expect(original).not.toHaveAttribute("data-dispatch-turn");
+    if (frameOrder === "after") view.frame(frame);
+    expect(screen.getByText(body)).toBe(text);
+    const [key] = sentKeys(post);
+    if (key === undefined) throw new Error("Send did not reach Dispatch");
+    const read: AgentConversationRead = {
+      message: { ...message("confirmed", body), send_request_key: key },
+      replies: [],
+    };
+    await view.storeThread([unread, read]);
+    await waitFor(() =>
+      expect(original).toHaveAttribute("data-dispatch-turn", "dispatch:confirmed")
+    );
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    expect(screen.getByText(body)).toBe(text);
+
+    const store = heldSends(view);
+    await act(async () => {
+      for (let index = 0; index < 52; index += 1) {
+        const sendKey = newSendKey();
+        store.send(["agent-composer", SESSION, sendKey], {
+          ...agentSend,
+          draft: {
+            body: index === 0 ? "Unseen acknowledgement" : `Temporary Send ${index}`,
+            replacement: "",
+          },
+          owner: { kind: "session", sessionId: SESSION },
+          sendKey,
+        });
+      }
+    });
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(53);
+      expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByTestId("agent-message-user")).toHaveLength(52);
+    expect(screen.queryByText("Unseen acknowledgement")).not.toBeInTheDocument();
+    expect(screen.queryByText("Temporary Send 1")).not.toBeInTheDocument();
+    expect(screen.getByText("Temporary Send 2")).toBeInTheDocument();
+    expect(screen.getByText("Temporary Send 51")).toBeInTheDocument();
+    expect(screen.getByText("Older unread thread")).toBeInTheDocument();
+  }
+);
 
 // Dispatch's own refusal ends the send: the message stays on screen in its turn with the reason,
 // Retry sends it again under a key of its own - Dispatch would answer the refused key with its
@@ -1243,7 +1318,7 @@ test("a message Dispatch refuses offers Retry under a new key, Discard, and hold
   expect(createAgentMessage).toHaveBeenCalledTimes(3);
 });
 
-// LINUX-2620 R1: a message whose Send Dispatch refuses is still one element from the press until
+// A message whose Send Dispatch refuses is still one element from the press until
 // its stored message is drawn. Its Retry goes under a key of its own, and the row it is drawn in
 // keeps its element and its text through that Retry and through storage.
 test("a refused Send that the person retries keeps its row through the Retry and storage", async () => {

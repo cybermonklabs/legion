@@ -1,3 +1,4 @@
+import type { MessageWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
@@ -31,6 +32,7 @@ import {
   type CarriedAddress,
   type CarriedBlockIds,
   heldSeeds,
+  isSessionSend,
   requestFor,
   SendMovedError,
   type SentDraft,
@@ -62,6 +64,8 @@ export interface ComposerSend {
   readonly draft: HeldDraft;
   /** The first request's key identifies the live row even when Retry changes the HTTP key. */
   readonly rowKey: string;
+  /** The tab resumed this Send, rather than pressing it in this page. */
+  readonly restored?: true;
   /** The request a send the reader stopped went out as, while they have carried its draft to
    *  another address (`HeldSends.carry`): `request` is then the draft's at that address, under a
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
@@ -112,6 +116,7 @@ export type HeldSend = {
    *  `KEPT_SEND_RESUME_MS` is not made again on its own. */
   readonly pressedAt: number;
   readonly rowKey: string;
+  readonly restored?: true;
   /** Whether the person's sign-out in another tab holds it: nothing of it goes out until that tab
    *  says how the sign-out ended (`Write.signingOutElsewhere`). */
   readonly signingOutElsewhere: boolean;
@@ -448,6 +453,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
     mutationKey,
     request: restoredRequest(request),
+    restored: true,
     rowKey: rowKey ?? request.sendKey,
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
@@ -487,6 +493,7 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
     request: write.detail.request,
+    restored: write.detail.restored,
     rowKey: write.detail.rowKey,
     signingOutElsewhere: write.signingOutElsewhere,
   };
@@ -654,6 +661,7 @@ export class HeldSends {
           draft: { ask: request.ask, draft: request.draft },
           mutationKey: sendName(mutationKey),
           request,
+          restored: held?.restored,
           rowKey: held?.rowKey ?? request.sendKey,
         },
         issue: owner.kind === "issue" ? owner.issueKey : undefined,
@@ -835,18 +843,35 @@ export function useHeldSendsUnder(prefix: MutationKey): readonly HeldSend[] {
 export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
   return useWriteSelection(`session:${sessionId}`, (rows) =>
     heldIn(rows).filter(
-      ({ request: { edit, owner } }) =>
-        owner.kind === "session" && owner.sessionId === sessionId && edit === undefined
+      ({ request }) => isSessionSend(request) && request.owner.sessionId === sessionId
     )
   );
 }
 
-/** Calls `listener` each time a held send lands or is refused while the caller is mounted. */
-export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void): void {
+/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted. */
+export function useSessionSendLandings(
+  sessionId: string,
+  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+): void {
   const store = useHeldSends();
   const latest = useRef(listener);
   latest.current = listener;
-  useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
+  useEffect(
+    () =>
+      store.onOutcome((outcome) => {
+        const { send } = outcome;
+        const { request } = send;
+        if (
+          outcome.kind === "landed" &&
+          isSessionSend(request) &&
+          request.owner.sessionId === sessionId
+        ) {
+          // The write store erases the POST's result type; null means the answer was unavailable.
+          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+        }
+      }),
+    [sessionId, store]
+  );
 }
 
 /** The reply target a composer named `mutationKey` must show for a Reply tap on `target`: the

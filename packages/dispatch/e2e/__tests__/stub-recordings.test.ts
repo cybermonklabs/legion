@@ -690,6 +690,7 @@ describe("every committed recording answers the display tree of every stored tex
   test("the contract declares which stored texts carry a tree", () => {
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       "AcceptSuggestionResponse.body",
+      "AgentConversationMessage.body",
       "ArchitectureComponentRead.prose",
       "ArchitectureTreeNoneRead.reason",
       "ArtifactApprovalWithTrees.reason",

@@ -313,5 +313,16 @@ export const SHELL_COMMAND_REPORT_SEPARATOR = "\n\n";
  * is open to any client to publish.
  */
 export function isShellCommandReport(text: string, body: string): boolean {
-  return body.startsWith("!") && text.startsWith(`${body}${SHELL_COMMAND_REPORT_SEPARATOR}`);
+  return (
+    body.startsWith("!") &&
+    text.startsWith(body) &&
+    text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length)
+  );
+}
+
+/** The part after the command line and separator, or undefined if the turn is not its report. */
+export function shellCommandReportOutput(text: string, body: string): string | undefined {
+  return isShellCommandReport(text, body)
+    ? text.slice(body.length + SHELL_COMMAND_REPORT_SEPARATOR.length)
+    : undefined;
 }

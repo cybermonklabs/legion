@@ -47,7 +47,7 @@ export function PendingSendTurn({
   );
 }
 
-/** The same held-send heading and controls are used inside the live transcript's user row. */
+/** The heading above the held Send's text, shared by the Agents row and the live transcript. */
 export function PendingSendLabel(): ReactNode {
   return <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>Your message</p>;
 }

@@ -531,7 +531,7 @@ export function AgentConversationPage({
           resetKey={sessionId}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          stored={stored.data ?? []}
+          stored={stored.data}
           storedPending={stored.isPending}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />

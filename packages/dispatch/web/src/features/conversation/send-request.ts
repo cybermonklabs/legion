@@ -426,6 +426,15 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
+/** A request that uses the direct session message POST, rather than an edit or an ask. */
+export function isSessionSend(sent: SentRequest): sent is SentRequest & {
+  readonly edit: undefined;
+  readonly kind: Exclude<ComposerKind, "ask">;
+  readonly owner: Extract<ComposerOwner, { kind: "session" }>;
+} {
+  return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
+}
+
 /**
  * One attempt of a `SentRequest`, built from that value alone, so no later render's props or state
  * can reach the request it makes, whichever surface made it and whenever the store makes it again
@@ -435,17 +444,18 @@ function attempt(
  * an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, kind, owner, replyTo } = sent;
+  const { edit, owner, replyTo } = sent;
   if (edit !== undefined) {
     const body = sent.draft.body.trim();
     return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
   }
-  if (owner.kind === "session") {
-    if (kind === "ask") {
-      return () => Promise.reject(new Error("The direct session channel does not support asks."));
-    }
+  if (isSessionSend(sent)) {
+    const { sessionId } = sent.owner;
     const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(owner.sessionId, message, bounds);
+    return (bounds) => api.createAgentMessage(sessionId, message, bounds);
+  }
+  if (owner.kind === "session") {
+    return () => Promise.reject(new Error("The direct session channel does not support asks."));
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));
