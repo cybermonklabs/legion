@@ -17,6 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import type { LiveServerFrame } from "../web/src/api/types";
 import {
   baseUrl,
   createComment,
@@ -42,8 +43,10 @@ import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
+import { watchApiRequests } from "./traffic";
 
 const execFileAsync = promisify(execFile);
 
@@ -53,9 +56,24 @@ const COLD_RUNS = 3;
 const WARM_P90_LIMIT_MS = 1_000;
 const COLD_RUN_LIMIT_MS = 6_000;
 const RECOVERY_LIMIT_MS = 1_000;
+const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
+// How long the page must have had no `/api/` request in flight before its first load is counted
+// finished (Verification v35's `c-lag`).
+const FIRST_LOAD_QUIET_MS = 500;
+
+/** The `referenced_by_count` form each page sends with its read of the issue itself: the stored
+ *  count or the live one on today's page, the stored count or null on the new page. */
+const PAGE_COUNT_FORM = {
+  new: "stored",
+  today: "stored_or_live",
+} as const satisfies Record<IssuePageKind, string>;
 
 interface SentinelWindow extends Window {
   __dispatchNoReloadToken?: string;
+}
+
+interface DrawnWindow extends Window {
+  __dispatchCountDrawnAt?: number | undefined;
 }
 
 interface ProcessLogs {
@@ -79,6 +97,15 @@ interface NoticeLine {
   readonly issue: string;
   readonly process: string;
   readonly sockets: number;
+}
+
+/** The first frame of the page's `backlink_count` subscription of one issue, the one that carries
+ *  `count`, as the page's own live socket received it. */
+interface FirstCountFrame {
+  /** When this process heard the page's socket receive the frame (`Date.now()`). */
+  readonly atMs: number;
+  /** The reader's stored count the frame carried, or null for none. */
+  readonly count: number | null;
 }
 
 /** Nearest-rank p90 of a non-empty array of millisecond durations. */
@@ -307,13 +334,101 @@ async function openIssuePinnedToB(
   await page.evaluate((token) => {
     (window as SentinelWindow).__dispatchNoReloadToken = token;
   }, sentinel);
-  const selector =
-    pageKind === "new"
-      ? '[data-referenced-by-control="margin"]'
-      : '[data-referenced-by-control="pill"]';
-  const control = page.locator(selector);
+  const control = page.locator(countControlSelector(pageKind));
   await expect(control).toBeVisible();
   return { control, sentinel };
+}
+
+/** The count control `pageKind` draws: today's header pill, or the new page's margin row. */
+function countControlSelector(pageKind: IssuePageKind): string {
+  return pageKind === "new"
+    ? '[data-referenced-by-control="margin"]'
+    : '[data-referenced-by-control="pill"]';
+}
+
+/** Whether a request is the page's read of `issue` itself in its count form: a GET of exactly
+ *  `/api/v1/issues/<issue>` whose `referenced_by_count` is `form`, and of none of the issue's other
+ *  routes (`/summary`, `/events` and so on). */
+function isPageIssueRead(method: string, url: string, issue: string, form: string): boolean {
+  const parsed = new URL(url, baseUrl);
+  return (
+    method === "GET" &&
+    parsed.pathname === `/api/v1/issues/${issue}` &&
+    parsed.searchParams.get("referenced_by_count") === form
+  );
+}
+
+/** Watches the page's live socket, from here on, for the first frame of its `backlink_count`
+ *  subscription of `issue`: the one that carries `count`, which no notice carries. Call it before
+ *  the page opens its socket; what it answers is undefined until that frame has arrived. */
+function watchFirstCountFrame(page: Page, issue: string): () => FirstCountFrame | undefined {
+  let first: FirstCountFrame | undefined;
+  page.on("websocket", (socket) => {
+    if (!isLiveSocket(socket)) return;
+    socket.on("framereceived", ({ payload }) => {
+      const atMs = Date.now();
+      if (first !== undefined) return;
+      const frame = JSON.parse(String(payload)) as LiveServerFrame;
+      if (frame.type !== "backlink_count" || frame.issue !== issue || frame.count === undefined) {
+        return;
+      }
+      first = { atMs, count: frame.count };
+    });
+  });
+  return () => first;
+}
+
+/** Records in the page when (`Date.now()`) the count control `selector` first names `name`, into
+ *  `__dispatchCountDrawnAt`. An observer sees the name change in the task that changed it, where a
+ *  locator assertion from this process sees it only at its next try, up to 500 ms later. */
+async function watchCountDrawn(page: Page, selector: string, name: string): Promise<void> {
+  await page.evaluate(
+    ({ name, selector }) => {
+      const drawn = window as DrawnWindow;
+      drawn.__dispatchCountDrawnAt = undefined;
+      const named = (): boolean => {
+        if (document.querySelector(selector)?.getAttribute("aria-label") !== name) return false;
+        drawn.__dispatchCountDrawnAt = Date.now();
+        return true;
+      };
+      if (named()) return;
+      const observer = new MutationObserver(() => {
+        if (named()) observer.disconnect();
+      });
+      observer.observe(document, {
+        attributeFilter: ["aria-label"],
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+    },
+    { name, selector }
+  );
+}
+
+/** Whether a `backlink_count` subscription of `issue` stands at process B's subscribe hold now
+ *  (`GET /api/v1/_test/backlink-subscribe-hold`). */
+async function subscribeHeldOnB(issue: string): Promise<boolean> {
+  const path = `/api/v1/_test/backlink-subscribe-hold?issue=${encodeURIComponent(issue)}`;
+  const res = await sendToProcess("b", "GET", path);
+  expect(res.status, `GET ${path} on process B failed: ${res.status} ${res.body}`).toBe(200);
+  const body: unknown = JSON.parse(res.body);
+  if (typeof body !== "object" || body === null || !("held" in body)) {
+    throw new Error(`GET ${path} on process B answered no held flag: ${res.body}`);
+  }
+  return body.held === true;
+}
+
+/** The `referenced_by_count` of an issue read's answer: a number, or null for none. */
+function referencedByCount(body: unknown): number | null {
+  if (typeof body !== "object" || body === null || !("referenced_by_count" in body)) {
+    throw new Error("the issue read answered no referenced_by_count");
+  }
+  const count = body.referenced_by_count;
+  if (count !== null && typeof count !== "number") {
+    throw new Error(`the issue read answered referenced_by_count ${JSON.stringify(count)}`);
+  }
+  return count;
 }
 
 /** Reads `/_proxy/sockets` from the round-robin proxy. */
@@ -1059,3 +1174,230 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     await bobCtx.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// 7. A count held between the page's first read and its subscription is drawn within 1 s of the
+//    subscription's first frame
+// ---------------------------------------------------------------------------
+
+for (const issue of LAG_ISSUES) {
+  for (const pageKind of ["today", "new"] as const) {
+    test(`a count held between the first read and the subscription is drawn within 1 s of the first frame — ${issue} (${pageKind}) @corpus`, async ({
+      corpus,
+      page,
+    }) => {
+      const logs = readAndAssertProcessLogs();
+      const host = corpusHostOf(issue);
+      const form = PAGE_COUNT_FORM[pageKind];
+      const holdPath = `/api/v1/_test/backlink-subscribe-hold?issue=${encodeURIComponent(issue)}`;
+
+      // Arm the hold on process B, which serves the page's live socket, before the page opens:
+      // the page's subscription of the issue then stands joined to B's relay, before the reads
+      // its first frame carries, until the hold is let go.
+      const armRes = await sendToProcess("b", "POST", "/api/v1/_test/backlink-subscribe-hold", {
+        issue,
+      });
+      expect(
+        armRes.status,
+        `POST /api/v1/_test/backlink-subscribe-hold on process B failed: ${armRes.status} ${armRes.body}`
+      ).toBe(204);
+      let held = true;
+      try {
+        const firstFrame = watchFirstCountFrame(page, issue);
+        const firstRead = page.waitForResponse((res) =>
+          isPageIssueRead(res.request().method(), res.url(), issue, form)
+        );
+        const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
+        const firstReadCount = referencedByCount(await (await firstRead).json());
+        await expect
+          .poll(() => subscribeHeldOnB(issue), {
+            message: `the page's backlink_count subscription of ${issue} never stood at process B's hold`,
+            timeout: 15_000,
+          })
+          .toBe(true);
+        await waitForProcessBRelayListening(logs.processB);
+
+        const beforeQ = await corpus.queryQNull(issue);
+        await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
+
+        // Write the citing link with no event, as the eventless group does: insert a comment row
+        // directly and queue it in block_grammar_owed, then POST /api/v1/_test/reindex-owed on
+        // process A indexes its links with zero events appended. No event of the issue can then
+        // make the page read it, so the held count can reach the page only through the
+        // subscription's first frame.
+        const commentId = (
+          await sql(
+            `with inserted as (
+               insert into comments (issue_key, author, body)
+               values ('${host}', '{"kind":"user","id":"alice"}'::jsonb, 'c-lag held subscription (${pageKind}) cites dispatch://${issue}.')
+               returning id
+             ),
+             queued as (
+               insert into block_grammar_owed (kind, id)
+               select 'comment', id from inserted
+               on conflict do nothing
+             )
+             select id::text from inserted`
+          )
+        ).trim();
+        expect(commentId).not.toBe("");
+
+        const aOffset = logOffset(logs.aPath);
+        const hookRes = await sendToProcess("a", "POST", "/api/v1/_test/reindex-owed");
+        expect(
+          hookRes.status,
+          `POST /api/v1/_test/reindex-owed on process A failed: ${hookRes.status} ${hookRes.body}`
+        ).toBe(204);
+        corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
+        const expectedQ = await corpus.queryQNull(issue);
+        expect(expectedQ).toBe(beforeQ + 1);
+
+        let stored: StoredLine | undefined;
+        await expect
+          .poll(
+            () => {
+              stored = parseStoredLine(readFileSync(logs.aPath, "utf8").slice(aOffset), issue);
+              return stored !== undefined;
+            },
+            { timeout: 15_000 }
+          )
+          .toBe(true);
+        const s = stored as StoredLine;
+        expect(s.process, "stored line must name process A").toBe(logs.processA);
+
+        // The count is stored while the subscription stands at the hold. The page must still show
+        // its first read's count and have had no first frame: a count it drew before the frame
+        // reached it some other way, and such a run measures no first frame.
+        expect(
+          firstFrame(),
+          `the held subscription of ${issue} sent its first frame before its release`
+        ).toBeUndefined();
+        expect(
+          await control.getAttribute("aria-label"),
+          `the page drew ${issue}'s count before its subscription's first frame, so this run measures no first frame`
+        ).toBe(`Referenced by (${beforeQ})`);
+
+        const drawnName = `Referenced by (${expectedQ})`;
+        await watchCountDrawn(page, countControlSelector(pageKind), drawnName);
+        const releasedAt = Date.now();
+        const releaseRes = await sendToProcess("b", "DELETE", holdPath);
+        held = false;
+        expect(
+          releaseRes.status,
+          `DELETE ${holdPath} on process B failed: ${releaseRes.status} ${releaseRes.body}`
+        ).toBe(204);
+
+        // No write follows the release: the page draws the held count from its first frame.
+        await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
+        await expect
+          .poll(() => firstFrame() !== undefined, {
+            message: `the page's live socket received no first backlink_count frame of ${issue}`,
+            timeout: 15_000,
+          })
+          .toBe(true);
+        const frame = firstFrame() as FirstCountFrame;
+        const drawnAt = await page.evaluate(() => {
+          const drawn = window as DrawnWindow;
+          return drawn.__dispatchCountDrawnAt;
+        });
+        expect(
+          drawnAt,
+          `the page recorded no time at which its control named ${drawnName}`
+        ).toBeDefined();
+        const drawnAfterFrameMs = (drawnAt as number) - frame.atMs;
+
+        console.log(
+          JSON.stringify({
+            check: "c-lag:held-subscribe",
+            committed_at_ms: s.committedAtMs,
+            drawn_after_first_frame_ms: drawnAfterFrameMs,
+            drawn_at_ms: drawnAt,
+            expected_q_null: expectedQ,
+            first_frame_after_release_ms: frame.atMs - releasedAt,
+            first_frame_at_ms: frame.atMs,
+            first_frame_count: frame.count,
+            first_read_count: firstReadCount,
+            generation: s.generation,
+            issue,
+            page: pageKind,
+            process_a: s.process,
+            process_b: logs.processB,
+            released_at_ms: releasedAt,
+          })
+        );
+        expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
+          sentinel
+        );
+        expect(
+          drawnAfterFrameMs,
+          `${issue} (${pageKind}) drew the held count ${drawnAfterFrameMs} ms after its subscription's first frame, want <= ${FIRST_FRAME_DRAW_LIMIT_MS} ms`
+        ).toBeLessThanOrEqual(FIRST_FRAME_DRAW_LIMIT_MS);
+      } finally {
+        // A run that failed before the release leaves no subscription held on process B.
+        if (held) await sendToProcess("b", "DELETE", holdPath);
+      }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. The first load of an issue whose stored count does not move reads the issue once
+// ---------------------------------------------------------------------------
+
+for (const issue of LAG_ISSUES) {
+  for (const pageKind of ["today", "new"] as const) {
+    test(`the first load of an unmoved count reads the issue once — ${issue} (${pageKind}) @corpus`, async ({
+      page,
+    }) => {
+      readAndAssertProcessLogs();
+      const form = PAGE_COUNT_FORM[pageKind];
+      const storedBefore = (await readStoredCounts([issue]))[issue];
+
+      // Both watches start before the page opens, so the load's first read and its socket's first
+      // frame are in them. No write is made.
+      const firstFrame = watchFirstCountFrame(page, issue);
+      const requests = watchApiRequests(page);
+      const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
+      await expect
+        .poll(() => firstFrame() !== undefined, {
+          message: `the page's live socket received no first backlink_count frame of ${issue}`,
+          timeout: 15_000,
+        })
+        .toBe(true);
+      await expect
+        .poll(() => requests.quietFor(FIRST_LOAD_QUIET_MS), {
+          intervals: [100],
+          message: `the page never went quiet after the first frame of ${issue}`,
+          timeout: 30_000,
+        })
+        .toBe(true);
+
+      const frame = firstFrame() as FirstCountFrame;
+      const reads = requests.requests.filter((request) =>
+        isPageIssueRead(request.method, request.path, issue, form)
+      ).length;
+      const storedAfter = (await readStoredCounts([issue]))[issue];
+      console.log(
+        JSON.stringify({
+          check: "c-lag:first-load-reads",
+          first_frame_count: frame.count,
+          issue,
+          page: pageKind,
+          reads,
+        })
+      );
+
+      expect(
+        storedAfter,
+        `${issue}'s stored count moved during the load, so the load is no load of an unmoved count`
+      ).toEqual(storedBefore);
+      expect(
+        reads,
+        `the first load of ${issue} (${pageKind}) sent ${reads} GET /api/v1/issues/${issue}?referenced_by_count=${form}, want 1; the first frame carried ${JSON.stringify(frame.count)} and the control names ${JSON.stringify(await control.getAttribute("aria-label"))}`
+      ).toBe(1);
+      expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
+        sentinel
+      );
+    });
+  }
+}
