@@ -141,6 +141,9 @@ type tsState struct {
 	typeAngleDepth int
 	classHead      bool
 	classExpr      bool // the class whose head is read is a class expression
+	nsHead         bool // a namespace's or module's name is read, up to its body's "{"
+	decorDepth     int  // 1 + the bracket depth of the decorators read before a class or member, or 0
+	decorExpr      bool // those decorators were read where an operand goes
 	fnHead         bool // a function expression's head is read, up to its parameters' "("
 	fnBody         bool // a function expression's parameters are read, and its body's "{" is not
 	declEnd        int  // end of the token that ends the import or export declaration read
@@ -1505,6 +1508,18 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	if s.fnBody && !s.inType && tok.kind != tokColon && tok.kind != tokLBrace {
 		s.fnBody = false
 	}
+	// A namespace's or module's name, dotted or a string, comes before its body's "{".
+	if s.nsHead && tok.kind != tokIdent && tok.kind != tokDot && tok.kind != tokString && tok.kind != tokLBrace {
+		s.nsHead = false
+	}
+	// Decorators, each an @ before a name, a member access or a call, come before a class or a
+	// member at their bracket's depth.
+	if s.decorDepth > 0 {
+		depth := len(s.stack) + 1
+		if depth < s.decorDepth || (depth == s.decorDepth && tok.kind != tokIdent && tok.kind != tokDot && tok.kind != tokLParen && !isDecoratorAt(s.src, tok)) {
+			s.decorDepth = 0
+		}
+	}
 
 	if s.inType && s.typeAngleDepth == 0 {
 		switch tok.kind {
@@ -1598,6 +1613,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.push(bracketFrame{open: '{', pos: tok.start, braceBlock: braceBlock, exprBody: exprBody, typeBody: isTypeBody, braceClassBody: isClassBody})
 		s.classHead = false
 		s.classExpr = false
+		s.nsHead = false
 		s.typeHead = false
 		s.ternaryDepth = 0
 		s.typeAngleDepth = 0
@@ -1723,15 +1739,23 @@ func (s *tsScanner) advanceState(tok tsToken) {
 				}
 			case "function", "class":
 				// Read where an operand goes, it is an expression, whose "}" ends an expression;
-				// after export default it is a declaration.
+				// after export default it is a declaration. A decorated class is read where its
+				// first decorator is.
 				exportDefault := prev.isWord(s.src, "default") || (prev.isWord(s.src, "async") && prevPrev.isWord(s.src, "default"))
 				expr := s.regexAllowed && !s.stmtStart && !exportDefault
 				if word == "class" {
+					if s.decorDepth == len(s.stack)+1 {
+						expr = s.decorExpr
+						s.decorDepth = 0
+					}
 					s.classHead = true
 					s.classExpr = expr
 				} else {
 					s.fnHead = expr
 				}
+			case "namespace", "module":
+				// A declaration, where a name or a string follows on its line.
+				s.nsHead = s.isModuleName(tok.end)
 			case "implements":
 				if s.classHead {
 					s.enterType(false)
@@ -1751,8 +1775,10 @@ func (s *tsScanner) advanceState(tok tsToken) {
 					s.enterType(true)
 				}
 			case "extends":
-				// At a type's level it starts a conditional type, but for the constraint of an infer.
-				if s.atTypeLevel() && !prevPrev.isWord(s.src, "infer") {
+				// At a type's level it starts a conditional type. In a conditional type's extends
+				// clause, that of an infer is the infer's constraint (infer U extends B); elsewhere
+				// TypeScript reads it as a conditional type's.
+				if s.atTypeLevel() && (s.condPending == 0 || !prevPrev.isWord(s.src, "infer")) {
 					s.condPending++
 				}
 			case "default":
@@ -1775,6 +1801,11 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		}
 
 	default:
+		if s.decorDepth == 0 && isDecoratorAt(s.src, tok) {
+			// The first of a run of decorators: the class after them is read where it is.
+			s.decorDepth = len(s.stack) + 1
+			s.decorExpr = s.regexAllowed && !s.stmtStart && !prev.isWord(s.src, "default")
+		}
 		s.regexAllowed = tok.kind != tokDot && tok.kind != tokQuestionDot
 		s.stmtStart = false
 	}
@@ -1790,7 +1821,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 }
 
 func (s *tsScanner) isBraceBlock(prev, prevPrev tsToken) bool {
-	if s.classHead || s.typeHead || s.stmtStart {
+	if s.classHead || s.typeHead || s.nsHead || s.stmtStart {
 		return true
 	}
 	switch prev.kind {
@@ -1807,12 +1838,8 @@ func (s *tsScanner) isBraceBlock(prev, prevPrev tsToken) bool {
 			return true
 		}
 		return prevPrev.isWord(s.src, "class") || prevPrev.isWord(s.src, "extends") ||
-			prevPrev.isWord(s.src, "implements") || prevPrev.isWord(s.src, "namespace") ||
-			prevPrev.isWord(s.src, "module") || prevPrev.isWord(s.src, "enum") ||
+			prevPrev.isWord(s.src, "implements") || prevPrev.isWord(s.src, "enum") ||
 			prevPrev.isWord(s.src, "interface") || prevPrev.isWord(s.src, "declare")
-	case tokString:
-		// module "m" { … }, the body of an ambient module.
-		return prevPrev.isWord(s.src, "module")
 	default:
 		return false
 	}
@@ -1867,6 +1894,20 @@ func (s *tsScanner) isInsideTypeContext() bool {
 		}
 	}
 	return false
+}
+
+// isModuleName reports whether a name or a string follows the namespace or module that ends at
+// pos on its line, so it declares one (TypeScript 5.9.3's
+// nextTokenIsIdentifierOrStringLiteralOnSameLine).
+func (s *tsScanner) isModuleName(pos int) bool {
+	p := tsLookahead{src: s.src, pos: pos}
+	name, ok := p.next()
+	return ok && !name.newLine && (name.kind == tokIdent || name.kind == tokString)
+}
+
+// isDecoratorAt reports whether tok is the @ of a decorator.
+func isDecoratorAt(src []byte, tok tsToken) bool {
+	return tok.kind == tokOtherPunct && tok.end-tok.start == 1 && src[tok.start] == '@'
 }
 
 // nextIsName reports whether a name follows pos, as that of an interface declaration does.

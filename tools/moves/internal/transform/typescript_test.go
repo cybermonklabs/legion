@@ -891,6 +891,30 @@ func tsHazards() []tsRow {
 			`declare global { interface W { a: string } }`, regexLine,
 			`declare module "m" { export const a: string }`, regexLine)),
 		moved("regex_after_type_on_new_line", ".ts", tsLines(`const g = function () {}`, `type X = string`, regexLine)),
+		// A namespace or module with a dotted name opens a block; namespace as a name stays one.
+		moved("regex_after_dotted_namespace", ".ts", tsLines(
+			`namespace A.B {}`, regexLine,
+			`module A.B.C {}`, regexLine,
+			`declare namespace D.E { const a: string }`, regexLine,
+			`const namespace = 1;`,
+			`const n = namespace / f(require("../shell/roving")) / 2;`)),
+		// Outside a conditional type's extends clause, infer U extends B ? … is a conditional
+		// type, which the line break after it ends; inside one, extends B is the infer's
+		// constraint.
+		moved("regex_after_infer_conditional", ".ts", tsLines(
+			`let v: infer U extends B ? C : D`, regexLine,
+			`let w: A extends B ? infer U extends C ? D : E : F`, regexLine,
+			`type T<A> = A extends infer U extends string ? U : never`, regexLine)),
+		// A decorated class expression's "}" ends an expression, so a "/" after it divides; a
+		// decorated declaration's, and a decorated member's, do not.
+		moved("division_after_decorated_class_expression", ".ts", tsLines(
+			`f(@a.b @c(1) class {} / f(require("../shell/roving")) / 2);`,
+			`class C { @dec m() {} }`,
+			`const k = class {} / f(require("../shell/roving")) / 2;`)),
+		moved("regex_after_decorated_class_declaration", ".ts", tsLines(
+			`@dec class D {}`, regexLine,
+			`@dec export class E {}`, regexLine,
+			`export default @dec class {}`, regexLine)),
 	}
 }
 
@@ -920,6 +944,10 @@ func tsDecoys() []tsRow {
 			`h(function () {} /'/; import("../shell/roving"); //'/ 1);`)),
 		// A JavaScript file has no type arguments in an expression: these are comparisons.
 		decoy("js_require_comparison", "web/src/features/inbox/pane.js", tsLines(`const r = require<T>("../shell/roving");`)),
+		// A "/" after the "}" of a decorated class expression divides.
+		decoy("division_after_decorated_class_expression", tsPane, tsLines(
+			`const v = @dec class {} /'/; import("../shell/roving"); //'/ 1;`,
+			`const w = @dec() class {} /'/; import("../shell/roving"); //'/ 1;`)),
 	}
 }
 
