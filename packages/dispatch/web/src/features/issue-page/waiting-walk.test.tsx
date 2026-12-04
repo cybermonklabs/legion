@@ -279,9 +279,10 @@ function entry(): string | undefined {
   return screen.getByTestId("where").dataset.entry;
 }
 
-/** The header's count of what waits on the reader, once it is drawn. */
+/** The header's count of what waits on the reader, once it is drawn: "Waiting on you · N", in
+ *  the words both issue pages draw now (the design's 11.1 row 6; step 9's review, fix 24). */
 function count(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: /^Waiting on you \(/ });
+  return screen.findByRole("button", { name: /^Waiting on you · / });
 }
 
 /** Presses the count as the reader does: by the pointer, or by Enter with the focus on it. */

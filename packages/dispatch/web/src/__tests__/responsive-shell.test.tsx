@@ -190,13 +190,7 @@ function renderShellAt(
   api.listIssueAsks = async () => [];
   // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
   // design's 11.1 row 6): nothing waits on the reader here.
-  api.getIssueDecisions = async () => ({
-    document: null,
-    items: [],
-    limit: 0,
-    offset: 0,
-    total: 0,
-  });
+  api.getIssueDecisions = async () => ({ decisions: [], document: null, open_questions: [] });
   api.getIssueCoverage = async () => ({
     gaps: [],
     has_plan: false,

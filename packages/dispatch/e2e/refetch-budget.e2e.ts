@@ -473,9 +473,6 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       "poll intervals the timed-poll tag wrapped"
     ).toBeGreaterThan(0);
     const firstLoad = [...traffic.gets];
-    console.log(
-      `PROBE-FIRSTLOAD\n${firstLoad.filter((get) => !get.endsWith("/summary")).join("\n")}`
-    );
     await writeFile(testInfo.outputPath("first-load-gets.txt"), `${firstLoad.join("\n")}\n`);
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`

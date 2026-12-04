@@ -51,6 +51,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { statusLabel } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
@@ -341,9 +342,10 @@ test("the header updates whose turn when a human clarification is latest", async
           },
         ],
       });
-      // The reply's event refreshes the open asks the header's count reads too.
+      // The reply's event refreshes the issue's asks, which the header's count reads whole and
+      // takes the open ones from (`issueAsksQuery`, `dashboard/useWaitingItems.ts`).
       queryClient.setQueryData(
-        ["asks", "CORE-1", "open"],
+        ["asks", "CORE-1"],
         queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.open_asks
       );
     });
@@ -542,7 +544,7 @@ async function drawCountOfTwo(path: string) {
   );
   try {
     const count = await screen.findByTestId("issue-whose-turn");
-    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you · 2"));
     return { count, restore, view };
   } catch (error) {
     view.unmount();
@@ -1099,9 +1101,13 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = await statusSelect();
-    expect(closedStatus.disabled).toBe(true);
-    expect(closedStatus.value).toBe("done");
+    // A closed issue's status is a read-only value and no control (step 9's review, fix 15; the
+    // design's 11.1 row 3), so the state line holds no Status select and says the word itself.
+    const closedState = await screen.findByTestId("issue-state-actions");
+    expect(within(closedState).queryByRole("combobox", { name: /^Status\b/ })).toBeNull();
+    expect(closedState.querySelector("[data-header-status]")?.textContent).toContain(
+      statusLabel("done")
+    );
 
     await openIssueActions();
     // The control is named by the words it shows, so a voice user who says what it reads
@@ -1600,8 +1606,9 @@ test.each(["Cancel", "Escape"])(
           ["issue", "CORE-1"],
           answeredApprovalIssue("approved")
         );
-        // The ask's event refreshes the open asks the header's count and its actions read too.
-        queryClient.setQueryData(["asks", "CORE-1", "open"], []);
+        // The ask's event refreshes the issue's asks, which the header's count and its actions
+        // read (`issueAsksQuery`).
+        queryClient.setQueryData(["asks", "CORE-1"], []);
       });
       await waitFor(() => expect(headerReviewActions(review).length).toBe(1));
       expect(dialog).toBeInTheDocument();
@@ -1627,11 +1634,12 @@ test.each(["Cancel", "Escape"])(
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
 // opens. The Status select stands in the header, outside that box and outside the sidebar group
-// the chip stands in, so when the issue's read turns closed and disables it, the focus goes on to
-// "Issue actions", not to the chip, whether the document's request still waits on the reader or
-// not.
+// the chip stands in, so when the issue's read turns closed and takes the select away - a closed
+// issue's status is a read-only value (step 9's review, fix 15; the design's 11.1 row 3) - the
+// focus goes on to "Issue actions", not to the chip, whether the document's request still waits
+// on the reader or not.
 test.each(["waits on the reader", "is answered"])(
-  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  "the Status select taken away as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
@@ -1659,7 +1667,7 @@ test.each(["waits on the reader", "is answered"])(
           status: "done",
         });
       });
-      await waitFor(() => expect(status).toBeDisabled());
+      await waitFor(() => expect(status).not.toBeInTheDocument());
 
       const issueActions = screen.getByRole("button", { name: "Issue actions" });
       await waitFor(() => expect(issueActions).toHaveFocus());

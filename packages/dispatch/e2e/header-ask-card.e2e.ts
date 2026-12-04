@@ -72,6 +72,7 @@ import {
   seedEachStatus,
   seedEightOptions,
   seedFiveItems,
+  seedGatedTree,
   seedHeaderState,
   seedHoverRefs,
   seedIssueAndParent,
@@ -9076,4 +9077,68 @@ test("row 43: today's sidebar draws the claim as the row's value, uncut, with no
     }),
     "the claim leaves a · alone on a line"
   ).toEqual([]);
+});
+
+// Step 9's review, fix 13: the sidebar's Review group names every gated document of the tree,
+// not the spec alone, and says what the tree waits on. The group drew one approval, so a reader
+// of a gated issue could not see that its Verification and its Decisions stand in the gate too,
+// nor that the tree under it is held (the design's 11.2, Review).
+test("row 44: the sidebar's Review group names each gated document and the step the tree waits on", async ({
+  page,
+}) => {
+  const { issueKey } = await seedGatedTree();
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      // Where the width folds the groups to one line, the line is opened first (the design's
+      // 11.2), as row 34 does.
+      const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      // The fold is the width's own control, drawn with the page and by no read of this one's.
+      if ((await fold.count()) > 0) {
+        // The groups are open only where a row opened them, so this reads that row's own state.
+        if ((await fold.getAttribute("aria-expanded")) !== "true") {
+          await fold.click();
+        }
+      }
+      const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+      await expect(
+        review.locator("[data-approval-loading]"),
+        `${named}: the Review group has landed`
+      ).toHaveCount(0);
+      // One line for each step of the issue's own gates, in the order the read answers them -
+      // the route's step order, `decisions`, `criteria`, `spec` - by the name the page draws
+      // for the document that step reviews.
+      expect(
+        await review
+          .locator("[data-approval-step]")
+          .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
+        `${named}: the gated documents the group names`
+      ).toEqual(["decisions", "criteria", "spec"]);
+      await expect(
+        review.locator('[data-approval-step="criteria"]'),
+        `${named}: the Verification step names its document`
+      ).toContainText("Verification");
+      await expect(
+        review.locator('[data-approval-step="decisions"]'),
+        `${named}: the Decisions step names its document`
+      ).toContainText("Decisions");
+      // The tree is held on `criteria` alone, and that document is not approved, so the sentence
+      // stands under it and under no other step.
+      await expect(
+        review.locator('[data-approval-step-waits="criteria"]'),
+        `${named}: what the tree waits on`
+      ).toHaveText(STATE_LINES.tree_waits);
+      await expect(
+        review.locator('[data-approval-step-waits="spec"]'),
+        `${named}: the spec, which holds no tree, says the tree waits on it`
+      ).toHaveCount(0);
+    }
+  }
 });

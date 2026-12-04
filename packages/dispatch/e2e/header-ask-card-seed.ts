@@ -27,6 +27,7 @@ import {
   handAskOn,
   listMyReplies,
   patchIssue,
+  putIssueDesignGates,
   requestApproval,
   resolveAsk,
   reviewArtifact,
@@ -2665,6 +2666,35 @@ export async function seedLongClaim(): Promise<{ holder: string; issueKey: strin
   await claimIssue(issue.key, { actor: { id: holder.session_id, kind: "session" }, as: "agent" });
   expect((await getIssue(issue.key)).claim, `${issue.key} is claimed`).not.toBeNull();
   return { holder: holder.title, issueKey: issue.key };
+}
+
+/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec,
+ *  its Verification and its Decisions documents, each named by a gate of the issue
+ *  (`PUT /api/v1/issues/{key}/design-gates`), with the gate holding the tree on the `criteria`
+ *  step alone and no document approved. The sidebar's Review group names each of the three and
+ *  says "The tree waits on its approval." under the step that holds (step 9's review, fix 13;
+ *  the design's 11.2, Review). */
+export async function seedGatedTree(): Promise<{ issueKey: string }> {
+  const issue = await newIssue("The ledger's cutover, held by its design gate");
+  const verification = await createIssueArtifact(issue.key, {
+    content: "# Verification\n\nThe mirror answers within a minute of the cutover.\n",
+    name: "verification.md",
+  });
+  const decisions = await createIssueArtifact(issue.key, {
+    content: "# Decisions\n\nThe cutover runs after the drain.\n",
+    name: "decisions.md",
+  });
+  await putIssueDesignGates(issue.key, [
+    { artifact_id: issue.primary_artifact_id, holds: false, step: "spec" },
+    { artifact_id: verification.artifact.id, holds: true, step: "criteria" },
+    { artifact_id: decisions.artifact.id, holds: false, step: "decisions" },
+  ]);
+  const stored = await getIssue(issue.key);
+  expect(
+    (stored.design_gates ?? []).map((gate) => gate.step).sort(),
+    `${issue.key} records its three gates`
+  ).toEqual(["criteria", "decisions", "spec"]);
+  return { issueKey: issue.key };
 }
 
 /** One of row 34's issues: the state its primary document's approval is in, what the sidebar's

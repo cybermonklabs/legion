@@ -67,6 +67,7 @@ export interface PageWords {
     | "route_claim_copy"
     | "route_goes_to_spec"
     | "subscription_wider"
+    | "tree_waits"
   >;
   /** The mark of an element whose text is the page's own words (`data-page-chrome`). */
   readonly pageChrome: Readonly<Record<string, string>>;

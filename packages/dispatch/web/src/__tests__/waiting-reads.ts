@@ -19,7 +19,7 @@ import type { IssueDetails } from "../api/types";
  * the coverage names. Returns what restores the spies, which the row ends with.
  */
 export function answerWaitingReads(issue?: IssueDetails): () => void {
-  const spies = [];
+  const spies: { mockRestore: () => void }[] = [];
   if (issue !== undefined && !("mock" in api.getIssue)) {
     spies.push(spyOn(api, "getIssue").mockResolvedValue(issue));
   }
@@ -29,11 +29,9 @@ export function answerWaitingReads(issue?: IssueDetails): () => void {
   if (!("mock" in api.getIssueDecisions)) {
     spies.push(
       spyOn(api, "getIssueDecisions").mockResolvedValue({
+        decisions: [],
         document: null,
-        items: [],
-        limit: 0,
-        offset: 0,
-        total: 0,
+        open_questions: [],
       })
     );
   }
