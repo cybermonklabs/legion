@@ -178,19 +178,25 @@ function Section({
 /** The tab's renderer of a decision's text (R21): each block below its heading drawn by
  *  `MarkdownBody` with the decisions document as its source, and the block that is the
  *  decision's doubt in the unsure accent. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. */
+ *  read, so a repaint of the tab repaints no body it already drew. Each block's tables are keyed
+ *  by the decision (`decision`, its block id) and the block's place in its text, since every
+ *  decision's text is a part of the one document. */
 function DecisionBlocks({
+  decision,
   markdown,
   source,
   tree,
 }: {
+  decision: string;
   markdown: string;
   source: TextSource | undefined;
   tree: DisplayTree | undefined;
 }): ReactNode {
   const blocks = useMemo(() => readDecisionBlocks(markdown, tree), [markdown, tree]);
-  return blocks.map((block, index) =>
-    block.unsure ? (
+  return blocks.map((block, index) => {
+    const tableKey =
+      source === undefined ? undefined : `${source.kind}:${source.id}:${decision}:${index}`;
+    return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
@@ -202,6 +208,7 @@ function DecisionBlocks({
           referenceText={block.references}
           source={source}
           surface="issue-decision"
+          tableKey={tableKey}
           tree={block.tree}
         />
       </div>
@@ -213,10 +220,11 @@ function DecisionBlocks({
         referenceText={block.references}
         source={source}
         surface="issue-decision"
+        tableKey={tableKey}
         tree={block.tree}
       />
-    )
-  );
+    );
+  });
 }
 
 /** A decision of "Waiting for your review" with the writes the tab hands the card: Keep and
@@ -280,7 +288,12 @@ function TabDecision({
     },
     paths: cardPaths(issueKey, spec),
     renderText: (text) => (
-      <DecisionBlocks markdown={text.markdown} source={source} tree={text.tree} />
+      <DecisionBlocks
+        decision={decision.block_id}
+        markdown={text.markdown}
+        source={source}
+        tree={text.tree}
+      />
     ),
   };
   return (

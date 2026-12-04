@@ -99,6 +99,7 @@ export function RowText({
   focused = false,
   markdown,
   onRedrawn,
+  row,
   source,
   tabStops = false,
   tree,
@@ -113,6 +114,10 @@ export function RowText({
    *  takes the name that came to it - so the row measures its cut again, as it does for words of
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
+  /** The row this text is drawn in, among the rows the page draws of its record at once - a
+   *  node's id - which keys its tables' views apart from theirs (`MarkdownBody`'s `tableKey`):
+   *  the rows of one document share it as their `source`. */
+  row?: string;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -121,12 +126,17 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
+  const tableKey =
+    row === undefined
+      ? undefined
+      : `${source === undefined ? "row" : `${source.kind}:${source.id}`}:${row}`;
   return tree === undefined ? (
     <ParsedText
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
     />
   ) : (
@@ -135,6 +145,7 @@ export function RowText({
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
       tree={tree}
     />
@@ -155,12 +166,14 @@ function ParsedText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
@@ -174,6 +187,7 @@ function ParsedText({
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
       tree={tree}
     />
@@ -554,6 +568,7 @@ function DrawnText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
   tree,
 }: {
@@ -561,6 +576,7 @@ function DrawnText({
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
   tree: DisplayTree;
 }): ReactNode {
@@ -624,6 +640,7 @@ function DrawnText({
             referenceText=""
             source={source}
             surface="node-row-words"
+            tableKey={tableKey}
             tree={tree}
           />
         </WordedLinksMarked.Provider>

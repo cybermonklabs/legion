@@ -468,11 +468,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // own typing is cancelled, so the character is not typed a second time into the text box the
   // focus moves to. Space is left to the button, which opens the list with an empty search. A
   // disabled or busy trigger opens on none of these keys, and a key held with Ctrl or Meta is
-  // the browser's.
+  // the browser's. Inside a row of the new issue page's outline (`[data-node-row]`, a Markdown
+  // table's column filter in a node's words) a typed character is the outline's - `f` steps to
+  // the row's next control, `j` and `k` move between rows (`useTreeKeymap.ts`) - so there only
+  // the arrows, Enter and Space open the list.
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
-    const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
+    const typed =
+      !event.altKey &&
+      event.key.length === 1 &&
+      event.key !== " " &&
+      event.currentTarget.closest("[data-node-row]") === null;
     if (!arrow && !typed) return;
     event.preventDefault();
     if (typed) {

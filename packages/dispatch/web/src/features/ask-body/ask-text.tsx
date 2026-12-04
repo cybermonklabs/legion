@@ -28,6 +28,10 @@ export type AskTextSurface =
  */
 export interface AskText {
   readonly markdown: string;
+  /** Which of the texts drawn on one surface this is, where an ask draws several there at once -
+   *  each earlier wording, each earlier answer - which keys its tables' views apart from the
+   *  others' (`MarkdownBody`'s `tableKey`); none for the one text of its surface. */
+  readonly place?: string;
   readonly source?: TextSource;
   /** The row of the reading list this text is drawn on (`MarkdownBody`'s `surface`). */
   readonly surface: AskTextSurface;
@@ -44,8 +48,17 @@ export type AskTextRenderer = (text: AskText) => ReactNode;
 /** The renderer of today's surfaces and the Inbox: `MarkdownBody`, handed each text's fields as
  *  they are, so it is drawn with the props `main` draws that text with. Each row is a mount of
  *  its own, which is how the reading list's unit test ties it to this file
- *  (`features/refs/surface-lists.test.ts`). */
-export const markdownText: AskTextRenderer = (text) => {
+ *  (`features/refs/surface-lists.test.ts`). The ask's texts are several bodies of one record, so
+ *  each is keyed apart by its surface and its place (`AskText.place`). */
+export const markdownText: AskTextRenderer = ({ place, ...fields }) => {
+  const { source, surface } = fields;
+  const text = {
+    ...fields,
+    tableKey:
+      source === undefined
+        ? undefined
+        : `${source.kind}:${source.id}:${surface}${place === undefined ? "" : `:${place}`}`,
+  };
   switch (text.surface) {
     case "answered-ask":
       return <MarkdownBody {...text} surface="answered-ask" />;

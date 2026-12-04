@@ -1710,7 +1710,7 @@ test("a table and a code block in a row's words each scroll sideways on their ow
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   try {
-    for (const block of ["table", "pre"]) {
+    for (const block of ["[data-markdown-table-scroll]", "pre"]) {
       const drawn = view.container.querySelector(`[data-node-words] ${block}`);
       if (drawn === null) throw new Error(`the row's words draw no ${block}`);
       const style = getComputedStyle(drawn);
@@ -1734,14 +1734,16 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   // each block's content laid out past its box, as a wide one's is.
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const drawn = (focused: boolean) => {
     const view = renderRow(
       node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" }),
       { body: false, focused }
     );
     try {
-      return ["pre", "table"].map((block) => {
+      return ["pre", "[data-markdown-table-scroll]"].map((block) => {
         const scroller = view.container.querySelector(`[data-node-words] ${block}`);
         if (scroller === null) throw new Error(`the row's words draw no ${block}`);
         return {
@@ -1757,7 +1759,7 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   try {
     expect(drawn(true)).toEqual([
       { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: null, tabIndex: "0" },
+      { label: CONTROL_LABELS.scrolls_table, role: "region", tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },

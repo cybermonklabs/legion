@@ -374,7 +374,9 @@ async function drawWideBlocks(tabStops: boolean) {
   try {
     const blocks = await waitFor(() => {
       const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
+      const table = view.container.querySelector<HTMLElement>(
+        `[data-node-words] [${TABLE_SCROLL_ATTR}]`
+      );
       if (pre === null || table === null) throw new Error("the words draw no code block or table");
       return { pre, table };
     });

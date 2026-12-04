@@ -1,14 +1,6 @@
 import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
@@ -17,7 +9,7 @@ import {
   markdownTableColumns,
   readMarkdownTable,
 } from "../../components/markdown-table-cells";
-import { copyFramedTables } from "../../components/markdown-table-copy";
+import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
 import { registerBodyReferences } from "../refs/copy-references";
 import {
@@ -37,6 +29,7 @@ import {
   type ReferenceAnchor,
   RefLink,
 } from "../refs/RefLink";
+import { registerFramedTables } from "../refs/useRenderedMarkdown";
 import type { EditorOptions } from "./editor";
 
 /**
@@ -49,9 +42,9 @@ import type { EditorOptions } from "./editor";
  * writes what shows.
  */
 
-/** A row of the new issue page, whose `RowText` owns the tab stop of each box in it that
- *  scrolls, a table frame's among them. */
-const ROW_WORDS = "[data-node-words]";
+/** A row of the new issue page's outline, whose `RowText` owns the tab stop of each box in its
+ *  words that scrolls, a table frame's among them. */
+const OUTLINE_ROW = "[data-node-row]";
 
 /** The marks a post paints of the words its author wrote: the formatting a table's Markdown
  *  writes. A copied row carries none of the editor's own - an authorship, a comment, a
@@ -262,7 +255,7 @@ export function useEditorTableFrames({
               // Read as the frame draws: the issue page moves the document's editor into the row
               // a reader edits in, and out of it again, with no report of the editor's.
               get ownsScrollStop() {
-                return editorFrame.frame.closest(ROW_WORDS) === null;
+                return editorFrame.frame.closest(OUTLINE_ROW) === null;
               },
               readTable: () => readMarkdownTable(node),
               revision,
@@ -291,51 +284,54 @@ export function useEditorTableFrames({
   }, [framed]);
 
   /**
-   * Writes the clipboard of a copy whose selection covers a table frozen here, whole or in part,
-   * with what shows (`copyFramedTables`: the header and the shown rows, in their order, no word
-   * of the frame), and answers whether the copy is written - by this call, or by a frame's own
-   * listener before it. A copy that covers no frozen table is ProseMirror's, which writes a table
-   * that is not frozen as the document holds it.
+   * This editor's tables, for a copy whose selection covers a table frozen here, whole or in
+   * part: each with the rows that show, in their order (`copyFramedTables`: the header and the
+   * shown rows, no word of the frame). None for a selection that covers no frozen table, which is
+   * ProseMirror's to copy, as the document holds it. The page's one copy handler for framed tables
+   * reads it at each copy (`registerFramedTables`), with every post's, so a selection over tables
+   * of both kinds - or from inside a frame's copied rows, which ProseMirror never sees (the table
+   * view's `stopEvent`) - is written once, in the capture phase.
    */
-  const copyShownTables = useCallback((event: ClipboardEvent): boolean => {
-    if (event.defaultPrevented) return true;
+  const readShownTables = useCallback((): readonly FramedTableCopy[] => {
     const frozen = orders.current;
-    if (frozen.size === 0) return false;
     const tables = framedNow.current;
     const selection = tables[0]?.host.frame.ownerDocument.getSelection();
     const range =
       selection === null || selection === undefined || selection.rangeCount === 0
         ? undefined
         : selection.getRangeAt(0);
-    if (range === undefined || range.collapsed) return false;
-    const coversFrozen = tables.some(
-      ({ editorFrame }) => frozen.has(editorFrame.key) && range.intersectsNode(editorFrame.frame)
-    );
-    const engine = loadedEngine();
-    if (!coversFrozen || engine === undefined) return false;
-    return copyFramedTables(
-      event,
-      tables.map(({ editorFrame }) => ({
-        frame: editorFrame.frame,
-        order: frozen.get(editorFrame.key) ?? null,
-        readNode: () => withShownMarks(editorFrame.node),
-      })),
-      engine
-    );
+    const coversFrozen =
+      range !== undefined &&
+      !range.collapsed &&
+      tables.some(
+        ({ editorFrame }) => frozen.has(editorFrame.key) && range.intersectsNode(editorFrame.frame)
+      );
+    return coversFrozen
+      ? tables.map(({ editorFrame }) => ({
+          frame: editorFrame.frame,
+          order: frozen.get(editorFrame.key) ?? null,
+          readNode: () => withShownMarks(editorFrame.node),
+        }))
+      : [];
   }, []);
 
-  // ProseMirror does not see a copy from inside a frame's copied rows, which are outside its
-  // content (the table view's `stopEvent`), so each frame hears its own.
-  useEffect(() => {
-    const frames = framed.map(({ host }) => host.frame);
-    const onCopy = (event: ClipboardEvent) => {
-      copyShownTables(event);
-    };
-    for (const frame of frames) frame.addEventListener("copy", onCopy);
-    return () => {
-      for (const frame of frames) frame.removeEventListener("copy", onCopy);
-    };
-  }, [copyShownTables, framed]);
+  useLayoutEffect(() => registerFramedTables(framedNow, readShownTables), [readShownTables]);
+
+  /**
+   * The editor's own copy (`EditorOptions.copyShownTables`, ProseMirror's `handleDOMEvents.copy`):
+   * answers whether the copy is written - by the page's handler for framed tables before it, or by
+   * this call, with what shows of the frozen tables the selection covers. A copy that covers none
+   * is ProseMirror's.
+   */
+  const copyShownTables = useCallback(
+    (event: ClipboardEvent): boolean => {
+      if (event.defaultPrevented) return true;
+      const tables = readShownTables();
+      const engine = loadedEngine();
+      return tables.length > 0 && engine !== undefined && copyFramedTables(event, tables, engine);
+    },
+    [readShownTables]
+  );
 
   // Each reference in the copied rows goes to the page's copy handler, as a post's does, for a
   // copy inside one cell, which the browser writes.

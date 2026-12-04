@@ -10,6 +10,7 @@ import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type { IssueReferenceSummary } from "../../api/types";
 import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { createEditor, type EditorHandle } from "./editor";
 import { useEditorTableFrames } from "./editor-table-frames";
@@ -397,6 +398,57 @@ test("a copy of a sorted table writes its rows in the order they show, and one o
     expect(unfrozen.clipboardData?.getData("text/html")).toContain("data-pm-slice");
     expect(firstCells(unfrozen.clipboardData?.getData("text/plain") ?? "")).not.toEqual(sorted);
   } finally {
+    await done();
+  }
+});
+
+// One handler writes a copy of every framed table a selection covers, a post's and a frozen one of
+// the editor's alike, each with the rows that show in the order they show.
+test("a copy across a sorted post table and a frozen editor table writes the rows each shows", async () => {
+  const user = userEvent.setup();
+  const { done, frame, handle } = await editorWith(FRUIT);
+  const tableKey = `post-${crypto.randomUUID()}`;
+  usedKeys.push(`${tableKey}:0`);
+  const post = renderWithQueries(
+    <div className="dispatch-markdown">
+      <MarkdownBody
+        markdown={"| Name |\n| --- |\n| fig |\n| plum |\n| kiwi |\n"}
+        tableKey={tableKey}
+      />
+    </div>
+  );
+  try {
+    await user.click(headerControl(frame, 0, "Sort by Fruit"));
+    const postFrame = await waitFor(() => {
+      const found = post.container.querySelector<HTMLElement>("[data-markdown-table-frame]");
+      if (found?.querySelector("[data-markdown-table-bar] button") == null) {
+        throw new Error("the post's table has no frame yet");
+      }
+      return found;
+    });
+    act(() => {
+      updateTableView(`${tableKey}:0`, (current) => ({
+        ...current,
+        sort: { column: "Name", desc: true },
+      }));
+    });
+    const both = document.createRange();
+    both.setStartBefore(frame);
+    both.setEndAfter(postFrame);
+    select(both);
+    const copy = copyAt(handle.view.dom);
+    expect(copy.defaultPrevented).toBe(true);
+    const shown = /apple|banana|cherry|date|fig|kiwi|plum/g;
+    const order = ["apple", "banana", "cherry", "date", "plum", "kiwi", "fig"];
+    for (const format of ["text/plain", "text/html"]) {
+      const written = copy.clipboardData?.getData(format) ?? "";
+      expect(
+        [...written.matchAll(shown)].map(([word]) => word),
+        format
+      ).toEqual(order);
+    }
+  } finally {
+    post.unmount();
     await done();
   }
 });

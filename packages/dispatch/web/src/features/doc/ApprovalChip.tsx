@@ -219,6 +219,9 @@ function ReviewsDialog({
                         markdown={review.reason}
                         source={textSourceOf("artifact", artifactId, issueKey)}
                         surface="approval-review-reason"
+                        // Every review's reason is a text on the one document: each keeps its
+                        // tables' views apart from the others'.
+                        tableKey={`review:${review.id}`}
                         tree={review.reason_tree}
                       />
                     </div>

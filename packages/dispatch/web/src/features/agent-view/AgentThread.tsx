@@ -13,7 +13,17 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -112,6 +122,21 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
   );
 };
 
+/** The session whose transcript this is, which keys the tables of its turns (`usePartTableKey`). */
+const AgentSession = createContext("");
+
+/** The key of the tables of the turn's part being drawn (`MarkdownBody`'s `tableKey`): the
+ *  session, the turn (`useTurnKey`) and the part's place in it, so a table keeps its view while
+ *  the turn streams and each frame paints it again. A turn is no record, so it has no `source`
+ *  to key them by. */
+function usePartTableKey(): string {
+  const session = useContext(AgentSession);
+  const turn = useTurnKey();
+  const { query } = useAui().part;
+  const part = query !== null && "index" in query ? query.index : 0;
+  return `agent:${session}:${turn}:${part}`;
+}
+
 /** A text part of a turn the session wrote, rendered as Markdown - re-parsed as the streamed
  *  text grows, so a heading or a list formats the moment its syntax closes; until then the
  *  partial syntax reads as the literal characters, at the surrounding text's size. A single
@@ -125,7 +150,12 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
+  <MarkdownBody
+    markdown={useFrameCoalesced(text)}
+    softBreaks="line"
+    surface="agent-turn-text"
+    tableKey={usePartTableKey()}
+  />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
@@ -134,6 +164,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
       markdown={useFrameCoalesced(text)}
       softBreaks="line"
       surface="agent-turn-reasoning"
+      tableKey={usePartTableKey()}
     />
   </div>
 );
@@ -758,7 +789,9 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              <AgentSession.Provider value={sessionId}>
+                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              </AgentSession.Provider>
               {pending.map((send) => (
                 <PendingSendTurn held={send} key={send.id} sends={sends} />
               ))}

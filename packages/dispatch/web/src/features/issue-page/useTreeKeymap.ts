@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-import { type KeyBinding, useKeymap } from "../shell/keymap";
+import { isEditableTarget, type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
@@ -36,9 +36,11 @@ import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
  * Change and puts the caret in the form it opens, and `f` steps through the row's links and then
  * through every other control no key presses - Copy reference, Change answer, a command's Copy,
  * an open question's options, which its own row draws as controls (`NodeRow.tsx`'s
- * `NodeOptions`) - where Enter follows the link it stopped on, presses the control or picks the
- * option. So every control of the focused row is reachable from the keyboard without a second
- * tab stop (WCAG 2.1.1), and `?` names each key by what it does, as it names every other.
+ * `NodeOptions`), a table's Columns menu, **Search and filter**, sort controls and search box
+ * (`components/MarkdownTableFrame.tsx`) - where Enter follows the link it stopped on, presses
+ * the control or picks the option. So every control of the focused row is reachable from the
+ * keyboard without a second tab stop (WCAG 2.1.1), and `?` names each key by what it does, as it
+ * names every other.
  *
  * Every block of the focused row's words whose content runs past its box - a code block, a
  * table, a diagram's preview - keeps a tab stop of its own, so a reader on the keyboard can
@@ -141,6 +143,18 @@ const KEYED_CONTROLS = [
   '[data-row-act="reply"]',
   '[data-row-act="answer"]',
 ].join(", ");
+
+/** The text fields a row draws that `f` steps to, after every other stop of the row: the search
+ *  box of a Markdown table's frame (`components/MarkdownTableFrame.tsx`), which **Search and
+ *  filter** opens in the line above the table. Typed keys are the field's own, `f` among them, so
+ *  a field is the last stop, and Escape gives the row back, as from any control inside a row. */
+const ROW_FIELDS = "[data-markdown-table-bar] input";
+
+/** An option list's trigger, which the keymap reads as a control that takes typed keys
+ *  (`isEditableTarget`). Inside a row - a Markdown table's column filter - it leaves a typed
+ *  character to the outline (`MultiSelect`), so `f` steps on from it and Escape gives the row
+ *  back from it, as from a button. */
+const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 /** Whether a key of this keymap presses `control`: one of `KEYED_CONTROLS`, or the control that
  *  pins the body open (`o`), which carries no mark of its own and is known by its words, the
@@ -268,9 +282,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
   /** What `f` steps through on the focused row: first the chips - the edges the row names, each
    *  a target of its own - then the links its words hold, which the row draws above its chips
    *  (`NodeRow.tsx`), then each other control of the row that no key here presses
-   *  (`pressedByAKey`). None of them is in the tab order, the tree being one tab stop, so this
-   *  key is how a reader reaches one; Enter on a link the key left the focus on follows it, and
-   *  Enter or Space on a button presses it. */
+   *  (`pressedByAKey`), and last the text fields it steps to (`ROW_FIELDS`). None of them is in
+   *  the tab order, the tree being one tab stop, so this key is how a reader reaches one; Enter
+   *  on a link the key left the focus on follows it, and Enter or Space on a button presses it. */
   const rowStops = (): HTMLElement[] => {
     const row = rowElement();
     if (row === null) return [];
@@ -279,7 +293,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const controls = [...row.querySelectorAll<HTMLButtonElement>("button")].filter(
       (control) => control.tabIndex < 0 && !control.disabled && !pressedByAKey(control)
     );
-    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
+    const fields = [...row.querySelectorAll<HTMLInputElement>(ROW_FIELDS)].filter(
+      (field) => field.tabIndex < 0 && !field.disabled
+    );
+    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls, ...fields];
   };
   /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
    *  key reported. Where that row is the one holding the focus itself, the key that asked for it
@@ -498,9 +515,11 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // Each press moves to the next stop of the row - a link, then a control no other key
       // presses - and the last comes back to the first, so a row that points at several things
       // is read through them all; Enter on the one the key left the focus on is the browser's
-      // own, and follows the link or presses the control (`tree-edit` leaves it Enter).
+      // own, and follows the link or presses the control (`tree-edit` leaves it Enter). From an
+      // option list's trigger it steps on too (`LIST_TRIGGER`); a text field keeps the key.
       effect: "moves the reader",
       id: "tree-link",
+      inEditable: true,
       keys: "f",
       label: "Move to the next link or control on the focused row",
       palette: false,
@@ -511,7 +530,11 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const on = stops.indexOf(document.activeElement as HTMLElement);
         stops[(on + 1) % stops.length]?.focus();
       },
-      when: () => rowStops().length > 0,
+      when: () => {
+        const active = document.activeElement;
+        if (isEditableTarget(active) && active?.matches(LIST_TRIGGER) !== true) return false;
+        return rowStops().length > 0;
+      },
     },
     {
       effect: "moves the reader",
@@ -711,10 +734,12 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // Keep, Change, a block Tab stopped on to scroll it - Escape gives the row back, because
       // the row is where the keys that move through the tree are; from the row itself it leaves
       // the tree, once the page has cleared its filter by words and turned its filter off, which
-      // come first in the key table's order.
+      // come first in the key table's order. Of the text fields a row draws, only the ones `f`
+      // steps to are such a control (`ROW_FIELDS`): every other field keeps its Escape.
       // Either way the focus moves, to the row or off the tree, which moves the reader.
       effect: "moves the reader",
       id: "tree-leave",
+      inEditable: true,
       keys: "Escape",
       label: "Leave the control, then the tree",
       palette: false,
@@ -727,6 +752,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         elements[at(elements)]?.focus();
       },
       when: () => {
+        const active = document.activeElement;
+        if (isEditableTarget(active) && active?.matches(`${ROW_FIELDS}, ${LIST_TRIGGER}`) !== true)
+          return false;
         const { elements } = drawn();
         return at(elements) !== -1 && !(tree.holdsEscape && onRowItself(elements) !== -1);
       },

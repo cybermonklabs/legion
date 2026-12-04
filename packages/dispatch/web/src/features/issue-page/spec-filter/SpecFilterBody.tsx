@@ -1361,6 +1361,7 @@ function DecisionCell({
                 <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
                   <RowText
                     markdown={decision.words.markdown}
+                    row={decision.id}
                     source={decision.words.source}
                     tree={decision.words.tree}
                   />
@@ -1570,7 +1571,7 @@ function Statement({
             <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
           ) : (
             <>
-              <RowText markdown={node.text} source={node.source} tree={node.tree} />
+              <RowText markdown={node.text} row={node.id} source={node.source} tree={node.tree} />
               {/* A direct child, so the styles draw the trail after the last word. */}
               {trail}
             </>
@@ -1684,7 +1685,7 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText markdown={node.text} row={node.id} source={node.source} tree={node.tree} />
         </div>
       )}
       <RowReport line={report} />

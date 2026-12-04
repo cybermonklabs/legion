@@ -1525,7 +1525,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
   });
   // The rules that make a block of a row's words scroll, which `useOutOfTabOrder` reads through
   // the computed style: happy-dom applies no rule of styles.css.
-  const scrollers = "[data-node-words] pre, [data-node-words] table";
+  const scrollers = "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]";
   const sheet = document.createElement("style");
   sheet.textContent = `${scrollers} { overflow-x: auto; }`;
   document.head.append(sheet);
@@ -13320,4 +13320,83 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
   } finally {
     names.mockRestore();
   }
+});
+
+// INFRA-1722 R7: a row's keys reach each control of a Markdown table's frame in its words. `f`
+// steps through the frame's controls, in the order they show: at rest the Columns menu, Search and
+// filter and each header's sort control; open, the control row, then each header's sort control
+// and column filter - a typed `f` on a filter's trigger steps on, and opens no list - and last the
+// search box, which takes typed keys. Enter opens Search and filter with the focus in the search
+// box, and Escape gives the row back from it.
+test("f steps through each control of a table's frame in a row, past its column filters to its search box", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  await warmMarkdownRenderer();
+  const text = [
+    "Words first.",
+    "",
+    "| Fruit | Count |",
+    "| --- | --- |",
+    "| cherry | 3 |",
+    "| apple | 10 |",
+  ].join("\n");
+  const root = node({
+    children: [
+      node({ id: "comment-1", text, tree: displayTree(text), type: "comment" }),
+      node({ id: "comment-2", text: "The second words.", type: "comment" }),
+    ],
+    id: KEY,
+    type: "issue",
+  });
+  const { container } = renderTree(root);
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const [row] = rowsFor(container, "comment-1");
+  if (row === undefined) throw new Error("the comment has no row");
+  await waitFor(() => expect(row.querySelector("[data-markdown-table-bar] button")).not.toBeNull());
+  /** The control the focus is on, by its name. */
+  const on = (): string => {
+    const active = document.activeElement as HTMLElement | null;
+    return active?.getAttribute("aria-label") ?? active?.textContent ?? "";
+  };
+  /** Presses `f` `count` times from the row itself, and answers where each press left the focus. */
+  const steps = async (count: number): Promise<string[]> => {
+    act(() => row.focus());
+    const seen: string[] = [];
+    for (let press = 0; press < count; press += 1) {
+      await user.keyboard("f");
+      seen.push(on());
+    }
+    return seen;
+  };
+
+  expect(await steps(5)).toEqual([
+    "Columns",
+    "Search and filter",
+    "Sort by Fruit",
+    "Sort by Count",
+    "Columns",
+  ]);
+  await user.keyboard("f");
+  expect(on()).toBe("Search and filter");
+  await user.keyboard("{Enter}");
+  expect(on()).toBe("Search this table");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement, "Escape in the search box did not give the row back").toBe(row);
+
+  expect(await steps(8)).toEqual([
+    "Clear",
+    "Columns",
+    "Close",
+    "Sort by Fruit",
+    "Filter Fruit",
+    "Sort by Count",
+    "Filter Count",
+    "Search this table",
+  ]);
+  // No `f` opened a column filter's list, and the search box takes the key typed in it.
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  await user.keyboard("f");
+  expect((document.activeElement as HTMLInputElement).value).toBe("f");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(row);
 });

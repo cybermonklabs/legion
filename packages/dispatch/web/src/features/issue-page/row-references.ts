@@ -427,6 +427,11 @@ const ROW_REFERENCE = "data-row-reference";
  *  puts back where the reference is read as ambiguous since (`linkRowReferences`). */
 const ROW_WRITTEN = "data-row-written";
 
+/** The slots a Markdown table's frame draws its controls into (`components/MarkdownTableFrame.tsx`),
+ *  whose words React owns: a chip that names a filtered value is no reference of the row's, and a
+ *  pass that wrapped its words would take them from React. */
+const TABLE_FRAME_CONTROLS = "[data-markdown-table-bar], [data-markdown-table-header-controls]";
+
 /** A link the page draws in its words' own ink: underlined in the bullets' grey, as `styles.css`
  *  draws a link in a node's drawn words. */
 export const ROW_LINK = "underline decoration-page-bullet underline-offset-[3px]";
@@ -495,7 +500,8 @@ export function linkRowReferences(
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     if (
       node instanceof Text &&
-      node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}]`) == null
+      node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}], ${TABLE_FRAME_CONTROLS}`) ==
+        null
     ) {
       texts.push(node);
     }

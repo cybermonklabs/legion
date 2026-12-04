@@ -10,12 +10,18 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
+import { readMarkdownTable } from "../../components/markdown-table-cells";
+import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
+import { domTableFrameHost } from "../../components/markdown-table-dom-host";
+import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
 import {
+  loadedEngine,
   type MarkdownEngine,
   type RawHtml,
   renderWithEngine,
@@ -38,6 +44,120 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+
+/** The tables of a complete paint, each in its frame: the host the frame's controls are drawn
+ *  into (`MarkdownTableFrames`), and what a copy of what they show reads (`copyFramedTables`). */
+interface PaintedTables {
+  readonly hosts: readonly MarkdownTableFrameHost[];
+  readonly copies: readonly FramedTableCopy[];
+}
+
+/** The same, for a paint that framed no table. */
+const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
+
+/** A row of the new issue page's outline, whose `RowText` owns the tab stop of each box in its
+ *  words that scrolls, a table frame's among them (`useOutOfTabOrder`'s `keepScrollers`). Words
+ *  the page draws outside a row - a handoff in the History - leave the stop to the frame. */
+const OUTLINE_ROW = "[data-node-row]";
+
+/**
+ * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), paired in tree
+ * order with the parsed document's table nodes, each with its frame host
+ * (`domTableFrameHost`): its view kept in the page's store under `${tableKey}:${n}` for the
+ * n-th table, the table read from its node, and the box that scrolls it the frame's own tab stop
+ * except inside a row of the new issue page. A paint that framed none - a one-line paint - or
+ * whose frames do not match the nodes one for one gets none. Each host is the paint's
+ * (`revision`, and an id of the paint), so a repaint draws the controls into its own elements
+ * under the views their keys keep, and drops the elements of the paint before.
+ */
+function collectTables(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  tableKey: string,
+  revision: number
+): PaintedTables {
+  const frames = element.querySelectorAll<HTMLElement>("[data-markdown-table-frame]");
+  if (frames.length === 0) {
+    return NO_TABLES;
+  }
+  const nodes: ProseMirrorNode[] = [];
+  parsed.descendants((node) => {
+    if (node.type.name === "table") {
+      nodes.push(node);
+      return false;
+    }
+    return !node.isTextblock;
+  });
+  if (nodes.length !== frames.length) {
+    return NO_TABLES;
+  }
+  const ownsScrollStop = element.closest(OUTLINE_ROW) === null;
+  const hosts = nodes.map((node, ordinal) => {
+    const stateKey = `${tableKey}:${ordinal}`;
+    return domTableFrameHost(frames[ordinal], {
+      id: `${stateKey}@${revision}`,
+      ownsScrollStop,
+      readTable: () => readMarkdownTable(node),
+      revision,
+      stateKey,
+    });
+  });
+  // A post moves its own rows into the order that shows and hides the others
+  // (`domTableFrameHost`), so the rows of the frame are what the copy reads.
+  const copies: readonly FramedTableCopy[] = hosts.map(({ frame }, at) => ({
+    frame,
+    order: null,
+    readNode: () => nodes[at],
+  }));
+  return { copies, hosts };
+}
+
+/** What each place that frames tables on the page hands the page's one copy handler for them
+ *  (`copyShownTables`), by the place: each frame it holds now that a copy writes what shows of,
+ *  read at the copy. */
+const framedTables = new Map<object, () => readonly FramedTableCopy[]>();
+
+/**
+ * The copy of a selection that covers a framed table anywhere on the page - a post's or a frozen
+ * one of a document editor's - whole or in part, wherever it starts: the rows that show, in the
+ * order they show, in place of the rows the page holds (`copyFramedTables`), and the rest of what
+ * the selection covers as it is, so a selection over tables of both kinds is written once. It is
+ * one handler on the document, in the capture phase, so it writes the copy before the editor's
+ * own copy and the page's copy of references (`copy-references.ts`) read the selection, which
+ * both leave a copy written already alone; a selection that covers no such table it leaves to
+ * them and the browser.
+ */
+function copyShownTables(event: ClipboardEvent): void {
+  const engine = loadedEngine();
+  if (event.defaultPrevented || engine === undefined) {
+    return;
+  }
+  const tables = [...framedTables.values()].flatMap((read) => read());
+  if (tables.length > 0) {
+    copyFramedTables(event, tables, engine);
+  }
+}
+
+/** Hands the page's copy handler for framed tables (`copyShownTables`) the tables `read` answers,
+ *  for `owner` - a painted element, an editor's frames - and answers the call that takes them off
+ *  again. The handler is on the document while at least one owner is registered. */
+export function registerFramedTables(
+  owner: object,
+  read: () => readonly FramedTableCopy[]
+): () => void {
+  if (framedTables.size === 0) {
+    document.addEventListener("copy", copyShownTables, true);
+  }
+  framedTables.set(owner, read);
+  return () => {
+    if (framedTables.get(owner) === read) {
+      framedTables.delete(owner);
+    }
+    if (framedTables.size === 0) {
+      document.removeEventListener("copy", copyShownTables, true);
+    }
+  };
+}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -266,6 +386,13 @@ export interface RenderedMarkdownOptions {
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
    *  own reading of its source cites and what is known about it (`useTextReferences`). */
   references: ReferenceLinking;
+  /** The key of the element's tables in the page's store of their views
+   *  (`components/markdown-table-state.ts`), for a surface whose paint puts each table in its
+   *  frame (`MarkdownBody`'s block paint): once a paint is complete, each table it framed gets
+   *  the frame's controls (`MarkdownTableFrames`), keyed `${tableKey}:${n}` for the n-th table,
+   *  and a copy of a selection that covers one writes what it shows. None by default, for a
+   *  surface that frames no table, as a one-line paint. */
+  tableKey?: string;
 }
 
 /** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
@@ -452,6 +579,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    tableKey,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const onRenderedRef = useRef(onRendered);
@@ -461,6 +589,9 @@ export function useRenderedMarkdown(
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  const [tables, setTables] = useState<PaintedTables>(NO_TABLES);
+  /** How many paints have landed here, which each table host's `revision` is. */
+  const tablePaints = useRef(0);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   /** The source the element holds painted, which a pending source keeps rather than replacing
@@ -529,6 +660,7 @@ export function useRenderedMarkdown(
           }
           element.replaceChildren(document.createTextNode(markdown));
           setAskHosts(NO_ASK_HOSTS);
+          setTables(NO_TABLES);
           const { pictures: placeholders, references: anchors } = portalAnchors(
             element,
             decorate,
@@ -583,6 +715,18 @@ export function useRenderedMarkdown(
             hosts = collectAskHosts(element, parsed);
           }
           setAskHosts(hosts);
+          // Read before the link pass, which makes a link a host does not follow into inert
+          // text, so a header's words read as its node's (`domTableFrameHost`). A host that is
+          // one control itself - a link, a button - holds no control of a frame's.
+          tablePaints.current += 1;
+          setTables(
+            engine === undefined ||
+              parsed === undefined ||
+              tableKey === undefined ||
+              !hostLinksReferences(host)
+              ? NO_TABLES
+              : collectTables(element, parsed, tableKey, tablePaints.current)
+          );
           const { pictures: placeholders, references: anchors } = portalAnchors(
             element,
             decorate,
@@ -699,6 +843,7 @@ export function useRenderedMarkdown(
     references,
     root,
     softBreaks,
+    tableKey,
     tree,
   ]);
 
@@ -714,6 +859,18 @@ export function useRenderedMarkdown(
     }
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
+
+  // Every table the element framed goes to the page's one copy handler for framed tables while
+  // the element is on the page (`copyShownTables`), so a copy that covers one writes what it
+  // shows wherever the selection starts, before the page's copy of references reads it.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || tables.copies.length === 0) {
+      return;
+    }
+    const { copies } = tables;
+    return registerFramedTables(element, () => copies);
+  }, [root, tables]);
 
   return {
     isFallback,
@@ -745,6 +902,9 @@ export function useRenderedMarkdown(
       ...(Card === undefined
         ? []
         : askHosts.map((host) => <Card host={host} key={`ask-${host.key}`} />)),
+      ...(tables.hosts.length === 0
+        ? []
+        : [<MarkdownTableFrames hosts={tables.hosts} key="tables" />]),
     ],
   };
 }

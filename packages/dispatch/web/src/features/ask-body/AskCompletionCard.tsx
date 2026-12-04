@@ -127,6 +127,7 @@ export function AskEditHistory({
                 <div className={`font-medium ${tones.ink}`}>
                   {renderText({
                     markdown: edit.previous.question,
+                    place: edit.at,
                     source: textSourceOf("ask", ask.id, ask.issue_key),
                     surface: "ask-edit-history",
                     tree: edit.previous.question_tree,
@@ -216,6 +217,7 @@ export function AskAnswerHistory({
                   ? null
                   : renderText({
                       markdown: previous.text,
+                      place: previous.at,
                       source: textSourceOf("ask", askId, issue),
                       surface: "ask-answer-history",
                       tree: previous.text_tree,
