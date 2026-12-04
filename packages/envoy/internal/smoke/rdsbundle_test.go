@@ -33,10 +33,7 @@ const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 // static program (systemroots) built here for the image's architecture, which is this host's.
 func TestRDSBundle(t *testing.T) {
 	t.Parallel()
-	image := os.Getenv("ENVOY_SMOKE_IMAGE")
-	if image == "" {
-		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself; see TestSmoke for the build command.")
-	}
+	image := smokeImage(t)
 	ctx := context.Background()
 
 	probe := cmdtest.BuildCommand(t, cmdtest.Command{

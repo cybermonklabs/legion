@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The live tests apply Pulumi YAML programs with the pulumi CLI against this machine's Docker. Each
@@ -64,7 +65,7 @@ func requireHealthy(t *testing.T, port int) {
 	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
 	testwait.Until(t, fmt.Sprintf("listener on port %d to answer healthy", port), func() (healthResult, bool) {
 		r := healthAnswer(url)
-		return r, r.err == nil && r.code == http.StatusOK && r.status == "healthy"
+		return r, r.code == http.StatusOK && r.status == listenerwire.HealthHealthy
 	})
 }
 
@@ -267,8 +268,8 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 			"containerName": seeded,
 			"seed":          map[string]any{"fn::secret": seed},
 		}),
-		// The negative control: NATS refuses it, so it never answers healthy, and nothing waits on
-		// its health.
+		// The negative control: NATS refuses it, so it never answers healthy, and the resource does
+		// not wait for that (waitForHealthy false); requireRefused reads its /healthz instead.
 		"unseeded": listener(map[string]any{
 			"machineId":      "live-unseeded",
 			"natsUrls":       []string{natsURL},
@@ -284,13 +285,11 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	requireRefused(t, ports[1])
 	// Docker may hand over the log a moment after /healthz names the refusal, so the log is read
 	// until it shows the violation.
-	logs := testwait.Until(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() (string, bool) {
 		logs, err := dockerCLI("logs", unseeded)
 		require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
 		return logs, strings.Contains(strings.ToLower(logs), "authorization violation")
 	})
-	require.Contains(t, strings.ToLower(logs), "authorization violation",
-		"the unseeded listener's log shows NATS refusing it:\n%s", logs)
 }
 
 // pulumiSDK is the module of the Pulumi Go SDK, which the SDK consumer resolves at the version

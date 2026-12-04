@@ -168,16 +168,15 @@ FROM src AS build
 # connection names a build; anything else must be a full commit sha, so no placeholder is ever
 # reported as a commit.
 # The four binaries are one `go build` command, so the compile of their packages and the four links
-# are one build graph, where four commands ran one after another. `-o /out/` names each binary
-# after its package (listener, dispatch, cipherd, cipher), and the last stage copies each one to
-# its name in the image. One -ldflags value serves all four: only cmd/dispatch and cmd/cipherd
-# declare main.buildCommit (each one's `var buildCommit`), and the linker ignores an -X for a
-# variable that a binary does not declare.
+# are one build graph. `-o /out/` names each binary after its package (listener, dispatch, cipherd,
+# cipher), and go build makes that directory; the last stage copies each binary to its name in the
+# image. One -ldflags value serves all four: only cmd/dispatch and cmd/cipherd declare
+# main.buildCommit (each one's `var buildCommit`), and the linker ignores an -X for a variable that
+# a binary does not declare.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
-    && mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} -X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
       -o /out/ ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher

@@ -14,7 +14,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 
 WORKDIR /src
 
-# As docker/Dockerfile's build stage: a `|` falls through to the next source after any error, and
+# As docker/Dockerfile's go-base stage: a `|` falls through to the next source after any error, and
 # go.sum holds each module's hash either way.
 ENV GOPROXY=https://proxy.golang.org|direct
 
