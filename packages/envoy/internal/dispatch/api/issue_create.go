@@ -68,7 +68,7 @@ type createIssueInput struct {
 	Labels     []string        `json:"labels"`
 	Priority   json.RawMessage `json:"priority"`
 	Assignee   json.RawMessage `json:"assignee"`
-	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with assignee."`
+	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with a non-null assignee."`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
@@ -108,11 +108,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	input.Project = strings.TrimSpace(input.Project)
-	if input.Unassigned && len(input.Assignee) != 0 {
-		writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with assignee")
-		return
+	var assignee *string
+	if input.Unassigned {
+		// Validate before an existing external reference can return its issue.
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if assignee != nil {
+			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return
+		}
 	}
+	input.Project = strings.TrimSpace(input.Project)
 	input.Title = strings.TrimSpace(input.Title)
 	parentKey := ""
 	if input.Parent != nil {
@@ -249,11 +258,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A missing or null assignee takes the default unless unassigned is true.
-	assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// A create that did not request unassignment retains the existing assignee parsing order,
+	// including an already-imported external issue's early return.
+	if !input.Unassigned {
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	components, componentsProvided, err := parseIssueComponents(input.Components)
 	if err != nil {

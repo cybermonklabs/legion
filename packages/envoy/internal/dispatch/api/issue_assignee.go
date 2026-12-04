@@ -16,8 +16,8 @@ import (
 
 // parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an update does; a
-// create reads a null as naming nobody, as it reads an absent field, and fills the assignee in
-// (defaultAssignee). A string → its canonical email, which must name a person who has signed in
+// create reads null as naming nobody, as it reads an absent field, and fills the default unless
+// unassigned is true. A string → its canonical email, which must name a person who has signed in
 // (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
 	if len(raw) == 0 {

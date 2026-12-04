@@ -6948,6 +6948,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   Every authenticated token permitted to read the present may list signed-in people, as `[{name, email}]` sorted by email.
   `name` is null until a sign-in supplies a name claim.
+  A name retains at most 256 Unicode code points after control and bidirectional-control characters are removed.
+  A later sign-in without a name keeps the stored name for the same account.
   A token pinned to a past time receives `403 AS_OF_TOKEN_NOT_SERVED`: this directory has no history.
 
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
@@ -7217,7 +7219,11 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues` (POST; cookie, trusted header, or bearer)
 
   Create an issue and its primary document.
-  `unassigned: true` leaves no assignee; with `assignee`, `400 INVALID_ISSUE` creates nothing.
+
+  - `unassigned: true` leaves no assignee; with a signed-in person's `assignee`, `400 INVALID_ISSUE` creates nothing.
+    A null `assignee` is allowed; an unknown person is `400 ASSIGNEE_NOT_ALLOWED`.
+    Omitting `unassigned` or setting it to false preserves the default-assignee rule.
+
   Omitting or leaving `spec` blank gives an empty primary document at version 1.
   `repo` (`owner/name`) is the issue's own repository, which may be any repository at all:
   `400 INVALID_ISSUE` when it is not `owner/name`.
@@ -7436,6 +7442,7 @@ Each item below names a path with its method and identity, then its purpose.
   Create an optionally anchored ask.
   `asked_of` may name a signed-in person's email, including for a caller without the person scope.
   An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing; absent `asked_of`, the issue assignee or project default receives the ask.
+  An explicitly named recipient remains selected even if they were the issue's assignee at creation and the issue is later reassigned.
   The create response names the recipient in `waiting_on_person`, and the `ask.opened` event records `asked_of`.
   An anchor is exactly `{artifact, quote, occurrence?}` for a server-written quote mark or `{artifact, mark_id}` for a mark already written by a browser.
   A quote mark carries the ask's id and who asked, which no rendering shows and every load of the document builds:
@@ -8626,6 +8633,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/asks?state=` (GET, POST; cookie, trusted header, or bearer)
 
   List or create asks on an unlinked document.
+  A create accepts `asked_of`, the email of a signed-in person; absent that field, the project's default receives the ask.
+  An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing.
 
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 

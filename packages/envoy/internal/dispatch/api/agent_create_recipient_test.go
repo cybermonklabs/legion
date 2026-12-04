@@ -56,6 +56,31 @@ func TestAgentCreatesAskForNamedPerson(t *testing.T) {
 	}
 }
 
+func TestExplicitRecipientRemainsPinnedWhenIssueAssigneeChanges(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "bob@example.com")
+	issue := createInteractionIssue(t, handler, "PINNED", "Pinned recipient", "A spec")
+	assigned := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"assignee": "bob@example.com"}, "alice")
+	if assigned.Code != http.StatusOK {
+		t.Fatalf("assign: %d %s", assigned.Code, assigned.Body.String())
+	}
+	created := agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Pinned?", "asked_of": "bob@example.com", "actor": sessionActor(),
+	}, "agent-token")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("ask: %d %s", created.Code, created.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, created)
+	moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"assignee": "alice"}, "alice")
+	if moved.Code != http.StatusOK {
+		t.Fatalf("reassign: %d %s", moved.Code, moved.Body.String())
+	}
+	if waiting, stored := askedOfPerson(t, handler, ask.ID); waiting != "bob@example.com" || stored == nil || *stored != "bob@example.com" {
+		t.Fatalf("after reassignment: waiting=%q asked_of=%v", waiting, stored)
+	}
+}
+
 func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -65,6 +90,11 @@ func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
 	}, "agent-token")
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("create: %d %s", response.Code, response.Body.String())
+	}
+	if got := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, response).Code; got != "ASSIGNEE_NOT_ALLOWED" {
+		t.Fatalf("refusal code = %q, want ASSIGNEE_NOT_ALLOWED", got)
 	}
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key=$1`, issue.Key).Scan(&count); err != nil || count != 0 {
@@ -125,9 +155,63 @@ func TestUnassignedAndExplicitAssigneeAreRejected(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("create: %d %s", response.Code, response.Body.String())
 	}
+	if got := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, response).Code; got != "INVALID_ISSUE" {
+		t.Fatalf("refusal code = %q, want INVALID_ISSUE", got)
+	}
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key='CORE'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("issues after refusal: count=%d err=%v", count, err)
+	}
+}
+
+func TestUnassignedIssueAcceptsNullAssignee(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createAssigneeProject(t, handler)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
+				"project": "CORE", "title": "Null assignee " + version,
+				"unassigned": true, "assignee": nil, "actor": sessionActor(),
+			}, "agent-token")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("%s null assignee: %d %s", version, response.Code, response.Body.String())
+			}
+			expectAssignee(t, decodeBody[assigneeIssue](t, response).Assignee, "")
+		})
+	}
+}
+
+func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createAssigneeProject(t, handler)
+	seedPeople(t, database, "bob@example.com")
+	base := map[string]any{"project": "CORE", "external": "owner/repo#41", "actor": sessionActor()}
+	first := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first import: %d %s", first.Code, first.Body.String())
+	}
+	key := decodeBody[assigneeIssue](t, first).Key
+	base["unassigned"], base["assignee"] = true, "bob@example.com"
+	conflict := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
+	if conflict.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting re-import: %d %s", conflict.Code, conflict.Body.String())
+	}
+	if got := decodeBody[apiErrorBody](t, conflict).Code; got != "INVALID_ISSUE" {
+		t.Fatalf("conflicting re-import code = %q", got)
+	}
+	base["assignee"] = nil
+	unchanged := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
+	if unchanged.Code != http.StatusOK || decodeBody[assigneeIssue](t, unchanged).Key != key {
+		t.Fatalf("null re-import: %d %s", unchanged.Code, unchanged.Body.String())
+	}
+	base["unassigned"], base["assignee"] = false, "unknown@example.com"
+	existing := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
+	if existing.Code != http.StatusOK || decodeBody[assigneeIssue](t, existing).Key != key {
+		t.Fatalf("ordinary re-import: %d %s", existing.Code, existing.Body.String())
 	}
 }
 

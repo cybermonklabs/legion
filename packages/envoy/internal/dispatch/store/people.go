@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,6 +71,46 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	return nil
 }
 
+// Person names are rendered in the directory. Bound them and remove terminal and bidi controls
+// while retaining other Unicode characters, including joiners used in names and emoji.
+func safePersonName(name string) string {
+	const maxNameRunes = 256
+	count, size := 0, 0
+	changed := false
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			changed = true
+			continue
+		}
+		if count == maxNameRunes {
+			changed = true
+			break
+		}
+		count++
+		size += utf8.RuneLen(r)
+	}
+	if !changed {
+		return name
+	}
+	if size == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(size)
+	count = 0
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			continue
+		}
+		if count == maxNameRunes {
+			break
+		}
+		out.WriteRune(r)
+		count++
+	}
+	return out.String()
+}
+
 // SignIn records a sign-in through a Cognito sign-in pool, replacing any membership email held
 // before (auth.PeopleStore.SignIn), confirmed at the database's now(); the stored subject is
 // neither read nor written. A refresh token the row holds in plain text is retired first
@@ -80,8 +122,8 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 	if _, err := s.pool.Exec(ctx, `
 		insert into people (email, refresh_token, confirmed_at, name) values ($1, $2, now(), nullif($3, ''))
 		on conflict (email) do update
-		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = excluded.name
-	`, email, s.seal.seal(email, refreshToken), name); err != nil {
+		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = coalesce(excluded.name, people.name)
+	`, email, s.seal.seal(email, refreshToken), safePersonName(name)); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	return nil
@@ -125,9 +167,10 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 	}
 	if _, err := tx.Exec(ctx, `
 		update people
-		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3, name = nullif($4, '')
+		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
+		    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
 		where email = $1
-	`, email, s.seal.seal(email, refreshToken), subject, name); err != nil {
+	`, email, s.seal.seal(email, refreshToken), subject, safePersonName(name), stored == subject); err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

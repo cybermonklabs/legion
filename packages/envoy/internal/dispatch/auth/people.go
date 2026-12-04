@@ -28,7 +28,7 @@ type PersonMembership struct {
 type PeopleStore interface {
 	// Record notes that email has signed in, keeping any membership it already holds.
 	Record(ctx context.Context, email string) error
-	// SignIn records a Cognito sign-in and its verified name claim; an empty name is stored as null.
+	// SignIn records a Cognito sign-in and its verified name claim; an empty name keeps any stored name.
 	// The stored subject is neither read nor written. A refresh token stored in plain text is
 	// retired first.
 	SignIn(ctx context.Context, email, refreshToken, name string) error
@@ -36,8 +36,8 @@ type PeopleStore interface {
 	// account's `sub`. When email already holds another subject, the sign-in ends every session
 	// of email (SessionStore.RevokeSessions) before it records subject, so a revoke that fails
 	// leaves the old subject for the next sign-in to revoke again. When email already holds a
-	// refresh token stored in plain text, the sign-in retires it first. It stores the verified
-	// name claim, or null when name is empty.
+	// refresh token stored in plain text, the sign-in retires it first. It stores the verified name,
+	// keeps the stored name when the subject is unchanged and no name is supplied, and otherwise clears it.
 	SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error
 	// Membership reads email's membership; found is false for a person who never signed in.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
