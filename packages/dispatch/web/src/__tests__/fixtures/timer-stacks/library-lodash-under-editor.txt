@@ -1,0 +1,11 @@
+Error
+    at wrapped (<preload>:54:25)
+    at unknown
+    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1975:26)
+    at leadingEdge (<root>/node_modules/.bun/lodash-es@4.18.1/node_modules/lodash-es/debounce.js:103:15)
+    at apply (<root>/node_modules/.bun/@milkdown+plugin-listener@7.22.1/node_modules/@milkdown/plugin-listener/lib/index.js:125:6)
+    at applyInner (<root>/node_modules/.bun/prosemirror-state@1.4.4/node_modules/prosemirror-state/dist/index.js:836:45)
+    at applyTransaction (<root>/node_modules/.bun/prosemirror-state@1.4.4/node_modules/prosemirror-state/dist/index.js:796:45)
+    at apply (<root>/node_modules/.bun/prosemirror-state@1.4.4/node_modules/prosemirror-state/dist/index.js:772:21)
+    at <anonymous> (<root>/node_modules/.bun/prosemirror-view@1.42.3/node_modules/prosemirror-view/dist/index.js:5923:37)
+    at setMarkdown (<root>/packages/proof-editor/src/lib.ts:812:12)

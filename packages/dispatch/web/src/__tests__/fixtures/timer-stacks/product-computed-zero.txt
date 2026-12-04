@@ -1,0 +1,10 @@
+Error
+    at wrapped (<preload>:109:25)
+    at unknown
+    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1942:34)
+    at onOutsideSchema (<root>/packages/dispatch/web/src/features/doc/ProofDocument.tsx:1014:37)
+    at refuse (<root>/packages/dispatch/web/src/__tests__/document-runtime.ts:307:25)
+    at <anonymous> (<root>/node_modules/.bun/@testing-library+react@16.3.3+b671426e6628ef62/node_modules/@testing-library/react/dist/act-compat.js:47:24)
+    at <anonymous> (<root>/node_modules/.bun/react@19.2.8/node_modules/react/cjs/react.development.js:814:22)
+    at <anonymous> (<root>/node_modules/.bun/@testing-library+react@16.3.3+b671426e6628ef62/node_modules/@testing-library/react/dist/act-compat.js:46:25)
+    at <anonymous> (<root>/packages/dispatch/web/src/features/doc/ProofDocument.test.tsx:174:5)
