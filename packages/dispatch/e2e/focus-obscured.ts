@@ -1,0 +1,891 @@
+/** Focus-not-obscured and focus-visible walk instrument (R3 of dispatch://INFRA-7681/spec).
+ *
+ *  Walks sequential keyboard focus (Tab) across a settled page or open review state and checks,
+ *  at every focused element, that:
+ *  - its visible box (border box intersected with the viewport, overflow clips along its
+ *    containing-block chain from `e2e/box-clip.ts`, and `clip-path: inset(...)` / legacy
+ *    `clip: rect(...)` of itself and every ancestor) has positive area (`unseen` otherwise,
+ *    WCAG 2.2 SC 2.4.7);
+ *  - no union of `fixed` or `sticky` parts painted above it covers its whole visible box
+ *    (WCAG 2.2 SC 2.4.11), judged strictly by CSS paint order (top layer first, then stacking
+ *    contexts and document order) and exact rectangle subtraction, never by hit-testing or
+ *    `pointer-events`.
+ *
+ *  `readFocusCover` is self-contained (no closure over this module) so Playwright evaluates it in
+ *  the page through `evaluateWithBoxClip` (`e2e/box-clip.ts`). */
+import { expect, type Locator, type Page } from "@playwright/test";
+
+import { type Edges, evaluateWithBoxClip } from "./box-clip";
+
+/** Maximum Tab presses `walkFocus` takes before stopping and failing the row.
+ *  The most presses a settled page took at main was 164 (`project-issues`, measured 2026-12-04),
+ *  and a state adds only what it reveals, so 400 is more than twice the most measured, and a walk
+ *  that reaches it fails. */
+export const FOCUS_BOUND = 400;
+
+/** How long a covered reading must stay covered on every animation frame before counting as a
+ *  persistent cover. Above the longest timer after which the app takes a fixed part away
+ *  (`REF_PREVIEW_CLOSE_DELAY_MS` = 150 ms, open delay 300 ms,
+ *  `web/src/features/refs/ref-preview-timing.ts:10`), and short enough that a row can recheck a
+ *  cover at each press of `FOCUS_BOUND` within its timeout. */
+export const COVER_RECHECK_MS = 500;
+
+/** What stopped a `walkFocus` run. */
+export type FocusStopReason = "left the page" | "came back" | "state closed" | "bound";
+
+/** Identifies a focused element or a covering part in reports and failures. */
+export interface FocusElementDescription {
+  readonly tag: string;
+  readonly role: string | null;
+  readonly name: string;
+  readonly selector: string;
+}
+
+/** A fixed or sticky element whose drawn boxes paint above the focused element and intersect its
+ *  visible box. */
+export interface CoveringPart {
+  readonly description: FocusElementDescription;
+  readonly position: "fixed" | "sticky";
+  readonly boxes: readonly Edges[];
+}
+
+/** One reading of `document.activeElement` returned by `readFocusCover`. */
+export interface FocusCoverReading {
+  readonly active: boolean;
+  readonly id: number | null;
+  readonly description: FocusElementDescription | null;
+  readonly visibleBox: Edges | null;
+  readonly unseen: boolean;
+  readonly covered: boolean;
+  readonly parts: readonly CoveringPart[];
+}
+
+/** Options passed to `readFocusCover` when settling across frames or rechecking a cover. */
+export interface ReadFocusCoverOptions {
+  /** When set, takes two readings at least this many animation frames apart and reports whether
+   *  their verdicts and geometry agreed (`settled`). */
+  readonly settleFrames?: number;
+  /** When set, samples on every animation frame for `recheckMs` milliseconds while the element
+   *  remains covered; stops early as soon as a frame is not covered. */
+  readonly recheckMs?: number;
+}
+
+/** Return shape of `readFocusCover` when `settleFrames` or `recheckMs` is given. */
+export interface FocusCoverSample {
+  readonly reading: FocusCoverReading;
+  readonly settled: boolean;
+  readonly stayedCovered: boolean;
+}
+
+/** A persistently covered focused element recorded by `walkFocus`. */
+export interface CoveredFocusEntry {
+  readonly id: number;
+  readonly element: FocusElementDescription;
+  readonly visibleBox: Edges;
+  readonly parts: readonly CoveringPart[];
+}
+
+/** A focused element whose visible box had zero area. */
+export interface UnseenFocusEntry {
+  readonly id: number;
+  readonly element: FocusElementDescription;
+}
+
+/** Options for `walkFocus`. */
+export interface WalkFocusOptions {
+  readonly bound?: number;
+  readonly witness?: Locator;
+  readonly route?: string;
+  readonly state?: string;
+}
+
+/** Outcome of `walkFocus`. */
+export interface WalkFocusResult {
+  readonly presses: number;
+  readonly focused: number;
+  readonly stop: FocusStopReason;
+  readonly covered: readonly CoveredFocusEntry[];
+  readonly unseen: readonly UnseenFocusEntry[];
+  readonly elements: readonly FocusElementDescription[];
+}
+
+declare global {
+  interface Window {
+    /** Per-page identity marks assigned to focused elements by `readFocusCover`. */
+    __dispatchFocusIds?: {
+      readonly map: WeakMap<Element, number>;
+      next: number;
+    };
+  }
+}
+
+/** Formats a `FocusElementDescription` for log lines and assertion messages. */
+export function formatFocusElement(description: FocusElementDescription): string {
+  const rolePart = description.role ? ` role=${description.role}` : "";
+  const namePart = description.name ? ` "${description.name}"` : "";
+  return `<${description.tag}${rolePart}>${namePart} (${description.selector})`;
+}
+
+/** Formats the `FOCUS-COVERED` log line printed whenever a persistent cover is found. */
+export function focusCoveredLine({
+  route,
+  state,
+  element,
+  parts,
+}: {
+  readonly route: string;
+  readonly state: string;
+  readonly element: FocusElementDescription;
+  readonly parts: readonly CoveringPart[];
+}): string {
+  const partNames = parts.map((part) => formatFocusElement(part.description)).join(", ");
+  return `FOCUS-COVERED route=${route} state=${state} element=${formatFocusElement(element)} parts=${partNames}`;
+}
+
+/**
+ * Reads `document.activeElement` in the page: assigns an identity mark in a page-side `WeakMap`,
+ * computes its visible box through `window.__dispatchBoxClip` (`e2e/box-clip.ts`), finds every
+ * `fixed` or `sticky` part painted above it, and checks by exact rectangle subtraction whether
+ * their union covers the whole visible box.
+ *
+ * Self-contained with no closure over this module; evaluate through `evaluateWithBoxClip`.
+ */
+export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<FocusCoverSample> {
+  const boxClip = window.__dispatchBoxClip;
+  if (boxClip === undefined) {
+    throw new Error(
+      "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
+    );
+  }
+
+  if (window.__dispatchFocusIds === undefined) {
+    window.__dispatchFocusIds = { map: new WeakMap<Element, number>(), next: 1 };
+  }
+  const registry = window.__dispatchFocusIds;
+
+  const idOf = (element: Element): number => {
+    const existing = registry.map.get(element);
+    if (existing !== undefined) return existing;
+    const assigned = registry.next++;
+    registry.map.set(element, assigned);
+    return assigned;
+  };
+
+  const escapeIdent = (value: string): string =>
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(value)
+      : value.replace(/([^\w-])/g, "\\$1");
+
+  const selectorOf = (element: Element): string => {
+    // In the page, where this function runs: DOM attribute read for naming this element's selector.
+    const testId = element.getAttribute("data-testid");
+    if (testId) return `[data-testid=${JSON.stringify(testId)}]`;
+    if (element.id) return `#${escapeIdent(element.id)}`;
+    // In the page, where this function runs: DOM attribute read for naming this element's selector.
+    const ariaLabel = element.getAttribute("aria-label");
+    const tag = element.tagName.toLowerCase();
+    if (ariaLabel) return `${tag}[aria-label=${JSON.stringify(ariaLabel)}]`;
+    const parts: string[] = [];
+    for (
+      let at: Element | null = element;
+      at !== null && at !== document.body && at !== document.documentElement;
+      at = at.parentElement
+    ) {
+      const name = at.tagName.toLowerCase();
+      if (at.id) {
+        parts.unshift(`#${escapeIdent(at.id)}`);
+        break;
+      }
+      const parent = at.parentElement;
+      if (parent === null) {
+        parts.unshift(name);
+        break;
+      }
+      const sameTag = [...parent.children].filter((child) => child.tagName === at.tagName);
+      const nth = sameTag.length > 1 ? `:nth-of-type(${sameTag.indexOf(at) + 1})` : "";
+      parts.unshift(`${name}${nth}`);
+    }
+    return parts.join(" > ") || tag;
+  };
+
+  const accessibleNameOf = (element: Element): string => {
+    // In the page, where this function runs: DOM attribute read for the element's accessible name.
+    const labelledBy = element.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const text = labelledBy
+        .trim()
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+        .filter((part) => part.length > 0)
+        .join(" ");
+      if (text.length > 0) return text.slice(0, 80);
+    }
+    // In the page, where this function runs: DOM attribute read for the element's accessible name.
+    const ariaLabel = element.getAttribute("aria-label")?.trim();
+    if (ariaLabel) return ariaLabel.slice(0, 80);
+    if (
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLTextAreaElement ||
+      element instanceof HTMLSelectElement
+    ) {
+      if (element.labels && element.labels.length > 0) {
+        const labelText = [...element.labels]
+          .map((label) => label.textContent?.trim() ?? "")
+          .filter((part) => part.length > 0)
+          .join(" ");
+        if (labelText.length > 0) return labelText.slice(0, 80);
+      }
+      if ("placeholder" in element && element.placeholder) {
+        return element.placeholder.trim().slice(0, 80);
+      }
+    }
+    // In the page, where this function runs: DOM attribute read for the element's fallback title.
+    const title = element.getAttribute("title")?.trim();
+    const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+    return (text || title || "").slice(0, 80);
+  };
+
+  const describe = (element: Element): FocusElementDescription => ({
+    tag: element.tagName.toLowerCase(),
+    role: element.getAttribute("role"),
+    name: accessibleNameOf(element),
+    selector: selectorOf(element),
+  });
+
+  const nonEmpty = (box: Edges): boolean => box.right - box.left > 0 && box.bottom - box.top > 0;
+
+  const isOpaqueBackground = (style: CSSStyleDeclaration): boolean => {
+    if (style.backgroundImage !== "none" && style.backgroundImage !== "") return true;
+    const bg = style.backgroundColor.trim();
+    if (bg === "" || bg === "transparent") return false;
+    const fn = /^[a-z-]+\(([^)]+)\)$/i.exec(bg);
+    if (fn === null) return true;
+    const body = fn[1].trim();
+    // CSS Color 4 slash syntax: rgb(... / a), oklch(... / a), oklab(... / a), color(... / a).
+    if (body.includes("/")) {
+      const alphaStr = body.split("/")[1]?.trim() ?? "1";
+      const alpha = alphaStr.endsWith("%")
+        ? Number.parseFloat(alphaStr) / 100
+        : Number.parseFloat(alphaStr);
+      return Number.isFinite(alpha) && alpha >= 1;
+    }
+    if (/^(rgba|hsla)\(/i.test(bg)) {
+      const parts = body.split(/[\s,]+/);
+      if (parts.length >= 4) {
+        const alpha = Number.parseFloat(parts[3] ?? "1");
+        return Number.isFinite(alpha) && alpha >= 1;
+      }
+    }
+    return true;
+  };
+
+  // Exact rectangle subtraction: returns the portion of `rects` not covered by `hole`.
+  const subtractRect = (rects: readonly Edges[], hole: Edges): Edges[] => {
+    const next: Edges[] = [];
+    for (const r of rects) {
+      const ix0 = Math.max(r.left, hole.left);
+      const ix1 = Math.min(r.right, hole.right);
+      const iy0 = Math.max(r.top, hole.top);
+      const iy1 = Math.min(r.bottom, hole.bottom);
+      if (ix1 <= ix0 || iy1 <= iy0) {
+        next.push(r);
+        continue;
+      }
+      // Top strip
+      if (iy0 > r.top) {
+        next.push({ top: r.top, bottom: iy0, left: r.left, right: r.right });
+      }
+      // Bottom strip
+      if (iy1 < r.bottom) {
+        next.push({ top: iy1, bottom: r.bottom, left: r.left, right: r.right });
+      }
+      // Left middle strip
+      if (ix0 > r.left) {
+        next.push({ top: iy0, bottom: iy1, left: r.left, right: ix0 });
+      }
+      // Right middle strip
+      if (ix1 < r.right) {
+        next.push({ top: iy0, bottom: iy1, left: ix1, right: r.right });
+      }
+    }
+    return next;
+  };
+
+  const overlaps = (a: Edges, b: Edges): boolean =>
+    Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+    Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+
+  const readOnce = (): FocusCoverReading => {
+    const active = document.activeElement;
+    if (
+      active === null ||
+      active === document.body ||
+      active === document.documentElement ||
+      !active.isConnected
+    ) {
+      return {
+        active: false,
+        id: null,
+        description: null,
+        visibleBox: null,
+        unseen: false,
+        covered: false,
+        parts: [],
+      };
+    }
+
+    const viewport: Edges = { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
+    const { clipOf } = boxClip.createWalk();
+    const styles = new Map<Element, CSSStyleDeclaration>();
+    const styleOf = (el: Element): CSSStyleDeclaration => {
+      let s = styles.get(el);
+      if (s === undefined) {
+        s = getComputedStyle(el);
+        styles.set(el, s);
+      }
+      return s;
+    };
+
+    const clippedVisible = (rect: Edges, owner: Element): Edges => {
+      const byViewport = boxClip.cut(rect, viewport);
+      const byOverflow = boxClip.cut(byViewport, clipOf(owner, null));
+      return boxClip.clipByInsets(byOverflow, owner, null);
+    };
+
+    const activeRect = active.getBoundingClientRect();
+    const visibleBox = clippedVisible(activeRect, active);
+    const id = idOf(active);
+    const description = describe(active);
+
+    if (!nonEmpty(visibleBox)) {
+      return {
+        active: true,
+        id,
+        description,
+        visibleBox,
+        unseen: true,
+        covered: false,
+        parts: [],
+      };
+    }
+
+    // Helper: checks if an element or any ancestor has `display: none` or `opacity: 0`.
+    const hiddenOpacityCache = new Map<Element, boolean>();
+    const hasZeroOpacityOrDisplayNone = (el: Element | null): boolean => {
+      if (el === null) return false;
+      const known = hiddenOpacityCache.get(el);
+      if (known !== undefined) return known;
+      const style = styleOf(el);
+      const hidden =
+        style.display === "none" ||
+        Number.parseFloat(style.opacity) === 0 ||
+        hasZeroOpacityOrDisplayNone(el.parentElement);
+      hiddenOpacityCache.set(el, hidden);
+      return hidden;
+    };
+
+    // Top-layer detection: modal dialogs (`:modal`) and open popovers (`:popover-open`).
+    const isTopLayer = (el: Element): boolean => {
+      try {
+        return el.matches(":modal, :popover-open");
+      } catch {
+        try {
+          return el.matches(":modal");
+        } catch {
+          return false;
+        }
+      }
+    };
+
+    const topLayerRootOf = (el: Element): Element | null => {
+      let highest: Element | null = null;
+      for (let at: Element | null = el; at !== null; at = at.parentElement) {
+        if (isTopLayer(at)) highest = at;
+      }
+      return highest;
+    };
+
+    const isFlexOrGridChild = (el: Element): boolean => {
+      const parent = el.parentElement;
+      if (parent === null) return false;
+      const d = styleOf(parent).display;
+      return d === "flex" || d === "inline-flex" || d === "grid" || d === "inline-grid";
+    };
+
+    const numericZIndex = (el: Element, style: CSSStyleDeclaration): number | null => {
+      const z = style.zIndex;
+      if (z === "auto" || z === "") return null;
+      if (style.position === "static" && !isFlexOrGridChild(el)) return null;
+      const parsed = Number.parseInt(z, 10);
+      return Number.isNaN(parsed) ? null : parsed;
+    };
+
+    // Whether `el` establishes a CSS stacking context (CSS 2.1 + CSS Compositing/Transforms/etc.).
+    const createsStackingContext = (el: Element): boolean => {
+      if (el === document.documentElement) return true;
+      const style = styleOf(el);
+      if (style.position === "fixed" || style.position === "sticky") return true;
+      if (numericZIndex(el, style) !== null) return true;
+      if (Number.parseFloat(style.opacity) < 1) return true;
+      if (style.isolation === "isolate") return true;
+      if (style.mixBlendMode !== "normal") return true;
+      if (style.clipPath !== "none") return true;
+      if (style.mask !== "none" && style.mask !== "" && style.maskImage !== "none") return true;
+      if (boxClip.holdsFixed(style)) return true;
+      return false;
+    };
+
+    // Returns the chain of stacking-context nodes from root down to the element's own
+    // stacking-context entry (each item carries its element and its effective numeric z-index).
+    const stackingChain = (el: Element): Element[] => {
+      const chain: Element[] = [];
+      for (let at: Element | null = el; at !== null; at = at.parentElement) {
+        if (at === el || createsStackingContext(at)) {
+          chain.push(at);
+        }
+      }
+      chain.reverse();
+      return chain;
+    };
+
+    const isAfterInDocument = (a: Element, b: Element): boolean => {
+      const rel = b.compareDocumentPosition(a);
+      return (rel & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    };
+
+    // Whether `part` paints above `target` strictly by CSS paint order (never hit-testing).
+    const paintsAbove = (part: Element, target: Element): boolean => {
+      const partTop = topLayerRootOf(part);
+      const targetTop = topLayerRootOf(target);
+      if (partTop !== targetTop) {
+        if (targetTop !== null && partTop === null) return false;
+        if (partTop !== null && targetTop === null) return true;
+        if (partTop !== null && targetTop !== null) {
+          // Both in distinct top-layer elements: later one in DOM/open order paints above.
+          return isAfterInDocument(partTop, targetTop);
+        }
+      }
+
+      const chainA = stackingChain(part);
+      const chainB = stackingChain(target);
+      const len = Math.min(chainA.length, chainB.length);
+      let diverge = 0;
+      while (diverge < len && chainA[diverge] === chainB[diverge]) {
+        diverge++;
+      }
+
+      // One element is an ancestor of the other in the stacking chain.
+      if (diverge === len) {
+        // Since we already excluded `part.contains(target)`, if one is ancestor of the other,
+        // `target` is an ancestor of `part` (`chainB` is shorter, `target` is `chainB[len - 1]`).
+        // A descendant `part` inside `target` paints above `target`'s background/border unless
+        // `part` has a negative z-index within `target`'s stacking context (which paints behind
+        // `target`'s content, or behind `target` itself if `target` doesn't form a stacking context).
+        const childInTarget = chainA[diverge];
+        if (childInTarget !== undefined) {
+          const z = numericZIndex(childInTarget, styleOf(childInTarget));
+          if (z !== null && z < 0) return false;
+        }
+        return true;
+      }
+
+      const nodeA = chainA[diverge];
+      const nodeB = chainB[diverge];
+      if (nodeA === undefined || nodeB === undefined) return false;
+
+      const styleA = styleOf(nodeA);
+      const styleB = styleOf(nodeB);
+      const zA = numericZIndex(nodeA, styleA);
+      const zB = numericZIndex(nodeB, styleB);
+      const effZA = zA ?? 0;
+      const effZB = zB ?? 0;
+      if (effZA !== effZB) return effZA > effZB;
+
+      // Same effective z-index (0): positioned / stacking-context layer paints above in-flow
+      // non-positioned layer (CSS 2.1 Appendix E painting order). Check whether a non-stacking-
+      // context positioned ancestor (position != static, z-index: auto) sits between the common
+      // stacking context and `nodeA`/`nodeB`.
+      const commonContext = diverge > 0 ? (chainA[diverge - 1] ?? null) : null;
+      const positionedAnchor = (node: Element): Element | null => {
+        let anchor: Element | null = null;
+        for (
+          let at: Element | null = node;
+          at !== null && at !== commonContext;
+          at = at.parentElement
+        ) {
+          const s = styleOf(at);
+          if (
+            s.position !== "static" ||
+            numericZIndex(at, s) !== null ||
+            createsStackingContext(at)
+          ) {
+            anchor = at;
+          }
+        }
+        return anchor;
+      };
+      const anchorA = positionedAnchor(nodeA);
+      const anchorB = positionedAnchor(nodeB);
+      if ((anchorA !== null) !== (anchorB !== null)) return anchorA !== null;
+      if (anchorA !== null && anchorB !== null && anchorA !== anchorB) {
+        return isAfterInDocument(anchorA, anchorB);
+      }
+
+      return isAfterInDocument(nodeA, nodeB);
+    };
+
+    // Collects the clipped drawn boxes of a fixed/sticky `part`.
+    const drawnBoxesOf = (part: Element): Edges[] => {
+      const partStyle = styleOf(part);
+      if (isOpaqueBackground(partStyle)) {
+        const box = clippedVisible(part.getBoundingClientRect(), part);
+        return nonEmpty(box) ? [box] : [];
+      }
+
+      const boxes: Edges[] = [];
+      const walk = (node: Element): void => {
+        if (node !== part) {
+          const s = styleOf(node);
+          if (s.display === "none" || Number.parseFloat(s.opacity) === 0) return;
+          const visible = s.visibility !== "hidden" && s.visibility !== "collapse";
+          if (visible) {
+            const tag = node.tagName.toLowerCase();
+            if (
+              isOpaqueBackground(s) ||
+              tag === "img" ||
+              tag === "svg" ||
+              tag === "canvas" ||
+              tag === "video"
+            ) {
+              const box = clippedVisible(node.getBoundingClientRect(), node);
+              if (nonEmpty(box)) boxes.push(box);
+              // An opaque element already covers its own whole box; its children cannot add
+              // opaque area outside it unless they overflow, so still walk children.
+            }
+          }
+        }
+        const nodeStyle = styleOf(node);
+        const nodeVisible =
+          nodeStyle.visibility !== "hidden" && nodeStyle.visibility !== "collapse";
+        for (const child of node.childNodes) {
+          if (child.nodeType === Node.TEXT_NODE) {
+            if (!nodeVisible) continue;
+            if ((child.textContent ?? "").trim().length === 0) continue;
+            const range = document.createRange();
+            range.selectNodeContents(child);
+            for (const rect of range.getClientRects()) {
+              const clipped = clippedVisible(rect, node);
+              if (nonEmpty(clipped)) boxes.push(clipped);
+            }
+          } else if (child.nodeType === Node.ELEMENT_NODE) {
+            walk(child as Element);
+          }
+        }
+      };
+
+      walk(part);
+      return boxes;
+    };
+
+    const coveringParts: CoveringPart[] = [];
+    let remaining: Edges[] = [visibleBox];
+
+    for (const candidate of document.querySelectorAll("*")) {
+      if (candidate === active) continue;
+      if (candidate.contains(active)) continue;
+      const style = styleOf(candidate);
+      const pos = style.position;
+      if (pos !== "fixed" && pos !== "sticky") continue;
+      if (style.visibility === "hidden" || style.visibility === "collapse") continue;
+      if (hasZeroOpacityOrDisplayNone(candidate)) continue;
+      if (!paintsAbove(candidate, active)) continue;
+
+      const boxes = drawnBoxesOf(candidate).filter((box) => overlaps(box, visibleBox));
+      if (boxes.length === 0) continue;
+
+      coveringParts.push({
+        description: describe(candidate),
+        position: pos,
+        boxes,
+      });
+      for (const box of boxes) {
+        remaining = subtractRect(remaining, box);
+      }
+    }
+
+    const covered = remaining.length === 0;
+    return {
+      active: true,
+      id,
+      description,
+      visibleBox,
+      unseen: false,
+      covered,
+      parts: coveringParts,
+    };
+  };
+
+  const waitFrames = async (count: number): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let seen = 0;
+    const tick = () => (++seen >= count ? resolve() : requestAnimationFrame(tick));
+    requestAnimationFrame(tick);
+    await promise;
+  };
+
+  const recheckMs = options?.recheckMs;
+  if (recheckMs !== undefined && recheckMs > 0) {
+    const start = performance.now();
+    let latest = readOnce();
+    if (!latest.active || !latest.covered) {
+      return { reading: latest, settled: true, stayedCovered: false };
+    }
+    while (performance.now() - start < recheckMs) {
+      await waitFrames(1);
+      latest = readOnce();
+      if (!latest.active || !latest.covered) {
+        return { reading: latest, settled: true, stayedCovered: false };
+      }
+    }
+    return { reading: latest, settled: true, stayedCovered: true };
+  }
+
+  const settleFrames = options?.settleFrames;
+  if (settleFrames !== undefined && settleFrames > 0) {
+    const first = readOnce();
+    await waitFrames(settleFrames);
+    const second = readOnce();
+    const signature = (r: FocusCoverReading): string =>
+      JSON.stringify({
+        active: r.active,
+        id: r.id,
+        unseen: r.unseen,
+        covered: r.covered,
+        visibleBox:
+          r.visibleBox === null
+            ? null
+            : {
+                top: Math.round(r.visibleBox.top),
+                bottom: Math.round(r.visibleBox.bottom),
+                left: Math.round(r.visibleBox.left),
+                right: Math.round(r.visibleBox.right),
+              },
+        parts: r.parts.map((p) => p.description.selector),
+      });
+    return {
+      reading: second,
+      settled: signature(first) === signature(second),
+      stayedCovered: second.covered,
+    };
+  }
+
+  const reading = readOnce();
+  return { reading, settled: true, stayedCovered: reading.covered };
+}
+
+/** Reads `document.activeElement` through `readFocusCover` until two readings two animation
+ *  frames apart agree, bounded by Playwright's expect timeout. When `witness` is provided, also
+ *  checks whether `witness` is still visible so a closed menu/picker stops the walk cleanly. */
+async function readSettledFocus(
+  page: Page,
+  witness?: Locator
+): Promise<{ readonly reading: FocusCoverReading; readonly witnessVisible: boolean }> {
+  let latest: FocusCoverReading | undefined;
+  let witnessVisible = true;
+  await expect
+    .poll(
+      async () => {
+        if (witness !== undefined) {
+          const firstVisible = await witness.isVisible();
+          if (!firstVisible) {
+            const sample = await evaluateWithBoxClip(page, readFocusCover, { settleFrames: 2 });
+            const secondVisible = await witness.isVisible();
+            if (!secondVisible) {
+              latest = sample.reading;
+              witnessVisible = false;
+              return true;
+            }
+            return false;
+          }
+        }
+        const sample = await evaluateWithBoxClip(page, readFocusCover, { settleFrames: 2 });
+        if (witness !== undefined && !(await witness.isVisible())) {
+          return false;
+        }
+        latest = sample.reading;
+        witnessVisible = true;
+        return sample.settled;
+      },
+      { message: "focus cover reading did not settle across two animation frames" }
+    )
+    .toBe(true);
+  if (latest === undefined) {
+    throw new Error("focus cover reading never produced a reading");
+  }
+  return { reading: latest, witnessVisible };
+}
+
+/** Inserts a temporary focus sentinel at the start of `body`, focuses it, scrolls to the top,
+ *  presses Tab once, and removes the sentinel, resetting the sequential focus navigation starting
+ *  point to the very beginning of the page. */
+async function tabFromPageStart(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const sentinel = document.createElement("span");
+    sentinel.tabIndex = -1;
+    sentinel.setAttribute("data-dispatch-focus-sentinel", "true");
+    sentinel.style.cssText =
+      "position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none;";
+    document.body.prepend(sentinel);
+    sentinel.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  });
+  try {
+    await page.keyboard.press("Tab");
+  } finally {
+    await page.evaluate(() => {
+      for (const node of document.querySelectorAll("[data-dispatch-focus-sentinel]")) {
+        node.remove();
+      }
+    });
+  }
+}
+
+/**
+ * Walks keyboard focus through `page` with Tab up to `bound` presses (`FOCUS_BOUND` by default).
+ *
+ * - On a settled page (no `witness`), or when a state left focus outside `witness`, resets focus
+ *   to the top of `body` with a temporary sentinel before the first Tab.
+ * - When `witness` is given and focus is already inside `witness`, starts from that focused
+ *   element without disturbing it (moving focus out of a menu or picker closes it).
+ * - Rechecks every covered reading on every animation frame for `COVER_RECHECK_MS` (500 ms),
+ *   counting only covers that persist throughout, and prints a `FOCUS-COVERED` line for each.
+ * - Stops when focus leaves the page (`body` or none), returns to an already-seen element by
+ *   identity (staying on the same element, such as a date input's segments, is not a return),
+ *   when `witness` closes, or at `bound`.
+ */
+export async function walkFocus(
+  page: Page,
+  options: WalkFocusOptions = {}
+): Promise<WalkFocusResult> {
+  const bound = options.bound ?? FOCUS_BOUND;
+  const witness = options.witness;
+  const route = options.route ?? "page";
+  const state = options.state ?? "settled";
+
+  const seenIds = new Set<number>();
+  const elements: FocusElementDescription[] = [];
+  const covered: CoveredFocusEntry[] = [];
+  const unseen: UnseenFocusEntry[] = [];
+
+  let presses = 0;
+  let lastId: number | null = null;
+  let startedFromWitness = false;
+
+  if (witness !== undefined) {
+    // Wait until the witness and focus have settled before deciding whether focus started inside
+    // the witness, rather than branching on a single-instant probe.
+    await expect
+      .poll(
+        async () => {
+          const visible = await witness.isVisible();
+          if (!visible) return true;
+          const inside = await witness.evaluate((el) => el.contains(document.activeElement));
+          startedFromWitness = inside;
+          return true;
+        },
+        { message: "reading whether initial focus lies inside the state's witness" }
+      )
+      .toBe(true);
+  }
+
+  const recordReading = async (reading: FocusCoverReading): Promise<FocusStopReason | null> => {
+    if (!reading.active || reading.id === null || reading.description === null) {
+      return "left the page";
+    }
+    if (reading.id === lastId) {
+      // Focus stayed on the same element (for example, moving between segments of a date input):
+      // neither a new element nor a return.
+      return null;
+    }
+    if (seenIds.has(reading.id)) {
+      return "came back";
+    }
+    seenIds.add(reading.id);
+    lastId = reading.id;
+    elements.push(reading.description);
+
+    if (reading.unseen) {
+      unseen.push({ id: reading.id, element: reading.description });
+      return null;
+    }
+
+    if (reading.covered) {
+      // Every covered reading is rechecked on each animation frame for `COVER_RECHECK_MS`,
+      // independent of earlier covers in the walk, so transient timed cards do not count.
+      const recheck = await evaluateWithBoxClip(page, readFocusCover, {
+        recheckMs: COVER_RECHECK_MS,
+      });
+      if (
+        recheck.stayedCovered &&
+        recheck.reading.active &&
+        recheck.reading.description !== null &&
+        recheck.reading.visibleBox !== null
+      ) {
+        const entry: CoveredFocusEntry = {
+          id: reading.id,
+          element: recheck.reading.description,
+          visibleBox: recheck.reading.visibleBox,
+          parts: recheck.reading.parts,
+        };
+        covered.push(entry);
+        console.log(
+          focusCoveredLine({
+            route,
+            state,
+            element: entry.element,
+            parts: entry.parts,
+          })
+        );
+      }
+    }
+
+    return null;
+  };
+
+  if (startedFromWitness) {
+    const initial = await readSettledFocus(page, witness);
+    if (!initial.witnessVisible) {
+      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
+    }
+    const stop = await recordReading(initial.reading);
+    if (stop !== null) {
+      return { presses, focused: elements.length, stop, covered, unseen, elements };
+    }
+  } else {
+    presses++;
+    await tabFromPageStart(page);
+    const first = await readSettledFocus(page, witness);
+    if (witness !== undefined && !first.witnessVisible) {
+      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
+    }
+    const stop = await recordReading(first.reading);
+    if (stop !== null) {
+      return { presses, focused: elements.length, stop, covered, unseen, elements };
+    }
+  }
+
+  while (presses < bound) {
+    presses++;
+    await page.keyboard.press("Tab");
+    const step = await readSettledFocus(page, witness);
+    if (witness !== undefined && !step.witnessVisible) {
+      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
+    }
+    const stop = await recordReading(step.reading);
+    if (stop !== null) {
+      return { presses, focused: elements.length, stop, covered, unseen, elements };
+    }
+  }
+
+  return { presses, focused: elements.length, stop: "bound", covered, unseen, elements };
+}
