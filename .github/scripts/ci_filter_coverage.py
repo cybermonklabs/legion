@@ -372,7 +372,9 @@ def called_job_owners(callers: list, name: str) -> list:
     """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
     job calls runs every job of it under that one. A file several call runs a job named for one of
     them under that one alone, since its `if:` admits only that caller's CALLER_INPUT
-    (check_called_jobs holds both halves of that), and any other job under every caller."""
+    (check_called_jobs holds both halves of that), and any other job under every caller. Each job
+    a caller runs, but one whose `permissions:` grant `id-token: write`, ends with the ci-ok report
+    step under that caller's id (check_ci_ok)."""
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
@@ -2797,7 +2799,9 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls
-    a workflow must hand that workflow `ci-ok-changes` for its job's report step. Each
+    a workflow must hand that workflow `ci-ok-changes`, and each job of that workflow it runs
+    must end with the report step under its id, but a job whose `permissions:` grant
+    `id-token: write`, which runs no script of its own. Each
     REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, or for
     a MERGE_GROUP_CHECKS name the one merge_group_check_name gives it, no
     other job carries it or a name expression that can evaluate to it, VERDICT_JOB's reconcile
@@ -2812,7 +2816,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
     one the report step of the called file names. What that called file owes is checked from here
     all the same, through the caller's `uses:`, read out of the document set main() loaded: the
-    report step below."""
+    report step that ends each of its jobs the caller runs (called_job_owners), below."""
     # Imported here, not at the top: the harnesses that copy this module into a tree of their own
     # run no check of ci.yaml's verdict and copy no reader of its classes.
     import ci_ok_classes
@@ -2984,27 +2988,43 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             # jobs call holds one job per caller, each reporting under its own caller's id.
             called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
                            if job_id in called_job_owners(callers, name)}
-            # The job that reports is the called workflow's job whose last step is the report:
-            # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (docs-site.yaml's input, worker-image.yaml's event). Its `job:` is the
-            # caller's id, written out or read from an input this caller passes it, which is how
-            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
+            # Each of them ends with the report step: always() first, so it runs after a failed
+            # step too, and ended only by the call's own condition (docs-site.yaml's input,
+            # worker-image.yaml's event). Its `job:` is the caller's id, written out or read from an
+            # input this caller passes it, which is how each job of dispatch-browser.yaml reports
+            # for whichever of its callers ran it. A job whose `permissions:` grant
+            # `id-token: write` (write-all among them) carries none: such a job runs no script of
+            # its own (.github/scripts/check-release-credentials.sh), and the VERDICT_JOB job still
+            # judges its failure at the end of the run.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:
                 named = CALLER_VALUE.fullmatch(value.strip())
                 return str(passed.get(named.group(1), "")) if named else value
 
-            reports = [((j or {}).get("steps") or [])[-1] for j in called_jobs.values() if (j or {}).get("steps")]
-            if not any(s.get("uses") == REPORT_ACTION and str(s.get("if", "")).startswith("always()")
-                       and reported_job(str((s.get("with") or {}).get("job", ""))) == job_id
-                       and str((s.get("with") or {}).get("changes", "")) == "${{ inputs.ci-ok-changes }}"
-                       and str((s.get("with") or {}).get("job-status", "")) == REPORT_STATUS for s in reports):
-                problems.append(error(WORKFLOW, f"{job['uses']}, which job {job_id} calls, has no job "
-                                                f"whose last step is `uses: {REPORT_ACTION}` with an `if:` that starts with "
-                                                f"`always()`, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
-                                                f"`job-status: {REPORT_STATUS}`, so a merge-group run {job_id}'s own result "
-                                                f"decides gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
+            if not called_jobs:
+                problems.append(error(WORKFLOW, f"{job['uses']}, which job {job_id} calls, holds no job {job_id} "
+                                                f"runs, so none ends with `uses: {REPORT_ACTION}` and a merge-group run "
+                                                f"{job_id}'s own result decides gets no failing ci-ok until the "
+                                                f"{VERDICT_JOB} job has waited for every other job of the run"))
+            for called_name, called_job in called_jobs.items():
+                called_job = called_job or {}
+                granted = called_job.get("permissions")
+                if granted == "write-all" or (isinstance(granted, dict) and granted.get("id-token") == "write"):
+                    continue
+                steps = called_job.get("steps") or []
+                last = steps[-1] if steps and isinstance(steps[-1], dict) else {}
+                given = last.get("with") or {}
+                if not (last.get("uses") == REPORT_ACTION and str(last.get("if", "")).startswith("always()")
+                        and reported_job(str(given.get("job", ""))) == job_id
+                        and str(given.get("changes", "")) == "${{ inputs.ci-ok-changes }}"
+                        and str(given.get("job-status", "")) == REPORT_STATUS):
+                    problems.append(error(path, f"{path}'s job {called_name}, which job {job_id} runs, does not end "
+                                                f"with `uses: {REPORT_ACTION}` with an `if:` that starts with `always()`, "
+                                                f"`job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
+                                                f"`job-status: {REPORT_STATUS}`, and its `permissions:` grant no "
+                                                f"`id-token: write`, so a merge-group run {job_id}'s own result decides "
+                                                f"gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
                                                 f"other job of the run"))
             continue
         steps = job.get("steps") or []

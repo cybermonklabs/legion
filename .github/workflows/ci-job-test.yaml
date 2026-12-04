@@ -134,11 +134,12 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"gh_read_test"')
         run: .github/scripts/gh-read.test.sh
 
-      # The merge job's two reads of its own run, driven under a stand-in gh: the attempt route
-      # the jobs read takes, the retry ladder's attempts and the waits between them, and the two
-      # refusal messages are checked here rather than on a runner against GitHub. Its negative
-      # control traces the drive with strace, which this job's ubuntu-24.04-arm image carries; the
-      # harness refuses by name on an image without it.
+      # The browser suite's reads of its own run, driven under a stand-in gh: the jobs read that
+      # each report job and each leg's comparison of row ids make, and the artifacts read of each
+      # leg's two checks. The attempt route the jobs read takes, the retry ladder's attempts and
+      # the waits between them, and the refusal messages are checked here rather than on a runner
+      # against GitHub. Its negative control traces the drive with strace, which this job's
+      # ubuntu-24.04-arm image carries; the harness refuses by name on an image without it.
       - name: Test the browser lane's run reads
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_run_reads_test"')
         run: .github/scripts/dispatch-browser-run-reads.test.sh
@@ -387,10 +388,11 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"fetch_depth_if_shallow_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
 
-      # The attempt selection dispatch-browser.yaml's merge job runs over the legs' blob
-      # artifacts. A run holds every attempt's artifacts, so the newest of each leg has to be
-      # chosen or a re-run is judged on the attempt it replaced; these are the assertions that
-      # hold that, and they belong here beside ci-ok's, which choose an attempt the same way.
+      # The attempt selection the report action (.github/actions/dispatch-browser-report) runs
+      # over the legs' blob artifacts. A run holds every attempt's artifacts, so the newest of each
+      # leg has to be chosen or a re-run is reported on the attempt it replaced; these are the
+      # assertions that hold that, and they belong here beside ci-ok's, which choose an attempt the
+      # same way.
       - name: Test the browser lane's blob attempt selection
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_latest_blobs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
@@ -402,13 +404,40 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_fetch_binaries_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
 
-      # Reading one of dispatch-browser.yaml's merge job, run through that job's own call over
-      # fixture blob directories and a stand-in for its jobs read: what it says of the legs for
-      # each way its download and selection steps can end, a download that never ran among them,
-      # which it once reported as legs that sent no blob (run 44754426131, attempt 1).
+      # Reading one of the report action, run through the action's own call over fixture blob
+      # directories and the jobs list the report job's step "Read this run's jobs" writes: what it
+      # says of the legs for each way the download and selection steps can end, a download that
+      # never ran among them, which it once reported as legs that sent no blob (run 44754426131,
+      # attempt 1).
       - name: Test the browser lane's reading of its rows
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_reading_rows_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-reading-rows.test.sh .github/scripts/dispatch-browser-reading-rows.test.sh
+
+      # Where the workflows put the browser suite's checks and its report: every caller of
+      # dispatch-browser.yaml has a report job that no verdict waits for, each shard and alone leg
+      # ends with its own check, the comparison of the shard legs' row ids and the ci-ok report,
+      # and no failure of a leg can leave it green; over this tree's workflows and actions, and over
+      # copies of them with one change planted in each.
+      - name: Test the browser suite's legs and report jobs as the workflows lay them out
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_layout_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-layout.test.sh .github/scripts/dispatch-browser-layout.test.sh
+
+      # The two checks each shard and alone leg ends with, over captured jobs, artifacts and
+      # Playwright blob reports under a stand-in gh: its own blob report, row lists and count, read
+      # with the real bunx playwright merge-reports of the install above, and the comparison of
+      # the shard legs' row ids through the real leg-rows.ts; and the suite scripts' exit on a
+      # failed row, under a stand-in bunx.
+      - name: Test the browser legs' own check and their comparison of row ids (a stand-in gh)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_leg_check_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-leg-check.test.sh .github/scripts/dispatch-browser-leg-check.test.sh
+
+      # The report job's step "Read this run's jobs" and the report action's four readings, each
+      # through its own run: line, over a captured jobs answer under a stand-in gh and Playwright
+      # blob reports: readings one and three read the list that step wrote, and a refused read
+      # stops neither.
+      - name: Test the browser report's read of its run's jobs and its readings (a stand-in gh)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_report_readings_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-report-readings.test.sh .github/scripts/dispatch-browser-report-readings.test.sh
 
       # The memory and CPU sampler dispatch-browser.yaml's two browser steps run, over fixture
       # sample files: its two readings are pure functions of those files, so the numbers and the

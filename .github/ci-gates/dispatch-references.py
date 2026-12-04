@@ -8,8 +8,15 @@
 EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references job, a pull-request preview of the reference rows that is outside ci-ok (CI_OK_EXEMPT) and so gates no merge; its filter names the eleven spec files and what they test, less than the job reads on purpose, and the dispatch_browser gate, whose full lane the merge queue runs, holds every read of those rows", [
     # why: .github/ci-notes/ci.md#dispatch_references-the-workflow-that-holds-the-lanes-jobs-and-the-script-that-holds-its-spec-files
     '.github/workflows/dispatch-browser.yaml',
+    '.github/actions/dispatch-browser-report/action.yml',
     '.github/scripts/dispatch-browser-shard-suite.sh',
+    '.github/scripts/dispatch-browser-leg-check.sh',
+    '.github/scripts/dispatch-browser-run-reads.sh',
+    '.github/scripts/dispatch-browser-merge-reports.sh',
     '.github/scripts/dispatch-browser-reading-rows.sh',
+    '.github/scripts/dispatch-browser-reading-flake-rate.sh',
+    '.github/scripts/dispatch-browser-reading-leg-exits.sh',
+    '.github/scripts/dispatch-browser-reading-row-durations.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
     '.github/scripts/dispatch-browser-fetch-artifact.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share

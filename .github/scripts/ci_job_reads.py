@@ -476,15 +476,33 @@ def at_docs(step):
 BROWSER_JOB = "dispatch-browser"
 BROWSER_PR_JOB = "dispatch-browser-pr"
 BROWSER_BINARIES, BROWSER_SHARD = "binaries", "shard"
-BROWSER_ALONE, BROWSER_MP, BROWSER_MERGE = "alone", "multiprocess", "merge"
+BROWSER_ALONE, BROWSER_MP = "alone", "multiprocess"
 BROWSER_EMBEDDER = "embedder"
 BROWSER_VISUAL = "visual"
 BROWSER_DASHBOARD = "dashboard"
 BROWSER_SITE_SELF = reads((BROWSER_SITE, "the browser suite reads the definition of the steps it runs"))
+# The two steps each shard and alone leg of dispatch-browser.yaml ends with before its ci-ok
+# report, both running .github/scripts/dispatch-browser-leg-check.sh: the leg's own check of its
+# blob report and row lists, and the comparison of every shard leg's row ids.
+BROWSER_OWN_CHECK_STEP = "Check this leg's own blob report and row lists"
+BROWSER_ROWS_STEP = "Compare the shard legs' row ids"
+# The report of each browser call, which no verdict waits for: ci.yaml's job `<caller>-report`
+# (browser_report_job) reads this run's jobs in a step of its own, then runs the report action,
+# whose steps download, select and merge the legs' blob reports and run the four readings. at()
+# cites a step of a workflow's job, so a why names a step of the action by its token instead.
+BROWSER_REPORT_READ_STEP = "Read this run's jobs"
+BROWSER_REPORT_ACTION = ".github/actions/dispatch-browser-report/action.yml"
+BROWSER_REPORT_USES = "./.github/actions/dispatch-browser-report"
 
 
 def at_browser(step, job=BROWSER_SHARD):
     return at(job, step, BROWSER_SITE)
+
+
+def browser_report_job(job):
+    """The ci.yaml job that makes the report of browser call `job`: `<job>-report`, which needs
+    that call."""
+    return f"{job}-report"
 
 
 CONTRACTS_SRC = "packages/contracts/src/**"
@@ -2706,15 +2724,6 @@ BROWSER_MP_SIGNIN = "Browser-test a sign-in across two server processes"
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
 BROWSER_MP_BUILD = "Build the Dispatch server"
 BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
-BROWSER_MERGE_STEP = "Merge the legs' blob reports into one report"
-BROWSER_SELECT_STEP = "Take the newest attempt of each leg's blob report"
-BROWSER_READ_ONE_STEP = "Reading one, the rows"
-# The merge job's three other readings and its verdict, each a step running a script of its own.
-BROWSER_READ_TWO_STEP = "Reading two, the flake rate"
-BROWSER_READ_THREE_STEP = "Reading three, the leg exits with no failed row"
-BROWSER_READ_FOUR_STEP = "Reading four, the row durations"
-BROWSER_VERDICT_STEP = "Fail when a leg failed or the merged report holds a failed row"
-BROWSER_BLOBS_REFUSED_STEP = "Report a refused blob download as a refused read"
 BROWSER_PG_STEP = "Read the lanes' PostgreSQL and time its provider"
 BROWSER_WAIT_STORE_STEP = "Wait for the S3-compatible server"
 BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
@@ -2888,11 +2897,15 @@ def browser_gate(filter, job):
     same file, whose jobs carry ids of their own rather than one named for any caller, so each job
     of it runs under every caller (ci_filter_coverage.called_job_owners) and each gate reads all
     of it, the jobs a lane skips by its `lane` input among them: which jobs run is a literal each
-    caller passes, not a gate."""
+    caller passes, not a gate. Each call's report job (browser_report_job) has no gate of its own:
+    it runs after its caller whatever the change, so this gate reads the files that job reads too,
+    and a change to one of them alone selects the call that starts it."""
     # The browser suite, every row of it: the binaries job, the shard legs, the three `-alone`
-    # projects and the bus project's leg, the two-process job, the visual job and the merge job,
-    # all in dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
-    # dispatch-references jobs and the nightly call (at_browser cites their steps).
+    # projects and the bus project's leg, the two-process job and the visual job, all in
+    # dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
+    # dispatch-references jobs and the nightly call (at_browser cites their steps); and each call's
+    # report, the report job browser_report_job names and the report action that job runs (at()
+    # cites the job's steps, and a token in a why the action's).
     #
     # ci_filter_coverage.py's check_table reads a gate whose ci.yaml job calls a local workflow
     # over the jobs of that workflow, so dispatch-browser.yaml's go commands, `env:` blocks and
@@ -2901,9 +2914,9 @@ def browser_gate(filter, job):
     # ENV_ALLOWED, or a `shell:`, in either job or in the file around it drops that step out of
     # the check's reduction, which then counts it as reading every Go file of the repository.
     # The gate keeps `workflow=CI`, as the docs gate does and for the same reason:
-    # dispatch-browser.yaml carries job ids of its own (binaries, shard, alone, multiprocess,
-    # merge) rather than one named for the caller, so ci.yaml is the file that holds a job named
-    # for the caller, and each citation names the browser job it is in.
+    # dispatch-browser.yaml carries job ids of its own (binaries, dashboard, shard, alone,
+    # multiprocess, embedder, visual) rather than one named for the caller, so ci.yaml is the file
+    # that holds a job named for the caller, and each citation names the browser job it is in.
     #
     # This gate lists no script Run, and cannot: a Run pinned to a script's text is reduced only
     # where nothing around the ci.yaml job can move what the script compiles, and around_job
@@ -2918,6 +2931,12 @@ def browser_gate(filter, job):
     # ./cmd/dev-oidc-issuer, which that first entry names. No job's e2e/harness-postgres.ts runs
     # a go command in CI: each job that starts stacks there hands it the connection limit that
     # a pinned step below reads.
+    report = browser_report_job(job)
+    # The four steps that end each shard and alone leg before its ci-ok report, and the step of
+    # this call's report job that runs the report action, which the whys below cite.
+    leg_checks = (f"{at_browser(BROWSER_OWN_CHECK_STEP)}, {at_browser(BROWSER_OWN_CHECK_STEP, BROWSER_ALONE)}, "
+                  f"{at_browser(BROWSER_ROWS_STEP)} and {at_browser(BROWSER_ROWS_STEP, BROWSER_ALONE)}")
+    report_action = at(report, BROWSER_REPORT_USES, CI)
     gate_ = gate(filter, job, exact=[
         # The commands the shard and alone jobs' scripts run, built once in the binaries job and
         # downloaded by both: those the shard and alone jobs built before those jobs moved into a
@@ -2958,8 +2977,11 @@ def browser_gate(filter, job):
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
-         f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, and "
-         f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} merges their reports, in packages/dispatch"),
+         f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, "
+         f"{leg_checks} read each leg's own blob report through its Playwright and compare the shard "
+         "legs' row ids through e2e/tools/leg-rows.ts, and "
+         "`.github/actions/dispatch-browser-report/action.yml#Merge the legs' blob reports into one report`, "
+         f"which {report_action} runs, merges their reports, in packages/dispatch"),
         ("packages/proof-editor/**", "`packages/dispatch/web/vite.config.ts#@legion/proof-editor` and `packages/dispatch/web/vite.config.ts#proof-sdk-upstream/src` aliases (build:web)"),
         # packages/contracts/src is no read of this table's either: the filter's listed block holds
         # the modules dispatch_ui's tsc programs compile and the dispatch command's bundle loads,
@@ -2990,17 +3012,24 @@ def browser_gate(filter, job):
         (".github/scripts/dispatch-browser-postgres.sh",
          f"{at_browser(BROWSER_PG_STEP)} and {at_browser(BROWSER_PG_STEP, BROWSER_ALONE)} "
          "run it for the reading of the image's PostgreSQL their stacks start"),
-        (".github/scripts/dispatch-browser-latest-blobs.sh", at_browser(BROWSER_SELECT_STEP, BROWSER_MERGE)),
+        (".github/scripts/dispatch-browser-latest-blobs.sh",
+         "`.github/actions/dispatch-browser-report/action.yml#Take the newest attempt of each leg's blob report` "
+         f"runs it, in the report action {report_action} runs"),
         (".github/scripts/dispatch-browser-fetch-artifact.sh",
          f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
                      (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
-         + " retry the dashboard when the first download did not complete"),
+         + " retry the dashboard when the first download did not complete; and "
+         "`.github/scripts/dispatch-browser-leg-check.sh#$script_dir/dispatch-browser-fetch-artifact.sh` "
+         f"downloads each shard leg's rows artifact through it, in {at_browser(BROWSER_ROWS_STEP)} and "
+         f"{at_browser(BROWSER_ROWS_STEP, BROWSER_ALONE)}"),
         (".github/scripts/dispatch-browser-run-reads.sh",
-         f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "
-         f"own attempt's jobs, and {at_browser(BROWSER_BLOBS_REFUSED_STEP, BROWSER_MERGE)} its "
-         "blobs-refused mode, which prints the line for a blob download actions/download-artifact "
-         "could not complete"),
+         f"{at(report, BROWSER_REPORT_READ_STEP, CI)} runs its jobs mode over this run's own attempt's "
+         "jobs; `.github/actions/dispatch-browser-report/action.yml#Report a refused blob download as a refused read`, "
+         f"in the report action {report_action} runs, its blobs-refused mode, which prints the line for "
+         "a blob download actions/download-artifact could not complete; and "
+         "`.github/scripts/dispatch-browser-leg-check.sh#$script_dir/dispatch-browser-run-reads.sh`, "
+         f"which {leg_checks} run, its jobs and artifacts modes"),
         (".github/scripts/dispatch-browser-wait-for-store.sh",
          f"{at_browser(BROWSER_WAIT_STORE_STEP)} runs it to wait for the file store the step "
          "before it started, which it grows one collection of before any write, makes a bucket in, "
@@ -3020,28 +3049,40 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} runs it for the stack and the "
          "e2e/visual-run.sh the comparison against the baselines needs"),
         (".github/scripts/dispatch-browser-merge-reports.sh",
-         f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} runs it to join the legs' blob "
-         "reports into the one HTML and JSON report of the run"),
+         "`.github/actions/dispatch-browser-report/action.yml#Merge the legs' blob reports into one report`, "
+         f"in the report action {report_action} runs, runs it to join the legs' blob reports into the "
+         "one HTML and JSON report of the run"),
         (".github/scripts/dispatch-browser-reading-rows.sh",
-         f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs it for the rows each leg's "
-         "log printed against the rows the merged report holds, for the legs that owed a "
-         "blob report and uploaded none, and for the shard legs' row lists held against each other"),
+         "`.github/actions/dispatch-browser-report/action.yml#Reading one, the rows`, in the report action "
+         f"{report_action} runs, runs it over the jobs list {at(report, BROWSER_REPORT_READ_STEP, CI)} "
+         "wrote, for the rows each leg's log printed against the rows the merged report holds, for "
+         "the legs that owed a blob report and uploaded none, and for the shard legs' row lists held "
+         "against each other"),
         (".github/scripts/dispatch-browser-reading-flake-rate.sh",
-         f"{at_browser(BROWSER_READ_TWO_STEP, BROWSER_MERGE)} runs it for the count and the "
-         "percentage of the rows that passed on a retry"),
+         "`.github/actions/dispatch-browser-report/action.yml#Reading two, the flake rate`, in the report "
+         f"action {report_action} runs, runs it for the count and the percentage of the rows that "
+         "passed on a retry"),
         (".github/scripts/dispatch-browser-reading-leg-exits.sh",
-         f"{at_browser(BROWSER_READ_THREE_STEP, BROWSER_MERGE)} runs it to name every leg that "
-         "concluded anything but success beside what its own blob report holds"),
+         "`.github/actions/dispatch-browser-report/action.yml#Reading three, the leg exits with no failed row`, "
+         f"in the report action {report_action} runs, runs it over the jobs list "
+         f"{at(report, BROWSER_REPORT_READ_STEP, CI)} wrote, to name every leg that concluded anything "
+         "but success beside what its own blob report holds"),
         (".github/scripts/dispatch-browser-reading-row-durations.sh",
-         f"{at_browser(BROWSER_READ_FOUR_STEP, BROWSER_MERGE)} runs it for the row count, the "
-         "median and the 95th percentile of each layer's passing rows"),
-        (".github/scripts/dispatch-browser-verdict.sh",
-         f"{at_browser(BROWSER_VERDICT_STEP, BROWSER_MERGE)} runs it to fail the job on an "
-         "upstream result that is neither success nor skipped and on a failed row in the "
-         "merged report"),
+         "`.github/actions/dispatch-browser-report/action.yml#Reading four, the row durations`, in the report "
+         f"action {report_action} runs, runs it for the row count, the median and the 95th percentile "
+         "of each layer's passing rows"),
+        (BROWSER_REPORT_ACTION,
+         f"{report_action} runs its steps: Bun's setup and the install, the download, the selection "
+         "and the merge of the legs' blob reports, the upload of the merged report and its four readings"),
+        (".github/scripts/dispatch-browser-leg-check.sh",
+         f"{at_browser(BROWSER_OWN_CHECK_STEP)} and {at_browser(BROWSER_OWN_CHECK_STEP, BROWSER_ALONE)} run "
+         "its own mode, each leg's check of its own blob report, row lists and count, and "
+         f"{at_browser(BROWSER_ROWS_STEP)} and {at_browser(BROWSER_ROWS_STEP, BROWSER_ALONE)} its rows mode, "
+         "the comparison of every shard leg's row ids"),
         (".github/scripts/gh-read.sh",
-         "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the merge job's read of its own attempt's "
-         "jobs takes its retry ladder, and the blobs-refused mode makes no request"),
+         "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the report "
+         "job's read of its own attempt's jobs and each leg's reads of the jobs and the artifacts take "
+         "its retry ladder, and the blobs-refused mode makes no request"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),

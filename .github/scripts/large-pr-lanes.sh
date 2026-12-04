@@ -46,7 +46,11 @@
 #            A verdict of this attempt that is listed and not completed (queued, waiting for a
 #            runner, or running) is waited for, to this job's timeout-minutes. A run whose other
 #            CALLER jobs all ended and that lists no verdict of this attempt
-#            (LARGE_PR_HOLD_ENDED_READS reads in a row) fails;
+#            (LARGE_PR_HOLD_ENDED_READS reads in a row) fails. The jobs counted there
+#            (caller_rows) leave out each job that CI_OK_EXEMPT of ci.yaml names, both
+#            `<CALLER> / <id>` and every job under `<CALLER> / <id> / `: no verdict waits for
+#            them, so an open `<CALLER> / dispatch-browser-report` holds no failure back. A ci.yaml
+#            that list cannot be read from fails the hold before its first read of the run;
 #          * when CALLER is skipped (`lead` chose to follow), it chooses again by to_follow, waits
 #            for that run's ci-ok and concludes as it did. When no run is open or passed any more,
 #            it fails;
@@ -67,8 +71,10 @@
 #   hold:  GH_TOKEN, HEAD_SHA, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (as Actions
 #          sets them), CALLER (the id of large-pr-lanes.yaml's job that calls ci.yaml),
 #          LARGE_PR_HOLD_POLL_SECONDS (optional, 60 by default; the tests set 0),
-#          LARGE_PR_HOLD_ENDED_READS (optional, 3 by default) and LARGE_PR_HOLD_START_SECONDS
-#          (optional, 300 by default).
+#          LARGE_PR_HOLD_ENDED_READS (optional, 3 by default), LARGE_PR_HOLD_START_SECONDS
+#          (optional, 300 by default) and CI_OK_WORKFLOW (optional: the router's file,
+#          .github/workflows/ci.yaml beside this script by default, whose CI_OK_EXEMPT the hold
+#          reads with yq, as ci-ok-report.sh reads that file).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
 # Run from anywhere: large-pr-lanes.sh label|lead|hold. Its tests are in large-pr-lanes.test.sh,
@@ -268,11 +274,34 @@ read_jobs() {
   return 1
 }
 
+# exempt_jobs: reads the ids CI_OK_EXEMPT of ci.yaml names, the jobs outside ci-ok's accounting
+# (ci-ok itself among them), into exempt_ids, one a line, with yq from CI_OK_WORKFLOW, the
+# .github/workflows/ci.yaml beside this script by default, as ci-ok-report.sh reads that file. A
+# file it cannot read, or a CI_OK_EXEMPT that is no JSON array of strings, ends the hold before
+# its first read of the run: without the list it cannot tell which open jobs a verdict waits for.
+exempt_jobs() {
+  local workflow=${CI_OK_WORKFLOW:-$script_dir/../workflows/ci.yaml} list
+  if ! list=$(yq -r '.env.CI_OK_EXEMPT' "$workflow") ||
+    ! exempt_ids=$(jq -r 'if type == "array" and all(.[]; type == "string") then .[]
+      else error("CI_OK_EXEMPT is no JSON array of strings") end' <<<"$list"); then
+    echo "::error::large-pr-lanes.sh hold reads CI_OK_EXEMPT, the jobs of $CALLER that no verdict waits for, from $workflow, and cannot read it there as a JSON array of job ids, so this ci-ok fails before its first read of the run"
+    exit 1
+  fi
+}
+
 # caller_rows <jobs> <field test>: the rows of this run's jobs that belong to CALLER's called
-# workflow, less its own ci-ok, that the awk test keeps; `wc -l` of them.
+# workflow and that the awk test keeps, less each job no verdict waits for: every one
+# CI_OK_EXEMPT names (exempt_ids), as `<CALLER> / <id>`, and every job of the workflow such a job
+# calls, as `<CALLER> / <id> / …`; `wc -l` of them.
 caller_rows() {
-  awk -F'\t' -v caller="$CALLER / " -v want="$CALLER / ci-ok" \
-    "index(\$1, caller) == 1 && \$1 != want && ($2)" <<<"$1" | wc -l
+  EXEMPT=$exempt_ids awk -F'\t' -v caller="$CALLER / " '
+    BEGIN { n = split(ENVIRON["EXEMPT"], ids, "\n") }
+    function exempt(name,   i) {
+      for (i = 1; i <= n; i++)
+        if (name == (caller ids[i]) || index(name, caller ids[i] " / ") == 1) return 1
+      return 0
+    }
+    index($1, caller) == 1 && !exempt($1) && ('"$2"')' <<<"$1" | wc -l
 }
 
 # hold_caller <jobs>: this approval runs the suites, so the verdict is ci.yaml's own ci-ok under
@@ -346,12 +375,14 @@ hold_follow() {
   done
 }
 
-# hold: the three cases of the header. It reads this run's jobs until CALLER has listed a job of
-# the workflow it calls, and hands that read to hold_caller, or until CALLER is skipped (`lead`
-# chose to follow), and hands on to hold_follow. Each of the two waits for its one verdict.
+# hold: the three cases of the header. It reads the exempt jobs (exempt_jobs) first, then this
+# run's jobs until CALLER has listed a job of the workflow it calls, and hands that read to
+# hold_caller, or until CALLER is skipped (`lead` chose to follow), and hands on to hold_follow.
+# Each of the two waits for its one verdict.
 hold() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CALLER HEAD_SHA
   local started='' jobs
+  exempt_jobs
   echo "waiting for this approval's verdict at $HEAD_SHA (attempt $GITHUB_RUN_ATTEMPT)"
   while true; do
     if jobs=$(read_jobs "$GITHUB_RUN_ID"); then
