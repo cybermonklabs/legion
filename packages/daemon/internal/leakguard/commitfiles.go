@@ -14,11 +14,10 @@ import (
 // holds (kind, "commit" or "tree"), each as a record of the file it is added to and of its line in
 // that file, read from its blobs: a tree is read as a root commit's files are. The files are the
 // entries of diff-tree's raw listing against the parent, a root commit's and a tree's against the
-// tree that holds nothing (listed; --root does nothing beside two trees), read one field at a time
-// (eachField), so that a commit that renames thousands of files holds one entry at a time:
+// tree that holds nothing, read one field at a time (eachField), so that a commit that renames
+// thousands of files holds one entry at a time:
 //
-//	git diff-tree -r -M --no-commit-id [--root] --raw -z <commit>
-//	git diff-tree -r -M --no-commit-id --root --raw -z <empty tree> <tree>
+//	git diff-tree -r -M --no-commit-id --raw -z [<empty tree>] <commit>
 //
 // A line the commit adds is a line of its file, blank ones aside, that the file it is compared
 // with (rawHead) does not hold, compared with its line ending off (lineText): a line that file
@@ -92,7 +91,7 @@ func (g *Guard) fileLines(ctx context.Context, dir, kind, commit string, parents
 			err = rawShape(kind, commit)
 		}
 		return err
-	}, diffTree(parents, append([]string{"--raw", "-z"}, listed(kind, commit)...)...)...)
+	}, diffTree(parents, commit, "--raw", "-z")...)
 	if err == nil && len(held) > 0 {
 		err = g.heldLines(ctx, dir, batch, kind, commit, held, emit)
 	}

@@ -520,7 +520,7 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 	}
 	object, err := batch.object(commit, "commit")
 	if err != nil {
-		return err
+		return fmt.Errorf("commit %s could not be read: %w", short(commit), err)
 	}
 	headers, _, _ := bytes.Cut(object, []byte("\n\n"))
 	parents := len(strings.Fields(parts[3]))
@@ -546,7 +546,7 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 	if err := emit(Record{Label: label + " message", Text: parts[4]}); err != nil {
 		return err
 	}
-	if err := g.addedPaths(ctx, dir, "commit", commit, parents, emit); err != nil {
+	if err := g.addedPaths(ctx, dir, commit, parents, emit); err != nil {
 		return err
 	}
 	if parents > 1 {
@@ -555,8 +555,9 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 	return g.fileLines(ctx, dir, "commit", commit, parents, emit)
 }
 
-// diffTree is a diff-tree of one commit, in the shape its parents call for: --root for a root
-// commit, whose diff is otherwise empty, and -c for a merge.
+// diffTree is a diff-tree of id, a commit or a tree, in the shape its parents call for: a root
+// commit, and a tree, are listed against the tree that holds nothing (emptyTree), so that each file
+// they hold is listed as added, and a merge with -c.
 //
 // -c is the combined diff, which is the merge's own resolution: the lines of the result that
 // stand in none of the parents, and the files modified from all of them. That is what a merge
@@ -571,27 +572,28 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 // A git that refuses the option answers a non-zero status, which Guard.git makes an error of and
 // Guard.Push a setup failure: a diff that could not be read refuses the push, and is never a
 // commit read as clean.
-func diffTree(parents int, args ...string) []string {
+func diffTree(parents int, id string, args ...string) []string {
 	argv := []string{"diff-tree", "-r", "-M", "--no-commit-id"}
+	objects := []string{id}
 	switch {
 	case parents == 0:
-		argv = append(argv, "--root")
+		objects = []string{emptyTree(id), id}
 	case parents > 1:
 		argv = append(argv, "-c")
 	}
-	return append(argv, args...)
+	return append(append(argv, args...), objects...)
 }
 
-// addedPaths hands emit, as a record of each, the paths one commit adds or renames a file to, or
-// one tree holds a file at (kind, "commit" or "tree"; listed), which are the paths the destination
-// would hold that it does not hold already. They are read as git writes them, one field at a time
-// (eachField).
+// addedPaths hands emit, as a record of each, the paths one commit adds or renames a file to,
+// or one tree holds a file at (a tree's files are listed as a root commit's are, diffTree),
+// which are the paths the destination would hold that it does not hold already. They are read as
+// git writes them, one field at a time (eachField).
 //
 // A merge's combined diff writes one status letter per parent and one path, with no path a
 // rename came from, where an ordinary diff writes one letter and, for a rename, the two paths.
 // Both are read here: a status of as many letters as the commit has parents is the combined
 // shape.
-func (g *Guard) addedPaths(ctx context.Context, dir, kind, commit string, parents int, emit func(Record) error) error {
+func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
 	combined := parents > 1
 	// pending is how many paths of the current entry are still to come; the last is the one the
 	// destination learns. Zero is a field that is a status.
@@ -618,7 +620,7 @@ func (g *Guard) addedPaths(ctx context.Context, dir, kind, commit string, parent
 			path := string(field)
 			return emit(Record{Label: path, Text: path, Path: path})
 		})
-	}, diffTree(parents, append([]string{"--name-status", "--diff-filter=AR", "-z"}, listed(kind, commit)...)...)...)
+	}, diffTree(parents, commit, "--name-status", "--diff-filter=AR", "-z")...)
 	return err
 }
 
@@ -674,7 +676,7 @@ func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int,
 			}
 			return nil
 		})
-	}, diffTree(parents, "--unified=0", "--no-color", commit)...)
+	}, diffTree(parents, commit, "--unified=0", "--no-color")...)
 	return err
 }
 

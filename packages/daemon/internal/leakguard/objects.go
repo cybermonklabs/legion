@@ -28,7 +28,8 @@ import (
 // each run in dir and fetching nothing (fetchesNothing), as the reads of what dir has are. It
 // answers too the object the chain ends at, sha itself where sha names no tag, and its type, kind,
 // which Guard.pushRecords reads where it is a blob or a tree; and neither where that object is in
-// read, or the chain ends at a tag in read. An error of emit stops the read and is the answer.
+// read, or the chain ends at a tag in read. An error of emit stops the read and is the answer. A
+// tag whose object is no object id fails the read, so git is never handed a revision expression.
 func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string]bool, emit func(Record) error) (kind, object string, err error) {
 	if read[sha] {
 		return "", "", nil
@@ -64,6 +65,9 @@ func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string
 				return "", "", err
 			}
 		}
+		if !isObjectID(sha) {
+			return "", "", fmt.Errorf("%s names no object id as the object it is of", label)
+		}
 		if err := emit(Record{Label: label + " message", Text: message}); err != nil {
 			return "", "", err
 		}
@@ -86,7 +90,7 @@ func (g *Guard) blobRecords(batch *blobBatch, blob string, emit func(Record) err
 	file, zero, over, err := batch.text(blob, g.blobBound, false)
 	switch {
 	case err != nil:
-		return err
+		return fmt.Errorf("blob %s could not be read: %w", short(blob), err)
 	case over > 0:
 		return fmt.Errorf("blob %s is %d bytes, more than the %d bytes a blob is read up to", short(blob), over, g.blobBound)
 	case zero:
@@ -110,20 +114,10 @@ func (g *Guard) blobRecords(batch *blobBatch, blob string, emit func(Record) err
 // submodule at (Guard.addedPaths), then each line of each text file, blank ones aside, within the
 // bound a commit's file is read in (Guard.fileLines).
 func (g *Guard) treeRecords(ctx context.Context, dir, tree string, emit func(Record) error) error {
-	if err := g.addedPaths(ctx, dir, "tree", tree, 0, emit); err != nil {
+	if err := g.addedPaths(ctx, dir, tree, 0, emit); err != nil {
 		return err
 	}
 	return g.fileLines(ctx, dir, "tree", tree, 0, emit)
-}
-
-// listed is the objects a diff-tree of the files of id, a commit or a tree (kind), names: a commit
-// alone, which diff-tree compares with its parents, and a tree beside the tree that holds nothing
-// (emptyTree), so that each file it holds is listed as added, as a root commit's are.
-func listed(kind, id string) []string {
-	if kind == "tree" {
-		return []string{emptyTree(id), id}
-	}
-	return []string{id}
 }
 
 // objectHeaders are the headers of a commit or a tag object, as git cat-file writes them ahead of
