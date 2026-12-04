@@ -851,11 +851,12 @@ function readDecisionsText() {
   });
 }
 
-// A control that disables itself while its write is out drops the focus to the document body
-// if it holds it: a keyboard reader loses their place, and the tree closes the body the focus
-// held, taking Change with it (measured in Chromium: a `focusout` from Keep with no related
-// target 45 ms after its write went out, then the kept decision's body removed). So Keep moves
-// the focus onto its decision's own row first, and the row's body stays open throughout.
+// A control that goes while it holds the focus drops the focus to the document body: a keyboard
+// reader loses their place, and the tree closes the body the focus held, taking Change with it
+// (measured in Chromium: a `focusout` from Keep with no related target 45 ms after its write
+// went out, then the kept decision's body removed). Keep is held while its write is out
+// (`heldPress`, `aria-disabled`) and goes once it lands, so Keep moves the focus onto its
+// decision's own row first, and the row's body stays open throughout.
 test("Keep keeps the focus on its decision's row while its write is out, and after", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -872,8 +873,11 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
     const keep = await view.findByRole("button", { name: "Keep" });
     await user.click(keep);
     await waitFor(() => expect(kept).toHaveBeenCalled());
-    await waitFor(() => expect(keep).toHaveProperty("disabled", true));
-    expect(document.activeElement, "the focus stayed on Keep, which its write disables").toBe(row);
+    await waitFor(() => expect(keep).toHaveAttribute("aria-disabled", "true"));
+    expect(keep).toBeEnabled();
+    expect(document.activeElement, "the focus stayed on Keep, which its write takes away").toBe(
+      row
+    );
     expect(row.querySelector("[data-node-body]"), "the decision's body closed").not.toBeNull();
 
     await act(async () => answer.resolve({ ...decision, waiting_review: false } as never));
@@ -885,8 +889,8 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
   }
 });
 
-// The same for Change's own Send, which is disabled while the comment is out and goes with the
-// form once it lands.
+// The same for Change's own Send, which is held while the comment is out and goes with the form
+// once it lands.
 test("Send change keeps the focus on its decision's row while the comment is out, and after", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -906,10 +910,11 @@ test("Send change keeps the focus on its decision's row while the comment is out
     const send = view.getByRole("button", { name: "Send change" });
     await user.click(send);
     await waitFor(() => expect(sent).toHaveBeenCalled());
-    await waitFor(() => expect(send).toHaveProperty("disabled", true));
+    await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+    expect(send).toBeEnabled();
     expect(
       document.activeElement,
-      "the focus stayed on Send change, which its write disables"
+      "the focus stayed on Send change, which its write takes away"
     ).toBe(row);
     expect(row.querySelector("[data-node-body]"), "the decision's body closed").not.toBeNull();
 
@@ -1297,9 +1302,10 @@ test("a press outside the outline that leaves the focus on no control keeps the 
 // row's chips, then the links its words hold, then each control of the row that no key of the
 // keymap presses - Change answer, Copy reference, a command's Copy - in the row's order, and the
 // last stop comes back round to the first. Enter on the one it stopped on follows it or presses
-// it. The link to CORE-7 reads as that issue's key and title, which its own read gives, since
-// the tree is drawn here with no batched read beside it (issue page decision 350: a reference
-// reads as its name, the short form gone).
+// it. The link to CORE-7 reads as that issue's status mark and key, named by its key, its
+// status's words and its title, which its own read gives, since the tree is drawn here with no
+// batched read beside it (issue page decision 350: a reference reads as its name, the short form
+// gone); an issue's name is its mark and key, its title in its accessible name.
 test("f steps through a row's chips, links and then the controls no key presses", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -1353,9 +1359,17 @@ test("f steps through a row's chips, links and then the controls no key presses"
   try {
     const { container } = renderPageTree(root, "alice").view;
     await waitFor(() => expect(focusedRow(container)).toBe("ask-1"));
-    await waitFor(() => expect(container.textContent).toContain("CORE-7 Ship the flag"));
+    await waitFor(() =>
+      expect(
+        container.querySelector('a[aria-label="CORE-7, In progress, Ship the flag"]')
+      ).not.toBeNull()
+    );
     expect(await stop()).toBe("The spec block");
-    expect(await stop()).toBe("CORE-7 Ship the flag");
+    expect(await stop()).toBe(" CORE-7");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "CORE-7, In progress, Ship the flag"
+    );
+    expect(document.activeElement?.querySelector("svg[data-status-glyph]")).not.toBeNull();
     expect(await stop()).toBe(CONTROL_LABELS.change_answer);
     expect(await stop()).toBe(CONTROL_LABELS.copy_reference);
     await user.keyboard("{Enter}");

@@ -15,6 +15,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
 import { handTo } from "./hand-on";
 import {
   askControls,
@@ -422,11 +423,11 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     const reads = logReads(page, inboxRead);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
-    const picker = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    await expect(picker).toHaveValue("3");
+    const picker = listTrigger(page, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
-    await picker.selectOption("1");
-    await expect.poll(() => shown.values.at(-1)).toBe("1");
+    await pickFromList(picker, "P1");
+    await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     // A rename of the issue, straight to the server: its live event has the Inbox read the
@@ -441,10 +442,10 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     expectReadWhileHeld(reads, held, renamedAt);
 
     expect(shown.values.slice(fromPick), "every value the row showed from the pick on").toEqual([
-      "1",
+      "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveValue("1");
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
   } finally {
     await alice.close();
   }
@@ -481,16 +482,18 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await page.goto(`${INBOX}&group=none&sort=newest`);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
     const head = await headControls(page);
-    const picker = head.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    await expect(picker).toHaveValue("3");
-    await picker.selectOption("1");
+    const picker = listTrigger(head, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    await pickFromList(picker, "P1");
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
 
+    // The pick leaves the focus on the list's trigger, where a typed `j` searches the list. The
+    // focus goes back to the row still selected, which a click on it would also select again, and
+    // `j` moves the selection.
+    await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
-    await expect(
-      head.getByRole("combobox", { name: `Priority of ${nextIssue.key}` })
-    ).toBeVisible();
+    await expect(listTrigger(head, `Priority of ${nextIssue.key}`)).toBeVisible();
     await expect(inboxPane(page).getByText(nextQuestion, { exact: true })).toBeVisible();
     await expect(picker).toHaveCount(0);
 
@@ -547,13 +550,15 @@ test("a priority pick from the column head that Dispatch refuses before the read
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
     const head = await headControls(page);
     const refusal = answerTo(page, "PATCH", path);
-    await head.getByRole("combobox", { name: `Priority of ${issue.key}` }).selectOption("1");
+    await pickFromList(listTrigger(head, `Priority of ${issue.key}`), "P1");
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
 
+    // Back on the selected row, as above: the trigger keeps the focus after the pick.
+    await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
-    await expect(head.getByRole("combobox", { name: `Priority of ${issue.key}` })).toHaveCount(0);
+    await expect(listTrigger(head, `Priority of ${issue.key}`)).toHaveCount(0);
     expect((await getIssue(issue.key)).priority).toBe(3);
 
     // The refused pick is still on the page once its control has left the head.
@@ -805,7 +810,12 @@ test("on a phone the reading view answers a decision block, steps and approves a
 
     // A question's card in the view hands it on, as the card in its row did.
     await selectRow(page, seed.plainAskId);
-    await handTo(pane.locator(`select[data-ask-hand-on="${seed.plainAskId}"]`), "bob");
+    await handTo(
+      pane
+        .locator(`[data-ask-hand-on="${seed.plainAskId}"]`)
+        .getByRole("button", { name: "Hand this question to" }),
+      "bob"
+    );
     await expect
       .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
       .toBe("bob");

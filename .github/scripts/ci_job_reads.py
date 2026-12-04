@@ -894,14 +894,20 @@ def ceiling_reads(job, workflow=""):
 # .github/scripts/postgres-service-settings.sh prints and reads the settings back with that script
 # in its SERVICE_SETTINGS_STEP, before its tests (.github/scripts/check-workflow-files.sh refuses a
 # service or a job that does not). The check reads the step's run: line, not what the script runs,
-# so each such gate declares the script.
+# so each such gate declares the script, and FETCH_DEPTH_IF_SHALLOW, through which the script
+# fetches a workflow revision the checkout lacks.
 SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
+FETCH_DEPTH_IF_SHALLOW = ".github/scripts/fetch-depth-if-shallow.sh"
 
 
 def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
-    """postgres-service-settings.sh itself, which `job`'s read-back step runs."""
-    return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
+    """postgres-service-settings.sh itself, which `job`'s read-back step runs, and the script it
+    fetches a workflow revision through."""
+    where = at(job, step, workflow)
+    return reads((SERVICE_SETTINGS, f"{where} runs it"),
+                 (FETCH_DEPTH_IF_SHALLOW, f"postgres-service-settings.sh, which {where} runs, fetches a "
+                                          "workflow revision through it"))
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
@@ -2631,6 +2637,8 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"
+# The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
+TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
@@ -2774,6 +2782,7 @@ EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edi
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'echo "base=$base" >> "$GITHUB_OUTPUT"',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
