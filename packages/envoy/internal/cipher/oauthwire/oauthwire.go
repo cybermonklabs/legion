@@ -1,13 +1,13 @@
 // Package oauthwire is the wire contract of the broker's OAuth endpoints that the broker and the
 // callers it answers share: the clients they present, the scope a machine login asks for, the
-// ones a read token, a result entry's token, a Legion daemon's token and an approve-only token
-// hold (ScopeApprove), the names the token exchange knows a subject token by, the header of a
-// read trade's holder proof, the fields the broker adds to a token answer, the run a result
-// entry's token carries and the one reading of it every reader holds it to (ParseCIRun), the
-// session prefix a Legion daemon's own entry fixes, and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// ones a read token, a result entry's token, a Legion daemon's token, an approve-only token and a
+// confirmed box sign-in's token hold (ScopeApprove), the names the token exchange knows a subject
+// token by, the header of a read trade's holder proof, the fields the broker adds to a token
+// answer, the run a result entry's token carries and the one reading of it every reader holds it
+// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, and the one grammar of a
+// token's list of projects. It imports nothing of the broker — only the standard library and the
+// project-key rule internal/contracts generates — so the agent-secrets helper reads it without the
+// broker's storage.
 package oauthwire
 
 import (
@@ -48,15 +48,16 @@ const (
 	// entry's trade that names no scope holds it beside ProjectScopeNone, as before.
 	ScopeRead = "read"
 	// ScopeApprove is the one OAuth scope of the token the broker mints for a person's approve
-	// grant and spends through its proxy: beside the project scope person it is an approve-only
+	// grant and spends through its proxy. Beside the project scope person it is an approve-only
 	// token, which a resource server that serves one holds to its approve routes and every other
-	// service refuses (ciphertoken). No exchange grants it to a token it hands out.
+	// service refuses (ciphertoken). The exchange grants it beside ScopePerson when the person
+	// confirmed approve for that box sign-in. A read trade does not retain ScopeApprove.
 	ScopeApprove = "approve"
 	// ScopePerson is the OAuth scope a token narrowed to reading holds beside ScopeRead when it
 	// acts for its person: a ProjectScopeReadPerson token that names a person, whose answer's
 	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside ScopeP0,
-	// when its person approved it for that Dispatch sign-in (ConsentableScopes). No other token
-	// holds it.
+	// when its person approved it for that Dispatch sign-in (ConsentableScopes). A confirmed box
+	// sign-in's ordinary exchange holds it beside ScopeApprove. No other token holds it.
 	ScopePerson = "person"
 	// ScopeResults is the one OAuth scope a token minted from a result entry
 	// (BROKER_EXCHANGE_RESULT_WORKFLOWS) holds, beside the project scope ProjectScopeResults: a
@@ -93,6 +94,17 @@ const (
 	// ExtraCredentialExpiresAt is the token answer's field holding that credential's expiry
 	// (RFC 3339).
 	ExtraCredentialExpiresAt = "credential_expires_at"
+	// ExtraApproveRequest carries the state of a box sign-in's approve request. Only the trade
+	// that opens the request receives its code, expiry and verification URI.
+	ExtraApproveRequest = "approve_request"
+	// ApproveRequestPending is a request that awaits the person's decision.
+	ApproveRequestPending = "pending"
+	// ApproveRequestApproved is a request the person confirmed.
+	ApproveRequestApproved = "approved"
+	// ApproveRequestRefused is a request the person denied.
+	ApproveRequestRefused = "refused"
+	// ApproveRequestExpired is a request whose deadline passed without a decision.
+	ApproveRequestExpired = "expired"
 	// ExtraDispatchScopes is the token answer's field holding a Dispatch sign-in's approved
 	// scopes, a JSON array of none or more of ConsentableScopes, on each answer of its device code
 	// grant and its refresh grant. A machine login's answers carry none. The login's session
@@ -121,7 +133,7 @@ const (
 	//
 	// A caller that wants a Dispatch access token and nothing else sends "false": each trade
 	// that asks writes a launcher_credentials row keyed by the machine and the key it proved
-	// (exchange.MachineSubject) and a token_login audit row, and a key is one process's, so a
+	// (google.MachineSubject) and a token_login audit row, and a key is one process's, so a
 	// fleet of short-lived callers that never read a secret would fill an operator's
 	// machine-logins list with rows nothing ever removes. Every TypeScript client's machine trade
 	// declines (packages/cipher-client/src/environment.ts, brokerTokenClient): none of them reads
@@ -143,6 +155,9 @@ const (
 	// the broker refuses any other cut invalid_request, naming this parameter. The token keeps the
 	// cut, and its introspection answer names it (Introspection.AsOf).
 	FormAsOf = "as_of"
+	// FormApprove asks to open an approve request on the first trade of a box sign-in.
+	// "true" is the only accepted value. This is not an OAuth scope parameter.
+	FormApprove = "approve"
 	// HeaderDPoPHolder is the request header of a read trade's second proof: a JWT of the DPoP
 	// shape (typ dpop+jwt, ES256, the P-256 key it is signed with embedded as jwk, htm, htu,
 	// iat and jti, and the server's nonce when it asks for one) over the same request as the
@@ -258,6 +273,10 @@ type AirlockName struct {
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
 	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the client puts the
+	// name's placeholder in: [] for a kind that declares none. It is absent from a capability's
+	// name, which keeps its own variable alone, and from a broker from before the field.
+	Variables []string `json:"variables,omitzero"`
 }
 
 // The wire names of a token's project scope, which an introspection answer's ProjectScope carries
@@ -396,35 +415,46 @@ func BaseProjectScope(word string) string {
 
 // AccountSubjectPrefix opens a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
-// address where a reader holds one string that may be either (exchange.Set.ProjectsForAccount);
-// whether a string is a whole subject is AccountSubject's to answer.
+// address where a reader holds one string that may be either
+// (identity.Registry.ProjectsForAccount); whether a string is a whole subject is AccountSubject's
+// to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
 // AccountSubject is a Kubernetes service account's whole subject, the one a pod's projected token
 // carries: system:serviceaccount:<namespace>:<name>, the namespace a DNS label and the name a DNS
-// subdomain. It is the one spelling of that grammar: the broker's configuration holds every
-// account its settings name to it (config), and the exchange every account entry and read entry
-// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person
-// and no project carries: the one entry that mints that shape is an account entry naming no
-// person, whose token acts as the account (exchange.Set.Pod). A resource server reads a named
-// token that names no person and no project and a service this does not match whole as no token
-// the broker mints (ciphertoken). A job's named token names no person and one project, and its
-// service is any identity a job entry lists, an account, a workflow or a Google account.
+// subdomain. It is the one spelling of that grammar: the broker's configuration holds every account
+// its settings name to it (config), and the exchange every account entry and read entry
+// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person and
+// no project carries: the one entry that mints that shape is an account entry naming no person,
+// whose token acts as the account (kubernetes.AccountEntry). A resource server reads a named token
+// that names no person and no project and a service this does not match whole as no token the
+// broker mints (ciphertoken). A job's named token names no person and one project, and its service
+// is any identity a job entry lists, an account, a workflow or a Google account.
 var AccountSubject = regexp.MustCompile(`^` + AccountSubjectPrefix + `[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
 
 // CIRun is the GitHub Actions run a result entry's token was minted for, as the run's own GitHub
-// token named it: the claims of that token, copied onto the token the exchange mints and answered
-// back by introspection (Introspection.CI), each a string as the claim spells it. Every reader
-// holds it to one rule, ParseCIRun: the exchange mints a token only for a run that reads
-// (exchange.Set.Workflow), a resource server admits one only so (ciphertoken), and Dispatch stores
-// a result from the Run it reads to. The check run is the job's identity: GitHub names the check
-// run of each job, and a resource server reads its name and its commit from GitHub by this id.
+// token named it: the claims of that token copied onto the token the exchange mints and answered
+// back by introspection (Introspection.CI), each a string as the claim spells it, WorkflowRef
+// being the token's job_workflow_ref. Every reader holds it to one rule, ParseCIRun: the exchange
+// mints a token only for a run that reads (the github identity provider's Decide), a resource server admits one
+// only so (ciphertoken), and Dispatch stores a result from the Run it reads to. The check run is
+// the job's identity: GitHub names the check run of each job, and a resource server reads its name
+// and its commit from GitHub by this id.
 type CIRun struct {
 	// Repository is <owner>/<name>, the repository the run belongs to.
 	Repository string `json:"repository"`
-	// WorkflowRef is <owner>/<name>/<workflow path>@<ref>, the workflow the run started, which
-	// WorkflowPath reads the path out of.
+	// WorkflowRef is the token's job_workflow_ref, <owner>/<name>/<workflow path>@refs/heads/<branch>,
+	// which JobWorkflowPath reads the path out of: the workflow file the job is written in, at the
+	// branch the result entry takes it at, the repository's default branch
+	// (the github provider's ResultEntry.WorkflowRef). It is not the token's workflow_ref claim, the
+	// workflow the run entered through, which for a run on any other branch is a workflow of that
+	// branch that calls this one. Its path is the one the run's session and principal name.
 	WorkflowRef string `json:"workflow_ref"`
+	// JobWorkflowSHA is the token's job_workflow_sha: the commit of WorkflowRef's file that the job
+	// ran, the copy a reader reads to know the file's jobs. For a run on any other branch than
+	// WorkflowRef's it is not SHA, the commit the run tested, whose copy of the file is the
+	// branch's own: a push to the branch may change it, and none of its jobs ran.
+	JobWorkflowSHA string `json:"job_workflow_sha"`
 	// Ref is the git ref the run is on, such as refs/heads/main.
 	Ref string `json:"ref"`
 	// SHA is the commit the run was started for.
@@ -468,14 +498,15 @@ func CIRunOf(claim any) (*CIRun, error) {
 }
 
 // Run is a CIRun read whole by ParseCIRun: each field in the form the broker mints it in, the
-// workflow's path read out of its workflow_ref, and its three numbers read as numbers, each held
-// once. It is the one validated form of a run, which every reader takes its fields from rather
-// than parsing the strings again.
+// path of the job's workflow file read out of its workflow_ref, and its three numbers read as
+// numbers, each held once. It is the one validated form of a run, which every reader takes its
+// fields from rather than parsing the strings again.
 type Run struct {
-	// Repository, WorkflowRef, Ref, SHA, EventName and RunnerEnvironment are the run's fields of
-	// those names as its token's claims spell them (CIRun).
-	Repository, WorkflowRef, Ref, SHA, EventName, RunnerEnvironment string
-	// Workflow is the path, inside the repository, of the run's workflow file (WorkflowPath).
+	// Repository, WorkflowRef, JobWorkflowSHA, Ref, SHA, EventName and RunnerEnvironment are the
+	// run's fields of those names as its token's claims spell them (CIRun).
+	Repository, WorkflowRef, JobWorkflowSHA, Ref, SHA, EventName, RunnerEnvironment string
+	// Workflow is the path, inside the repository, of the workflow file the job is written in
+	// (JobWorkflowPath).
 	Workflow string
 	// ID, Attempt and CheckRun are CIRun's RunID, RunAttempt and CheckRunID read as numbers: each
 	// positive, and no larger than a resource server's bigint. A reader that writes one as text
@@ -485,10 +516,11 @@ type Run struct {
 
 // ParseCIRun reads run whole, or refuses it naming the claim of the run's GitHub token whose
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
-// and the runner environment set; the workflow_ref one WorkflowPath reads under the repository
-// and the ref; the commit 40 lowercase hex digits; and the run, the attempt and the check run each
-// a positive decimal number that a signed 64-bit integer holds, written as GitHub writes them: no
-// sign and no leading zero, so one number has one spelling.
+// and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
+// repository; the commit and the commit of the job's workflow file each 40 lowercase hex digits;
+// and the run, the attempt and the check run each a positive decimal number that a signed 64-bit
+// integer holds, written as GitHub writes them: no sign and no leading zero, so one number has one
+// spelling.
 func ParseCIRun(run CIRun) (Run, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", run.Repository}, {"ref", run.Ref}, {"event_name", run.EventName},
@@ -498,16 +530,18 @@ func ParseCIRun(run CIRun) (Run, error) {
 			return Run{}, fmt.Errorf("%s claim is not a non-empty string", field.claim)
 		}
 	}
-	workflow, ok := WorkflowPath(run.WorkflowRef, run.Repository, run.Ref)
+	workflow, ok := JobWorkflowPath(run.WorkflowRef, run.Repository)
 	if !ok {
-		return Run{}, fmt.Errorf("workflow_ref claim %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", run.WorkflowRef, run.Repository, run.Ref)
+		return Run{}, fmt.Errorf("job_workflow_ref claim %s is not %s/<path>@refs/heads/<branch>: its repository, the path of the workflow file the job is written in and the branch it is taken at", run.WorkflowRef, run.Repository)
 	}
-	if !isCommit(run.SHA) {
-		return Run{}, fmt.Errorf("sha claim is not 40 lowercase hex digits")
+	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
+		if !isCommit(field.value) {
+			return Run{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+		}
 	}
 	read := Run{
-		Repository: run.Repository, WorkflowRef: run.WorkflowRef, Ref: run.Ref, SHA: run.SHA,
-		EventName: run.EventName, RunnerEnvironment: run.RunnerEnvironment, Workflow: workflow,
+		Repository: run.Repository, WorkflowRef: run.WorkflowRef, JobWorkflowSHA: run.JobWorkflowSHA, Ref: run.Ref,
+		SHA: run.SHA, EventName: run.EventName, RunnerEnvironment: run.RunnerEnvironment, Workflow: workflow,
 	}
 	for _, field := range []struct {
 		claim, value string
@@ -559,9 +593,7 @@ func positiveDecimal(text string) (int64, bool) {
 // reads the path: it is what is left once the prefix "<repository>/" and the suffix "@<ref>" are
 // removed. It answers false for a workflow_ref that does not start with that prefix, does not end
 // with that suffix, or holds no path between them. The broker reads a run's workflow with it
-// (exchange.Set.Workflow), and every reader of a results token's run reads it through ParseCIRun
-// (Run.Workflow), Dispatch the principal it stores on a result among them, so the identity on a
-// result is the one the broker authenticated.
+// (the github identity provider's Decide).
 func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 	prefix, suffix := repository+"/", "@"+ref
 	if len(workflowRef) <= len(prefix)+len(suffix) ||
@@ -571,10 +603,40 @@ func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 	return workflowRef[len(prefix) : len(workflowRef)-len(suffix)], true
 }
 
+// JobBranchMark is what a job_workflow_ref holds between the path of the job's workflow file and
+// the name of the branch a result entry takes that file at. JobWorkflowPath cuts the path at the
+// last one, and the broker refuses an entry whose branch's name holds one
+// (the github provider's CheckWorkflowRef), so both read the one mark.
+const JobBranchMark = "@refs/heads/"
+
+// JobWorkflowPath is the path, inside repository, of the workflow file that the job_workflow_ref
+// of a result entry's run names, "<repository>/<path>@refs/heads/<branch>": the file at the branch
+// the entry takes it at (the github provider's ResultEntry.WorkflowRef). That branch is not the run's
+// ref, so no suffix the run names ends the path: the path is what lies between the prefix
+// "<repository>/" and the last "@refs/heads/". A workflow file's name may hold "@refs/heads/", and
+// the branch's name holds none (the github provider's CheckWorkflowRef), so the last one begins the ref. It
+// answers false for a job_workflow_ref that does not start with that prefix, holds no
+// "@refs/heads/" after it, or holds no path or no branch's name around the last. Every reader of
+// a results token's run reads the path with it through ParseCIRun (Run.Workflow), Dispatch the
+// principal it stores on a result among them, so the identity on a result is the one the broker
+// authenticated.
+func JobWorkflowPath(jobWorkflowRef, repository string) (string, bool) {
+	rest, ok := strings.CutPrefix(jobWorkflowRef, repository+"/")
+	if !ok {
+		return "", false
+	}
+	at := strings.LastIndex(rest, JobBranchMark)
+	if at <= 0 || at+len(JobBranchMark) == len(rest) {
+		return "", false
+	}
+	return rest[:at], true
+}
+
 // ResultPrincipal is the principal a result entry's run writes under: workflow-results:, the
-// repository and the path of the workflow file (WorkflowPath), one holder for every run of the
-// workflow whatever its ref. The broker spells it so (exchange.Set.Workflow), and Dispatch stores
-// it as the recorder of a result, so the two spell one string with one definition.
+// repository and the path of the workflow file the job is written in (JobWorkflowPath), one
+// holder for every run of the workflow whatever its ref. The broker spells it so
+// (the github identity provider's Decide), and Dispatch stores it as the recorder of a result, so the two spell
+// one string with one definition.
 func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
@@ -748,6 +810,7 @@ type Introspection struct {
 	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
+	// A confirmed box sign-in's ordinary exchange holds "person approve".
 	// Every other exchanged token holds no scope, and a machine login's own token holds Scope.
 	Scope string `json:"scope,omitempty"`
 	// CI is the run a result entry's token was minted for. It is set exactly beside

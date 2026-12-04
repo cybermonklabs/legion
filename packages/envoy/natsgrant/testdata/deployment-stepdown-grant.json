@@ -1,0 +1,8 @@
+{
+  "source": "the deployment repository's envoy-cluster/hub.go hubStepDownPublish and hubStepDownSubscribe at f206b8db55546f2ea0ddc46412486932929b3f96",
+  "publish": [
+    "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+    "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>"
+  ],
+  "subscribe": ["_INBOX_envoy_stepdown.>"]
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
@@ -46,6 +47,7 @@ var (
 	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
+	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
@@ -251,15 +253,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
-	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
-	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
-	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each "+
-	"keyword and meaning statement of a search runs under a %s statement_timeout, the second search for the rarest "+
-	"words under its own; a statement that runs past it finds nothing and answers 503 SEARCH_TIMEOUT, with a message "+
-	"naming the bound, so a client tries again later or narrows the query rather than sending the same request "+
-	"again at once.",
+	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
+	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
+	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchStatementBound)
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {
@@ -289,7 +287,8 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them.
+// results the envelope's items, and what describes the page beside them, the id of the search's
+// record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
 	page[model.SearchResult]
 	Reachable int                      `json:"reachable"`
@@ -297,16 +296,23 @@ type searchResultsV2 struct {
 	Degraded  string                   `json:"degraded,omitempty"`
 	Query     model.SearchQueryReading `json:"query"`
 	Filters   searchFiltersV2          `json:"filters"`
+	SearchID  string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is.
+// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
+	record := s.startSearchRecord(w, r)
+	defer record.finish()
+	w, r = &record.writer, record.request
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	// Once the caller is resolved, since the origin names the caller the authentication layer
+	// noted on the request's line (accesslog.Caller).
+	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	query := v2Query[searchResultsV2Query](r)
 	parameters, problem := searchParametersV2(r, query)
 	if problem != nil {
@@ -314,7 +320,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.who = who
-	response, err := s.searchAnswer(r, parameters)
+	parameters.logKey = s.searchRequestKey(parameters)
+	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -335,7 +342,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
 		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 
@@ -544,7 +551,7 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, from, query.To)
+	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

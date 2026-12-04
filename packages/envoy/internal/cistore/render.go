@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"slices"
 	"sort"
 )
 
@@ -126,9 +127,12 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
-// renderSummary derives the stable checks payload. Names within each group are
-// sorted; publication owns the settlement timestamp and JSON encoding.
-func renderSummary(s State) Summary {
+// SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
+// of it once it settles. Names within each group are sorted; publication owns the settlement
+// timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
+// merge window reconcile, reads it in this shape, so the record and the settlement are one kind
+// of observation, ordered and named by one rule.
+func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
@@ -191,4 +195,19 @@ func group(names []string) StatusGroup {
 	}
 	sort.Strings(names)
 	return StatusGroup{Count: len(names), Checks: names}
+}
+
+// FailedChecks names every check the settlement puts in its failed or cancelled group, and every
+// commit status in failure or error, sorted and each once: a check run and a status of one name
+// are one name here. Which group a run is in stays the listener's classification (classify),
+// unknown future conclusions included.
+func (s Summary) FailedChecks() []string {
+	names := slices.Concat(s.Failed.Checks, s.Cancelled.Checks)
+	for _, status := range s.Statuses {
+		if statusFailed(status.State) {
+			names = append(names, status.Context)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(append([]string{}, names...))
 }

@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 
+import { buildIssuePath, issueTabForRoute, parseIssuePath } from "../refs/page-routes";
 import {
   buildDispatchReference,
-  buildIssuePath,
-  issueTabForRoute,
   parseDispatchReference,
-  parseIssuePath,
   referenceRouteFromHref,
 } from "../refs/routes";
 

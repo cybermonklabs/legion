@@ -1,5 +1,6 @@
-import { DELIVERY_CAPABILITIES, dispatchWritingBox } from "@legion/contracts";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -56,14 +57,15 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  checkboxAccent,
   dangerText,
   disclosureButtonText,
   focusVisibleRing,
@@ -74,11 +76,10 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import {
@@ -94,6 +95,7 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
+import { placeInView } from "../doc/readers-place";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
 import {
@@ -105,8 +107,9 @@ import {
 } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { buildIssuePath, buildMachinePath } from "../refs/routes";
+import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -589,8 +592,8 @@ function lastPathSegment(dir: string): string {
 
 /** A row's machine name, the one link in its directory line. It sits inside that line's
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
- *  the 44 px touch floor every other link below 1280 px takes, which would make every row on a
- *  phone a line taller; its padding reaches the hit size instead. */
+ *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
+ *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
 const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
@@ -767,8 +770,6 @@ function AgentRow({
           data-agent-dir=""
           title={machineAndDir}
         >
-          {/* Only the machine is a link: the span still reads `<machine> · <directory>` whole,
-              and the machine's own page is one click from a row that names it. */}
           <Link
             className={machineLink}
             data-agent-machine={agent.host}
@@ -1267,12 +1268,13 @@ function SelectionHeader({
  * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
  * heading beside the recipients, then the message beside the mode and Send, then the Notice
  * alone, one line high - with the message held at two rows. `min-h-16` is important because
- * styles.css's unlayered below-1280 touch floor (`min-height: 44px`) would otherwise override it
- * and shrink the message box on its first character. Elsewhere none of these classes apply, and
- * the recipients show the first ten, wrapping, then "+N". Opening "+N" is the reader's, and the
- * page keeps it (`chosenOpen`), so a composer that an empty agent list takes away comes back as
- * the reader left it: the recipients then wrap onto as many lines as they need, and the composer
- * scrolls up and down inside its half of the screen.
+ * the unlayered 44 px touch floor in `styles.css` would otherwise override it below 1280 px
+ * where a pointer of the device is coarse and shrink the message box on its first character.
+ * Elsewhere none of these classes apply, and the recipients show the first ten, wrapping, then
+ * "+N". Opening "+N" is the reader's, and the page keeps it (`chosenOpen`), so a composer that
+ * an empty agent list takes away comes back as the reader left it: the recipients then wrap
+ * onto as many lines as they need, and the composer scrolls up and down inside its half of the
+ * screen.
  */
 function BroadcastComposer({
   agents,
@@ -1337,6 +1339,18 @@ function BroadcastComposer({
   // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
   const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
   const noticeId = useId();
+  /** The press Send makes, which Ctrl/Cmd+Enter in the message makes too. This composer is no
+   *  form, so the key has nothing to submit and calls this itself; it owes the refusal Send
+   *  owes, which `RefusableButton` applies to a click alone. */
+  const send = () => {
+    if (refusal !== null) return;
+    onSend({
+      input: composed.input,
+      key: composed.key,
+      picked: !defaulted,
+      selected: [...selected],
+    });
+  };
   // On a narrow or short screen this section is what sticks to the foot of the page's scroll
   // (`BroadcastFoot` has no box there), in the foot's page layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). Elsewhere that wrapper holds it and sticks
@@ -1447,6 +1461,7 @@ function BroadcastComposer({
         labelClassName="mt-2 block w-full narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2"
         labelHidden
         onChange={(change) => onBody(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
         placeholder="One message, sent to each selected agent"
         rows={3}
         writing={dispatchWritingBox("broadcast", "broadcast")}
@@ -1474,14 +1489,7 @@ function BroadcastComposer({
       <RefusableButton
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() =>
-          onSend({
-            input: composed.input,
-            key: composed.key,
-            picked: !defaulted,
-            selected: [...selected],
-          })
-        }
+        onPress={send}
         refusal={refusal}
         refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
       >
@@ -1934,7 +1942,7 @@ export function AgentsPage(): ReactNode {
   useLayoutEffect(() => {
     if (focusAsked === null) return;
     const row = rowNode(listRef.current, focusAsked.sessionID);
-    row?.scrollIntoView({ block: "nearest" });
+    if (row !== null) placeInView(row, { block: "nearest" });
     row?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.

@@ -7,7 +7,7 @@ body: |-
     or serial. A payload of another issue, with no `repo`, a `head` that is not 40 lowercase hex
     digits, a `state` other than `yes`, `no` or `unknown`, a `ci_case` outside the closed list, a
     check with no state or a state of no check is an error, so the consumer terminates it as
-    poison. Migration `20261126110300_check_states` adds the tables `check_states` and
+    poison. Migration `20261204043256_check_states` adds the tables `check_states` and
     `check_state_sets`. The store keeps the newest state of each check at each head and each
     head's set of checks, a write at a lower Dispatch sequence changing nothing
     (`record.Store.PutCheckState`, `PutCheckSet`, `HeadStates`); nothing deletes their rows. The

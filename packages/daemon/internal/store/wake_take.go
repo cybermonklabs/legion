@@ -37,7 +37,8 @@ import (
 // (claim.ProjectToken, internal/daemon/bootreads.go) and its outbox carries that, so nothing is
 // derived again here.
 func (s *Store) TakePodWake(ctx context.Context, project, issue string, token claim.Token, kind string, at time.Time, mark int64) (bool, error) {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
+	role := claim.Role(slot)
 	if !ok {
 		return false, fmt.Errorf("take a wake of %s: claim token %q names no role", issue, token)
 	}
@@ -183,7 +184,8 @@ type DeliveryWake struct {
 //
 // project is the project token the claim-keyed tables hold, as it is for TakePodWake.
 func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (DeliveryWake, error) {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
+	role := claim.Role(slot)
 	if !ok {
 		return DeliveryWake{}, fmt.Errorf("take a delivery wake of %s: claim token %q names no role", issue, token)
 	}
@@ -400,6 +402,20 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // teardown's delete of the mark (ClearIssueRelease) waits for a take's share lock, as every delete
 // of a locked row does.
 //
+// Every wake but the stop's owed launch takes a third lock after the mark and the pause's row,
+// before it reads which pause stopped the role (PauseOfWake): the pause hold that stands on the
+// issue's pod, if one does, `for share` (lockStandingPausePodHold). The finish of a replacement
+// that takes that pod ends the hold and retells, in the same transaction, the start of each wake
+// still coming back (Store.FinishPodReplacement). With the lock, a wake that read the hold
+// standing commits before that end writes the hold, so the retell reads the wake's start; and a
+// wake that comes while the finish runs waits for its commit, and then reads the hold ended.
+// Without it, a wake that read the hold standing and committed after the retell would keep the
+// words of a pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's
+// pause lock (LockIssueForPause) before it writes the hold's row, and no wake that locks the row
+// holds that lock. Of the other locks a writer holds by then, a wake asks only for the fact
+// serializer a tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
+// the row, so a wait for the row closes no cycle.
+//
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the
 // delivery wake the outbox takes in one of its own (Store.TakeDeliveryWake) and the stop
 // transaction's owed launch (pods.WakePause) — so there is one account of what a wake writes and
@@ -447,15 +463,13 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 // stopping is answered whatever held is, because it is also what the woken role's task names as
 // what stopped its session (workflow.WakeTask, decision 16).
 //
-// StoppingPauseTx reads the issue's newest release, so this locks the issue's release mark `for
-// share` first (lockReleaseMark), before the pause's row, as the take does (TakePodWake gives the
-// lock order). The lock sets the order of the wake and a release's record: the record comes
-// before this read, or after the wake commits. It does not choose the words. A wake of a role
-// that a pause stopped, taken while a release that recorded the role on its mark still stands,
-// reads the pause as what stopped the role, and its task says that its pod was kept. The
-// release's record then takes that pod, and it retells that wake's start in the release's words
-// (Store.RecordPodRelease, PodRelease.WakeTask). The record reads that start because it waits for
-// the wake to commit.
+// It takes the wake's three ordering locks before it reads, in the order TakePodWake gives with
+// the reason for each: the issue's release mark `for share` (lockReleaseMark), the project's open
+// pause row (LockOpenPauseByTokenTx, above), and the pause hold that stands on the issue's pod
+// `for share` (lockStandingPausePodHold). The locks order the wake against a release's record and
+// a replacement's finish; they do not choose the words. A wake read before either takes the pod
+// says that the pause kept it, and the record or the finish then retells that wake's start in a
+// release's words (Store.RecordPodRelease, Store.FinishPodReplacement).
 func (p *PodRecords) PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, mark int64) (held, stopping int64, err error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return 0, 0, err
@@ -465,10 +479,25 @@ func (p *PodRecords) PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, t
 	if err != nil {
 		return 0, 0, err
 	}
+	if err := lockStandingPausePodHold(ctx, tx, p.project, issue); err != nil {
+		return 0, 0, err
+	}
 	if stopping, err = StoppingPauseTx(ctx, tx, p.project, issue, token); err != nil {
 		return 0, 0, err
 	}
 	return cmp.Or(open.ID, mark, stopping), stopping, nil
+}
+
+// lockStandingPausePodHold locks the pause hold that stands on issue's pod, if one does, `for
+// share` in tx: the third of a wake's ordering locks, which TakePodWake's account of the lock
+// order gives with its reason. A hold's project is the pause's Dispatch key, which project, the
+// token, lowercases.
+func lockStandingPausePodHold(ctx context.Context, tx pgx.Tx, project, issue string) error {
+	if _, err := tx.Exec(ctx, `select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2
+		and ended_at is null for share`, project, issue); err != nil {
+		return fmt.Errorf("lock the pause hold of %s's pod: %w", issue, err)
+	}
+	return nil
 }
 
 // LockReleaseMark locks issue's release mark `for share` in tx (lockReleaseMark). The stop

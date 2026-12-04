@@ -9,12 +9,12 @@ import "slices"
 // present one only for a cut from this time on (decision 2).
 const projectDefaultsRecordedFrom = `'2026-11-15T07:01:28Z'::timestamptz`
 
-// projectDefaultRepoMigration is migration 20261119000230, which added projects.default_repo and
-// filled it from the default row of each project's repository mapping. projectDefaultRepoBegan is
-// the time schema_migrations records for it, as a SQL expression: from then on every write of the
-// column appends a project.updated that carries the project (api/project_default_repository.go),
-// whose payload names default_repo, or leaves it out where the default is cleared (omitempty);
-// before then a project's default repository was its mapping's default row.
+// projectDefaultRepoMigration is migration 20261119000230, which added and filled
+// projects.default_repo without an event. projectDefaultRepoBegan is its applied_at in
+// schema_migrations. From then on every write of the column appends a project.updated that
+// carries the project. A cut before the migration reads null, as with default_assignee before
+// projectDefaultsRecordedFrom. A later cut also reads null if the project's first create or
+// update event since the migration is still after the cut: no event records the migration's value.
 const (
 	projectDefaultRepoMigration = "20261119000230"
 	projectDefaultRepoBegan     = `(select m.applied_at from public.schema_migrations m where m.version = ` + projectDefaultRepoMigration + `)`
@@ -51,10 +51,11 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     project, api/project_gated_steps.go), '{}' in a payload written before the column existed;
 //     else the present value when no such event is later than the cut; else '{}'.
 //   - default_repo: the newest project.created or project.updated at the cut written at or after
-//     projectDefaultRepoBegan, its default_repo (null where the payload leaves it out); else, for a
-//     cut at or after that time, the present value when no such event is later than the cut; else
-//     the default row of the project's repository mapping (repoProjectsShadow) at the cut, or at
-//     that time for a later cut, which is the value the migration filled the column with.
+//     projectDefaultRepoBegan gives its default_repo (null if the payload omits it).
+//     Otherwise, use the present value if the cut is at or after that time and no such event
+//     is later than the cut. In all other cases the default is unknown and reads as null,
+//     as default_assignee does before Dispatch records it. An issue that names no repository of
+//     its own, and has no issue above it that names one, resolves to none at such a cut.
 //   - next_number: the present value less the project's issue.created events after the cut,
 //     since each create numbers its issue in the transaction that appends it (api/issue_create.go).
 //   - last_seq: the newest seq of the project's own events at the cut, as the append sets it.
@@ -114,8 +115,7 @@ func projectsShadow(cut string) string {
 				select from public.events e
 				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
 			then p.default_repo
-			else (select r.repo from (` + repoProjectsShadow(`least(`+cut+`, `+projectDefaultRepoBegan+`)`) + `) r
-				where r.project = p.key and r.is_default limit 1)
+			else null::text
 		end as default_repo,
 		coalesce(
 			(select coalesce((e.payload->>'proven_sessions')::boolean, false) from public.events e
@@ -127,37 +127,6 @@ func projectsShadow(cut string) string {
 			then p.proven_sessions else false end) as proven_sessions
 	from public.projects p
 	where p.created_at <= ` + cut
-}
-
-// repoProjectsShadow is decision 2's repo_projects: the mapping of each repository as its newest
-// settings.repo_project.updated at the cut gives it ({"mapping": model.RepoProject, "deleted"}),
-// none where that event is a delete. Every write of a mapping appends one, a move one for each
-// project and a default's switch one for each mapping it demotes (api/repo_projects.go); a
-// move's two share a transaction, and the id orders them as written. A mapping no event has ever
-// named (a row written before the event existed) is the row as it stands when it was made at or
-// before the cut.
-func repoProjectsShadow(cut string) string {
-	return `select m.mapping->>'repo' as repo,
-		m.mapping->>'project' as project,
-		coalesce(m.mapping->'created_by', 'null'::jsonb) as created_by,
-		coalesce((m.mapping->>'created_at')::timestamptz, m.created_at) as created_at,
-		coalesce((m.mapping->>'default')::boolean, false) as is_default,
-		m.mapping->>'renamed_to' as renamed_to
-	from (
-		select distinct on (e.payload->'mapping'->>'repo')
-			e.payload->'mapping' as mapping, e.payload->>'deleted' as deleted, e.created_at
-		from public.events e
-		where e.type = 'settings.repo_project.updated' and e.created_at <= ` + cut + `
-			and jsonb_typeof(e.payload->'mapping') = 'object'
-		order by e.payload->'mapping'->>'repo', e.id desc
-	) m
-	where m.deleted is distinct from 'true'
-	union all
-	select r.repo, r.project, r.created_by, r.created_at, r.is_default, r.renamed_to
-	from public.repo_projects r
-	where r.created_at <= ` + cut + ` and not exists (
-		select from public.events e
-		where e.type = 'settings.repo_project.updated' and e.payload->'mapping'->>'repo' = r.repo)`
 }
 
 // priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and

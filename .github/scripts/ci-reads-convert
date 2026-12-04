@@ -85,6 +85,11 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+# The text steps this script shares with ci-router-carry, read from beside this script whichever
+# tree it converts.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_table_merge import merge_file, strip_assignments  # noqa: E402
+
 ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            check=True).stdout.strip())
 TABLE = ".github/scripts/ci_job_reads.py"
@@ -693,17 +698,9 @@ def write_gates(base: dict | None, branch: dict, maps: dict, report: list) -> No
 
 
 def three_way(branch: str, base: str, main: str, label: str) -> str:
-    """`git merge-file` of the branch's text and main's over the merge base's, a conflict marked with
-    the branch's side first, as git marks a merge's own side (HEAD, the index's stage 2) first."""
-    with tempfile.TemporaryDirectory(prefix="ci-reads-convert.") as scratch:
-        paths = []
-        for name, text in (("branch", branch), ("base", base), ("main", main)):
-            path = Path(scratch) / name
-            path.write_text(text)
-            paths.append(str(path))
-        result = subprocess.run(["git", "merge-file", "-p", "-L", f"{label} (branch)", "-L", "merge base",
-                                 "-L", f"{label} (main)", *paths], capture_output=True, text=True)
-        return result.stdout
+    """The branch's text and main's merged over the merge base's (ci_table_merge.merge_file), a
+    conflict marked with the branch's side first."""
+    return merge_file(branch, base, main, (f"{label} (branch)", "merge base", f"{label} (main)"))[1]
 
 
 def write_excluded(branch: dict, filters_text: str, report: list, names=None) -> None:
@@ -729,18 +726,7 @@ def write_excluded(branch: dict, filters_text: str, report: list, names=None) ->
 # ---------------------------------------------------------------- the table's helpers
 def strip_regions(text: str) -> str:
     """The table's text without the statements REGIONS name and the comment block right above each."""
-    import ast
-    tree = ast.parse(text)
-    lines = text.split("\n")
-    drop = set()
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) in REGIONS for t in node.targets):
-            first = node.lineno - 1
-            while first > 0 and lines[first - 1].strip().startswith("#"):
-                first -= 1
-            drop.update(range(first, node.end_lineno))
-    kept = [line for i, line in enumerate(lines) if i not in drop]
-    return re.sub(r"\n{4,}", "\n\n\n", "\n".join(kept))
+    return strip_assignments(text, REGIONS)
 
 
 def merge_table(base_rev: str, branch_rev: str, main_rev: str, report: list) -> None:

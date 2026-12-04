@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -184,14 +185,17 @@ type issuePod struct {
 // token, and it carries the cache's /packs answer and its tar stream alike. clock is what the fill's waits read and sleep on:
 // its polls of a cache that is not ready and its backoff between transfers from GitHub. bound is
 // the time each clocked stage of the fill gets — the check of what the cache streamed, and the
-// transfers from GitHub — zero being FetchTimeout.
-func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, clock Clock, bound time.Duration, log func(string)) Source {
+// transfers from GitHub — zero being FetchTimeout. start starts the curl of the record a download
+// from the cache's bucket writes when it meets a TLS handshake timeout (CacheStream.Start):
+// workspace-init's is procgroup.NoReaper, since it reaps no child it did not start.
+func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, clock Clock, bound time.Duration, start procgroup.Starter, log func(string)) Source {
 	return issuePodSource{
 		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
 		cacheURL:     cacheURL,
 		cacheToken:   cacheToken,
 		clock:        clock,
 		bound:        bound,
+		start:        start,
 		log:          log,
 	}
 }
@@ -202,6 +206,7 @@ type issuePodSource struct {
 	cacheToken string
 	clock      Clock
 	bound      time.Duration
+	start      procgroup.Starter
 	log        func(string)
 }
 
@@ -419,7 +424,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
-			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps,
+			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps, Start: issue.start,
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {

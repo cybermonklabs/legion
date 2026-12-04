@@ -2,11 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,17 +35,15 @@ import (
 // last column says. Row 20 holds that a writer's read after a read-only read is the writer's read
 // with none before it.
 //
-// Each row starts from fresh stacks and makes, itself, every step its state names, so no row
-// reads what the row before it left and each row runs alone.
+// Each row starts from fresh stacks of its own, on a clock, a caller and stand-in GitHubs of its
+// own, and makes, itself, every step its state names, so no row reads what another row left and the
+// rows run beside each other, as row 20's five states do.
 func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Parallel()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	appKey := fixtureAppPEM(t)
 
 	t.Run("1 the result's commit is the head of a pull request Dispatch stores", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROA", parityBeforeMergeCheck)
 		learned := pair.clock.now().Add(-time.Hour)
@@ -105,6 +100,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 
 	t.Run("2 a result at a commit no stored pull request heads, beside the issue's head no stored row holds", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := pushedPast(t)
 		read := pair.read(t, issue, "the first read")
 		// The writer asks GitHub for behindHeadCommit and stores pull request 61, whose head is
@@ -116,6 +112,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("3 as row 2, read again", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := pushedPast(t)
 		pair.read(t, issue, "the first read")
 		pair.clock.advance(time.Minute)
@@ -132,6 +129,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("4 a writer's claim for the commit stands", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := pushed(t)
 		// The claim is made by a writer's read, on every stack: GitHub names no pull request for
 		// either commit yet, so that read claims both (server.commitPulls.Claim, in
@@ -157,6 +155,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("5 a writer's settle for the commit stands", func(t *testing.T) {
+		t.Parallel()
 		// The read below comes delivery.CommitPullReadStaleAfter after the settle and expects the
 		// default-branch cache entry, held for delivery.BranchCommitStaleAfter, to have lapsed with
 		// the claim's span, so its one GET /repos/{owner}/{repo} holds only while the two are equal.
@@ -185,6 +184,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("6 an after_merge check whose commit a stored row places on the named branch", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROC", parityAfterMergeCheck)
 		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 51, issue, "integration/x") })
@@ -211,6 +211,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("7 an after_merge check on a branch not the default, held as unseen by another commit's refused compare read", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROD", parityAfterMergeCheck)
 		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 52, issue, "integration/x") })
@@ -245,6 +246,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("8 a default_branch check whose repository's own read is unreadable", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROE", parityDefaultBranchCheck)
 		pair.record(t, issue, "d1", mergeCommit)
@@ -270,6 +272,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 
 	t.Run("9 a default_branch check, nothing stored, the compare read refused as unseen", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := refusedUnseen(t)
 		read := pair.read(t, issue, "the first read")
 		stands := standsAt(t, read.writer, "d1", pair.writer.ids[0], "the writer's result", model.CommitUnknown, false)
@@ -280,6 +283,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("10 a default_branch check, nothing stored, the compare read fails", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROG", parityDefaultBranchCheck)
 		pair.github.answersCompare(func(string, string) (int, string) { return http.StatusBadGateway, "" })
@@ -293,6 +297,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("11 a default_branch check whose stored row says no, inside the window", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROH", parityDefaultBranchCheck)
 		pair.record(t, issue, "d1", strayCommit)
@@ -328,6 +333,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 
 	t.Run("12 a default_branch check whose default-branch cache entry has lapsed", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := lapsedCache(t)
 		// The read reads the default branch again and asks GitHub. That the entry is still lapsed
 		// afterwards is the read's own check that the read-only read left the server's in-process
@@ -370,6 +376,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 
 	t.Run("13 two results on one branch not the default, the first compare read refused as unseen", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := onIntegrationBranch(t, true)
 
 		read := pair.read(t, issue, "the first read")
@@ -430,11 +437,13 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 
 	t.Run("14 an after_merge walk naming the default branch, its cache entry lapsed", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := mergedIntoMain(t, true)
 		fromMain(t, pair, pair.read(t, issue, "the read past the cache entry"))
 	})
 
 	t.Run("15 an after_merge walk naming the default branch, no cache entry at all", func(t *testing.T) {
+		t.Parallel()
 		pair, issue := mergedIntoMain(t, false)
 		fromMain(t, pair, pair.read(t, issue, "the first read"))
 	})
@@ -443,6 +452,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	// pull request 5, headed at k1's commit, and the same answer names that head as k1's basis, so
 	// it derives c1 from the run at that head rather than answering that Dispatch holds no head.
 	t.Run("16 a check CI proves: the first read derives it at the head that read's read-through learns", func(t *testing.T) {
+		t.Parallel()
 		pair, issue, atHead := ciCheckAtLearnedHead(t, appKey, "ROL")
 
 		first := pair.read(t, issue, "the first read")
@@ -456,6 +466,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("17 a read-through whose commit-message read is refused for a rate limit after the heads were read", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROM", parityBeforeMergeCheck)
 		pair.record(t, issue, "k1", headCommit)
@@ -482,6 +493,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("18 a stored row of the pull request newer than the read-through's answer", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "RON", parityBeforeMergeCheck)
 		// Dispatch holds pull request 5 headed at newHeadCommit, learned an hour ago.
@@ -508,6 +520,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("19 two read-throughs of one request name one pull request, the second with the older updated_at", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROP", siblingChecks)
 		pair.record(t, issue, "k1", headCommit)
@@ -537,6 +550,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 
 	t.Run("20 rows 2, 9, 12 and 13's states and row 13's branch answered, read by a read-only token and then by a writer", func(t *testing.T) {
+		t.Parallel()
 		for _, state := range []struct {
 			row  string
 			made func(t *testing.T) (*parityPair, string)
@@ -547,29 +561,33 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			{"row 13's state", func(t *testing.T) (*parityPair, string) { return onIntegrationBranch(t, true) }},
 			{"row 13's branch with its compare read answered", func(t *testing.T) (*parityPair, string) { return onIntegrationBranch(t, false) }},
 		} {
-			pair, issue := state.made(t)
-			// The read itself checks that the read-only read left the rows, the events and the
-			// server's in-process state as it found them.
-			read := pair.read(t, issue, "the read-only read of "+state.row)
-			// Its oracle is a writer's read with no read-only read before it, on a stack of its own.
-			oracle := pair.writer
-			after := pair.writersRead(t, issue, "the writer's read after the read-only read of "+state.row)
-			if after.writerBody != read.writerBody {
-				t.Errorf("%s: the writer's read after the read-only read answered\n%s\nwant the answer of a writer's read with none before it\n%s",
-					state.row, after.writerBody, read.writerBody)
-			}
-			if got, want := parityGitHubReads(after.writerCalls), parityGitHubReads(read.writerCalls); !maps.Equal(got, want) {
-				t.Errorf("%s: the writer's read after the read-only read made the GitHub reads %v, want those of a writer's read with none before it, %v",
-					state.row, got, want)
-			}
-			if got, want := parityStored(t, pair.readOnly.rig.database), parityStored(t, oracle.rig.database); got != want {
-				t.Errorf("%s: the writer's read after the read-only read left\n%s\nwant what a writer's read with none before it left\n%s",
-					state.row, got, want)
-			}
+			t.Run(state.row, func(t *testing.T) {
+				t.Parallel()
+				pair, issue := state.made(t)
+				// The read itself checks that the read-only read left the rows, the events and the
+				// server's in-process state as it found them.
+				read := pair.read(t, issue, "the read-only read of "+state.row)
+				// Its oracle is a writer's read with no read-only read before it, on a stack of its own.
+				oracle := pair.writer
+				after := pair.writersRead(t, issue, "the writer's read after the read-only read of "+state.row)
+				if after.writerBody != read.writerBody {
+					t.Errorf("%s: the writer's read after the read-only read answered\n%s\nwant the answer of a writer's read with none before it\n%s",
+						state.row, after.writerBody, read.writerBody)
+				}
+				if got, want := parityGitHubReads(after.writerCalls), parityGitHubReads(read.writerCalls); !maps.Equal(got, want) {
+					t.Errorf("%s: the writer's read after the read-only read made the GitHub reads %v, want those of a writer's read with none before it, %v",
+						state.row, got, want)
+				}
+				if got, want := parityStored(t, pair.readOnly.rig.database), parityStored(t, oracle.rig.database); got != want {
+					t.Errorf("%s: the writer's read after the read-only read left\n%s\nwant what a writer's read with none before it left\n%s",
+						state.row, got, want)
+				}
+			})
 		}
 	})
 
 	t.Run("21 a pull request stored at one result's commit, which the other result's read-through names at a third commit", func(t *testing.T) {
+		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROQ", siblingChecks)
 		// Pull request 71 is another issue's, stored headed at headCommit, where k3's result is, with
@@ -629,13 +647,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 // reads.
 func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	appKey := fixtureAppPEM(t)
 
 	t.Run("1 a before_merge result at the head of a linked pull request no stored row holds", func(t *testing.T) {
+		t.Parallel()
 		// toolsHead is a commit parityLinkedRepo holds and parityRepo does not.
 		const toolsHead = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 		pair := newParityPair(t, appKey)
@@ -681,6 +696,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 	})
 
 	t.Run("2 a branch check's result at a linked pull request's merge commit, compared in that repository", func(t *testing.T) {
+		t.Parallel()
 		// acme/tools#10 merged into integration/x as toolsMerge, and toolsHead was its head.
 		// parityRepo holds neither commit, and only integration/x carries toolsMerge. The branch
 		// is not acme/tools' default one, so the branch the read of the merge names is what
@@ -765,16 +781,14 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 // request headed there. Derived before the reader learns, each read answers c1 no_head.
 func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 	t.Parallel()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	appKey := fixtureAppPEM(t)
 	pair, issue, atHead := ciCheckAtLearnedHead(t, appKey, "RON")
 
+	// The two reads run one after the other: both present through pair.caller, whose last signed
+	// request a read beside them would overwrite.
 	for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
 		t.Run(stack.who, func(t *testing.T) {
-			awaitSettledDocuments(t, stack.rig.database)
+			settleAndQuiesce(t, stack.rig, stack.documentClock)
 			before := stack.calls.snapshot()
 			response := stack.rig.serve(pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", stack.token, nil))
 			if response.Code != http.StatusOK {
@@ -1105,7 +1119,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 	})
 	route(parityToken, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	route(parityRepository, func(w http.ResponseWriter, r *http.Request) {
 		if !unread(w, r) {
@@ -1275,6 +1289,9 @@ type parityStack struct {
 	calls  *parityCalls
 	token  string
 	ids    []string
+	// documentClock is the fake clock rig's document service runs on, which settleAndQuiesce
+	// moves to each settlement it armed.
+	documentClock *clocktest.Fake
 }
 
 // parityPair is one row's stacks, on one clock and one GitHub script: the read-only stack, which
@@ -1317,7 +1334,7 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 		appKey: appKey,
 	}
 	pair.github = parityScript{pair: pair}
-	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
 	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
 	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
@@ -1326,14 +1343,15 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 }
 
 // stack is a fresh stack of the row: the package's test server with the stub broker, the pair's
-// GitHub App and clock, and a stand-in GitHub of its own, whose stub broker knows both tokens.
-// Its own reads present token.
+// GitHub App and clock, a stand-in GitHub of its own, whose stub broker knows both tokens, and its
+// document service on a fake clock of its own. Its own reads present token.
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
-	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}}
+	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
 	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
+		documentClock: stack.documentClock,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
@@ -1461,7 +1479,7 @@ func (p *parityPair) writersRead(t *testing.T, issueKey, what string) parityRead
 	t.Helper()
 	var made parityRead
 	p.each(func(stack *parityStack) {
-		awaitSettledDocuments(t, stack.rig.database)
+		settleAndQuiesce(t, stack.rig, stack.documentClock)
 		raw, calls := stack.serve(t, p.caller, issueKey, parityWriterToken, what)
 		if stack == p.readOnly {
 			made = stack.answered(t, raw, calls, what)
@@ -1484,15 +1502,15 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 		p.writer = p.replayed(t)
 	}
 	p.spent = true
-	awaitSettledDocuments(t, p.writer.rig.database)
-	awaitSettledDocuments(t, p.readOnly.rig.database)
+	settleAndQuiesce(t, p.writer.rig, p.writer.documentClock)
+	settleAndQuiesce(t, p.readOnly.rig, p.readOnly.documentClock)
 
 	writerRaw, writerCalls := p.writer.serve(t, p.caller, issueKey, p.writer.token, what)
 	found := parityStateOf(t, p.readOnly)
 	readOnlyRaw, readOnlyCalls := p.readOnly.serve(t, p.caller, issueKey, p.readOnly.token, what)
 	left := parityStateOf(t, p.readOnly)
 	p.steps = append(p.steps, parityStep{at: p.clock.now(), run: func(stack *parityStack) {
-		awaitSettledDocuments(t, stack.rig.database)
+		settleAndQuiesce(t, stack.rig, stack.documentClock)
 		stack.serve(t, p.caller, issueKey, parityReadOnlyToken, what+", made again")
 	}})
 
@@ -1516,6 +1534,20 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 		t.Errorf("%s: the read-only read changed its server's in-process state; it found\n%s\nand left\n%s", what, found.inProcess, left.inProcess)
 	}
 	return read
+}
+
+// settleAndQuiesce waits until rig's database owes no settlement, moving documentClock, the fake
+// clock rig's document service runs on, to each settlement it armed (awaitNoSettlementOwedOn),
+// and then for the writes rig's server left running past its answers (awaitBackgroundWrites), so a
+// read made next, and a comparison of the stack's rows across it, finds every document settled and
+// no write of the server still landing. It holds no span of its own and asserts nothing of what is
+// owed when it is called: a write before it may have left a settlement owed, and it drives that
+// settlement. It is the one place where the tests of results_read_only_test.go and results_test.go
+// wait for a settlement.
+func settleAndQuiesce(t *testing.T, rig *brokerTokenRig, documentClock *clocktest.Fake) {
+	t.Helper()
+	awaitNoSettlementOwedOn(t, rig.database, documentClock)
+	awaitBackgroundWrites(t, rig.served)
 }
 
 // parityGitHubReads is calls without the installation lookup and the token mint: the App client

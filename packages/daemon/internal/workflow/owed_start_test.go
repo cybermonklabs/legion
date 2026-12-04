@@ -28,7 +28,7 @@ const returnIssue = "LEGION-208"
 // seedReturningWorker records the claim of role as a worker between turns is left: live, holding
 // no task, and still serving the phase entry it last worked. A claim in that state is what the
 // return's start row finds, and what a completion of the earlier entry would be weighed against
-// (api/handoff.go).
+// (intake.EntryFence).
 func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -198,9 +198,9 @@ func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token 
 // assertTheSlotDeliversOnce is A3's fifth assertion: the slot's grant makes the owed row runnable
 // and nothing else of the issue, so one task is delivered however many transitions wrote it, and
 // that task is the last transition's. The row that carries it is of the later entry while the
-// claim has served only the earlier one, which is the pair api/handoff.go refuses a completion
-// on (internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases drives that
-// refusal through the route).
+// claim has served only the earlier one, which is the pair the entry fence refuses a completion
+// on (intake.EntryFence; internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases
+// drives that refusal through the route).
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: returnIssue, Index: 0, AdmittedAt: now})
@@ -227,7 +227,7 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 // worker one start, which waits for the issue's admission slot and for nothing else.
 //
 // The cap counts the issues whose change is still to write, so a worker's start into a phase that
-// keeps a slot (record.PhaseKeepsSlot) is the one thing a transition may not do before its issue
+// keeps a slot (record.SlotRule.PhaseKeepsSlot) is the one thing a transition may not do before its issue
 // holds a slot. Everything else is written in the fact's own transaction: the phase, the role's
 // phase entry and the work of it on its phases row, the Dispatch status and the notices. The
 // start is one row (StartOrOwe), which carries the worker's task and which the outbox holds

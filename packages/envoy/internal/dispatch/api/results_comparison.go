@@ -239,6 +239,15 @@ func (c comparison) served() []model.CheckBasis {
 	return slices.Concat(c.bases, c.linked)
 }
 
+// namedCommit is the one basis of a read at a commit a reader named (`?at=`), which comparedWith
+// makes the only basis of every check, and false for every other read.
+func (c comparison) namedCommit() (model.CheckBasis, bool) {
+	if len(c.bases) == 1 && c.bases[0].Kind == model.CheckBasisNamed {
+		return c.bases[0], true
+	}
+	return model.CheckBasis{}, false
+}
+
 // headSubject is one subject of a check compared with heads (comparison.subjects): its basis, as
 // the answer names it, and repo, the repository it is a head of, the pull request row's own. The
 // basis names a repository only where it is another than the issue's (headBasis), so the read of
@@ -770,11 +779,10 @@ func (c *comparisonReader) onNamedBranch(
 // answered:
 //
 //   - The commit heads an open or merged pull request Dispatch holds (headStoredAt), whatever
-//     issue that row is attributed to and whether it is attributed at all. Such a commit is one
-//     Dispatch's own passes keep reading — the reconcile re-reads an open row at every pass of
-//     one process, each starting at most five minutes after the one before it ended
-//     (delivery.PullRequestHeadStaleAfter), and offers a merged one once per attribution rule
-//     (delivery.ListStalePullRequestHeads) —
+//     issue that row is attributed to and whether it is attributed at all. Such a row is one
+//     Dispatch keeps current itself — the pull request's own `pull_request` events write it, the
+//     reconcile reads it whenever a write leaves it unread, and offers it once per attribution
+//     rule (delivery.ListStalePullRequestHeads) —
 //     so a read from here repairs nothing. This is a child's result on its parent's tab: the row
 //     is the child's own pull request, attributed to the child, and no answer of GitHub's puts
 //     that commit among the parent's heads, since the issue a result was recorded on counts for

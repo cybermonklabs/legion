@@ -11,6 +11,15 @@
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
 #
+# One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
+# job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch
+# takes a push run only where its referenced workflows name that file at `refs/heads/main`, so a
+# call pinned to a SHA gives no result; rule 27 (p) of check-ci-filters.sh holds that
+# call exactly, and a person approved this one exemption. The same text in another file, as a
+# step's `uses:`, or at another ref, and every other `uses:` of that file, is held to the pin as
+# any other. When the tree holds the admitted call, a pass names it, so the line claims no more
+# than the check found.
+#
 # It holds one more rule, about one action: every step that uses actions/setup-go carries
 # `go-download-base-url: https://go.dev/dl` and `token: ''` under `with:`. Without them, setup-go
 # reads its list of Go versions through the GitHub REST API (a tree and a blob of
@@ -101,6 +110,12 @@ setup_go_steps = 0
 # The action the second rule is about, and the two inputs it must carry, as the header says.
 SETUP_GO = "actions/setup-go"
 GO_DEV = "https://go.dev/dl"
+# The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
+# says: compared exactly, as rule 27 (p) compares it.
+MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
+MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
+# Set when the tree holds that call, so a pass names it instead of saying every action is pinned.
+admitted_main_call = False
 
 
 def is_remote(uses: str) -> bool:
@@ -182,7 +197,10 @@ for path in targets:
         if not isinstance(job, Mapping):
             continue
         if "uses" in job:
-            check_uses(path, job.lines.get("uses", 0), job["uses"])
+            if path == MAIN_CALL_FILE and job["uses"] == MAIN_CALL:
+                admitted_main_call = True
+            else:
+                check_uses(path, job.lines.get("uses", 0), job["uses"])
         walk_steps(path, job.get("steps"))
 
 if problems or setup_go_problems:
@@ -200,8 +218,10 @@ setup_go_summary = (
     if setup_go_steps
     else f"no step uses {SETUP_GO}"
 )
-print(
-    f"every remote action across {len(targets)} files is pinned to a commit SHA, and "
-    f"{setup_go_summary}"
+pinned = (
+    f"is pinned to a commit SHA but the one admitted call ('{MAIN_CALL}' in {MAIN_CALL_FILE})"
+    if admitted_main_call
+    else "is pinned to a commit SHA"
 )
+print(f"every remote action across {len(targets)} files {pinned}, and {setup_go_summary}")
 PY

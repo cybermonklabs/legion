@@ -1779,6 +1779,43 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 	}
 }
 
+// TestTheIdleLimitKeepsATunnelTheCommandOnlyReads: a stream the command only reads - a download,
+// a service's events - crosses the command's side of the tunnel as the proxy's writes alone, so
+// those writes are what keep that side's window open. A tunnel whose bytes all go to the command
+// is not ended while they keep coming.
+func TestTheIdleLimitKeepsATunnelTheCommandOnlyReads(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	const sinkHost = "sink.example.net"
+	fake := fakeClock()
+	r := newRig(t, Options{Idle: idle, Clock: fake})
+	sink, accepted := startSink(t)
+	r.addresses[sinkHost] = []netip.Addr{netip.MustParseAddr("93.184.216.41")}
+	r.dialTo[net.JoinHostPort(sinkHost, "443")] = sink
+
+	answer, conn, reader := r.connectRaw(net.JoinHostPort(sinkHost, "443"), basic(workerPlaceholder))
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT %s = %d; want 200", sinkHost, answer.StatusCode)
+	}
+	upstream := testwait.Receive(t, "the service's end of the tunnel", accepted)
+	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
+	// Three times the idle limit, a byte from the service every half of it and none from the
+	// command: a limit that ends the tunnel here is one whose clock the proxy's write to the
+	// command did not push out.
+	for range 6 {
+		if _, err := upstream.Write([]byte("x")); err != nil {
+			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: the service's write: %v", err)
+		}
+		conn.SetReadDeadline(readDeadline(t))
+		if _, err := reader.ReadByte(); err != nil {
+			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: %v", err)
+		}
+		// The byte has crossed both wrappers by now - the command read it through them - so
+		// the service's side has pushed its clock out with its read and the command's side
+		// with its write, and half a window costs them nothing.
+		fake.Advance(idle / 2)
+	}
+}
+
 // openTunnels is how many hijacked connections the proxy's registry holds, read through the same
 // mutex the proxy's own paths take.
 func openTunnels(s *Server) int {
