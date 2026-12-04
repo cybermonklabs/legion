@@ -185,12 +185,17 @@ def pinned_step(job, step, workdir, script, runs, workflow=""):
                                          for where, pkgs, what, options in runs])
 
 
+def from_dir(workdir, path):
+    """`path`, a path from the repository root, as a step whose working directory is `workdir`
+    names it: one `..` per part of `workdir` before it, and for the root `path` itself."""
+    return "/".join([".."] * len(Path(workdir).parts) + [path])
+
+
 def darwin_vet_script(workdir):
     """The run of a darwin vet step in `workdir`: the tag sets BUILD_TAGS prints for the module,
     each as a whole `-tags=` flag so no line is empty, taken into a variable first so a failure
     of the script fails the step before go runs, then one vet of every package per set."""
-    up = "/".join([".."] * len(Path(workdir).parts))
-    return (f"flags=$(python3 {up}/{BUILD_TAGS} . darwin arm64)\n"
+    return (f"flags=$(python3 {from_dir(workdir, BUILD_TAGS)} . darwin arm64)\n"
             "while IFS= read -r flag; do\n"
             '  echo "Vetting for darwin with $flag"\n'
             '  GOOS=darwin GOARCH=arm64 go vet "$flag" ./...\n'
@@ -859,9 +864,8 @@ def legs_script(module, job, command):
     build = "".join(" -race" if word in ("-race", "--race") else f" {word}"
                     for word in words if word in ("-race", "--race") or word.startswith("-tags="))
     build += "".join(f" -tags={words[i + 1]}" for i, word in enumerate(words[:-1]) if word == "-tags")
-    up = "/".join([".."] * len(Path(module).parts))
     return ("set -o pipefail\n"
-            f"python3 {up}/{GO_LEGS_SCRIPT} {module} {job} ${{{{ matrix.leg }}}} ${{{{ strategy.job-total }}}}{build} "
+            f"python3 {from_dir(module, GO_LEGS_SCRIPT)} {module} {job} ${{{{ matrix.leg }}}} ${{{{ strategy.job-total }}}}{build} "
             f"| xargs -r {command}")
 
 
@@ -2625,9 +2629,11 @@ DAEMON_STAMPED_GATE_SCRIPT = (
 TEXT_CHECK_JOB = "text-checks"
 TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
 # The modules whose text checks the job runs, in the order its steps queue them: each step's
-# name carries the module path, so the path is written once and the name is built from it.
+# name carries the module path and each pool entry's name the path's last part, so the path is
+# written once and both names are built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
+TEXT_CHECK_ENTRIES = {module: f"text-{module.rsplit('/', 1)[-1]}" for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
@@ -2754,34 +2760,39 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # the others on the runner's cores (.github/ci-notes/ci.md#the-harness-pool).
 HARNESS_POOL = ".github/scripts/harness-pool.sh"
 # The step that waits for the commands a job queued through HARNESS_POOL and is the verdict on
-# them; envoy-go-checks, the test job, envoy-session-stall, text-checks and envoy-go-build each
-# have one.
+# them; envoy-go-checks, the test job, envoy-session-stall, text-checks, envoy-go-build and lint
+# each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 
 
 def pooled(workdir, name, command, minutes=None):
     """The run: of a step in `workdir` that queues `command` in the job's pool as the entry `name`:
-    HARNESS_POOL's path from that directory (as darwin_vet_script writes BUILD_TAGS's), `start`,
-    `--minutes <n>` where the command has a bound of its own (what a step's timeout-minutes was),
-    the name and the command. The name is one word with no quote, so a reader cuts it off the line
-    at its spaces (go-test-step-expansion.py's go_command); a gotestsum command's entry is the name
-    of its jsonl file. A pooled go command is outside the simple form check-ci-filters.sh reduces,
-    so its step is pinned whole (pinned_step) to this text."""
+    HARNESS_POOL's path from that directory (from_dir), `start`, `--minutes <n>` where the command
+    has a bound of its own, the name and the command. The name is one word with no quote, so a
+    reader cuts it off the line at its spaces (go-test-step-expansion.py's go_command); a gotestsum
+    command's entry is the name of its jsonl file. A pooled go command is outside the simple form
+    check-ci-filters.sh reduces, so its step is pinned whole (pinned_step) to this text."""
     if not re.fullmatch(r"[^\s'\"\\]+", name):
         raise ValueError(f"the pool entry name {name!r} is not one word with no quote")
-    up = "/".join([".."] * len(Path(workdir).parts))
     bound = f"--minutes {minutes} " if minutes is not None else ""
-    return f"{up + '/' if up else ''}{HARNESS_POOL} start {bound}{name} {command}"
+    return f"{from_dir(workdir, HARNESS_POOL)} start {bound}{name} {command}"
 
 
-def pooled_script(workdir, name, script, minutes=None):
-    """The run: of a pooled step whose command is a multi-line script: read into a variable via a
-    quoted here-document so nothing expands before the pool runs it, then queued under `bash -e`
-    (as GitHub runs a step's own run: script)."""
-    if "EOF" in script.splitlines():
-        raise ValueError("pooled_script: script holds a line that is EOF, which ends its here-document")
-    command = 'bash -e -c "$script"'
-    return f"IFS= read -r -d '' script <<'EOF' || true\n{script}\nEOF\n{pooled(workdir, name, command, minutes)}"
+def pooled_script(workdir, name, script):
+    """The run: of a pooled step whose command is a multi-line script: the script as the body of
+    a shell function, pooled_<name> with each `-` of the name a `_`, which the step exports and
+    queues as `bash -e -c pooled_<name>`. ShellCheck reads a function body as code, where it reads
+    a here-document's body as data, so actionlint's ShellCheck lints the script as it lints a
+    step's own run:. `export -f` hands the function to the pooled `bash` through the environment,
+    which the pool's own processes pass on unchanged; `bash -e`, as GitHub runs a step's own run:
+    script; and the `pooled_` prefix keeps the function from shadowing a command it runs (`gofmt`)
+    or a function of HARNESS_POOL."""
+    function = "pooled_" + name.replace("-", "_")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", function):
+        raise ValueError(f"pooled_script: the pool entry name {name!r} does not make a bash identifier")
+    body = "\n".join(f"  {line}" if line else "" for line in script.splitlines())
+    command = f"bash -e -c {function}"
+    return f"{function}() {{\n{body}\n}}\nexport -f {function}\n{pooled(workdir, name, command)}"
 
 
 def harness_pool_reads(job):

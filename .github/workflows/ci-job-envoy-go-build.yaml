@@ -157,9 +157,14 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
-      # the step's own directory and environment, beside the others (longest first by the
-      # critical-path report's medians, then today's order), and "Wait for the script harnesses and
-      # judge them" is their verdict and prints each one's log.
+      # the step's own directory and environment, beside the others, and "Wait for the script
+      # harnesses and judge them" is their verdict and prints each one's log. They are queued
+      # longest first by the critical-path report's medians, but for the darwin vet, the longest,
+      # which is queued fourth: its cache restore comes right before it, so the restore runs while
+      # the first three commands do and the vet takes the next free slot. A multi-line script is
+      # the body of a shell function, pooled_<entry>, which the step exports and queues under
+      # `bash -e`, as GitHub runs a step's own script: nothing of it expands before the pool runs
+      # it, and actionlint's ShellCheck reads it as code (ci_job_reads.py's pooled_script says why).
       # These six packages need no database, so they run here on every push. This is their one
       # run: envoy-go's unit legs leave them out, .github/go-legs.yaml naming them under
       # `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
@@ -174,17 +179,50 @@ jobs:
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
-            out="../../out/pr-artifacts/envoy-$arch"
-            mkdir -p "$out"
-            GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$out/envoy-listener" ./cmd/listener
-            GOOS=linux GOARCH=$arch ../../scripts/go-third-party-notices.sh "$out/THIRD_PARTY_NOTICES" ./cmd/listener
-            tar czf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz" -C "$out" envoy-listener THIRD_PARTY_NOTICES
-            tar tzvf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz"
-          done
-          EOF
-          ../../.github/scripts/harness-pool.sh start pack-envoy-binaries bash -e -c "$script"
+          pooled_pack_envoy_binaries() {
+            for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
+              out="../../out/pr-artifacts/envoy-$arch"
+              mkdir -p "$out"
+              GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$out/envoy-listener" ./cmd/listener
+              GOOS=linux GOARCH=$arch ../../scripts/go-third-party-notices.sh "$out/THIRD_PARTY_NOTICES" ./cmd/listener
+              tar czf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz" -C "$out" envoy-listener THIRD_PARTY_NOTICES
+              tar tzvf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz"
+            done
+          }
+          export -f pooled_pack_envoy_binaries
+          ../../.github/scripts/harness-pool.sh start pack-envoy-binaries bash -e -c pooled_pack_envoy_binaries
+        working-directory: packages/envoy
+      # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
+      # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no
+      # build constraint that uses a symbol only a `//go:build linux` file defines compiles on this
+      # runner and nowhere else. The vet runs once per tag set .github/scripts/go_build_tags.py
+      # reads off the module's own build constraints, so a file under a tag that lands later, or
+      # under a negated one, is vetted too rather than passed over in silence. One
+      # darwin architecture is enough: no file of the module tells amd64 from arm64 on darwin.
+      # Its objects go to a build cache of their own, the GOCACHE in the step's env, which the
+      # go-envoy-darwin-vet family holds (.github/workflows/ci-caches.yaml fills it again on every
+      # push to main): restored from nothing, the vet compiled the standard library and every
+      # dependency for darwin on every run, 137.9 s of job 137308591036 and 172 s at the median of
+      # 550 pull request runs. Kept out of go-envoy, whose entry every envoy job downloads.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Vet envoy for darwin, its tagged tests included
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: |
+          pooled_darwin_vet() {
+            flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+            while IFS= read -r flag; do
+              echo "Vetting for darwin with $flag"
+              GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+            done <<< "$flags"
+          }
+          export -f pooled_darwin_vet
+          ../../.github/scripts/harness-pool.sh start darwin-vet bash -e -c pooled_darwin_vet
         working-directory: packages/envoy
       - name: Check pmdoc fixtures are up to date
         run: ../../../../../../.github/scripts/harness-pool.sh start pmdoc-fixtures bun run check
@@ -242,46 +280,16 @@ jobs:
         working-directory: packages/envoy
       - name: Check Go formatting
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-            echo "$unformatted"
-            exit 1
-          fi
-          EOF
-          ../../.github/scripts/harness-pool.sh start gofmt bash -e -c "$script"
-        working-directory: packages/envoy
-      # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
-      # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no
-      # build constraint that uses a symbol only a `//go:build linux` file defines compiles on this
-      # runner and nowhere else. The vet runs once per tag set .github/scripts/go_build_tags.py
-      # reads off the module's own build constraints, so a file under a tag that lands later, or
-      # under a negated one, is vetted too rather than passed over in silence. One
-      # darwin architecture is enough: no file of the module tells amd64 from arm64 on darwin.
-      # Its objects go to a build cache of their own, the GOCACHE in the step's env, which the
-      # go-envoy-darwin-vet family holds (.github/workflows/ci-caches.yaml fills it again on every
-      # push to main): restored from nothing, the vet compiled the standard library and every
-      # dependency for darwin on every run, 137.9 s of job 137308591036 and 172 s at the median of
-      # 550 pull request runs. Kept out of go-envoy, whose entry every envoy job downloads.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Vet envoy for darwin, its tagged tests included
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-          EOF
-          ../../.github/scripts/harness-pool.sh start darwin-vet bash -e -c "$script"
+          pooled_gofmt() {
+            unformatted=$(gofmt -l .)
+            if [ -n "$unformatted" ]; then
+              echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
+              echo "$unformatted"
+              exit 1
+            fi
+          }
+          export -f pooled_gofmt
+          ../../.github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
         working-directory: packages/envoy
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the
@@ -322,11 +330,12 @@ jobs:
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-          "$RUNNER_TEMP/edited-migrations" --base "$BASE"
-          EOF
-          ../../.github/scripts/harness-pool.sh start edited-migrations bash -e -c "$script"
+          pooled_edited_migrations() {
+            go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
+            "$RUNNER_TEMP/edited-migrations" --base "$BASE"
+          }
+          export -f pooled_edited_migrations
+          ../../.github/scripts/harness-pool.sh start edited-migrations bash -e -c pooled_edited_migrations
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the

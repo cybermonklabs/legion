@@ -16,9 +16,10 @@
 GATE = gate("text_checks", TEXT_CHECK_JOB, exact=[
     # Each module's text checks, one package in the module's own directory.
     *[pinned_step(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], module,
-                  pooled(module, entry, f"{gotestsum_prefix(entry)} -count=1 {TEXT_CHECK_PKG}"), [
+                  pooled(module, TEXT_CHECK_ENTRIES[module],
+                         f"{gotestsum_prefix(TEXT_CHECK_ENTRIES[module])} -count=1 {TEXT_CHECK_PKG}"), [
         (module, [TEXT_CHECK_PKG], f"go test -count=1 {TEXT_CHECK_PKG}", {}),
-    ]) for module, entry in ((ENVOY, "text-envoy"), (INFRA, "text-infra"), (DAEMON, "text-daemon"))],
+    ]) for module in TEXT_CHECK_MODULES],
     # The static tests by name. A -run moves no closure - the whole package compiles whichever
     # tests the run selects - so the Run is the plain go test of the package, which is why this
     # gate reads everything the API's tests read.

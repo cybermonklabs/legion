@@ -29,8 +29,7 @@ name: CI job lint
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
-# a hang or the end of its bound, reaches their verdict, the job's result or ci-ok, as the plain
-# step's continue-on-error kept it out before.
+# a hang or the end of its bound, reaches their verdict, the job's result or ci-ok.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -120,10 +119,8 @@ jobs:
       # (`tools/quality/cmd/quality/report.go#ensureCommit`) fetch theirs only when the checkout
       # lacks it, so after this step none of the three fetches a commit, and no pooled command of
       # this job fetches with a depth. It writes no output: each of the three still reads its own
-      # base, and none takes it from here. dispatch://INFRA-7844 later makes this job's base reads
-      # read a recorded base in the merge queue's replacement run, and this step is one of those
-      # reads. Its condition is the union of the three steps' conditions. The checkout keeps no
-      # credentials, so the fetch is anonymous.
+      # base, and none takes it from here. Its condition is the union of the three steps'
+      # conditions. The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         env:
@@ -149,11 +146,11 @@ jobs:
 
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others (longest first by the
-      # critical-path report's medians, then in the order the steps ran in before), and "Wait for
-      # the script harnesses and judge them" is their verdict and prints each one's log. A
-      # multi-line script is read into a variable through a quoted here-document, so nothing of it
-      # expands before the pool runs it, and queued under `bash -e`, as GitHub runs a step's own
-      # script.
+      # critical-path report's medians), and "Wait for the script harnesses and judge them" is
+      # their verdict and prints each one's log. A multi-line script is the body of a shell
+      # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
+      # a step's own script: nothing of it expands before the pool runs it, and actionlint's
+      # ShellCheck reads it as code (ci_job_reads.py's pooled_script says why).
       - name: Check image triggers cover every image input
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
@@ -168,10 +165,9 @@ jobs:
       # base file's blob, where a rule needs it, through git's lazy fetch of that partial clone,
       # which passes no depth. The checkout keeps no credentials, so every fetch is anonymous, and
       # the step needs no token.
-      # One pooled command runs what two steps ran: the daemon API contract check, only when every
-      # step before this one passed (JOB_STATUS success, the implicit success() its own step had),
-      # then ShellCheck whatever the contract check or an earlier step did (the !cancelled() its own
-      # step had); it fails when either failed.
+      # One pooled command runs the daemon API contract check, only while JOB_STATUS is success
+      # (every step before this one passed), then ShellCheck, whatever the contract check did; the
+      # entry fails when either failed.
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
@@ -184,18 +180,19 @@ jobs:
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
-          scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
-          git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
-          : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
-          read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
-          sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
-          a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
-          xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
-          EOF
+          pooled_shellcheck() {
+            [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
+            scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
+            git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
+            : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
+            read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
+            sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
+            a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
+            xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
+          }
+          export -f pooled_shellcheck
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
-          .github/scripts/harness-pool.sh start daemon-api-contract-then-shellcheck bash -c 'failed=0; if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh || failed=1; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi; bash -e -c "$1" || failed=1; exit "$failed"' daemon-api-contract-then-shellcheck "$script"
+          .github/scripts/harness-pool.sh start daemon-api-contract-then-shellcheck bash -c 'failed=0; if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh || failed=1; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi; bash -e -c pooled_shellcheck || failed=1; exit "$failed"'
 
       # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
       # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
@@ -305,13 +302,14 @@ jobs:
       - name: Check every tracked path has a quality class
         if: ${{ !cancelled() }}
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
-          [ -z "$unclassified" ] || { echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"; printf '%s\n' "$unclassified"; exit 1; }
-          nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
-          [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
-          EOF
-          .github/scripts/harness-pool.sh start quality-class-census bash -e -c "$script"
+          pooled_quality_class_census() {
+            unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
+            [ -z "$unclassified" ] || { echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"; printf '%s\n' "$unclassified"; exit 1; }
+            nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
+            [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
+          }
+          export -f pooled_quality_class_census
+          .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
       # No setup-go cache: gofmt needs none, nor does the citation check's go run of its scanner,
       # which compiles only standard-library packages (4 s from an empty build cache, measured on
@@ -423,21 +421,22 @@ jobs:
       # tools module (tools/), which no other job formats, is formatted here too.
       - name: Check the Go daemon's formatting
         run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go tools)
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-            echo "$unformatted"
-            exit 1
-          fi
-          EOF
-          .github/scripts/harness-pool.sh start gofmt bash -e -c "$script"
+          pooled_gofmt() {
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go tools)
+            if [ -n "$unformatted" ]; then
+              echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
+              echo "$unformatted"
+              exit 1
+            fi
+          }
+          export -f pooled_gofmt
+          .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
 
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them
       # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). One pooled command runs
-      # the check's test and then, only when the test passed, the check, as two steps ran them.
+      # the check's test and then, only when the test passed, the check.
       # After the install and setup-go: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
       # through go/scanner, with go run.
@@ -457,23 +456,19 @@ jobs:
       # Queued in a pool of its own, in $RUNNER_TEMP/harness-pool/quality: the job's pool counts
       # and judges only the entries of its own directory, so the report runs beside the required
       # checks and only its own wait below, under continue-on-error, judges it. --minutes 15 is the
-      # bound the plain step's timeout-minutes was. HARNESS_POOL_DIR is set on the command's line
-      # rather than in env:, every name of which this job's go-notices gate holds to ENV_ALLOWED
-      # in .github/scripts/ci_filter_coverage.py. The command is read through a quoted
-      # here-document, so the pooled shell expands GITHUB_STEP_SUMMARY: the report then appends its
-      # summary to its entry's step summary, which that wait adds to the job summary, where the
-      # file this step's own shell names is read by the runner when this step ends.
+      # report's bound. HARNESS_POOL_DIR is set on the command's line rather than in env:, every
+      # name of which this job's go-notices gate holds to ENV_ALLOWED in
+      # .github/scripts/ci_filter_coverage.py. The command is single-quoted, so the pooled shell
+      # expands GITHUB_STEP_SUMMARY: the report then appends its summary to its entry's step
+      # summary, which that wait adds to the job summary, where the file this step's own shell
+      # names is read by the runner when this step ends.
       - id: quality-report
         name: Report each tool's findings on the base and the head
         if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          IFS= read -r -d '' script <<'EOF' || true
-          tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
-          EOF
-          HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -e -c "$script"
+        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
@@ -504,9 +499,9 @@ jobs:
       # The quality report's own verdict, on its own pool: it waits for the report, prints its log
       # with its wall and CPU seconds, adds the summary the report wrote to the job summary, and
       # fails when the report failed, ran past its 15 minutes or left no status. It runs only where
-      # the report was queued, so it takes no --allow-none. `continue-on-error`, as the plain report
-      # step had, so no failure of the report reaches the job's result or ci-ok. `!cancelled()` and
-      # `exec` for the reason the job pool's wait above gives.
+      # the report was queued, so it takes no --allow-none. `continue-on-error`, so no failure of
+      # the report reaches the job's result or ci-ok. `!cancelled()` and `exec` for the reason the
+      # job pool's wait above gives.
       - id: quality-wait
         name: Wait for the quality report and judge it
         if: ${{ !cancelled() && steps.quality-report.outcome == 'success' }}

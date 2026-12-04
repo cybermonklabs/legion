@@ -2704,9 +2704,11 @@ reclassified file or a new ShellCheck then reaches files the diff does not list.
 `-x` make the result for each file depend on that file alone, so once main holds no error, the
 changed files are the whole set that can hold a new one. On a pull request the base is
 `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds
-files to the set, never removes one. `!cancelled()` lets ShellCheck run beside a failed census
-step, a failed contract check or any earlier failed step; the combined command exits 1 if either
-half failed. When the `shell` class lists no tracked file, ShellCheck prints UNKNOWN and fails: an
+files to the set, never removes one. The census is a pooled command of its own and cannot stop
+ShellCheck; ShellCheck runs after the contract check whatever its result; and `!cancelled()` lets
+the step queue them after an earlier plain step failed (the bun.lock check or the base fetch). The
+combined command exits 1 if either half failed. When the `shell` class lists no tracked file,
+ShellCheck prints UNKNOWN and fails: an
 edit of .gitattributes that leaves the class empty passes the census step, since every path still
 has a value, and would leave this check nothing to read and a pass. A typo in one pattern that
 leaves the class non-empty is the quality report's to show, as an unknown class value. A
@@ -3176,30 +3178,32 @@ Those three setup steps and that one stay plain steps: a pooled call takes the P
 before its own left, and the origin/main step's fetch is the job's one fetch with a depth. The
 wait comes before the job's upload of the go test events, since a call's events file is whole
 only once the call has ended. envoy-go-build queues its fifteen independent check, build, vet and
-test steps (multi-line scripts through a quoted here-document into `bash -e -c`), longest first:
-twelve after the two composite actions, Bun, Go, gotestsum and the `go-envoy` restore; the darwin
-vet after the `go-envoy-darwin-vet` restore; and the edited-migrations check and the pmdoc
-differential (`--minutes 3`) after the plain step that runs
+test steps (each multi-line script the body of an exported shell function, `pooled_<entry>`, that
+`bash -e -c` runs), longest first but for the darwin vet: three after the two composite actions,
+Bun, Go, gotestsum and the `go-envoy` restore; then the darwin vet, the job's longest, after the
+`go-envoy-darwin-vet` restore, which runs while those three do, so the vet takes the next free
+slot; nine more; and the
+edited-migrations check and the pmdoc differential (`--minutes 3`) after the plain step that runs
 .github/scripts/edited-migrations-base.sh and writes its `base` output. Those setup, cache-restore
 and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the
 base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy
 binaries` and the gotestsum steps write those files in the pool. lint queues its twenty-seven
-independent check commands in its main pool (longest first by the critical-path report's medians,
-then in their previous order; multi-line scripts through a quoted here-document into `bash -e -c`),
-in two groups: twenty-two after checkout, the `ci-filters` download, Setup Bun, `bun install`, the
-bun.lock check (which rewrites bun.lock) and the one base-commit fetch for the daemon API contract
-check, ShellCheck and the quality report (the job's one fetch with a depth, so no pooled command
-fetches with a depth); and five after setup-go and the `go-notices` restore (every command that
-runs `go` takes the PATH and cache they leave). The daemon API contract check and ShellCheck share
-one pooled command (preserving `JOB_STATUS == success` for the contract check and `!cancelled()`
-for ShellCheck), and the citation check's test and check share one command (`&&`, so the check
-still runs only when its test passes). The quality report's build stays a plain step after those
-five are queued (running while the pool works), and the report itself runs in a second pool of its
-own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own `continue-on-error` wait
-after the job pool's wait, so it overlaps the required checks without entering their verdict. Both
-waits come before the quality-report upload and check-run post, and before "Keep the bun test
-reports".
+independent check commands in its main pool (longest first by the critical-path report's medians;
+each multi-line script an exported shell function, as in envoy-go-build), in two groups:
+twenty-two after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check
+(which rewrites bun.lock) and the one base-commit fetch for the daemon API contract check,
+ShellCheck and the quality report (the job's one fetch with a depth, so no pooled command fetches
+with a depth); and five after setup-go and the `go-notices` restore (every command that runs `go`
+takes the PATH and cache they leave). The daemon API contract check and ShellCheck share one
+pooled command (the contract check only while `JOB_STATUS` is `success`, then ShellCheck whatever
+the contract check did, failing when either failed), and the citation check's test and check share
+one command (`&&`, so the check runs only when its test passes). The quality report's build stays a
+plain step after those five are queued (running while the pool works), and the report itself runs
+in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own
+`continue-on-error` wait after the job pool's wait, so it overlaps the required checks without
+entering their verdict. Both waits come before the quality-report upload and check-run post, and
+before "Keep the bun test reports".
 
 Each job that queues harnesses also keeps a record of when each line of each harness's log was
 written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only

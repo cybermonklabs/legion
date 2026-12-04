@@ -116,10 +116,11 @@ How it reads a step:
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
     `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
   * a line that queues its command through the harness pool, `<path>harness-pool.sh start
-    [--minutes <n>] <name> <command>` (HARNESS_POOL_START; text-checks' steps write it), is the
-    command it queues, read as any other line is: the pool runs it in the step's own directory and
-    environment, and neither the entry's one-word name nor its bound changes which test functions
-    run. A pool line that queues no command (a `wait`) is refused rather than read;
+    [--minutes <n>] <name> <command>` (HARNESS_POOL_START; text-checks' and envoy-go-build's steps
+    write it), is the command it queues, read as any other line is: the pool runs it in the step's
+    own directory and environment, and neither the entry's one-word name nor its bound changes
+    which test functions run. A pool line that queues no command (a `wait`) is refused rather than
+    read;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
