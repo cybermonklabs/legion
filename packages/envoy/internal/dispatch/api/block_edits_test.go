@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The ids GET /blocks lists address delete and move; the edits land through the same
@@ -297,8 +300,8 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -392,14 +395,15 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 // where the rest of its block stands without it. Where the text lands at the document's start, a
 // closed front-matter block that opens it is front matter. What the live document holds after a
 // non-empty accept is what its markdown reads back as: the token of a document seeded with the
-// stored markdown is the accepted document's, so two paragraphs in a tight list item leave the
-// item spread, and a block over an item's text leaves no empty paragraph before its nested list.
+// stored markdown, uploaded under the same issue (docs' SeedText seeds an upload as it seeds a
+// spec), is the accepted document's, so two paragraphs in a tight list item leave the item spread,
+// and a block over an item's text leaves no empty paragraph before its nested list.
 func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -420,7 +424,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		}
 		return markdown
 	}
-	suggest := func(t *testing.T, key, spec, with string) (string, model.Comment) {
+	suggest := func(t *testing.T, key, spec, with string) (issueKey, artifactID string, comment model.Comment) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, key, "accept "+with, spec)
 		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -430,7 +434,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
 		}
-		return issue.PrimaryArtifactID, decodeBody[model.Comment](t, created)
+		return issue.Key, issue.PrimaryArtifactID, decodeBody[model.Comment](t, created)
 	}
 	for index, test := range []struct{ name, spec, with, want string }{
 		{"text", paragraph, "Changed.", "Intro.\n\nChanged.\n\nAfter.\n"},
@@ -486,7 +490,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		{"nothing over a document's only paragraph", "Body.\n", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			artifactID, comment := suggest(t, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
+			issueKey, artifactID, comment := suggest(t, "K"+string(rune('A'+index/26))+string(rune('A'+index%26)), test.spec, test.with)
 			if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
@@ -501,8 +505,8 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			seeded := createInteractionIssue(t, handler, "S"+string(rune('A'+index/26))+string(rune('A'+index%26)), "seeded "+test.name, test.want)
-			if _, readBack, err := documentService.TextWithToken(context.Background(), seeded.PrimaryArtifactID); err != nil || readBack != token {
+			seeded := seedUploadedDocument(t, handler, issueKey, "seeded.md", test.want)
+			if _, readBack, err := documentService.TextWithToken(context.Background(), seeded); err != nil || readBack != token {
 				t.Fatalf("the accepted document's token = %s, but its markdown reads back as %s (%v)", token, readBack, err)
 			}
 		})
@@ -510,7 +514,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	// An unclosed `---` that opens the document is a rule there, as `***` is.
 	opening := map[string]string{}
 	for index, with := range []string{"---", "***"} {
-		artifactID, comment := suggest(t, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
+		_, artifactID, comment := suggest(t, "H"+string(rune('A'+index)), "# Body.\n\nText.\n", with)
 		if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 			t.Fatalf("accept %q: status=%d body=%s", with, accepted.Code, accepted.Body.String())
 		}
@@ -528,8 +532,9 @@ type acceptCase struct{ name, spec, quote, with, emptied, refill, says, want str
 
 // checkAccept accepts test's suggestion and checks the outcome. A refusal is 400 INVALID_OP naming
 // test.says, with the document unchanged and the suggestion open. A stored accept reads back as
-// the live document: a document seeded with the stored markdown holds the accepted one's token,
-// except after an empty replacement, whose emptied paragraph stays in the live document, and in a
+// the live document: a document seeded with the stored markdown, uploaded under the same issue
+// (docs' SeedText seeds an upload as it seeds a spec), holds the accepted one's token, except
+// after an empty replacement, whose emptied paragraph stays in the live document, and in a
 // document the edit left reading back otherwise already.
 func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Service, key string, test acceptCase) {
 	t.Helper()
@@ -581,8 +586,8 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 	if test.with == "" || test.emptied != "" {
 		return
 	}
-	seeded := createInteractionIssue(t, handler, "S"+key, "seeded "+test.name, stored)
-	if _, readBack, err := documentService.TextWithToken(context.Background(), seeded.PrimaryArtifactID); err != nil || readBack != token {
+	seeded := seedUploadedDocument(t, handler, issue.Key, "seeded.md", stored)
+	if _, readBack, err := documentService.TextWithToken(context.Background(), seeded); err != nil || readBack != token {
 		t.Fatalf("the accepted document's token = %s, but its markdown reads back as %s (%v)", token, readBack, err)
 	}
 }
@@ -599,8 +604,8 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -681,8 +686,8 @@ func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -713,8 +718,8 @@ func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {
@@ -775,8 +780,8 @@ func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -805,8 +810,8 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {
@@ -1026,17 +1031,18 @@ func TestDocumentEditsCanonicalizeRaggedTableBeforeColumnDeletion(t *testing.T) 
 
 func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
 	t.Parallel()
+	handler := newTestHandler(t)
 	for _, test := range []struct {
-		name  string
-		op    string
-		index int
+		name    string
+		project string
+		op      string
+		index   int
 	}{
-		{name: "row", op: "delete_row", index: 1},
-		{name: "column", op: "delete_column", index: 0},
+		{name: "row", project: "TR", op: "delete_row", index: 1},
+		{name: "column", project: "TC", op: "delete_column", index: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			handler := newTestHandler(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Last table "+test.name+" edit", "| Key |\n| --- |\n| A10 |\n")
+			issue := createInteractionIssue(t, handler, test.project, "Last table "+test.name+" edit", "| Key |\n| --- |\n| A10 |\n")
 			blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 			var tableID string
 			for _, block := range blocks {
@@ -1289,8 +1295,9 @@ func TestDocumentEditsRefuseCumulativeTablePadding(t *testing.T) {
 
 // A batch that deletes a table row under a document precondition runs three times - against the
 // anchors, to verify them, and to apply - so each run reads its markdown once, with a budget of its
-// own: a row deletion beside an insert whose table adds 4,160 cells, under the limit, is stored,
-// and the refusal of a larger one names the table the request wrote and the cells it adds.
+// own: a row deletion beside an insert whose table adds 3,422 cells, under the limit once and past
+// it three times over (10,266), is stored, and the refusal of a larger one names the table the
+// request wrote and the cells it adds.
 func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1313,8 +1320,8 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	if refused := edit(101); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "table 1 writes 202 cells") || !strings.Contains(refused.Body.String(), "would add 10100 cells (limit 10000)") {
 		t.Fatalf("conditional batch padding 10,100 cells: status=%d body=%s, want table 1 refused at 10,100 cells", refused.Code, refused.Body.String())
 	}
-	if stored := edit(65); stored.Code != http.StatusOK {
-		t.Fatalf("conditional batch padding 4,160 cells: status=%d body=%s, want it stored", stored.Code, stored.Body.String())
+	if stored := edit(59); stored.Code != http.StatusOK {
+		t.Fatalf("conditional batch padding 3,422 cells: status=%d body=%s, want it stored", stored.Code, stored.Body.String())
 	}
 }
 

@@ -275,7 +275,7 @@ export class CardAges {
 /**
  * Whether the model binds reasoning to append-only Responses input with a developer system role.
  * Matches Oh My Pi's `isAppendOnlyModel` (`packages/ai/src/providers/openai-shared.ts:1020-1024`
- * at v18.18.6-sami.20261201-172458).
+ * at v18.18.6-sami.20261203-095017).
  */
 function isAppendOnlyModel(model: HostModel | undefined): boolean {
   if (

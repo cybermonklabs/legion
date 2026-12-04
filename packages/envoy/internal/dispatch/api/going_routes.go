@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -187,12 +188,16 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The run's searches are the answerer's, for the caller and the client of this request, which
+	// are read off the request's line while this request is served (searchorigin.ForAnswerRun):
+	// the run's own context masks that line (detachedFrom).
+	origin := searchorigin.ForAnswerRun(r)
 	request, err := s.recordGoingRequest(r.Context(), actor, project, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.goDetached(func() { s.startGoingRun(answering, request) })
+	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request) })
 	WriteJSON(w, http.StatusCreated, request)
 }
 
@@ -200,8 +205,9 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // window the record gave it (goingRequest.EndsAt), which is what every reader of the run reads
 // too; the writes are bounded by that window and goingStreamGrace, because the terminal frame of
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
-// ended with the run could not store it.
-func (s *server) startGoingRun(ctx context.Context, request goingRequest) {
+// ended with the run could not store it. origin is the run's searches' (goingSearch): the
+// answerer, for the request that asked the question.
+func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
@@ -222,7 +228,7 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest) {
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(request.Project, request.Author),
+		Search: s.goingSearch(origin, request.Project, request.Author),
 		Bodies: s.goingBodies(request.ID),
 	}, emit)
 	switch {
@@ -243,14 +249,17 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest) {
 // search past what the caller asked of. It reads every kind the index holds, as the question is
 // of all of them. It searches as the run's author, the credential that asked the question and the
 // only one the stream serves, so the answer is drawn from what that credential may read and no
-// more.
-func (s *server) goingSearch(project string, author model.Actor) func(context.Context, string) ([]going.Hit, error) {
+// more. Each search is one record of the answerer's, for origin, the asking request's caller and
+// client (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and
+// status: a statement its bound ended is the bare errSearchTimedOut here, and the record names it
+// timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
 		// No display tree: the answerer reads a hit's title and its href, never its markdown, so
 		// reading each hit for display would be work no reader of this answer ever sees, which is
 		// what these parameters leaving trees unset says.
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, waitForMeaning: true}
-		found, err := s.runSearch(ctx, parameters)
+		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
 			return nil, err
 		}

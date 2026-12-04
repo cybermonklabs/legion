@@ -692,7 +692,7 @@ describe("a refusal the host did not walk", () => {
   });
 
   // When the wait ends with no wake, the pinned host publishes the same run's end again, terminal
-  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261201-172458): it is no second refusal.
+  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261203-095017): it is no second refusal.
   test("a republished async-wait refusal steps the model down only once", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
@@ -1220,7 +1220,7 @@ describe("the thinking level the return sets", () => {
   });
 
   // A session that starts on `auto` writes no level entry until a turn resolves it
-  // (`sdk.ts:5626-5630` at the pinned tag), and a session on any other level writes one at once.
+  // (`sdk.ts:5628-5632` at the pinned tag), and a session on any other level writes one at once.
   test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);

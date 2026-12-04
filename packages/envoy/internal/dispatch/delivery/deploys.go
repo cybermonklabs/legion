@@ -30,7 +30,6 @@ func scanDeploy(row pgx.Row) (model.Deploy, error) {
 	return deploy, nil
 }
 
-// CurrentDeploys reads each program's newest deploy once, in program order.
 func CurrentDeploys(ctx context.Context, q Querier, repo string) ([]model.Deploy, error) {
 	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
 		where repo = $1 order by program, deployed_at desc, id desc`, repo)
@@ -58,7 +57,6 @@ func currentDeploy(ctx context.Context, q Querier, repo, program string) (model.
 	return deploy, err
 }
 
-// DeployNotNewest names the current row a late route post must not replace.
 type DeployNotNewest struct{ Current model.Deploy }
 
 func (e *DeployNotNewest) Error() string {
@@ -146,8 +144,6 @@ func appendDeployEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, o
 	return appended, nil
 }
 
-// RecordDeploy serializes the current-row decision and its events under the repository lock.
-// A repeat of the current build changes nothing, even when the caller supplies a later time.
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

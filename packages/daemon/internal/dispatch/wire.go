@@ -66,6 +66,7 @@ type issueResponse struct {
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
+	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -91,6 +92,7 @@ func (r issueResponse) issue() Issue {
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
+		Links:                  r.ExternalLinks,
 	}
 }
 
@@ -259,12 +261,13 @@ type actor struct {
 }
 
 type daemonWrite struct {
-	Status           string   `json:"status,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	LabelsAdd        []string `json:"labels_add,omitempty"`
-	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
-	Actor            actor    `json:"actor"`
+	Status                    string   `json:"status,omitempty"`
+	Labels                    []string `json:"labels,omitempty"`
+	LabelsAdd                 []string `json:"labels_add,omitempty"`
+	ExpectedSequence          int64    `json:"expected_sequence,omitempty"`
+	RefuseOpenForeignChildren bool     `json:"refuse_open_foreign_children,omitempty"`
+	Body                      string   `json:"body,omitempty"`
+	Actor                     actor    `json:"actor"`
 }
 
 // artifactUpload is the body of a document upload: its name, its markdown and the daemon's actor,

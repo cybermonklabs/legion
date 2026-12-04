@@ -15,9 +15,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
 
 /**
  * What a Legion role does when OpenAI refuses its turn under `cyber_policy`, before anything
- * reaches the daemon. The operator asked for a retry ladder before a hold: a plain retry, a retry
- * with a message appended, a compacted retry, and then a weaker model of the same family from the
- * configured fallback chain, never another family. A content filter is often stochastic, so the
+ * reaches the daemon. A content filter is often stochastic, so the
  * same request can pass a second time.
  *
  * One pass of four rungs, one try each, each after its own wait:
@@ -38,7 +36,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
- * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261201-172458). A `session_stop`
+ * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261203-095017). A `session_stop`
  * handler that answers a continuation the host takes makes it end the run with `willContinue`,
  * which it marks as not yielded (`session/agent-session.ts:7448-7449, 7399-7405` at the pinned tag).
  * The prompt stays open until the last rung's end or the terminal republication if that rung
@@ -67,7 +65,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * (`guardModelCall`, `ai/src/stream.ts:980, 1338`), through the guard `installCyberPolicyGuard`
  * adds (`cyber-policy-closure.ts:126-131`), after the `context` hook has built that request
  * (`prepareProviderCall` runs it as `transformContext`, `agent/src/agent-loop.ts:2087-2095` and
- * `sdk.ts:5197-5202`, before the `beforeModelCall` gates at `agent-loop.ts:1507-1510` and the
+ * `sdk.ts:5199-5204`, before the `beforeModelCall` gates at `agent-loop.ts:1507-1510` and the
  * stream). So the rung's own first request, which `request` knows by the host's hidden
  * continuation with the rung's text, sends one hidden message marked `origin: "outside"`: the
  * host ends the hold on that message before any wait (`session/agent-session.ts:13272`, reached

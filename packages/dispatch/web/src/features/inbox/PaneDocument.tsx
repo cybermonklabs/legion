@@ -18,7 +18,13 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { liveTextQueryOptions, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import {
+  DOCUMENT_DRAWN_ATTRIBUTE,
+  liveTextQueryOptions,
+  ProofDocument,
+  type ProofDocumentProps,
+} from "../doc/ProofDocument";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -91,8 +97,10 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * it can: a mark above the box comes to its top, a mark below it comes to its foot, and a mark
  * taller than the box comes to its top. A mark already in view moves nothing. The editor draws a
  * mark as one span for each run of its text, so a range across a link or an emphasis is several
- * spans, and the box measured is the box of all of them. Only the column's `scrollTop` is
- * written, so the focus stays where it was.
+ * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
+ * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
+ * which watches this same column, reads the move as the page's own rather than as the reader
+ * taking the column over (`features/doc/readers-place.ts`).
  */
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
@@ -110,9 +118,9 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   // In whole pixels, rounded toward the mark, since the column scrolls by whole pixels: a
   // fraction rounded away would leave that fraction of the mark outside the box.
   if (top < box.top) {
-    column.scrollTop -= Math.ceil(box.top - top);
+    moveTheBox(column, -Math.ceil(box.top - top));
   } else if (bottom > box.bottom) {
-    column.scrollTop += Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top));
+    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
   }
 }
 
@@ -197,8 +205,9 @@ export function PaneFrame({
 interface DocumentAtBlock {
   /** The document, once the read lands. */
   readonly artifact: Artifact | undefined;
-  /** Whether the editor has drawn the block the column is opened at; undefined while it has
-   *  drawn no block at all, and false once it has drawn a document holding no such block. */
+  /** Whether the editor has drawn the block the column is opened at; undefined until the editor
+   *  has drawn the whole document, and false once a whole document holding no such block is
+   *  drawn. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
   /** The document cannot be opened beside the list: the read failed, or its own admission did. */
@@ -249,9 +258,9 @@ function useDocumentAtBlock({
   const content = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
-  // Whether the editor has drawn the block the column is opened at; undefined while it has drawn
-  // no blocks at all. A document that holds no such block is an anchor the column cannot place,
-  // which is what its host falls back from.
+  // Whether the editor has drawn the block the column is opened at; undefined until the whole
+  // document is drawn. A document that holds no such block is an anchor the column cannot
+  // place, which is what its host falls back from.
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
   // This column's placement, while one is on: the hold on the column, and the item it was armed
   // for. The reading effect below arms one for each item the reader opens, the effect after it
@@ -311,12 +320,15 @@ function useDocumentAtBlock({
       const hold = placement.current?.hold;
       const block = blockElement(drawn, blockId);
       if (block === null) {
-        // Nothing drawn yet says nothing about the block; a drawn document without it does.
-        if (drawn.querySelector(`[${BLOCK_ID_ATTRIBUTE}]`) === null) {
+        // A document still being drawn says nothing about the block: the editor builds it a
+        // batch of blocks at a time, from the top, so a block deep in the document is missing
+        // for as long as the build has not reached it. Only the drawn document - every block
+        // of it in the editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
+        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
           return;
         }
-        // A block of this document stands in the column, which is what the clocks are of, even
-        // where it is not the one the column was opened at.
+        // The document stands drawn in the column, which is what the clocks are of, even where
+        // the block the column was opened at is not one of its blocks.
         hold?.drawing();
         setBlockFound(false);
         return;
@@ -338,7 +350,7 @@ function useDocumentAtBlock({
         // offset the question before it left. A section whose own heading is not drawn is
         // written not at all, as it is not today: the start of the document is not where it is.
         if (heading === null) {
-          column.scrollTop = 0;
+          putTheBoxAt(column, 0);
         } else {
           scrollElementToTop(heading, column);
         }
@@ -382,8 +394,8 @@ function useDocumentAtBlock({
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
-      // "Skip to the answer" leaves a re-run that reads the reader on the window and lives up
-      // to three seconds. Dropped here, it cannot write the next item's column.
+      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
+      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
   }, [item]);
@@ -392,8 +404,11 @@ function useDocumentAtBlock({
     const column = scroller.current;
     if (column !== null) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
+      // The drawn document is what the skip's re-run watches, so a card, a picture or a font
+      // drawing above the block puts the block back at the top rather than pushing it down the
+      // column (`scrollBlockToTop`).
       placement.current?.hold.release();
-      scrollBlockToTop(blockId, column);
+      scrollBlockToTop(blockId, column, content.current ?? undefined);
     }
   }, [blockId]);
 

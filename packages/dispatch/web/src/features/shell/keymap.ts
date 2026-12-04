@@ -27,6 +27,10 @@ export type KeymapScope =
   | "document"
   | "agents";
 
+/** What running a binding does to the reader: moves their place or their focus - a focus, a
+ *  tab, a dialog or palette that takes the focus, another page - or moves neither. */
+export type ShortcutEffect = "moves the reader" | "moves nothing";
+
 export interface KeyBinding {
   /** Stable identifier, unique within the registering component. */
   id: string;
@@ -37,6 +41,17 @@ export interface KeyBinding {
   keys: string | readonly string[];
   label: string;
   run: (event: KeyboardEvent) => void;
+  /**
+   * What `run` does to the reader, which every binding declares where it binds its key: the
+   * page's watches over the reader's place read a key the registry acts on by this and nothing
+   * else (`effectOf`, read by the table of the reader's inputs in
+   * `features/doc/readers-scroll.ts`). A binding that moves the focus, opens a dialog or a
+   * palette that takes it, switches a tab or goes to another page moves the reader, and the
+   * page lets go of their place for it; one that changes nothing their place or focus hangs on -
+   * a write, a toggle, a copy - moves nothing, and the page goes on keeping their place through
+   * it. Required, so a binding cannot be added without saying which.
+   */
+  effect: ShortcutEffect;
   /** Whether the binding applies right now; `false` neither fires nor shadows lower scopes. */
   when?: () => boolean;
   /** Fires while a control that takes typed text has focus - a `TEXTAREA`, a `SELECT`, a
@@ -300,7 +315,8 @@ export function commitsOnBlur(element: Element): boolean {
  * Whether a key pressed on `target` is the control's own, so that only the bindings that fire
  * while the reader types (`inEditable`) may take it: a control that takes typed text
  * (`takesText`), a `<select>`, the trigger of an option list, or anything at all inside an open
- * panel.
+ * panel. The table of the reader's inputs reads it as the field that takes Space, the arrows,
+ * Home and End for itself (`features/doc/readers-scroll.ts`).
  *
  * A panel - the display menu, a filter panel and the lists opened from it, a column filter, a
  * control's own list such as Edit labels' - stands over the page, and its keys are its own
@@ -323,7 +339,7 @@ export function commitsOnBlur(element: Element): boolean {
  * the control it is, so a key is its own only on a control that takes typed text or on a
  * `<select>`, and every page key fires from a button, a checkbox or the trigger.
  */
-function isEditableTarget(target: EventTarget | null): boolean {
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
@@ -375,6 +391,11 @@ export interface Keymap {
    *  mounted twice registers its bindings twice (an issue's hidden Spec beside another of its
    *  documents), and they are one row, enabled when either instance's `when()` holds. */
   describe(): KeyBindingDescription[];
+  /** What the binding a key press would run does to the reader (`KeyBinding.effect`), `moves
+   *  nothing` for the first key of a chord the registry would hold, and `undefined` for a key it
+   *  would leave to the browser. It runs nothing and moves no chord on, so a watch listening on
+   *  the capture phase can read the press before the registry's own listener answers it. */
+  effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
   /** The keys typed so far of an unfinished chord (`"g"`), or `""`. */
   pending(): string;
@@ -481,6 +502,34 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     return { exact: undefined, partial: false };
   };
 
+  /** The presses `event` completes and what the registry would do with them, or `undefined` for
+   *  a press it leaves alone: one already handled, an input method's key (`inputMethodKey`), a
+   *  modifier on its own. It changes nothing, so `effectOf` reads a press exactly as
+   *  `handleKeyDown` then answers it. */
+  const readThePress = (
+    event: KeyboardEvent
+  ): { presses: KeyPress[]; resolution: Resolution } | undefined => {
+    if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
+      return undefined;
+    }
+    const editable = isEditableTarget(event.target);
+    const press: KeyPress = {
+      altKey: event.altKey,
+      code: event.code,
+      ctrlKey: event.ctrlKey,
+      key: event.key,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+    };
+    const presses = [...pending, press];
+    const resolution = resolve(presses, editable);
+    if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
+      // A key that does not continue the chord is read afresh on its own.
+      return { presses: [press], resolution: resolve([press], editable) };
+    }
+    return { presses, resolution };
+  };
+
   return {
     actions() {
       // Everything beneath the innermost dialog: the palette is itself a dialog, so this is the
@@ -553,26 +602,19 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return [...described.values()];
     },
+    effectOf(event) {
+      const resolution = readThePress(event)?.resolution;
+      if (resolution?.exact !== undefined) {
+        return resolution.exact.binding.effect;
+      }
+      return resolution?.partial === true ? "moves nothing" : undefined;
+    },
     handleKeyDown(event) {
-      if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
+      const read = readThePress(event);
+      if (read === undefined) {
         return;
       }
-      const editable = isEditableTarget(event.target);
-      const press: KeyPress = {
-        altKey: event.altKey,
-        code: event.code,
-        ctrlKey: event.ctrlKey,
-        key: event.key,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-      };
-      let presses = [...pending, press];
-      let resolution = resolve(presses, editable);
-      if (resolution.exact === undefined && !resolution.partial && pending.length > 0) {
-        // A key that does not continue the chord is read afresh on its own.
-        presses = [press];
-        resolution = resolve(presses, editable);
-      }
+      const { presses, resolution } = read;
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
@@ -639,16 +681,25 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
  *  (`MultiSelect`) and the focus hand-offs (`components/focus-place.ts`). */
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-/** Registers `bindings` under `scope` for the component's lifetime; closures stay current. */
+/** Registers `bindings` under `scope` for the component's lifetime. A binding's `run`, `when`,
+ *  `effect` and `label` are read as the newest render declares them, at each press and each
+ *  read, so a component may declare them by its own state; its `id` and `keys` are registered
+ *  once, and a change of either registers the bindings again. */
 export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
   const latest = useRef(bindings);
   latest.current = bindings;
   const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures are read through `latest`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures, effect and label are read through `latest`
   useLayoutEffect(() => {
     const proxies = latest.current.map((binding, index) => ({
       ...binding,
+      get effect() {
+        return latest.current[index]?.effect ?? binding.effect;
+      },
+      get label() {
+        return latest.current[index]?.label ?? binding.label;
+      },
       run: (event: KeyboardEvent) => latest.current[index]?.run(event),
       when: () => latest.current[index]?.when?.() !== false,
     }));

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// backgroundStart is where the clock of a test of the background read stands when its claims are
-// made.
 var backgroundStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 
 // launchReports is the record of activity reports the daemon reads (Deps.ClaimActivity), kept as
@@ -29,13 +27,11 @@ type launchReports struct {
 	reports map[launchReportKey]supervise.ActivityReport
 }
 
-// launchReportKey names one launch of one claim.
 type launchReportKey struct {
 	token      claim.Token
 	generation uint64
 }
 
-// put records r as the newest report of token's launch at generation.
 func (l *launchReports) put(token claim.Token, generation uint64, r supervise.ActivityReport) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -45,7 +41,6 @@ func (l *launchReports) put(token claim.Token, generation uint64, r supervise.Ac
 	l.reports[launchReportKey{token: token, generation: generation}] = r
 }
 
-// read is Deps.ClaimActivity over the record.
 func (l *launchReports) read(_ context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -53,8 +48,6 @@ func (l *launchReports) read(_ context.Context, token claim.Token, generation ui
 	return r, held, nil
 }
 
-// errRelaunchRefused is what relaunchRefusingStore answers every launch's lifecycle check with
-// once it refuses.
 var errRelaunchRefused = errors.New("the tree's lifecycle refuses the launch")
 
 // relaunchRefusingStore is outboxClaimStore whose lifecycle check refuses every launch once
@@ -82,9 +75,6 @@ func (s *relaunchRefusingStore) CheckLaunch(context.Context, supervise.Claim) er
 	return nil
 }
 
-// backgroundRig is an issueRig whose supervisor reads background work as the daemon does
-// (claimBackgroundWork), over a record of launch reports the test writes and on a held clock that
-// dates each turn, with the issue's implementer and tester ready.
 type backgroundRig struct {
 	*issueRig
 	clock       *heldClock
@@ -112,8 +102,6 @@ func newBackgroundRig(t *testing.T) *backgroundRig {
 	return r
 }
 
-// sayReady walks token's claim to ready at the launch it runs now: its agent registers the role's
-// session at that launch and says it is ready. ready calls it for a claim's first launch.
 func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
 	r.t.Helper()
 	c := m.Claim()
@@ -143,9 +131,6 @@ func (r *backgroundRig) takeTurn(token claim.Token, m *supervise.Machine, length
 	m.Wait()
 }
 
-// findGone has the runtime report the process token records gone, as its sweep does. A relaunch
-// the store refuses leaves the claim over that dead process, and the refusal is the decision's
-// error.
 func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displaced bool) {
 	r.t.Helper()
 	loc := m.Claim().Locator
@@ -161,10 +146,6 @@ func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displa
 	m.Wait()
 }
 
-// restart is a second daemon over the rig's claim store, runtime, connections and launch reports:
-// the first one's machines stop, and new ones are built from the claims the store holds, as a
-// store keeps them (supervise.StoredClaim), with nothing of the first one's memory
-// (supervisor.restore).
 func (r *backgroundRig) restart() {
 	r.t.Helper()
 	r.sup.stop()
@@ -202,8 +183,6 @@ func (r *backgroundRig) deliverTesterTask() {
 	r.waiting.Wait()
 }
 
-// wake tells the tester's machine that a turn ended elsewhere on its issue, as the daemon's
-// wakeIssue posts it, and waits for the send it may start.
 func (r *backgroundRig) wake() {
 	r.t.Helper()
 	if err := r.waiting.Handle(r.ctx, supervise.IssueTurnEnded{Claim: r.tester}); err != nil {
@@ -212,8 +191,6 @@ func (r *backgroundRig) wake() {
 	r.waiting.Wait()
 }
 
-// requireHeld fails the test if the tester was prompted, or if any working copy was adopted since
-// its task was delivered, while what holds its task (why) stood.
 func (r *backgroundRig) requireHeld(why string) {
 	r.t.Helper()
 	if prompts := r.testerConn.Prompts(); len(prompts) != 0 {
@@ -224,8 +201,6 @@ func (r *backgroundRig) requireHeld(why string) {
 	}
 }
 
-// requireTesterSent fails the test unless the tester was prompted with its own task once, behind
-// one adoption since its task was delivered, under the tester's App.
 func (r *backgroundRig) requireTesterSent(when string) {
 	r.t.Helper()
 	if prompts := r.testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
@@ -377,7 +352,6 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 				// A different claim's send in flight is an independent reason to hold adoption.
 				rig.writing.Wait()
 				rig.clock.advance(time.Second)
-				// Its last turn ended 3 s ago, inside that turn's grace, but before this launch's ready.
 				if c := rig.writing.Claim(); c.State != supervise.StateReady || !c.LastReady.After(c.LastTurnStart) {
 					t.Fatalf("the relaunched implementer is %s, ready at %s after a turn that started at %s; want it ready after that turn",
 						c.State, c.LastReady, c.LastTurnStart)
@@ -390,13 +364,6 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 	}
 }
 
-// A report stands while its launch's process may run, and no longer: a claim whose recorded
-// process the runtime reported gone runs no job, whatever that process's last report named, and
-// the store keeps that report until the relaunch is written (claimBackgroundWork). A lifecycle that
-// refuses the relaunch leaves the claim over its dead process, read as gone (Claim.ProcessGone)
-// with its death charged (Claim.DeathCharged). A restart forgets the first and keeps the second, so
-// the restarted row is read for the charge alone. A relaunch that runs is another launch, and the
-// record is read at the launch the claim runs now, which has reported nothing.
 func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

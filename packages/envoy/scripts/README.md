@@ -20,17 +20,21 @@ captures the raw notification envelopes, and proves that the shared TypeScript
 renderer prints the full direct message once, with no separate summary line
 repeating its first line.
 
-It also proves the three answers a sender gets when a send cannot be delivered:
-a send to a session the store does not hold is refused `404 {"error":"no live
-session <id>","state":"gone"}`; each send leaves exactly one `listener send`
-record in `listener.log`, INFO when accepted and WARN when refused, carrying
-`target_session`, `event_id`, `source`, `source_session`, `payload_summary`,
-`outcome` and `status`; and a send whose bus is gone is refused `503` with
-`{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`
-inside the sending client's five-second deadline, both over curl and through
-`createEnvoyClient`, which raises an `EnvoySendUnconfirmedError` naming its resend key, with
-the listener's 503 `EnvoyApiError` as its last answer, rather than timing out. The
-bus-down step runs last, because it ends the run's NATS.
+The script checks the INFO caller record for the accepted direct send and the
+WARN records for a send to an unknown session and a role publish without a
+source session. It matches the route, the target session or topic, and the
+outcome and HTTP status in `listener.log`. Each record carries a generated
+`request_id`, the loopback `peer` address and port, and `credential: "none"`.
+None carries a message, payload, payload summary, or payload reference.
+The response and bus-envelope checks still verify the message contents.
+
+When NATS stops, the listener refuses a send with `503`,
+`{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`.
+The script checks the refusal over curl and through `createEnvoyClient` within
+the client's five-second deadline. The client raises an
+`EnvoySendUnconfirmedError` with its resend key and the listener's 503
+`EnvoyApiError`, rather than timing out. This step runs last because it stops
+the run's NATS.
 
 ```bash
 packages/envoy/scripts/e2e-local.sh
@@ -339,8 +343,8 @@ entry), a new grant whose first call meets an exchange that answers an `expires_
 `--secrets-json` built from the fake store's tags. Its two code controls are brokers
 built from a copy of this module with one defect put in, the kind's `allow` out of the
 decision and the minter's lifetime bound out, started beside the stack's with its
-fronts pointed at them. The `ANTHROPIC_ADMIN_TOKEN` variable is the variables slice's
-and prints as `DEFERRED:`. Every call names the stand's loopback address with curl's
+fronts pointed at them. It judges whether the command's environment holds the placeholder
+in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
@@ -368,7 +372,7 @@ mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-wid
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
 uppercase letters, digits and single underscores starting with a letter, the one form
-the broker reads:
+`k7`'s fixtures map to a store id until their secrets take dotted names:
 
 - `AIRLOCK_GCLOUD_SECRET`: the broker name of the operator's gcloud login, which the
   `gcloud` step reads, for example `GCLOUD_OPERATOR`.
@@ -445,40 +449,56 @@ time.
 
 ## github-profile-check.sh
 
-Runs the end-to-end checks of the broker's named GitHub profiles on a local stack of
-its own — `p1`, the profiles file served; `p2`, a GitHub profile's token asked for with
-its permissions cut to what the installation holds; `p3`, a proxied profile's token
-kept in the proxy and sent only where its block allows; and `p4`, a body carrying the
-removed `github_app` field refused `GITHUB_APP_FIELD_REMOVED` — and prints one `PASS`
-or `FAIL` line for each property they name, then `all <n> assertions passed` when every
-one passed, so a reader tells a complete run from a cut-off one.
+Runs the end-to-end checks of the broker's GitHub credentials on a local stack of its own: `p1`,
+the profiles file served; `p2`, a GitHub profile's token asked for with its permissions cut to
+what the installation holds; `p3`, a proxied profile's token kept in the proxy and sent only where
+its kind allows; `p4`, a body carrying the removed `github_app` field refused
+`GITHUB_APP_FIELD_REMOVED`; `p5`, a dotted App's access words served, its own name refused and a
+target outside its accounts refused; and `p6`, the App's own token put only into a `GET` or a
+`HEAD` under `/app`. It prints one `PASS` or `FAIL` line for each property they name, then
+`all <n> assertions passed` when every one passed, so a reader tells a complete run from a
+cut-off one.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/github-profile-check.sh
 ```
 
-It starts `dev-broker.sh`, whose profiles file declares the kind `github` and names three of
-its `github-app` secrets, and the two proxied profiles (`DEMO_GITHUB_READ` and
-`DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy of
-`DEMO_GITHUB_APP` tagged `proxy=github`, with `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's
-installations hold less than the profiles ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`,
-so the stand-in GitHub is served over TLS on port 443 of a loopback address
-(`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set), where the broker's proxy
-reaches it as `api.github.test`. It is the one driver that hands the stand-in an
-installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
+It starts `dev-broker.sh`, whose profiles file declares the kind `github` and the namespace
+`demo`, names three of its uppercase `github-app` secrets, the two proxied profiles
+(`DEMO_GITHUB_READ` and `DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy
+of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
+token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
+It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
+and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
+TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
+where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
+stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
-`p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check`
-on the stack's file, and adds a `github-app` secret no profile names to the store,
-which is refused `PROFILE_REFUSED` naming `github-app-no-profile`. `p2` reads the token
-request the stand-in recorded, the broker's left-out lines and the values answer's
-`github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
-token wider than asked (`MINT_FAILED`, given back). `p3` runs a child under each proxied
-profile: its value, sent straight to the stand-in, is refused; its read through the
-proxy reaches the stand-in with a minted token; a `POST`, which the `github` kind's
-`allow` does not hold, is refused by the proxy and reaches nothing; and the stand-in's deploy-key,
-organization-installations and commit-status routes answer by what the cut left in
-each token. `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
-`POST /v1/grants/{id}/values`.
+
+- `p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check` on the
+  stack's file with the store's tags (`--secrets-json`), which reports each profile and the
+  namespace `demo` added, and adds an uppercase `github-app` secret no profile names to the store,
+  which is refused `PROFILE_REFUSED` naming `github-app-by-name`.
+- `p2` reads the token request the stand-in recorded, the broker's left-out lines and the values
+  answer's `github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
+  token wider than asked (`MINT_FAILED`, given back).
+- `p3` runs a child under each proxied profile: its value, sent straight to the stand-in, is
+  refused; its read through the proxy reaches the stand-in with a minted token; a `POST`, which
+  the `github` kind's `allow` does not hold, is refused by the proxy and reaches nothing; and the
+  stand-in's deploy-key, organization-installations and commit-status routes answer by what the
+  cut left in each token.
+- `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
+  `POST /v1/grants/{id}/values`.
+- `p5` runs `github.demo.read --target acme-org`, whose token request the stand-in records with
+  the `read` permissions cut; asks for `github.demo` by its own name, which is refused
+  `PROFILE_REFUSED` naming `github-app-by-name` and the five words, `github.demo.push` among
+  them, and runs nothing; and asks for `github.demo.push --target other-org`, which is refused
+  `TARGET_REFUSED` with no token request to the stand-in.
+- `p6` runs a child under `github.demo.app`, as `github.demo.app=DEMO_APP_TOKEN` since a dotted
+  name is no shell name and gets no variable of its own: its `GET /app` through the proxy reaches the
+  stand-in, which verifies the token as the App's own and answers 200, and its
+  `POST /app/installations/<id>/access_tokens` is refused by the proxy, `403 APP_TOKEN_REFUSED`,
+  so the stand-in is sent no such call.
 
 No line it prints is a credential: a child prints the status of each call and no part
 of any answer, a token read back from the stand-in is printed by its length, and a
@@ -489,11 +509,17 @@ every property passed, 1 when one did not, and 2 on a usage error; `--keep-stack
 leaves the stack and the run's work directory up to look at a failure with, and
 `--help` prints the usage.
 
-Its negative control swaps the broker alone: `DEV_BROKER_BROKER_BIN`, which it passes
+Its negative control swaps the broker and drops the namespaces list (and `github.demo.app`) for
+it: `DEV_BROKER_BROKER_BIN`, which it passes
 to `dev-broker.sh`, names a broker binary that script starts in place of the one it
-builds, and a broker built before the profile mint and the proxy's profile token fails
-`p2` and `p3`. It needs bash, curl, jq, go and setsid, and a machine that lets this
-user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
+builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
+want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
+so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
+write the profiles file without the list and without `github.demo.app`:
+`DEV_BROKER_BROKER_BIN=<a broker built before dotted names>
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It needs bash, curl 7.84 or
+later, jq, go and setsid, and a machine that
+lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
 holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
 under a bound of their own, up to 30 minutes. The stack runs in a session of its own and
@@ -754,26 +780,31 @@ and created again, a JetStream API request held while its server shuts down, rel
 
 ```bash
 packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
+packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
 ```
 
 It copies nats-server's module at the version it runs out of the module cache, applies
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
-`zz_measure_write.go` (its consumer state writer, and on 2.15.1 the duplicate-window hooks, which
-read that version's own fields). It then runs
+`zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
+hooks, which read that version's own fields). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
-absolute `use` paths, so every other module version is the one CI's own build links; for a module
-with no workspace, on a copy of the module's `go.mod`. A workspace that does not use the module,
-or that holds a replace, is refused, and so is a module whose `go.mod` replaces nats-server, since
-the hooked copy would take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+absolute `use` paths, so every other module version is the one CI's own build links, except a
+module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
+2.15.3 raises `antithesis-sdk-go`, `klauspost/compress`, `nats-io/jwt` and `nats-io/nkeys`
+to the releases its `go.mod` requires); for a module with no workspace, on a copy of the
+module's `go.mod`. A workspace that does not use the module, or that holds a replace, is
+refused, and so is a module whose `go.mod` replaces nats-server, since the hooked copy would
+take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
-The hold points are `write.preIO`, `write.preRename` (2.15.1 alone: 2.10.29 writes `o.dat` in
+The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 alone: a stream update past its
+`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there);
@@ -781,15 +812,18 @@ across both steps, so no purge runs between them there);
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
-or fails.
+or fails. 2.15.1's lame duck stops JetStream before it calls `Shutdown`; 2.15.3's closes its
+clients first and leaves JetStream to `Shutdown`; on both the report comes as the lame duck
+begins, before it moves its Raft leaders.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.1 and 2.10.29 are hooked, and any
-other version is refused, so a module that moves to a new nats-server fails here until its hooks
-are ported; an empty value is refused too. `-drop <point>` removes the hook calls that pass that
-point, exactly, before the build, which is each test's control: a test holding at a dropped point
-fails waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
+nats-server version, by default the one the build links; 2.15.1 (the VM hub's), 2.15.3 (the
+clustered hub's) and 2.10.29 are hooked, and any other version is refused, so a module
+that moves to a new nats-server fails here until its hooks are ported; an empty value
+is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
+before the build, which is each test's control: a test holding at a dropped point fails
+waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
 fails at its own deadline, since the stop then waits for the parked goroutine. A name no hook of
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
@@ -802,14 +836,15 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script twice: with no `-server`, so on
-the version the workspace links, on `./internal/testnats/hooktest/` and `./cmd/listener/` (whose
-forced-order row holds `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/`
-alone, since the listener row would skip there and leave a package whose every forced-order test
-skipped. Its
-`daemon-go` job runs it with `-C packages/daemon` and no `-server`. So when `go.mod` moves to a
-nats-server with no hooks, both unversioned steps fail until the hooks are ported. Each job counts
-the 10 minutes in its time budget.
+`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
+so on the version the workspace links, and with `-server 2.15.3`, each on
+`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
+`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
+version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
+every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
+`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
+`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
+ported. Each job counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

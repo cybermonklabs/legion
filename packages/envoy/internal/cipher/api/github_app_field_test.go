@@ -373,8 +373,16 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 			t.Errorf("the log holds no line %q:\n%s", line, logged)
 		}
 	}
-	if !strings.Contains(logged.String(), "service=legion-daemon") || !strings.Contains(logged.String(), "person=ada@example.com") ||
-		!strings.Contains(logged.String(), "owner=acme repositories=[widgets] read_only=true") {
+	// The answer lines alone, and their service field alone: each pod's grant log line names
+	// service=legion-daemon as well, and so does the answer line's claimed_service field.
+	var answered strings.Builder
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, requests.GitHubAppFieldAnsweredMessage) {
+			answered.WriteString(line)
+		}
+	}
+	if !strings.Contains(answered.String(), " service=legion-daemon ") || !strings.Contains(answered.String(), "person=ada@example.com") ||
+		!strings.Contains(answered.String(), "owner=acme repositories=[widgets] read_only=true") {
 		t.Errorf("the answered lines do not name the requester and the narrowing:\n%s", logged)
 	}
 }

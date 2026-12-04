@@ -39,8 +39,6 @@ const (
 	// otherListMarkers compares with the block before it.
 	blockBulletList
 	blockOrderedList
-	// blockOtherListMarker: the block is a list written with its kind's other marker
-	// (otherListMarkers).
 	blockOtherListMarker
 )
 
@@ -49,8 +47,6 @@ const (
 // blocks is a function of their classes alone.
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
-// RenderWithLayout is RenderWithBlockOffsets that records the document's Layout as well, from the
-// same render: the markdown, the offsets and the errors are RenderWithBlockOffsets'.
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
 	return renderWithLayout(doc, true)
 }
@@ -62,7 +58,6 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 	return renderWithLayout(d.doc, false)
 }
 
-// renderWithLayout is RenderWithLayout, validating doc first only when validate says so.
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
@@ -94,16 +89,10 @@ func newLayout(blocks int) *Layout {
 	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
-// onlyAnEmptyParagraphLayout is the layout of a document holding only an empty paragraph, which
-// renders as nothing (render): one empty block, never incremental.
 func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}}
 }
 
-// record records top-level block written, which r has just written with otherMarker, its span
-// budget spans before it. A block after which r carries anything into the next block's rendering
-// that a fresh renderer would not (carriesNothingPastABlock), or that ends past what an offset
-// holds, leaves the layout not incremental.
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
 	flags := markerClass(written)
 	if otherMarker {
@@ -143,7 +132,6 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	}
 }
 
-// markerClass is block's blockMarkerClass flags, block as written (asWritten).
 func markerClass(block *Node) blockFlags {
 	switch {
 	case block.Type == "paragraph" && len(block.Children) == 0:
@@ -156,7 +144,6 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-// askBlockType is the node type of an ask block, the one type WalkAskBlocks visits.
 const askBlockType = "ask"
 
 // creditedBlock reports whether a node of type typeName is a credited block: a block whose author
@@ -267,7 +254,6 @@ func (r *renderer) carriesNothingPastABlock() bool {
 	return r.heldLineStart == nil && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeFence == "" && !r.inlineCodePadded
 }
 
-// start is where top-level block index begins in the layout's markdown.
 func (l *Layout) start(index int) int {
 	if index == 0 {
 		return 0
@@ -339,13 +325,11 @@ func (l *Layout) Splice(markdown string, touched []int, read func(index int) (*N
 	return spliced.markdown, spliced.layout, true
 }
 
-// splicedRendering is a rendering Splice answers.
 type splicedRendering struct {
 	markdown string
 	layout   *Layout
 }
 
-// splice is Splice, answering nil where a guard fails and an ErrPanic where rendering panicked.
 func (l *Layout) splice(markdown string, touched []int, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
@@ -414,9 +398,6 @@ func (l *Layout) splice(markdown string, touched []int, read func(index int) (*N
 	return &splicedRendering{markdown: r.b.String(), layout: next}, nil
 }
 
-// footnoteLabels is the label set of the document l was recorded from, read through read from the
-// blocks l flags as holding a footnote definition, as render reads it from the document as written
-// (definedFootnoteLabels over asWritten).
 func (l *Layout) footnoteLabels(read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
 	var defining []*Node
 	for index, flags := range l.flags {

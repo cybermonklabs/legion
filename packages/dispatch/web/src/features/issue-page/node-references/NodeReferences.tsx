@@ -303,8 +303,6 @@ function ReferenceList({
                   {drawn}
                 </Link>
               )}
-              {/* Where the citing node is of another issue or of a project, which one; and when
-                  the reference was made. */}
               <span
                 className={`shrink-0 text-xs whitespace-nowrap ${pageQuietText}`}
                 data-reference-facts=""

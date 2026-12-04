@@ -234,7 +234,6 @@ function PriorityShown({
               </span>
             )}
           </div>
-          {/* The owner's notice, on a line of its own under the chips. Empty, it takes no room. */}
           <div className="empty:hidden" ref={setOwnerNoticeAt} />
         </header>
 

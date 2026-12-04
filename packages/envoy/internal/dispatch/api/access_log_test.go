@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -436,6 +437,35 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		}
 		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
 	})
+
+	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
+		// The hedge starts the keyword read beside the meaning statement, and the read fails at its
+		// settings long before the meaning statement runs out, so the read's own context had not
+		// ended when it failed, however late the search reads the failure.
+		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
+		w := newHedgeWorld(t, hedge)
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, w.database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+		requireSearchTimedOut(t, answer, bound, w.issue)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
+		}
+		if fallback, _ := horizontest.Field(lines[0], "search_fallback"); fallback != searchFallbackKeyword {
+			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchFallbackKeyword, lines[0])
+		}
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("hedged search request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+	})
 }
 
 // requireSearchWarning checks the warning that belongs to the request identified by key.
@@ -714,7 +744,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	logged := captureLog(t)
 	found := 0
 	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch("GOING", model.Actor{})(r.Context(), "lighthouse")
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{})(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}
@@ -733,5 +763,72 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "search_") {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
+	}
+}
+
+// A read served at the token's cut logs cut=token. A read served at the query's as_of logs
+// cut=as_of. The token's cut wins over as_of.
+// A read served without a cut, including either identity read, logs no cut. The 403 from
+// refuseLimitedToken and the two 400s from asOfGate also log no cut.
+func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	token := rig.cutCaller(t, cut)
+	logged := captureLog(t)
+
+	target := "/api/v1/issues/" + issue.Key
+	const agents = "/api/v1/agents"
+	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
+	atCut := []string{cut.String()}
+	for _, row := range []struct {
+		name, target string
+		useCutToken  bool
+		wantStatus   int
+		wantCode     string
+		wantCut      string
+		wantHeader   []string
+	}{
+		{"the token's cut alone", target, true, http.StatusOK, "", "token", atCut},
+		{"as_of alone", withAsOf(t, target, cut), false, http.StatusOK, "", "as_of", atCut},
+		{"the token's cut with an as_of at another time", withAsOf(t, target, earlier), true, http.StatusOK, "", "token", atCut},
+		{"no cut", target, false, http.StatusOK, "", "", nil},
+		{"the token on whoami", "/api/v1/whoami", true, http.StatusOK, "", "", nil},
+		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
+		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
+		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
+		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(accessLines(t, logged))
+			var answer asOfAnswer
+			if row.useCutToken {
+				answer = rig.read(t, token, row.target, false)
+			} else {
+				answer = documentRead(t, rig.handler, row.target)
+			}
+			lines := accessLines(t, logged)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			line := lines[0]
+			if answer.status != row.wantStatus {
+				t.Errorf("got status %d, want %d (body %s): %s", answer.status, row.wantStatus, answer.body, line)
+			}
+			var refusal refusalAnswer
+			_ = json.Unmarshal(answer.body, &refusal)
+			if refusal.Code != row.wantCode {
+				t.Errorf("got refusal code %q, want %q (body %s): %s", refusal.Code, row.wantCode, answer.body, line)
+			}
+			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
+				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
+			}
+			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
+				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
+			}
+		})
 	}
 }
