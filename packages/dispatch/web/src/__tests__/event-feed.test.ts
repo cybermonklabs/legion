@@ -2130,7 +2130,9 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_id: "ask-1",
   }),
   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
-  "artifact.references_indexed": event("artifact.references_indexed", { artifact_id: "artifact-3" }),
+  "artifact.references_indexed": event("artifact.references_indexed", {
+    artifact_id: "artifact-3",
+  }),
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",
