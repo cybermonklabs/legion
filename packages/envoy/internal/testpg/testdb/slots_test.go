@@ -468,7 +468,6 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		tmp := t.TempDir()
 		child := run(t, nil, "TMPDIR="+tmp)
 		result := child.await(t, slotsResult, "the child's take")
-		// need TestsAtWork+1 of count; where it takes fewer, tests max(1, took-1).
 		took, tests := min(TestsAtWork+1, count), TestsAtWork
 		if took < TestsAtWork+1 {
 			tests = max(1, took-1)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -171,15 +172,16 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
 	if n > s.pool.size {
-		if s.pool.size < testlimits.MaxProcessesAtOnce {
-			t.Fatalf("%s runs %d Dispatch processes at once, and this binary may run %d: its take of the test "+
-				"connection budget lowered testlimits.MaxProcessesAtOnce's %d to no fewer than "+
-				"testlimits.FewestProcesses, the fewest at which every test can run: raise FewestProcesses to cover "+
-				"these %d beside the slots of the tests that pause at t.Parallel holding processes",
-				name, n, s.pool.size, testlimits.MaxProcessesAtOnce, n)
+		if n > testlimits.MaxProcessesAtOnce {
+			t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
+				"lane's Postgres is sized from that constant: raise it, so the lanes grow with it",
+				name, n, testlimits.MaxProcessesAtOnce)
 		}
-		t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
-			"lane's Postgres is sized from that constant: raise it, so the lanes grow with it", name, n, s.pool.size)
+		t.Fatalf("%s runs %d Dispatch processes at once, and this binary may run %d: its take of the test "+
+			"connection budget lowered testlimits.MaxProcessesAtOnce's %d to no fewer than "+
+			"testlimits.FewestProcesses, the fewest at which every test can run: raise FewestProcesses to cover "+
+			"these %d beside the slots of the tests that pause at t.Parallel holding processes",
+			name, n, s.pool.size, testlimits.MaxProcessesAtOnce, n)
 	}
 	s.mu.Lock()
 	line := s.lineOf(name)
@@ -193,6 +195,13 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"first Dispatch start", name, holding)
 	}
 	if err := s.pool.take(n); err != nil {
+		var refused pausedRefusal
+		if errors.As(err, &refused) && n+refused.paused > testlimits.MaxProcessesAtOnce {
+			t.Fatalf("%s cannot reserve %d process slots: %v. These %d beside the %d that paused tests hold are "+
+				"more than testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
+				"constant: raise it, so the lanes grow with it", name, n, err, n, refused.paused,
+				testlimits.MaxProcessesAtOnce)
+		}
 		if s.pool.size < testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
 				"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
@@ -286,13 +295,12 @@ type slotTaker struct {
 }
 
 // take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the slots no paused test holds.
+// at once why it cannot: n is more than the slots no paused test holds (pausedRefusal).
 func (p *slotPool) take(n int) error {
 	p.mu.Lock()
 	if n > p.size-p.paused {
 		defer p.mu.Unlock()
-		return fmt.Errorf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
-			"the serial tests have run, so it could wait on a test that waits on it", n, p.size, p.paused)
+		return pausedRefusal{n: n, size: p.size, paused: p.paused}
 	}
 	if len(p.queue) == 0 && p.free >= n {
 		p.free -= n
@@ -304,6 +312,15 @@ func (p *slotPool) take(n int) error {
 	p.mu.Unlock()
 	<-taker.ready
 	return nil
+}
+
+// pausedRefusal is take's answer to a take of n of the pool's size slots that could wait on one of
+// the paused slots that tests paused at t.Parallel hold.
+type pausedRefusal struct{ n, size, paused int }
+
+func (r pausedRefusal) Error() string {
+	return fmt.Sprintf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
+		"the serial tests have run, so it could wait on a test that waits on it", r.n, r.size, r.paused)
 }
 
 // takeFree takes n slots now if n are free, and answers whether it did. It neither queues nor waits
