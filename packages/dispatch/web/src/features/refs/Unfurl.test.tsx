@@ -86,7 +86,9 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
       // The card is read from the text alone, so it is drawn at once, before GitHub answers.
       const card = within(view.container).getByRole("link");
-      expect(card.getAttribute("href")).toBe(value);
+      // The address the body wrote is the value without the whitespace around it, which the
+      // body holds as space beside the word, not as part of it.
+      expect(card.getAttribute("href")).toBe(value.trim());
       await within(card).findByText(answer(path));
       expect(githubRest.mock.calls).toEqual([[path]]);
     } finally {

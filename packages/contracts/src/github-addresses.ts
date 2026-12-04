@@ -16,9 +16,14 @@
  * The server reads citations inside prose by a looser rule, and credits forms this parser
  * refuses: an issue path after any scheme or none, a path that goes on after the number, a port
  * no URL may carry, and a number past `Number.MAX_SAFE_INTEGER`, which a JavaScript number does
- * not hold exactly. `new URL` in turn resolves a few spellings the server credits nothing for
- * (a `..` segment, a percent-escaped host, a backslash for a slash) before this reads them, so
- * `GITHUB_ADDRESSES` holds only whole addresses that both read alike.
+ * not hold exactly. `new URL` in turn rewrites a few spellings the server credits nothing for
+ * before this reads them. Two of them this reads in the value itself, and refuses: an empty port
+ * (`github.com:/…`), whose bare `:` the URL parser drops, and an ASCII tab, line feed or
+ * carriage return inside the address before the query and the fragment, which it removes. One
+ * at either end of the value is no part of the address: the URL parser strips it, with the other
+ * C0 control characters and spaces there, and the server reads around it. The rest this reads
+ * as `new URL` resolves them (a `..` segment, a percent-escaped host, a backslash for a slash),
+ * so `GITHUB_ADDRESSES` holds only whole addresses that both read alike.
  *
  * `GITHUB_ADDRESSES` holds the parser to the server's reader: its JSON copy,
  * `packages/envoy/internal/dispatch/delivery/testdata/github-addresses.json`, is generated from
@@ -52,8 +57,38 @@ export interface GitHubAddressRow {
  *  trailing slash. The halves and the number are `githubIssuePath`'s, whose `\w` is ASCII. */
 const ADDRESS_PATH = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(issues|pull)\/([1-9][0-9]*)\/?$/;
 
+/** An ASCII tab, line feed or carriage return inside an address before its query and its
+ *  fragment, which the URL parser removes before it parses, so that `iss<TAB>ues` would read as
+ *  `issues`. It reads the value `withoutOuterControls`, since the URL parser strips one at either
+ *  end and it is no part of the address there; one inside the query or the fragment changes
+ *  nothing this reads. */
+const BREAK_BEFORE_QUERY = /^[^?#]*[\t\n\r]/;
+
+/** An authority that ends in a bare `:`, an empty port, which the URL parser drops. It reads the
+ *  value as written: the value's first `:` ends its scheme, and the authority runs from past the
+ *  slashes after it to the next slash, backslash, `?` or `#`. */
+const EMPTY_PORT = /^[^:]*:[/\\]*[^/\\?#]*:(?:[/\\?#]|$)/;
+
+/** `value` without the C0 control characters and spaces (U+0000 to U+0020) at either end, which
+ *  the URL parser strips before it reads the rest. */
+function withoutOuterControls(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
 /** `value` read as a GitHub issue or pull-request address, or `undefined` where it is none. */
 export function parseGitHubAddress(value: string): GitHubAddress | undefined {
+  // The URL parser rewrites both before `url` holds the value, so they are read in `value`.
+  if (BREAK_BEFORE_QUERY.test(withoutOuterControls(value)) || EMPTY_PORT.test(value)) {
+    return undefined;
+  }
   let url: URL;
   try {
     url = new URL(value);
@@ -64,11 +99,12 @@ export function parseGitHubAddress(value: string): GitHubAddress | undefined {
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.hostname !== "github.com") {
     return undefined;
   }
-  const match = ADDRESS_PATH.exec(url.pathname);
-  if (match === null) {
+  // Each group is in every match, so `owner` and `name` are undefined only where the path does
+  // not match.
+  const [, owner, name, kind, digits] = ADDRESS_PATH.exec(url.pathname) ?? [];
+  if (owner === undefined || name === undefined) {
     return undefined;
   }
-  const [, owner, name, kind, digits] = match;
   const number = Number(digits);
   if (!Number.isSafeInteger(number)) {
     return undefined;
@@ -87,11 +123,12 @@ export function githubAddressURL(address: GitHubAddress): string {
 /**
  * Values with the address the parser reads each as, so that each part of it has a row a wrong
  * parser fails: the two kinds; the schemes; the trailing slash, the query and the fragment it
- * does not read; the host in another case, with a port and with userinfo, and the hosts that
- * only look like github.com; the number; and the shape of the path. No row is a value the
- * server reads otherwise (the module's comment names those): a refused row is one it credits no
- * citation for, an issue row one it credits as that issue's canonical address, and a pull row
- * one it credits nothing for, since it reads only issue paths.
+ * does not read; the tab and the line feed at either end that the URL parser strips; the host in
+ * another case, with a port and with userinfo, and the hosts that only look like github.com; the
+ * number; the shape of the path; and the spellings `new URL` rewrites that it refuses. No row is
+ * a value the server reads otherwise (the module's comment names those): a refused row is one it
+ * credits no citation for, an issue row one it credits as that issue's canonical address, and a
+ * pull row one it credits nothing for, since it reads only issue paths.
  */
 export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
   // The forms an import records.
@@ -122,6 +159,11 @@ export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
   },
   {
     value: "https://github.com/o/r/issues/7#issuecomment-1",
+    address: { kind: "issue", owner: "o", name: "r", number: 7 },
+  },
+  // A tab and a line feed at either end, which the URL parser strips, are no part of the address.
+  {
+    value: "\thttps://github.com/o/r/issues/7\n",
     address: { kind: "issue", owner: "o", name: "r", number: 7 },
   },
   // The host in another case, with a port and with userinfo is github.com; the owner and the
@@ -158,4 +200,8 @@ export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
   { value: "https://github.com/o/issues/7", address: null },
   { value: "https://github.com/o/r/discussions/7", address: null },
   { value: "https://github.com/o/r/pull/7/files", address: null },
+  // The spellings `new URL` rewrites: an empty port, and a tab or a line feed in the path.
+  { value: "https://github.com:/o/r/issues/7", address: null },
+  { value: "https://github.com/o/r/iss\tues/7", address: null },
+  { value: "https://github.com/o/r\n/issues/7", address: null },
 ];

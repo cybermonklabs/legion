@@ -63,6 +63,15 @@
     }
   },
   {
+    "value": "\thttps://github.com/o/r/issues/7\n",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
     "value": "https://GitHub.com/O/R/issues/7",
     "address": {
       "kind": "issue",
@@ -144,6 +153,18 @@
   },
   {
     "value": "https://github.com/o/r/pull/7/files",
+    "address": null
+  },
+  {
+    "value": "https://github.com:/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/iss\tues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r\n/issues/7",
     "address": null
   }
 ]
