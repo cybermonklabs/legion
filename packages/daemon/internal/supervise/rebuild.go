@@ -22,7 +22,7 @@ const RereadLine = "supervise: the claim was read again from the store after a r
 // prompt, at Info: logged at each build of the machine from the store that finds the stored
 // delivery confirmed with no successful result recorded (Delivery.Ran), a daemon start's
 // (NewMachine) and the read after a refused claim write (reread), and at each confirmation the
-// question a restart leaves makes on the agent's word alone (sendPending, beginTurn). It names the
+// question a restart leaves makes on the agent's word alone (confirmByQuestion). It names the
 // delivery and the event that left the confirmation in doubt (event: "refused claim write",
 // "daemon restart" or "restart question"); the claim is the machine logger's own attribute. Such a
 // task waits for its own result, and goes out again when none comes within the bound
@@ -33,8 +33,9 @@ const AwaitsResultLine = "supervise: the task's confirmation rests on no result 
 // ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
 // at Info, once for each take-back the bound decides: no result of the task's prompt came within
 // the bound after the turn's end, so the task is taken back to go out again rather than retired as
-// served. It names the delivery in doubt (delivery), the id the take-back gives the task (sentAs)
-// and the event that left it in doubt (event); the claim is the machine logger's own attribute. It
+// served. It names the delivery in doubt (delivery), the id the task holds once the take-back
+// returns (sentAs: the new id where its write landed, the id it kept where that write failed) and
+// the event that left it in doubt (event); the claim is the machine logger's own attribute. It
 // records the decision, not the send: the send that follows keeps its own rules (a pause holds it;
 // a busy answer, or a rewrite at the send, gives the task another id), and a refused write of the
 // take-back builds the machine again with the doubt, so the line can come a second time for the
@@ -81,7 +82,7 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// writeClaim is write for a claim write (SortClaimWriteFailure names the eight): a write withheld
+// writeClaim is write for a claim write (SortClaimWriteFailure names them): a write withheld
 // answers is not made, and every other is made as write makes it.
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {

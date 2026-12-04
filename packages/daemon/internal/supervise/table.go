@@ -236,7 +236,7 @@ const (
 	// TimerRestoredResult is the bound of a confirmation in doubt that no send or prompt of this
 	// machine's own can settle (Machine.restoredDoubt): a confirmation the machine was built over
 	// from the store with no result of its prompt recorded, or one the question a restart leaves
-	// made on the agent's word (sendPending, beginTurn). It is armed on that delivery's id at the
+	// made on the agent's word (confirmByQuestion). It is armed on that delivery's id at the
 	// end of a decision that leaves the claim ready or idle with a shim connected
 	// (armRestoredResult), due the later of Timeouts.RPC after the first such decision and the end
 	// of the write window (Machine.writesWaitUntil), and a turn that starts counts it again from
@@ -2452,27 +2452,23 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // before it.
 //
 // A start that names no delivery and that only the question a restart left takes for the task's
-// (turnAnswers' askFirst arm: no send or prompt of this machine's own is outstanding, and no wait
-// for a prompt's turn is armed) confirms the task on no word of Oh My Pi's about its prompt, and
-// the turn may be another input's. So that confirmation is in doubt as one the machine was built
-// over from the store is (doubtConfirmation, event "restart question"): it waits for the task's
-// own result, and the task goes out again if none comes within the bound (TimerRestoredResult).
-// The doubt is recorded wherever the confirmation stands in memory, its write landed or owed; a
-// write the rule refuses builds the machine again over the row, which holds no confirmation. A
-// start that names the pending delivery is that prompt's turn, and is in no doubt.
+// (turnByQuestion) confirms the task on no word of Oh My Pi's about its prompt, so that
+// confirmation waits for the task's own result (confirmByQuestion). A start that names the pending
+// delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
-	news, inFlight := m.turnAnswers()
-	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && inFlight))
-	// Read before the confirmation answers the question (confirmCarrying clears askFirst).
-	_, awaiting := m.timers[TimerTurn]
-	byQuestion := own && start.DeliveryID == "" && m.askFirst && !awaiting && !m.awaitsResult() && !m.sendUnanswered()
+	news, basis := m.turnAnswers()
+	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
 	// same reason, so both are decided in the one place that asks the question.
 	persist, task := m.persist, ""
 	if own {
-		persist, task = func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }, p.ID
+		confirm := m.confirmCarrying
+		if start.DeliveryID == "" && basis == turnByQuestion {
+			confirm = m.confirmByQuestion
+		}
+		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
@@ -2480,9 +2476,6 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	// is that delivery's turn; a foreign turn is no task's and carries none.
 	dateStart(task)
 	err := m.durableWrite(ctx, StateWorking, persist)
-	if byQuestion && m.refusal == nil {
-		m.doubtConfirmation(p.ID, doubtEventQuestion)
-	}
 	if err != nil {
 		return err
 	}
@@ -3221,13 +3214,14 @@ func (m *Machine) armRestoredResult() {
 // Then the task is taken back as the no-turn answer of a prompt whose wait ran out takes it back in
 // an idle claim (waitedOutAnswer): read mark kept; confirmation, handshake and telling given back;
 // id rotated; nothing charged (takeBackPending). The resend line records that decision
-// (ResentInDoubtLine), naming the delivery in doubt, the id the take-back gives the task and the
-// event that left it in doubt, right after the take-back returns, its write landed or not: a write
-// the rule owes leaves the task unsaved under the id it kept, as takeBackPending leaves it, and one
-// the rule refuses builds the machine again over the row, which still holds the doubt, so the next
-// bound logs the line a second time for the same delivery. The send follows (afterTurn) and keeps
-// its own rules: a project pause or a held suspension holds it, an answered update round holds it
-// until the round ends, and a rewrite at the send or a busy answer gives the task another id.
+// (ResentInDoubtLine) right after the take-back returns, naming the delivery in doubt, the event
+// that left it in doubt and the id the task holds then (sentAs): the new id where the take-back's
+// write landed, and the id it kept where that write failed. A write the rule owes leaves the task
+// unsaved under the kept id, as takeBackPending leaves it, and one the rule refuses builds the
+// machine again over the row, which still holds the doubt, so the next bound logs the line a second
+// time for the same delivery. The send follows (afterTurn) and keeps its own rules: a project pause
+// or a held suspension holds it, an answered update round holds it until the round ends, and a
+// rewrite at the send or a busy answer gives the task another id.
 func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 	if !m.restoredResultWaits() {
 		return nil
@@ -3240,8 +3234,8 @@ func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.forgetOutstanding()
 	doubt, event := m.claim.Pending.ID, m.restoredDoubt.event
-	sentAs, err := m.takeBackPendingAs(ctx, taskRead)
-	m.log.Info(ResentInDoubtLine, "delivery", doubt, "sentAs", sentAs, "event", event)
+	err := m.takeBackPending(ctx, taskRead)
+	m.log.Info(ResentInDoubtLine, "delivery", doubt, "sentAs", m.claim.Pending.ID, "event", event)
 	if err != nil {
 		return err
 	}

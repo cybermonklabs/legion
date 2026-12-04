@@ -2044,16 +2044,15 @@ type Machine struct {
 	// event "daemon restart") and the read after a refused claim write's (reread, event "refused
 	// claim write"), since the send, the prompts outstanding and ranTask, which said whether a
 	// result came, were memory and are gone (build). The other is the question a restart leaves
-	// (askFirst), which confirms on the agent's word alone (sendPending, beginTurn; event "restart
+	// (askFirst), which confirms on the agent's word alone (confirmByQuestion; event "restart
 	// question"). Such a confirmation waits for the task's own result (confirmationInDoubt,
 	// resultPending), and the task goes out again when none comes within the bound
 	// (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its delivery
 	// with the pending id and reads ranTask, which ends it at the task's successful result
-	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it: a
-	// confirmation (confirmCarrying), a take-back (takeBackConfirmation, takeBackInterrupted), a
-	// let-go (letGo) and a retirement (retirePending); a take-back that keeps the confirmation for a
-	// prompt still outstanding moves it to the new id with the confirmation (takeBackPending). It is
-	// memory only, and each build from the store reads it again off the row.
+	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it
+	// (clearRestoredDoubt); a take-back that keeps the confirmation for a prompt still outstanding
+	// moves it to the new id with the confirmation (takeBackPending). It is memory only, and each
+	// build from the store reads it again off the row.
 	restoredDoubt restoredDoubt
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
@@ -2474,7 +2473,7 @@ type restoredDoubt struct {
 // The events that leave a confirmation in doubt with nothing of the machine's own to settle it
 // (restoredDoubt.event): a build from the store, the read after a refused claim write's (reread)
 // or a daemon start's (NewMachine), and the confirmation the question a restart leaves makes on the
-// agent's word (sendPending, beginTurn).
+// agent's word (confirmByQuestion).
 const (
 	doubtEventRefusedWrite = "refused claim write"
 	doubtEventRestart      = "daemon restart"
@@ -2524,14 +2523,18 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
 //
-// A delivery the row holds confirmed with no successful result recorded (Delivery.Ran) is in
-// doubt (Machine.restoredDoubt), whatever the claim's state: the send, the prompts outstanding and
-// the result taken (ranTask) that said whether the confirmation rests on the task's prompt were
+// A delivery the row holds confirmed with no successful result recorded (Delivery.Ran), in a claim
+// ready, idle or working, is in doubt (Machine.restoredDoubt): the send, the prompts outstanding
+// and the result taken (ranTask) that said whether the confirmation rests on the task's prompt were
 // memory, and the build zeroes them. So the confirmation waits for the task's own result, and the
 // task goes out again if none comes within the bound (TimerRestoredResult); the build logs that
 // once at Info (AwaitsResultLine), naming the delivery and event, the build's caller: "daemon
 // restart" for NewMachine, "refused claim write" for the read after a refused write (rebuild). A
-// delivery that holds Ran is backed by its result, and the turn's end retires it as before.
+// delivery that holds Ran is backed by its result, and the turn's end retires it. In any other
+// state the build records no doubt and logs no line: no live process can send a prompt's result
+// there (resultPending is false), and no such row holds a confirmation still waiting on one, since
+// every let-go takes an unproven confirmation back (sendUnproven) and a dead turn's take-back
+// clears the confirmation before the relaunch (interrupted).
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
@@ -2550,7 +2553,10 @@ func (m *Machine) build(c Claim, event string) {
 	m.admitted.Store(nil)
 	m.restoredDoubt = restoredDoubt{}
 	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
-		m.doubtConfirmation(p.ID, event)
+		switch c.State {
+		case StateReady, StateIdle, StateWorking:
+			m.doubtConfirmation(p.ID, event)
+		}
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:

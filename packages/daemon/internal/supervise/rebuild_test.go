@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// refusingStore is the store double of a refused claim write: it counts every one of the eight
-// claim writes a decision asks for, the refused one included, and refuses each call that refuse
+// refusingStore is the store double of a refused claim write: it counts every claim write of the
+// machine that a decision asks for, the refused one included, and refuses each call that refuse
 // picks with err, writing nothing, as a server that judged the row refuses it. It is the project
 // pause's stop transaction too (PauseStopped, written as stopTransaction writes it), so every claim
 // write is counted in one place. It counts the reads of the claim too (ReadClaim), which are

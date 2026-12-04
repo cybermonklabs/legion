@@ -578,32 +578,30 @@ func pendingID(p *Delivery) string {
 // is owed again, and the next start of the phase, or the reconcile once the claim holds no untaken
 // task, tells it: told twice, never not at all.
 //
-// What the confirmation of a taken task told (confirmCarrying) — the record of the last let-go
-// (EndedWork) and the abandoned session (Abandoned) — stays told where the retirement finds that
-// confirmation resting on the task's own successful result (Machine.ranTask, promptResulted): that
-// result says a turn ran the prompt, so the agent read the sentence the prompt carried. Where it
-// finds the confirmation in doubt (confirmationInDoubt: a send of the task whose answer is still
-// to come, a prompt of it still waiting on its result, or a confirmation the machine was built
-// over from the store or the question a restart leaves made, with no result recorded), the turn
-// may be another input's, and the retirement forgets the send, the prompts and the doubt whose
-// answer would take the confirmation back (retirePending). So each record that confirmation told
-// goes back to untold first (untellInFlight, moveTelling), as at a let-go, and commits with the
-// delete in the retirement's one write (retirePending, Store.RetireDelivery): the newer task's
-// prompt carries the sentence in front of itself (Delivery.message), told twice at worst, never
-// not at all. A refused retirement builds the machine again over the row, which still holds the
-// taken task and the told record; the newer task's start is tried again, and the rebuilt machine
-// reads the stored confirmation as in doubt (build) and untells again. RetireStoppedTask's
-// retirement of a taken task keeps the same rule.
+// Where the taken task's confirmation is in doubt, what it told goes back to untold before the
+// retirement, so the newer task's prompt carries that sentence again (untellInFlight states the
+// rule).
 //
 // An untaken pending delivery still refuses a second one, as it always has: that task has reached
-// nobody, so accepting over it would lose a task rather than save one. Two dead untaken deliveries
-// are retired before those refusal rules run, as long as no send of the task is in flight
-// (Machine.send): a production check look task whose look no longer holds (lookHolds), and a phase
-// task whose phase or run the issue has already left (phaseHolds, including a confirmation in doubt
-// that a stop took back under D7 of dispatch://INFRA-7658 and left unconfirmed on a retired claim
-// after the issue moved on). Each is retired with its waits cleared (retireEndedTask) so the newer
-// task takes its place instead of refusing ErrDeliveryPending; while a send is in flight, the newer
-// task is refused and retried once the send settles.
+// nobody, so accepting over it would lose a task rather than save one. A dead untaken delivery is
+// retired before those refusal rules run (deadPendingDrop): a task whose phase or run the issue has
+// already left, among them a confirmation in doubt that a stop took back and left unconfirmed on a
+// retired claim after the issue moved on, and a production check look task whose look no longer
+// holds. It is retired with its waits cleared (retireEndedTask), so the newer task takes its place
+// instead of refusing ErrDeliveryPending. While a send of the dead task is in flight
+// (Machine.send), the newer task is refused and retried instead. A task of a phase the issue has
+// left is refused the same way while a prompt of it still waits on its result (awaitsResult), as
+// supersedes refuses: that prompt can still start the session's next turn, and the next phase's
+// task put in its place would take that turn for its own. A look task whose look has ended gives
+// way even then (TestAnEndedLooksTaskGivesWayToTheNextTask): it holds no phase work that a newer
+// start could be confused with, and the next look's task replaces it at once.
+//
+// No delivery is written while a retirement whose write the rule owed is still to be made
+// (owedClaimWrite.retire). The row still holds the retired delivery, and the write of a newer one
+// replaces it there, so the repair's retirement would meet another delivery and what the retired
+// one kept of a person's decisions would never be released. The newer task is refused
+// ErrDeliveryPending and retried once the repair at the head of a later decision has made that
+// retirement.
 //
 // Four live untaken deliveries are also not refused. Two of them are replaceable. One is the task
 // a provider error took back, while the
@@ -715,35 +713,25 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
 		}
-		endedLook, leftPhase := false, false
 		if pending.ConfirmedAt.IsZero() {
-			holds, err := m.lookHolds(ctx, *pending)
+			drop, err := m.deadPendingDrop(ctx, *pending)
 			if err != nil {
 				return err
 			}
-			endedLook = !holds
-			if !endedLook {
-				holds, err := m.phaseHolds(ctx, *pending)
-				if err != nil {
+			if drop != keepsTask {
+				if m.send != nil || (drop == dropPhaseLeft && m.awaitsResult()) {
+					return m.refuseBehindPending(ctx)
+				}
+				if drop == dropLookEnded {
+					m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
+						"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
+				} else {
+					m.log.Info("supervise: the issue has left the phase the pending task was queued for; the newer task takes its place",
+						"replaced", pending.ID, "queuedFor", pending.Phase, "delivery", id)
+				}
+				if _, err := m.retireEndedTask(ctx); err != nil {
 					return err
 				}
-				leftPhase = !holds
-			}
-		}
-		if (endedLook || leftPhase) && m.send != nil {
-			return m.refuseBehindPending(ctx)
-		}
-		if endedLook {
-			m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
-				"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
-			if _, err := m.retireEndedTask(ctx); err != nil {
-				return err
-			}
-		} else if leftPhase {
-			m.log.Info("supervise: the issue has left the phase the pending task was queued for; the newer task takes its place",
-				"replaced", pending.ID, "queuedFor", pending.Phase, "delivery", id)
-			if _, err := m.retireEndedTask(ctx); err != nil {
-				return err
 			}
 		}
 	}
@@ -796,6 +784,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			"row", request.Row, "entry", request.Entry, "given", m.claim.GivenEntry, "delivery", id)
 		return nil
 	}
+	if m.owedWrite != nil && m.owedWrite.retire != "" {
+		return m.refuseBehindPending(ctx)
+	}
 	if id == "" {
 		id = rand.Text()
 	}
@@ -829,9 +820,10 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	return nil
 }
 
-// refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one: the
-// pending task is sent where a send can go now (sendPending), and the request is refused
-// ErrDeliveryPending, which keeps a start's row on its backoff until the claim can take its task.
+// refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one, or
+// behind a retirement still owed: the pending task, where there is one, is sent where a send can go
+// now (sendPending), and the request is refused ErrDeliveryPending, which keeps a start's row on
+// its backoff until the claim can take its task.
 func (m *Machine) refuseBehindPending(ctx context.Context) error {
 	if err := m.sendPending(ctx); err != nil {
 		return err
@@ -1235,13 +1227,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// The question a restart left — whether the turn the agent may be in is the pending
 	// delivery's — is asked once, here. Left armed, it would make the next task the running
 	// turn's: confirmed, never prompted. A turn of the agent's own moves the claim to working and
-	// confirms the delivery the earlier daemon sent, which is the turn's own task — or another
-	// input's, since the agent's word names no prompt. So that confirmation is in doubt as one a
-	// build from the store finds with no result recorded is (doubtConfirmation, event "restart
-	// question"): it waits for the task's own result, and the task goes out again if none comes
-	// within the bound (TimerRestoredResult). The doubt is recorded wherever the confirmation
-	// stands in memory, its write landed or owed; a write the rule refuses builds the machine again
-	// over the row, which holds no confirmation.
+	// confirms the delivery the earlier daemon sent, which is the turn's own task or another
+	// input's, so that confirmation waits for the task's own result (confirmByQuestion).
 	// An agent that cannot say is taken as not streaming here: sending under the same id is what
 	// the shim's dedupe and the next agent_start make safe.
 	//
@@ -1266,11 +1253,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
 			news, _ := m.turnAnswers()
-			err := m.confirmCarrying(ctx, news)
-			if m.refusal == nil {
-				m.doubtConfirmation(p.ID, doubtEventQuestion)
-			}
-			return err
+			return m.confirmByQuestion(ctx, news)
 		}
 	}
 	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
@@ -1334,19 +1317,11 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {
 		return dropSpentRelaunch, nil
 	}
-	holds, err := m.phaseHolds(ctx, p)
-	if err != nil {
-		return keepsTask, err
+	drop, err := m.deadPendingDrop(ctx, p)
+	if err != nil || drop != keepsTask {
+		return drop, err
 	}
-	if !holds {
-		return dropPhaseLeft, nil
-	}
-	if holds, err = m.lookHolds(ctx, p); err != nil {
-		return keepsTask, err
-	}
-	if !holds {
-		return dropLookEnded, nil
-	}
+	var holds bool
 	if p.RetroWake() {
 		if holds, err = m.retroWakeHolds(ctx); err != nil {
 			return keepsTask, err
@@ -1362,6 +1337,28 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 		if !holds {
 			return dropRetroClosed, nil
 		}
+	}
+	return keepsTask, nil
+}
+
+// deadPendingDrop is which of pendingDrop's drops of a task whose work the issue's record says is
+// over applies to p: dropPhaseLeft where the issue has left p's phase or run (phaseHolds), then
+// dropLookEnded where p's production check look no longer holds (lookHolds), or keepsTask for
+// neither. The error is a fence's read, with no drop decided. pendingDrop asks it in its own order,
+// and queue asks it of an untaken pending task a newer task would otherwise wait behind.
+func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
+	holds, err := m.phaseHolds(ctx, p)
+	if err != nil {
+		return keepsTask, err
+	}
+	if !holds {
+		return dropPhaseLeft, nil
+	}
+	if holds, err = m.lookHolds(ctx, p); err != nil {
+		return keepsTask, err
+	}
+	if !holds {
+		return dropLookEnded, nil
 	}
 	return keepsTask, nil
 }
@@ -1773,21 +1770,8 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // a busy answer recorded the claim working for (recordBusyTurn), are then no task's turn, and the
 // end of each sends the next task.
 //
-// What a turn's confirmation of this task told (confirmCarrying) — the record of the last let-go
-// (EndedWork) and the abandoned session (Abandoned) — stays told only where that confirmation
-// rests on the task's own successful result (Machine.ranTask, promptResulted): that result says a
-// turn ran the prompt, so the agent read the sentence the prompt carried. Where the confirmation
-// is in doubt (confirmationInDoubt: with no send in flight here, a prompt of the task still
-// waiting on its result, or a confirmation the machine was built over from the store or the
-// question a restart leaves made, with no result recorded), the turn that took the task may have
-// been another input's, and the retirement forgets the prompts and the doubt whose answer would
-// take the confirmation back (retirePending). So each record that confirmation told goes back to
-// untold first (untellInFlight, moveTelling), as at a let-go and as where a newer task retires one
-// a turn has taken (queue), and the retirement's one write commits that untelling with the delete
-// (retirePending, Store.RetireDelivery): the agent is told twice at worst, never not at all. A
-// refused retirement builds the machine again over the row, which still holds the task and the
-// told record; the outbox runs the row again, and the rebuilt machine reads the stored
-// confirmation as in doubt (build) and untells again.
+// Where this task's confirmation is in doubt, what it told goes back to untold before the
+// retirement (untellInFlight states the rule).
 //
 // A record that tells after the retirement, untold so or never told, is handled as at each of
 // sendPending's drops (relaunchAfterDrop): the claim, which holds nothing now, is given the
@@ -2415,8 +2399,8 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // A confirmation ends what was in doubt of an earlier one (clearRestoredDoubt): it rests on a
 // send or a prompt of this machine's own, whose answer settles it, or on a prompt's own result.
 // The one confirmation that rests on neither, the question a restart leaves, records its own doubt
-// once this has run (sendPending, beginTurn), and waits for the task's own result as a
-// confirmation a build from the store finds with no result recorded does.
+// once this has run (confirmByQuestion), and waits for the task's own result as a confirmation a
+// build from the store finds with no result recorded does.
 //
 // News of the approved design is told the same way, by the copy this write makes the delivery's
 // credit (Delivery.Carried): news, what the prompt this turn answers carried, never the news the
@@ -2455,39 +2439,57 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	return nil
 }
 
+// turnBasis is the arm of turnAnswers that takes a turn naming no prompt for the pending task's,
+// turnNone where none does, so a caller that needs to know which arm took the turn reads it here.
+type turnBasis int
+
+const (
+	// turnNone takes the turn for no task's.
+	turnNone turnBasis = iota
+	// turnByPrompt is a prompt of the task still waiting on its result (Machine.outstanding).
+	turnByPrompt
+	// turnBySend is a send in flight whose answer is still to come (sendUnanswered), under any id.
+	turnBySend
+	// turnByTurnTimer is the wait for an acknowledged prompt's turn (TimerTurn).
+	turnByTurnTimer
+	// turnByQuestion is the question a restart left (askFirst), and nothing of this machine's own.
+	turnByQuestion
+)
+
 // turnAnswers is the one answer to which prompt of the pending task a turn that starts now
 // answers: the news of the approved design that prompt carried, which the turn's confirmation
-// credits (confirmCarrying), and whether a turn that names no prompt is taken for the task's at all
-// (inFlight). beginTurn confirms the task by it, and so does sendPending where a restart's question
-// finds the agent in a turn, so a new reason a turn is the task's is written here once. In order:
+// credits (confirmCarrying), and the basis a turn that names no prompt is taken for the task's on,
+// turnNone where it is not (turnBasis). beginTurn confirms the task by it, and so does sendPending
+// where a restart's question finds the agent in a turn, so a new reason a turn is the task's is
+// written here once. In order:
 //
 //   - While a prompt of the task waits on its result (Machine.outstanding), acknowledged or held
-//     (awaitedPrompt), the turn is taken for the first of them's, and its confirmation credits
-//     that prompt's news. An acknowledged prompt is one Oh My Pi admitted, and the pinned Oh My Pi
-//     runs one admitted prompt at a time, so the turn is that prompt's. A held prompt is one whose
-//     frame the daemon wrote while a compaction held the send and whose reply did not come:
-//     written, not known to be received, and parked by Oh My Pi until the handoff ends if it was.
-//     The turn confirms it only tentatively, since a turn is no proof that Oh My Pi admitted it: a
-//     confirmation that rests on held prompts alone is unproven, and a let-go takes it back
-//     (sendUnproven). A later send Oh My Pi answered busy carried nothing that turn reads, so a
-//     resend that rendered an opening the first prompt did not carry adds none to what the turn's
-//     confirmation credits.
+//     (awaitedPrompt), the turn is taken for the first of them's (turnByPrompt), and its
+//     confirmation credits that prompt's news. An acknowledged prompt is one Oh My Pi admitted,
+//     and the pinned Oh My Pi runs one admitted prompt at a time, so the turn is that prompt's. A
+//     held prompt is one whose frame the daemon wrote while a compaction held the send and whose
+//     reply did not come: written, not known to be received, and parked by Oh My Pi until the
+//     handoff ends if it was. The turn confirms it only tentatively, since a turn is no proof that
+//     Oh My Pi admitted it: a confirmation that rests on held prompts alone is unproven, and a
+//     let-go takes it back (sendUnproven). A later send Oh My Pi answered busy carried nothing that
+//     turn reads, so a resend that rendered an opening the first prompt did not carry adds none to
+//     what the turn's confirmation credits.
 //   - Otherwise, while a send of the pending task is in flight and no answer has made it moot
-//     (sendUnanswered), the turn is that send's (the INFRA-264 race, where the prompt's own turn
-//     starts before its acknowledgement), and its confirmation credits what that send carries,
-//     the pending delivery's own news (startSend says why that is the send's). A turn of another
-//     input's that starts while the send is still adopting the working copy or minting its
-//     identity is taken the same way, and the send's own outcome takes it back with its credit
-//     wherever the prompt does not then run: a refused or lost send, a busy answer or a result
-//     that ran no turn, a let-go while the send or its prompt is outstanding (untellInFlight),
-//     and, after a build from the store forgot the send, the bound that ends the wait for the
-//     task's own result (restoredResultDue, takeBackPending). Where the prompt does run, its news
-//     was read, so the credit stands.
+//     (sendUnanswered), the turn is that send's (turnBySend; the INFRA-264 race, where the
+//     prompt's own turn starts before its acknowledgement), and its confirmation credits what that
+//     send carries, the pending delivery's own news (startSend says why that is the send's). A
+//     turn of another input's that starts while the send is still adopting the working copy or
+//     minting its identity is taken the same way, and the send's own outcome takes it back with
+//     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
+//     result that ran no turn, a let-go while the send or its prompt is outstanding
+//     (untellInFlight), and, after a build from the store forgot the send, the bound that ends the
+//     wait for the task's own result (restoredResultDue, takeBackPending). Where the prompt does
+//     run, its news was read, so the credit stands.
 //   - A send in flight under another id, its answer still to come, carried another delivery's
 //     news, or this task's under an id it has left — a retired task that a newer one replaced
 //     while its send was out, or one taken back under a new id since — so the turn is taken for
-//     the task's, and credits nothing of it: told twice, never credited for a prompt that was not
-//     this delivery's.
+//     the task's (turnBySend), and credits nothing of it: told twice, never credited for a prompt
+//     that was not this delivery's.
 //   - A send whose answer has come (sending.resulted) is read as no send at all, under any id, so
 //     a turn that starts after that answer is the task's only by the bullet below. The answer has
 //     said what became of the prompt: a result that ran a turn says which turn that was
@@ -2502,32 +2504,49 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 //     can still run after that one: nothing confirms the task, the retry sends it again, and the
 //     resend's result is fenced, as when the resend's acknowledgement is read before that result.
 //   - Otherwise the turn is taken for the task's while the wait for an acknowledged prompt's turn
-//     is armed, or while a restart's question stands for a task it may take (askFirst,
-//     askFirstNeverTakes), and it credits the copy the delivery holds: the copy the earlier
-//     daemon's acknowledged prompt wrote, none where no prompt was acknowledged. A confirmation the
-//     question makes so, on a turn that names no prompt with no send or prompt of this machine's
-//     own outstanding (beginTurn) or on the agent's word that it is streaming (sendPending), rests
-//     on no word of its prompt, and may be another input's turn: it is in doubt as a confirmation
-//     a build from the store finds with no result recorded is (Machine.restoredDoubt), and waits
-//     for the task's own result, the task going out again where none comes within the bound. A
-//     turn a replay names by the pending id credits the same, and is that prompt's turn, in no
-//     doubt.
-func (m *Machine) turnAnswers() (news []byte, inFlight bool) {
+//     is armed (turnByTurnTimer), or while a restart's question stands for a task it may take
+//     (askFirst, askFirstNeverTakes; turnByQuestion), and it credits the copy the delivery holds:
+//     the copy the earlier daemon's acknowledged prompt wrote, none where no prompt was
+//     acknowledged. A confirmation the question alone makes rests on no word of its prompt
+//     (confirmByQuestion). A turn a replay names by the pending id credits the same, and is that
+//     prompt's turn, in no doubt.
+func (m *Machine) turnAnswers() (news []byte, basis turnBasis) {
 	p := m.claim.Pending
 	switch {
 	case m.awaitsResult():
-		return m.turnNews(), true
+		return m.turnNews(), turnByPrompt
 	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
-		return p.News, true
+		return p.News, turnBySend
 	case m.sendUnanswered():
-		return nil, true
+		return nil, turnBySend
 	}
-	_, awaiting := m.timers[TimerTurn]
-	inFlight = awaiting || (m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)))
 	if p != nil {
 		news = p.Carried
 	}
-	return news, inFlight
+	if _, awaiting := m.timers[TimerTurn]; awaiting {
+		return news, turnByTurnTimer
+	}
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
+		return news, turnByQuestion
+	}
+	return news, turnNone
+}
+
+// confirmByQuestion confirms the pending task with news (confirmCarrying) on the word of the
+// question a restart left alone (turnByQuestion): a turn that names no prompt, with no send or
+// prompt of this machine's own outstanding and no wait for a prompt's turn armed (beginTurn), or
+// the agent's answer that it is streaming (sendPending). Such a turn may be another input's, so
+// the confirmation is in doubt as one a build from the store finds with no result recorded is
+// (doubtConfirmation, event "restart question"): it waits for the task's own result, and the task
+// goes out again if none comes within the bound (TimerRestoredResult). The doubt is recorded
+// wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
+// builds the machine again over the row, which holds no confirmation.
+func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
+	err := m.confirmCarrying(ctx, news)
+	if m.refusal == nil {
+		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
+	}
+	return err
 }
 
 // settle retires a delivery whose life is over, and runs around every decision, so that two things
@@ -2549,7 +2568,7 @@ func (m *Machine) turnAnswers() (news []byte, inFlight bool) {
 // confirmation either finds with no result recorded waits for the task's own result the same way
 // (Machine.restoredDoubt), and goes out again where none comes within the bound
 // (TimerRestoredResult); one the stored row holds a result for (Delivery.Ran) is retired at the
-// turn's end as before.
+// turn's end.
 //
 // A confirmed task likewise stays while a send of the task's prompt is in flight and no answer has
 // made it moot (sending.resulted): its own result or its refusal after the acknowledgement, or a
@@ -3168,15 +3187,6 @@ func (m *Machine) turnNews() []byte {
 // it, moved to the new id once the write lands, as its telling is: what settles it is still that
 // prompt's result or the task's own, and a doubt left on the old id would read as none.
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
-	_, err := m.takeBackPendingAs(ctx, read)
-	return err
-}
-
-// takeBackPendingAs is takeBackPending, answering beside its error the id it gives the task: the
-// pending id once its write lands, and, where the write failed and the task kept the id it had, the
-// one the take-back would have given it. The bound of a confirmation in doubt names it in the line
-// of its take-back (restoredResultDue, ResentInDoubtLine).
-func (m *Machine) takeBackPendingAs(ctx context.Context, read bool) (string, error) {
 	m.disarm(TimerTurn)
 	m.answeredBusy = ""
 	p := m.claim.Pending
@@ -3218,13 +3228,13 @@ func (m *Machine) takeBackPendingAs(ctx context.Context, read bool) (string, err
 		if again {
 			m.claim.EndedWork.SentAgain = p.ID
 		}
-		return id, err
+		return err
 	}
 	if kept && m.restoredDoubt.delivery == p.ID {
 		m.restoredDoubt.delivery = id
 	}
 	p.ID = id
-	return id, nil
+	return nil
 }
 
 // takeBackConfirmation clears the pending delivery p's confirmation, and the claim's handshake's
@@ -3351,17 +3361,15 @@ func (m *Machine) restoredDoubtStands() bool {
 // doubtConfirmation records the pending delivery id's confirmation in doubt with nothing of the
 // machine's own to settle it, left so by event (Machine.restoredDoubt), and logs that once at Info
 // (AwaitsResultLine): a build from the store that finds the delivery confirmed with no result
-// recorded (build), and a confirmation the question a restart leaves makes (sendPending,
-// beginTurn). The bound is armed at the end of the decision where it waits (armRestoredResult).
+// recorded (build), and a confirmation the question a restart leaves makes (confirmByQuestion).
+// The bound is armed at the end of the decision where it waits (armRestoredResult).
 func (m *Machine) doubtConfirmation(id, event string) {
 	m.restoredDoubt = restoredDoubt{delivery: id, event: event}
 	m.log.Info(AwaitsResultLine, "delivery", id, "event", event)
 }
 
 // clearRestoredDoubt ends the doubt of a confirmation this machine changes (Machine.restoredDoubt)
-// and disarms its bound (TimerRestoredResult): a confirmation made (confirmCarrying), one taken
-// back (takeBackConfirmation, takeBackInterrupted), a task retired (retirePending) and a let-go
-// (letGo).
+// and disarms its bound (TimerRestoredResult).
 func (m *Machine) clearRestoredDoubt() {
 	m.restoredDoubt = restoredDoubt{}
 	m.disarm(TimerRestoredResult)

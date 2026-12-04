@@ -218,11 +218,11 @@ func wantNoLine(h *harness, message string) {
 	}
 }
 
-// wantSentAs is the resend line's sentAs: the id the take-back gave the task.
+// wantSentAs is the resend line's sentAs: the id the task holds once the take-back returns.
 func wantSentAs(h *harness, line loggedRecord, want string) {
 	h.t.Helper()
 	if got := attrOf(line, "sentAs"); got != want {
-		h.t.Fatalf("%q names sentAs %q, want %q, the id the take-back gave the task (R2)", line.message, got, want)
+		h.t.Fatalf("%q names sentAs %q, want %q, the id the task holds once the take-back returns (R2)", line.message, got, want)
 	}
 }
 
@@ -1007,6 +1007,8 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 				sent, stored, ok, doubt)
 		}
 		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart, doubtByRefusedWrite)
+		// The first take-back's write was refused, so the task kept the id in doubt.
+		wantSentAs(h, resent[0], doubt)
 		wantSentAs(h, resent[1], stored.ID)
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart, doubtByRefusedWrite)
 	})
@@ -2540,8 +2542,9 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 // pending unconfirmed on the retired claim. Once the issue leaves the phase that task was queued
 // for, a newer task arriving on the claim — a production check look or a newer phase's start —
 // drops that left-phase task in queue and takes its place rather than refusing ErrDeliveryPending.
-// While the phase still holds, or while a send of the left-phase task is in flight, queue still
-// refuses ErrDeliveryPending and keeps the pending task.
+// While the phase still holds, while a send of the left-phase task is in flight or a prompt of it
+// waits on its result, or while the retirement of a dropped task is still owed, queue refuses
+// ErrDeliveryPending and writes no newer task.
 func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 	phaseTask := RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 1}
 	opened := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
@@ -2609,7 +2612,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		}
 	})
 
-	t.Run("send in flight", func(t *testing.T) {
+	t.Run("send in flight or prompt outstanding", func(t *testing.T) {
 		var holds atomic.Bool
 		holds.Store(true)
 		h := newBareHarness(t)
@@ -2638,10 +2641,72 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		h.m.Wait()
 		h.conns.Register(h.token, h.conn)
 
+		// Acknowledged, the prompt waits on its result: its turn is the session's next, and a newer
+		// task sent now would be taken for that turn's.
+		if got := h.outstanding(); !slices.Equal(got, []string{first.ID}) {
+			t.Fatalf("control: after the acknowledgement the machine waits on %v, want %s", got, first.ID)
+		}
+		if err := h.handle(lookTask); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("delivering while the left-phase task's prompt waits on its result = %v, want ErrDeliveryPending", err)
+		}
+		if p := h.pending(); p.ID != first.ID || deliveryRetired(h, first.ID) {
+			t.Fatalf("pending while its prompt waits on its result = %+v (delivery writes %v), want %s kept", p, h.store.deliveryLog(), first.ID)
+		}
+
+		// Oh My Pi ran no turn for the prompt, so nothing of the task is left in the agent's hands.
+		h.must(StreamPromptResult{Claim: h.token, DeliveryID: first.ID})
 		h.must(lookTask)
-		if !deliveryRetired(h, first.ID) || h.pending().ID != lookTask.ID {
-			t.Fatalf("after retry pending = %+v (delivery writes %v), want %s dropped and %s queued",
-				h.pending(), h.store.deliveryLog(), first.ID, lookTask.ID)
+		if p := h.pending(); p.ID != lookTask.ID {
+			t.Fatalf("after the prompt's result pending = %+v (delivery writes %v), want the left-phase task dropped and %s queued",
+				p, h.store.deliveryLog(), lookTask.ID)
+		}
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != lookTask.ID {
+			t.Fatalf("stored delivery = %+v (held %t), want %s", stored, ok, lookTask.ID)
+		}
+	})
+
+	t.Run("owed retirement", func(t *testing.T) {
+		var holds atomic.Bool
+		holds.Store(true)
+		h, doubt := stopInDoubt(t, &holds)
+		holds.Store(false)
+
+		// The store is away: the left-phase task's retirement fails, and the rule owes it.
+		owed := brokenConnection()
+		h.store.fail("RetireDelivery", owed)
+		if err := h.handle(lookTask); !errors.Is(err, owed) {
+			t.Fatalf("delivering over the left-phase task while its retirement fails = %v, want the store's failure", err)
+		}
+		h.m.mu.Lock()
+		retire := ""
+		if h.m.owedWrite != nil {
+			retire = h.m.owedWrite.retire
+		}
+		h.m.mu.Unlock()
+		if p := h.claim().Pending; retire != doubt || p != nil {
+			t.Fatalf("control: the failed retirement left %q owed and the claim holding %+v, want %s owed and nothing pending", retire, p, doubt)
+		}
+
+		// The repair at the head of the retry fails again, so the row still holds the task whose
+		// retirement is owed, and a newer task written now would replace it there.
+		if err := h.handle(lookTask); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("delivering while the retirement is still owed = %v, want ErrDeliveryPending", err)
+		}
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != doubt {
+			t.Fatalf("while the retirement is owed the store holds %+v (held %t), want %s, not written over", stored, ok, doubt)
+		}
+
+		h.store.fail("RetireDelivery", nil)
+		h.must(lookTask)
+		writes := h.store.deliveryLog()
+		if retired, queued := slices.Index(writes, "retire "+doubt), slices.Index(writes, "put "+lookTask.ID); retired < 0 || queued < retired {
+			t.Fatalf("delivery writes %v, want %s retired and then %s written", writes, doubt, lookTask.ID)
+		}
+		if p := h.pending(); p.ID != lookTask.ID {
+			t.Fatalf("pending = %+v, want %s queued once the owed retirement landed", p, lookTask.ID)
+		}
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != lookTask.ID {
+			t.Fatalf("stored delivery = %+v (held %t), want %s", stored, ok, lookTask.ID)
 		}
 	})
 }
