@@ -66,7 +66,7 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/daemon/outbox.go", fn: "outbox.lookBoundAfterPause"}: {calls: 1,
 		how: "the production check's role, which works the issue after its merge and no task's step", test: "TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"},
 	{file: "internal/workflow/pullrequest.go", fn: "implementerWorker"}: {calls: 1,
-		how: "the implementer's row its caller read on the task's own step (pullRequestMissing's phaseRowOn, and the row tellPullRequestAtAnotherHead is handed on the task's walk), whose claim that task's completion wrote", test: "TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer"},
+		how: "the implementer's row its caller read on the task's own step (pullRequestMissing's phaseRowOn, and the row tellPullRequestAtAnotherHead is handed on the task's walk), whose claim that task's completion wrote", test: "TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer"},
 	// Readers whose own fallback stands beside the step's agent: a start row's own claim, or a
 	// request by issue and role.
 	{file: "internal/admit/admit.go", fn: "owedStartClaim"}: {calls: 1,
