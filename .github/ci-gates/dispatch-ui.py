@@ -10,9 +10,11 @@ DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 DISPATCH_UI_LINT = at("dispatch-ui-harness", "Lint dispatch dashboard and proof editor", DISPATCH_UI_FILE)
+DISPATCH_UI_RATCHETS = at("dispatch-ui", "Check the baselines only shrink")
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_LINT}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
+    ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_LINT}, {DISPATCH_UI_RATCHETS}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; {DISPATCH_UI_LINT} runs Biome and ESLint over it; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
+    ("tools/moves/registry/**", f"{DISPATCH_UI_RATCHETS}: its registry check lists the directories under it, with `git ls-files` at the head and `git ls-tree` at the base, and a directory the head adds lets an entry with no equal at the base pass"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).

@@ -8,10 +8,10 @@ name: CI job dispatch-ui
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
-# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck, the lint
-# of the dashboard and the proof editor, and its e2e/__tests__ lane. The caller's result is the
-# result of both.
+# its own: dispatch-ui runs the check that the dashboard's lint baselines only shrink, the proof
+# editor's checks, the dashboard's web lane, its build and its asset checks; dispatch-ui-harness
+# runs the contracts build, the dashboard's typecheck, the lint of the dashboard and the proof
+# editor, and its e2e/__tests__ lane. The caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -53,6 +53,22 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # This step holds each lint baseline of packages/dispatch to the pull request's or the merge
+      # group's base: `bun run ratchets` runs each reader of web/scripts/ratchets/readers/ over the
+      # head and over a worktree of the base, prints each baseline's count of entries for each rule
+      # and owner at both, and fails where a count or an entry's size is larger at the head, where
+      # an entry has no equal at the base outside a move, or where a reader that read a list at the
+      # base reads nothing at the head. The checkout fetched the head alone, so the step fetches
+      # the base first. It is skipped where the event names no base, neither a pull request's nor
+      # a merge group's.
+      - name: Check the baselines only shrink
+        if: github.event.pull_request.base.sha || github.event.merge_group.base_sha
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          bun run ratchets -- --base "$BASE"
+        working-directory: packages/dispatch
       - name: Typecheck proof editor
         run: bun run typecheck
         working-directory: packages/proof-editor
