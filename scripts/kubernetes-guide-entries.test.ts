@@ -1,6 +1,6 @@
 // Exercises the Kubernetes guide command's split and carry behavior in the tooling-checks job.
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GIT_DEADLINE, git, OLD } from "./kubernetes-guide-test-fixtures.ts";
@@ -123,6 +123,26 @@ test(
     expect(run.stderr.toString()).toMatch(/rolling-back-idle-release\.md.*not a regular file/);
     expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
     expect((await stat(join(directory, page))).isDirectory()).toBe(true);
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the command writes nothing through a linked rollback directory",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-linked-dir-"));
+    const outside = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-outside-"));
+    scratchDirectories.push(directory, outside);
+    await Bun.write(join(directory, GUIDE), OLD);
+    await mkdir(join(directory, "docs/rollbacks"), { recursive: true });
+    await symlink(outside, join(directory, "docs/rollbacks/sections"), "dir");
+
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr.toString()).toContain("is not a directory");
+    expect(await readdir(outside)).toEqual([]);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
   },
   GIT_DEADLINE
 );
@@ -313,6 +333,30 @@ async function scratchRepo(prefix: string) {
   await commit(OLD, "before");
   return { directory, commit, split, carry, read };
 }
+
+test(
+  "carry stages a page whose name holds a glob character and nothing it matches",
+  async () => {
+    const repo = await scratchRepo("literal-pathspec");
+    git(repo.directory, "checkout", "-q", "-b", "target");
+    repo.split("split");
+    const page = "docs/rollbacks/*.md";
+    await Bun.write(join(repo.directory, page), "# A page\n\nSome text.\n");
+    git(repo.directory, "add", "--", `:(literal)${page}`);
+    git(repo.directory, "commit", "-q", "-m", "a page");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    git(repo.directory, "merge", "-q", "--no-ff", "--no-commit", "target");
+    const notes = "docs/rollbacks/zz-notes.md";
+    await Bun.write(join(repo.directory, notes), "drafts\n");
+
+    const carried = repo.carry();
+
+    expect(carried.stderr).toBe("");
+    expect(carried.exitCode).toBe(0);
+    expect(git(repo.directory, "status", "--porcelain", "--", notes).stdout).toBe(`?? ${notes}\n`);
+  },
+  GIT_DEADLINE
+);
 
 test(
   "the carry moves a ledger line into an existing canonical migration entry",
