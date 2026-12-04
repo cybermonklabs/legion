@@ -4722,6 +4722,18 @@ this job the pull request starts would judge it; otherwise it leaves them to thi
 judge only the `//ci:` lines and change no filter. The generate mode keeps rule 9's
 check_dead_patterns, which this job runs too.
 
+It holds every legs job, a job of any workflow whose matrix has a `leg` axis, to its legs (rule
+30). A step that runs a test (it queues a suite with `harness-pool.sh start`, or runs go-test.sh,
+go_legs.py, bun_test_run.py, a `*.test.sh`, `bun test` or `go test`) must name `matrix.leg` in its
+`if:` or its `run:`, so that the test runs in exactly one leg. And where steps of the job set one
+variable to one path under `${{ runner.temp }}`, the first of them to run in a leg makes the path on
+that leg's runner, so it must be the same step in every leg any of them runs in: a build that runs in
+every leg serves each leg's suites, while a suite in a leg whose build is limited to another leg is
+its own leg's first, and finds the path empty. The check fails the step naming its legs, or the
+variable naming each leg's first step. A step merged into a legs job with no leg condition once
+ran its suite in both legs, and failed in the leg that does not build what the suite starts, while
+every other check passed.
+
 ## What the proof editor's offline proof shows
 
 The proof that no install of this repository fetches the proof editor's upstream sources over

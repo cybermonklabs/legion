@@ -619,6 +619,28 @@
 #      are not this rule's, nor is a directory around the file's module, for a read outside it, or
 #      around its package, for one inside: the source finishes such a path with a value it
 #      computes, which the source cannot name.
+#  30. a step of a legs job that breaks the legs' layout (ci_workflow_rules.check_leg_steps). A
+#      legs job is a job of any workflow of .github/workflows whose strategy.matrix has a `leg`
+#      axis: each leg is a runner of its own that runs every step of the job its if: lets run, so
+#      each test is kept to exactly one leg, by its step's `if: matrix.leg == <n>` or by the
+#      `${{ matrix.leg }}` a Go legs job's step passes to go_legs.py. A step can break that in two
+#      ways. A step that runs a test - its text, read as rule 4's script half reads a step's text,
+#      shell comments aside, names `harness-pool.sh start`, go-test.sh, go_legs.py,
+#      bun_test_run.py, a `*.test.sh`, `bun test` or `go test` - and names matrix.leg in neither
+#      its if: nor an expression of its run: (or of a with: value, for a step that uses an action)
+#      runs that test in every leg; the failure names the file, the job, the step, what runs the
+#      test and the legs. And where steps of the job set one variable of their env: to one path
+#      under `${{ runner.temp }}`, the first of them in the job's order to run in a leg makes the
+#      path on that leg's runner, so it must be one step in every leg any of them runs in: a build
+#      no leg condition limits is every leg's first, while a suite queued in a leg its build skips
+#      is that leg's own first. A step runs in the legs its if: limits it to (`matrix.leg == <n>`,
+#      an `||` of such conditions, or an `&&` with one, `&&` binding first), else in every leg; the
+#      failure names the file, the job, the variable, the path and each first step with the legs it
+#      is first in. A step merged into a legs job with no leg condition once queued its suite in
+#      both legs, and failed in the one whose steps never built what the suite starts, while every
+#      other rule passed. A test started another way (a script of the step's own, a test binary),
+#      or a leg named in another shape, is the review's to catch, as rules 10 and 15 say for their
+#      own cases.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -840,10 +862,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25 and
-# 27 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
-# itself, the merge-group one and the ci-results one reading .github/workflows itself, the
-# ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25, 27
+# and 30 above, the workspace one given that data's WORKSPACES by main() rather than importing the
+# data itself, the merge-group, the ci-results and the legs one reading .github/workflows itself,
+# the ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
 # the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the

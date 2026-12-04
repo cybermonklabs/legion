@@ -6621,6 +6621,8 @@ def check() -> int:
     # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
     # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)
+    # Rule 30: a step of a legs job runs its test in one leg, and needs no path another leg fills.
+    report += rules.check_leg_steps(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
