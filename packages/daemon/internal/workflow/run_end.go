@@ -198,9 +198,9 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
 // a move back's report, reason and mark, a move forward's report of the step before, a return's
 // task as written, with the phase the move left. Only a step waits for its agent, so the role it
-// reads is the role of a step place, never the architect's at admitted. The role's handoff is
-// cleared first, as a transition clears it before its start (clearHandoff): the role's phases row
-// can hold the report of the step of another task that freed the agent.
+// reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
+// caller whose start left the step waiting cleared the role's row where the task stands
+// (clearHandoff) just before that start, which this start makes again.
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -229,9 +229,6 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
 	}
 	role := w.endingRole(w.placePhase())
-	if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
-		return err
-	}
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agent)
 	return e.start(ctx, tx, s, role, row.WaitedStart)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -652,14 +651,14 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
 // under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
 // (its control: `if _, busy := issue.StepOfAgent(agent); busy {` in internal/workflow/run_end.go,
-// under which handOn clears the implementer's handoff and logs a hand-on while b still runs on k
-// in (3)); handOnAgents trying only the first waiter of each agent (its control: a map of tried
-// agents in handOnAgents's loop over waiting that skips later waiters of an already-tried agent,
-// under which c stays waiting in (4)); waitForAgent not skipping held waiters (its control:
-// `if waiter.Agent != agent {` in internal/workflow/effects.go, without record.StartHeldByChildren,
-// under which c's start waits behind a in (4)); and the busy rule handOn and waitForAgent share
-// counting a running step whose own start the children wait holds (its control:
-// `return step.Agent == agent && step.Task != task` in agentBusyIn in
+// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
+// again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
+// map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
+// already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held
+// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects.go, without
+// record.StartHeldByChildren, under which c's start waits behind a in (4)); and the busy rule
+// handOn and waitForAgent share counting a running step whose own start the children wait holds
+// (its control: `return step.Agent == agent && step.Task != task` in agentBusyIn in
 // internal/workflow/effects.go, under which a's held step reads as holding k and c stays waiting in
 // (5)).
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
@@ -749,14 +748,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
 		}
 
-		// Record a handoff on the implementer's row, then touch the issue in a settled transaction
-		// while b still holds k: handOn must see b's running step on s.issue and leave c waiting,
-		// without logging a hand-on or clearing the implementer's handoff.
-		before := phaseRowOf(t, pool, claim.RoleImplementer)
-		before.Summary = "b's handoff"
-		seedPhase(t, pool, before)
-		before = phaseRowOf(t, pool, claim.RoleImplementer)
-
+		// Touch the issue in a settled transaction while b still holds k: handOn must see b's
+		// running step on s.issue and leave c waiting, without logging a hand-on.
 		logged.Reset()
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.store.DeleteHandover(ctx, tx, root.Key)
@@ -766,9 +759,6 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitAgent)
 		assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
-		if after := phaseRowOf(t, pool, claim.RoleImplementer); !reflect.DeepEqual(after, before) {
-			t.Fatalf("the implementer's phases row after the settle while b holds k = %+v, want %+v unchanged", after, before)
-		}
 		if line := logged.String(); strings.Contains(line, `msg="workflow: a freed agent starts the step that waited for it"`) {
 			t.Fatalf("the settle while b holds k logged %q, want no hand-on line", line)
 		}
