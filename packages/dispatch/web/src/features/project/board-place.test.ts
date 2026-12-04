@@ -136,9 +136,8 @@ async function dropAndChoose(client = signedIn()): Promise<Drop> {
   let drawn = true;
   const marks: Promise<string | null>[] = [];
   const onGivenUp: OnGivenUp = (change, landing) => {
-    const landed = landing.then((end) => end.kind === "landed");
     marks.push(
-      markGivenUpPlace(client, { change, key: card }, landed, () => drawn).then(
+      markGivenUpPlace(client, { change, key: card }, landing, () => drawn).then(
         () => null,
         (refusal: unknown) => (refusal instanceof Error ? refusal.message : String(refusal))
       )

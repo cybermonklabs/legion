@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import type { ChosenLanding } from "../issue/parent-status/useParentStatusMove";
 import { WriteRefusedHere } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -80,8 +81,10 @@ const keptPlace = shape.record({
 /** What the mark of a given-up place was told, by its turn, of what became of the drop's chosen
  *  change: that it landed (`"landed"`); that it ended without landing, after which a store that
  *  no longer holds it holds nothing a Retry could land (`"ended"`) - on the page that made it, a
- *  refusal, stop or discard its landing told (`ChosenLanding`), and after a reload, a discard the
- *  mark heard (`heardAfterReload`); or nothing that settles it (`undefined`). */
+ *  refusal (a conflict among them) or a discard its landing told (`toldByLanding`), and after a
+ *  reload, a discard the mark heard (`heardAfterReload`); or nothing that settles it
+ *  (`undefined`) - on the page that made it, a stop its landing told, since a change the reader
+ *  stopped may have been made. */
 type Told = "landed" | "ended" | undefined;
 
 /** What the mark of `place` comes to at its turn, by what it was told of the drop's chosen change
@@ -89,16 +92,17 @@ type Told = "landed" | "ended" | undefined;
  *  mark of the page that made the change and for one a reload took up. The words that say the
  *  change landed only where the mark was told it did: the card stands where Dispatch holds it,
  *  and no place of the drop went out. Nothing only where the mark knows the change ended without
- *  landing and that no Retry can bring it back: the store holds it refused or stopped with no
- *  Retry offered (a conflict, `writeRetries`), or holds it no longer after an end the mark was
- *  told of (`"ended"`) - the board said its refusal while it was drawn and the store let it go,
- *  or the reader discarded it. Else what the change comes to is unknown or still open - the store
- *  holds it refused or stopped with a Retry, or again after a Retry, queued or out, or does not
- *  hold a change the mark has no word of - and the mark is refused in words that do not say the
- *  change landed, which stay true whatever it comes to: a Retry joins the card's line behind the
- *  mark, which cannot wait for it, and nothing else says the place was not kept once it lands.
- *  Nothing is said either where another person than the one who pressed the mark (`login`) is
- *  signed in by then: nothing of it shows under their login. */
+ *  landing and that no Retry can bring it back: the store holds it refused with no Retry offered
+ *  (a conflict, `writeRetries`), or holds it no longer after an end the mark was told of
+ *  (`"ended"`) - the board said its refusal while it was drawn and the store let it go, or the
+ *  reader discarded it. Else what the change comes to is unknown or still open - the store holds
+ *  it refused or stopped with a Retry, or again after a Retry, queued or out, or does not hold a
+ *  change the mark has no word of that settles it, as one the reader stopped while the board was
+ *  drawn, which may have been made - and the mark is refused in words that do not say the change
+ *  landed, which stay true whatever it comes to: a Retry joins the card's line behind the mark,
+ *  which cannot wait for it, and nothing else says the place was not kept once it lands. Nothing
+ *  is said either where another person than the one who pressed the mark (`login`) is signed in
+ *  by then: nothing of it shows under their login. */
 function sayPlace(
   client: QueryClient,
   place: GivenUpPlace,
@@ -113,6 +117,17 @@ function sayPlace(
   if (over) return Promise.resolve(null);
   return Promise.reject(new PlaceNotKept(place.key, "not landed"));
 }
+
+/** What the mark of the page that made the drop's chosen change is told by that change's landing
+ *  (`ChosenLanding`), for `sayPlace`: that it landed; that it ended without landing (`"ended"`) -
+ *  a refusal, which the board says while it is drawn, a conflict among them, or a discard; and
+ *  nothing (`undefined`) of the reader's stop, since a stopped change may have been made: what it
+ *  came to is not known. */
+const toldByLanding = {
+  landed: "landed",
+  refused: "ended",
+  stopped: undefined,
+} as const satisfies Record<ChosenLanding["kind"], Told>;
 
 /** Whether a write in `writes` is the drop's chosen change, from now to the mark's turn: by the
  *  key it was pressed under (`change`, `Write.pressedKey`), and by the id `writes` holds it under
@@ -190,20 +205,22 @@ export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
  * (`WriteStorage.keep`), so the page's own unload loses nothing of it. It goes on the card's line
  * (`issue:<KEY>`), the line the change goes on, so its turn comes once the change is no longer
  * being tried: landed, refused, or stopped. Until it is refused nothing of it shows: the shell's
- * Pending changes names it only then (`once-refused`). `landed` settles with whether the change
- * landed, as the page that made the change reads it (`ChosenLanding`). Where it did not, the mark
- * reads at its turn how the store holds the change, which it matches from now (`matchChange`):
- * no longer, where the board said its refusal while it was drawn and the store let it go at once,
- * or where the reader discarded it; refused or stopped once the board has gone, with a Retry or
- * not; or again after a Retry (`sayPlace`). `inline` is whether a surface shows the mark's
- * refusal itself: the board, while it is drawn; once it has gone, the shell's Pending changes
- * says it. Answers the mark's press: `null` where it ended with nothing said, else its refusal -
- * `PlaceNotKept`, or the store's own where it let the mark go unmade.
+ * Pending changes names it only then (`once-refused`). `landing` settles with what the change came
+ * to, as the page that made the change reads it (`ChosenLanding`), which tells the mark
+ * (`toldByLanding`) that it landed, that it ended without landing, or, where the reader stopped
+ * it, nothing that settles it. Where it did not land, the mark reads at its turn how the store
+ * holds the change, which it matches from now (`matchChange`): no longer, where the board said its
+ * refusal or its stop while it was drawn and the store let it go at once, or where the reader
+ * discarded it; refused or stopped once the board has gone, with a Retry or not; or again after a
+ * Retry (`sayPlace`). `inline` is whether a surface shows the mark's refusal itself: the board,
+ * while it is drawn; once it has gone, the shell's Pending changes says it. Answers the mark's
+ * press: `null` where it ended with nothing said, else its refusal - `PlaceNotKept`, or the
+ * store's own where it let the mark go unmade.
  */
 export function markGivenUpPlace(
   client: QueryClient,
   place: GivenUpPlace,
-  landed: Promise<boolean>,
+  landing: Promise<ChosenLanding>,
   inline: () => boolean
 ): Promise<unknown> {
   const writes = writesOf(client);
@@ -217,8 +234,8 @@ export function markGivenUpPlace(
     presentation: "once-refused",
     target: `issue:${place.key}`,
     write: ({ login }) =>
-      landed.then((did) =>
-        sayPlace(client, place, login, did ? "landed" : "ended", writes.rows().find(isChange))
+      landing.then((end) =>
+        sayPlace(client, place, login, toldByLanding[end.kind], writes.rows().find(isChange))
       ),
   });
 }

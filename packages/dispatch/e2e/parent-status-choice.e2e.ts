@@ -2,6 +2,7 @@ import type { StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { statusText } from "../web/src/features/project/board-model";
 import { boardPlaceWrite, placeNotKeptMessage } from "../web/src/features/project/board-place";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptState,
@@ -14,6 +15,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { answerTo, type KeyedWrite, pendingWrites, watchWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
+import { runPast } from "./page-clock";
 import {
   boardDropLeftOut,
   choiceLabel,
@@ -434,6 +436,74 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
       (await getIssue(parent)).priority,
       "the parent did not keep the priority it had before the drop"
     ).toBe(tree.parent.priority);
+  } finally {
+    await context.close();
+  }
+});
+
+// A drop's chosen change the reader stops while the board is drawn may have been made, so what it
+// came to is not known: the board says so in the stop note (`givePlaceUp`, board-moves.ts), and
+// the mark of the drop's given-up place (`boardPlaceWrite`, board-place.ts), told nothing that
+// settles the change, says on the board's line after that note that the place was not kept, in
+// words that do not say the change landed (`placeNotKeptMessage`'s "not landed"). Here the page's
+// clock is installed before the board loads; the reader drops a parent's card into Backlog on the
+// flat board, chooses Move them with it and presses Escape while the change is held at the route;
+// past the send deadline (`SEND_DEADLINE_MS`) on the page's own clock the shell's Pending changes
+// offers Stop trying for the change, and the reader presses it. The not-landed assertion fails
+// where the mark takes the stop for an end it knows and says nothing, so the board's alert holds
+// the stop note alone; the stop-note assertion fails where the mark's words take the place of the
+// note on the board's one line; the landed-words assertion fails where the mark says that a
+// stopped change landed; and the status assertion holds the row to a change Dispatch never had.
+// SLOW(>=2s): a seeded tree of four issues, a load of the board, a whole-card drag, the
+// question's dry runs, and a jump of the page's clock past the send deadline.
+test("parent-status-choice: a drop whose chosen change the reader stops while the board is drawn says the place was not kept beside the stopped change's note", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Stopped drawn");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.clock.install();
+    // The chosen change, which is no dry run, waits at the route, and never reaches Dispatch.
+    await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      page
+        .getByRole("region", { name: "In progress", exact: true })
+        .getByRole("article", { name: `${parent} ${tree.parent.title}` }),
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+
+    // Past the send deadline the change is late, and the shell's Pending changes offers Stop
+    // trying for it with the board still drawn; the reader presses it, and it goes.
+    await runPast(page, SEND_DEADLINE_MS + 1);
+    const stop = stopTrying(page, `${parent} set to ${statusText("backlog")}`);
+    await expect(stop).toBeVisible();
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+
+    const line = page.getByRole("region", { name: "Project board" }).getByRole("alert");
+    await expect(
+      line,
+      "the board did not say that the stopped change may have been made"
+    ).toContainText(
+      `${STOPPED_WRITE_WORDS.before}this status change${STOPPED_WRITE_WORDS.between}`
+    );
+    await expect(
+      line,
+      "the board said nothing of the place of a change the reader stopped"
+    ).toContainText(placeNotKeptMessage(parent, "not landed"));
+    await expect(
+      page.getByText(placeNotKeptMessage(parent, "landed")),
+      "a line said that the change the reader stopped landed"
+    ).toHaveCount(0);
+    // Dispatch never had the change.
+    expect(await standing(Object.keys(tree.seeded))).toEqual(tree.seeded);
   } finally {
     await context.close();
   }
@@ -1210,8 +1280,8 @@ test("parent-status-choice: a drop whose question was still open when the page r
 });
 
 // While a rollout or a rollback serves two builds, a reload can land on a build of the page that
-// knows none of the kinds of kept write this branch makes, and such a build drops a kept write of
-// a kind it does not know unmade (`Writes.resume`). A drop's chosen status change is a plain
+// knows only plain writes, as this row's reload does, and such a build drops a kept write of a
+// kind it does not know unmade (`Writes.resume`). A drop's chosen status change is a plain
 // write, which every build makes again, and only the place's mark (`boardPlaceWrite`,
 // board-place.ts) is a kind of its own, so the change survives that reload and lands, and only
 // the mark's words are lost. Here the reader drops a parent's card into Backlog on the flat board,

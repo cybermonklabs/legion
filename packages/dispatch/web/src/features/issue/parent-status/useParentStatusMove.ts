@@ -104,10 +104,15 @@ export type ChosenLanding =
   /** It landed: Dispatch's answer, `null` where it landed with no answer to give, settled once
    *  `landStatusChange` has merged the answer and started the issues' read again. */
   | { readonly kind: "landed"; readonly answer: StatusChangeAnswer | null }
-  /** It did not land: Dispatch refused it (a `PARENT_STATUS_CONFLICT` of a later step among
-   *  them), or the reader stopped it (`SendStoppedError`). `reason` says why in the question's
-   *  words (`writeRefusal`); the refusal itself is the hook's (`ParentStatusMove.refusal`). */
-  | { readonly kind: "refused"; readonly reason: string };
+  /** It ended without landing, and not by the reader's stop: Dispatch refused it (a
+   *  `PARENT_STATUS_CONFLICT` of a later step among them), the reader discarded it unsent, or it
+   *  ended some other way. `reason` says why in the question's words (`writeRefusal`); the
+   *  refusal itself is the hook's (`ParentStatusMove.refusal`). */
+  | { readonly kind: "refused"; readonly reason: string }
+  /** The reader stopped it (`SendStoppedError`), so it may have been made: what it came to is not
+   *  known. `reason` is the stop note (`stoppedStatusChangeNote`, through `writeRefusal`); the
+   *  stop itself is the hook's (`ParentStatusMove.refusal`). */
+  | { readonly kind: "stopped"; readonly reason: string };
 
 /** Told, once, that the question of a move closed while its chosen write was out, in the very
  *  task that closed it: Close, Escape, the backdrop, a navigation, the surface going away, or the
@@ -312,12 +317,13 @@ function closedWith(landing: Promise<ChosenLanding> | undefined): StatusMoveEnd 
  * settles after the question closed, a landing still reads the issues again (`landStatusChange`)
  * without ending anything twice, and the move's end hands on what the write came to (`landing`,
  * `ChosenLanding`): its answer, so the surface finishes the move, as a board gives up the card's
- * place; or its refusal (Dispatch's, a `PARENT_STATUS_CONFLICT` of a later step, or the stop
- * (`SendStoppedError`) after Stop trying) in `writeRefusal`'s words, which a surface with a line
- * of its own shows there. The refusal is kept in `refusal` too, until the next move, while the
- * surface is drawn; once it has gone, the shell's Pending changes shows it, with Retry and
- * Discard. The chosen write is a plain write (`plainWrite`), which every build of the page makes
- * again after a reload.
+ * place; its refusal (Dispatch's, or a `PARENT_STATUS_CONFLICT` of a later step); or its stop
+ * (`SendStoppedError`) after Stop trying, told apart from a refusal, since a stopped write may have
+ * been made. Either comes in `writeRefusal`'s words, which a surface with a line of its own shows
+ * there. The refusal or the stop is kept in `refusal` too, until the next move, while the surface
+ * is drawn; once it has gone, the shell's Pending changes shows it, with Retry and Discard. The
+ * chosen write is a plain write (`plainWrite`), which every build of the page makes again after a
+ * reload.
  * A move that needs no answer still makes its write once the surface has gone: its dry run runs,
  * and where the rule asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an
  * issue it knew no parent or open child of, refused by the rule all the same, opens the same
@@ -566,7 +572,12 @@ export function useParentStatusMove(): ParentStatusMove {
         const changed = error instanceof ApiError ? (error.changed ?? []) : [];
         readChangedAgain(client, changed);
         const reason = writeRefusal(client, error);
-        const refused = { kind: "refused", reason } as const;
+        // A stop is told apart from every other end that did not land: the change may have been
+        // made, so what it came to is not known.
+        const notLanded: ChosenLanding =
+          error instanceof SendStoppedError
+            ? { kind: "stopped", reason }
+            : { kind: "refused", reason };
         if (settle.current === asked) {
           chosen.current = undefined;
           if (isParentStatusConflict(error)) {
@@ -585,7 +596,7 @@ export function useParentStatusMove(): ParentStatusMove {
                     writing: undefined,
                   }
             );
-            return refused;
+            return notLanded;
           }
           setAsking((current) =>
             current === undefined
@@ -597,15 +608,15 @@ export function useParentStatusMove(): ParentStatusMove {
                   writing: undefined,
                 }
           );
-          return refused;
+          return notLanded;
         }
         // The question closed while this chosen write was out: `writeRefusal` has read the issues
-        // again where the reader stopped it. The move's end hands the refusal on (`landing`), and
-        // while the surface is drawn it shows it outside any dialog until the next move, from
-        // `refusal` or on a line of its own. Once it has gone, the shell's Pending changes shows it
-        // (`inline`).
+        // again where the reader stopped it. The move's end hands the refusal or the stop on
+        // (`landing`), and while the surface is drawn it shows it outside any dialog until the next
+        // move, from `refusal` or on a line of its own. Once it has gone, the shell's Pending
+        // changes shows it (`inline`).
         if (live.current) setRefusal(error);
-        return refused;
+        return notLanded;
       }
     );
     // The key of that press, read in the task that made it (`newestKey`): `mutateAsync` sets it

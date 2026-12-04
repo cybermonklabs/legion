@@ -2971,7 +2971,9 @@ async function chooseAndClose(
 
 // Closing the board's parent-status question while a chosen write is out ends the move without
 // placing the card, so the board's scope and list reads are not held, and a later stop or
-// refusal is shown in the board's alert outside any dialog until the next move.
+// refusal is shown in the board's alert outside any dialog until the next move. A stopped change
+// may have been made, so the mark of the drop's given-up place, which knows nothing that settles
+// it, says after the stopped note that the place was not kept, in words that do not say it landed.
 test("board: writing - closing the question while a chosen write is out ends the move, and a later stop shows the stopped note until the next move", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -2995,7 +2997,11 @@ test("board: writing - closing the question while a chosen write is out ends the
       write.reject(new SendStoppedError());
       await settle();
     });
-    expect(hook.result.current.error).toBe(stoppedStatusChangeNote());
+    await waitFor(() =>
+      expect(hook.result.current.error).toBe(
+        `${stoppedStatusChangeNote()} ${placeNotKeptMessage("CORE-1", "not landed")}`
+      )
+    );
     expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
 
     // The next move clears the stopped note.
@@ -3157,7 +3163,8 @@ test("board: writing - a place the board gave up, taken up after a reload, still
   before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   act(() => {
     const place = { change: "the-landed-change", key: "CORE-1" };
-    void markGivenUpPlace(before, place, Promise.resolve(true), () => false).catch(() => undefined);
+    const landing = Promise.resolve({ answer: null, kind: "landed" } as const);
+    void markGivenUpPlace(before, place, landing, () => false).catch(() => undefined);
   });
   await waitFor(() => expect(writesOf(before).rows()[0]?.status).toBe("refused"));
   // The reader reloads: the page's own store takes up what the tab kept.
