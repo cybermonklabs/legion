@@ -348,8 +348,7 @@ echo "none: status $st: \${why%%:*}"
 });
 
 // The rig helpers' process-scan rows: signalable and stop_tree (lib/process-tree.sh) and the proc_*
-// reads they use each read only the /proc entries of the processes they ask about (the failure note
-// of parked-decision-devbox.sh's wait_for_run_processes is parked-decision-cleanup.test.ts's). Each
+// reads they use each read only the /proc entries of the processes they ask about. Each
 // row puts a stand-in for ps, pgrep and pkill first on PATH that logs every call and runs nothing:
 // those read every process on the machine (procps-ng's `ps -p` included), so a helper that still
 // calls one is named in the log, and the row fails. The traced row, where strace is on the host,
@@ -587,191 +586,6 @@ echo "pid $pid"
   );
 });
 
-// stage3-4b13b-acceptance.sh sources ACCEPT_ROOT's lib/rig.sh, which can be another checkout's. Its
-// require_process_tree fails before the run starts anything, naming each lib/process-tree.sh
-// function that lib lacks and ACCEPT_ROOT, where a lib from before that file passed every other
-// guard and died later on "command not found". An older ACCEPT_ROOT is a shell that sourced no
-// process-tree.sh; this checkout's lib is the run() harness, which sources it through rig.sh.
-const requireProcessTree = scriptFunctions(
-  join(import.meta.dir, "..", "stage3-4b13b-acceptance.sh")
-)("require_process_tree");
-host.describe("require_process_tree", () => {
-  test("names each missing function and ACCEPT_ROOT for a lib from before lib/process-tree.sh, and passes this checkout's", () => {
-    const older = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -Eeuo pipefail\nroot=/older/checkout\nfail() { echo "FAIL: $*"; exit 1; }\n${requireProcessTree}\nrequire_process_tree\necho "went on"`,
-      ],
-      { env: { PATH: process.env.PATH ?? "" } }
-    );
-    expect({
-      code: older.exitCode,
-      out: older.stdout.toString(),
-      err: older.stderr.toString(),
-    }).toEqual({
-      code: 1,
-      out: "FAIL: ACCEPT_ROOT's scripts/e2e/lib/rig.sh (/older/checkout) predates lib/process-tree.sh and has no omp_program launched incarnation_pid env_of env_has stop_marked_processes: point ACCEPT_ROOT at a checkout that has it\n",
-      err: "",
-    });
-    const current = run(`${requireProcessTree}\nrequire_process_tree\necho "went on"`);
-    expect(current).toEqual({ code: 0, out: "went on\n", err: "" });
-  });
-});
-
-// stage3-4b13b-acceptance.sh's merger-pane-mints-no-grant reads the merger pane's environment for
-// LEGION_GRANT_FILE and LEGION_GRANT through env_has, and holds an absence only on its status 1.
-const carriesNoGrant = scriptFunctions(join(import.meta.dir, "..", "stage3-4b13b-acceptance.sh"))(
-  "carries_no_grant"
-);
-host.describe("carries_no_grant", () => {
-  test(
-    "fails while a grant stands first in a 200 KB environment and when the environment cannot be read, and holds only for an environment without one",
-    () => {
-      const r = run(`${carriesNoGrant}
-pad=$(printf '%0100000d' 0)
-env -i LEGION_GRANT_FILE=/grant PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-granted=$!
-started+=("$granted")
-env -i PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-clean=$!
-started+=("$clean")
-until_true 40 "both programs' environments" laid_out "$program" "$granted" "$clean"
-for p in "$granted" "$clean" "$(ended_pid)"; do
-  st=0
-  why=$(carries_no_grant "$p") || st=$?
-  echo "status $st: $why"
-done
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "status 1: still carries LEGION_GRANT_FILE\nstatus 0: \nstatus 1: has an environment that could not be read (env_has status 2)\n"
-      );
-    },
-    slow
-  );
-});
-
-// stage3-4b13b-acceptance.sh's and stage3-devbox-workflow.sh's endpoint_mismatch read an Oh My Pi's
-// environment for the rig's endpoints (env_of) and then for the ANTHROPIC_API_KEY it must not carry
-// (env_has): the key's absence holds only on env_has's status 1, and an environment either read
-// could not read is a mismatch, never a clean one.
-host.describe("endpoint_mismatch", () => {
-  test.each(["stage3-4b13b-acceptance.sh", "stage3-devbox-workflow.sh"])(
-    "%s's holds only for the rig's endpoints and no key, and fails closed on an environment either read could not read",
-    (script) => {
-      const endpointMismatch = scriptFunctions(join(import.meta.dir, "..", script))(
-        "endpoint_mismatch"
-      );
-      // The third program ends between the two reads: env_has, shadowed, kills and reaps it before
-      // its own read, after env_of has read every endpoint, so env_has finds no environment. check
-      // runs endpoint_mismatch in this shell, not a substitution, so the wait reaps the harness's
-      // own child and the pid is gone, not a zombie, when env_has reads it.
-      const r = run(`${endpointMismatch}
-port_dispatch=1 port_listener=2 port_nats=3 state=/rig
-rig=(DISPATCH_URL=http://127.0.0.1:1 DISPATCH_TOKEN_FILE=/rig/secrets/dispatch-token ENVOY_URL=http://127.0.0.1:2 ENVOY_NATS_URL=nats://127.0.0.1:3)
-env -i "\${rig[@]}" "$program" 600 </dev/null >/dev/null 2>&1 &
-clean=$!
-env -i "\${rig[@]}" ANTHROPIC_API_KEY=k "$program" 600 </dev/null >/dev/null 2>&1 &
-keyed=$!
-env -i "\${rig[@]}" "$program" 600 </dev/null >/dev/null 2>&1 &
-ending=$!
-started+=("$clean" "$keyed" "$ending")
-until_true 40 "the three programs' environments" laid_out "$program" "$clean" "$keyed" "$ending"
-check() { local st=0; endpoint_mismatch "$2" >"$scratch/found" || st=$?; echo "$1: status $st: $(cat "$scratch/found")"; }
-check clean "$clean"
-check keyed "$keyed"
-check unreadable "$(ended_pid)"
-eval "real_$(declare -f env_has)"
-env_has() {
-  if [ "$1" = "$ending" ]; then builtin kill -KILL "$1"; { wait "$1" || true; } 2>/dev/null; fi
-  real_env_has "$@"
-}
-check "ended between the reads" "$ending"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "clean: status 1: \n" +
-          "keyed: status 0: ANTHROPIC_API_KEY set, want unset\n" +
-          "unreadable: status 0: an environment that could not be read (env_of status 2)\n" +
-          "ended between the reads: status 0: an environment that could not be read (env_has status 2)\n"
-      );
-    },
-    slow
-  );
-});
-
-// stage3-4b13b-acceptance.sh's and stage3-devbox-workflow.sh's pane_watcher check each pane's Oh My
-// Pi once it runs and its environment is laid out (environ_laid_out): the kernel names the program
-// an exec starts before it lays out that program's environment, and a read in between finds none.
-// An Oh My Pi found there is read again at the next poll and never counted; a mismatch the watcher
-// reads is a violation. The stand-in for one inside that window is an Oh My Pi started with an empty
-// environment, which reads as one inside the window reads, and stays so: the row waits until it runs
-// the program, and counts the watcher's environ_laid_out calls on it (a wrapper around the lib's),
-// so a watcher that skipped it, or read it once and never again, does not pass. A pane is a bash
-// whose child runs the Oh My Pi, a copy of sleep; `legion claims list` is a stub that prints the
-// claims a row writes. The first watcher's evidence is the harness's own, so a violation it records
-// aborts the row's next wait (until_true), as it aborts the stage scripts' waits.
-// jq: the watcher reads the claims `legion claims list` prints with it.
-const paneWatcher = hostGate({ programs: ["bash", "sleep", "sh", "perl", "jq"] });
-paneWatcher.describe("pane_watcher", () => {
-  test.each(["stage3-4b13b-acceptance.sh", "stage3-devbox-workflow.sh"])(
-    "%s's reads an Oh My Pi whose environment is not laid out again at the next poll, and records a mismatch it reads",
-    (script) => {
-      const watcher = ["omp_descendant", "endpoint_mismatch", "pane_watcher"]
-        .map(scriptFunctions(join(import.meta.dir, "..", script)))
-        .join("\n");
-      const r = run(`${watcher}
-port_dispatch=1 port_listener=2 port_nats=3 state=/rig ptoken=row omp_exe=$program
-rig=(DISPATCH_URL=http://127.0.0.1:1 DISPATCH_TOKEN_FILE=/rig/secrets/dispatch-token ENVOY_URL=http://127.0.0.1:2 ENVOY_NATS_URL=nats://127.0.0.1:3)
-# pane VAR=VALUE… starts a pane whose Oh My Pi runs with exactly those variables, and sets pane_pid
-# to the pane's pid and inc to its incarnation.
-pane() {
-  bash -c 'env -i "$@" 600 & wait' pane "$@" "$program" </dev/null >/dev/null 2>&1 &
-  started+=("$!")
-  pane_pid=$!
-  inc=$!:$(start_of "$!")
-}
-# claims DIR ROLE INC… gives DIR's stub one claim on I-1 for each ROLE and incarnation.
-claims() {
-  local dir=$1 sep=
-  shift
-  printf '#!/bin/sh\\ncat "%s/claims.json"\\n' "$dir" >"$dir/legion"
-  chmod +x "$dir/legion"
-  { printf '{"claims":['; while [ "$#" -gt 0 ]; do printf '%s{"issue":"I-1","role":"%s","locator":{"incarnation":"%s"}}' "$sep" "$1" "$2"; sep=,; shift 2; done; printf ']}\\n'; } >"$dir/claims.json"
-}
-pane
-empty=$inc
-until_true 15 "the empty pane's Oh My Pi to run" launched "$pane_pid" "$program"
-empty_omp=$(launched "$pane_pid" "$program")
-eval "real_$(declare -f environ_laid_out)"
-environ_laid_out() { [ "$1" != "$empty_omp" ] || echo read >>"$scratch/empty-reads"; real_environ_laid_out "$@"; }
-pane "\${rig[@]}"
-clean=$inc
-claims "$work" empty "$empty" clean "$clean"
-pane_watcher &
-started+=("$!")
-until_true 15 "the clean pane checked and the empty one read at two polls" sh -c 'grep -qF "$1 " "$2" && [ -s "$3" ] && [ "$(wc -l <"$3")" -ge 2 ]' sh "$clean" "$work/pane-endpoints-checked.txt" "$scratch/empty-reads"
-echo "checked: $(cut -d' ' -f3 "$work/pane-endpoints-checked.txt" | paste -sd, -)"
-pane "\${rig[@]}" ANTHROPIC_API_KEY=k
-keyed=$inc
-mkdir "$scratch/keyed"
-claims "$scratch/keyed" keyed "$keyed"
-(work=$scratch/keyed evidence=$scratch/keyed; pane_watcher) &
-started+=("$!")
-until_true 15 "the keyed pane's violation" test -s "$scratch/keyed/pane-endpoint-violation.txt"
-sed -e "s/$keyed/INC/" -e 's/OMP pid [0-9]*/OMP pid PID/' "$scratch/keyed/pane-endpoint-violation.txt"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "checked: clean\n" +
-          "keyed pane on I-1 (incarnation INC, OMP pid PID) has ANTHROPIC_API_KEY set, want unset\n"
-      );
-    },
-    slow
-  );
-});
-
 // clean-session-stop-tmux.sh's kill_the_agent SIGKILLs the agent under a claim's pane, the pane
 // read from the claim's locator incarnation `<pid>:<start ticks>`. A pane is a copy of bash running
 // a `worker-shim` script, as `legion worker-shim` runs its agent, whose agent is the run's Oh My Pi,
@@ -823,7 +637,7 @@ echo "agent $agent"
 const ps = hostGate({ programs: ["ps"] });
 
 // proc_start gives a zombie no start, since a zombie runs nothing any more and a signal held to its
-// start would reach no process; and the environment readers (env_of, env_has, env_length,
+// start would reach no process; and the environment readers (env_of, env_has,
 // names_dir) answer 2 for an environment that is empty, a process that has gone or one with no
 // variable at all, never 1, the answer of an environment that lacks the name.
 host.describe("proc_start and the environment readers", () => {
@@ -908,14 +722,12 @@ until_true 20 "the empty one's arguments" args_laid_out "$empty"
 for pid in "$empty" "$full"; do
   st=0; v=$(env_of "$pid" NAME) || st=$?; printf 'env_of %s [%s]; ' "$st" "$v"
   st=0; env_has "$pid" OTHER || st=$?; printf 'env_has %s; ' "$st"
-  st=0; v=$(env_length "$pid" NAME) || st=$?; printf 'env_length %s [%s]; ' "$st" "$v"
   st=0; names_dir /elsewhere NAME "$pid" || st=$?; printf 'names_dir %s\\n' "$st"
 done
 `);
       expect(r.err).toBe("");
       expect(r.out).toBe(
-        "env_of 2 []; env_has 2; env_length 2 []; names_dir 2\n" +
-          "env_of 0 [value]; env_has 1; env_length 0 [5]; names_dir 1\n"
+        "env_of 2 []; env_has 2; names_dir 2\n" + "env_of 0 [value]; env_has 1; names_dir 1\n"
       );
     },
     slow
