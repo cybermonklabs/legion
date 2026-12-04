@@ -19,3 +19,47 @@ Each file was captured on 2026-12-04 from the local git store with `git show c49
 - `c49a397a/.github/workflows/browser-image.yaml`: from `git show c49a397a:.github/workflows/browser-image.yaml`, trimmed to job `build` (bare `crane config` and `crane manifest` steps).
 
 - `c49a397a/.github/workflows/release-envoy-listener.yaml`: from `git show c49a397a:.github/workflows/release-envoy-listener.yaml`, trimmed to jobs `docker_push` and `image_index` (with the `strategy: &image_platforms` anchor block from lines 173-180 inlined verbatim so the trimmed YAML is self-contained; holds the `skopeo inspect --raw` loop and the bare `docker buildx imagetools inspect` step).
+
+## The reading's captures
+
+The reading's cases of `step-limits.test.sh` read the runs below, each read on 2026-12-04 (plan item W2).
+The harness lays the runs a case names out as a `read` cache, through `step-limits.py`'s own cache writers, so `limits` and `audit` read them by the code that reads a real reading.
+Each file is trimmed to the jobs the cases use.
+
+| Run | File, event, head | Jobs kept |
+| --- | --- | --- |
+| 47083137095 | `ci.yaml`, `merge_group`, `cbfe6ae4` | `changes` 144172037457 |
+| 47255381305 | `ci.yaml`, `merge_group`, `12794450` | `daemon-go / daemon-go-race (leg 2)` 144788370169 |
+| 46971203955 | `ci.yaml`, `merge_group`, `f8b63c43` | `claude-envoy / claude-envoy` 143792159756, `tool-fallback-arm / tool-fallback-arm` 143795553000, `dispatch-two-builds / dispatch-two-builds` 143792163343, `proof-sdk-offline / proof-sdk-offline` 143792162388, `tool-fallback / tool-fallback` 143795552985 (its steps up to 18) |
+| 47327819035 | `dispatch-unit-repeat.yaml`, `pull_request`, `1bd63079` | `harness lane, round 1` 145023424553, `web lane, round 1` 145023424831, `web-cold lane, round 1` 145023425012 |
+| 47270552711 | `codeql.yaml`, `pull_request`, `3b929cbf` | `Analyze` 144831857155 |
+| 47336879925 | `large-pr-lanes.yaml`, `pull_request_review`, `64c76929` | `approval / daemon-go / daemon-go-race (leg 4)` 145070187774 |
+| 47269265955 | `ci.yaml`, `pull_request` at attempt 2, `cc0bdda1` | `changes` 144833580061 (attempt 1) and 144874062531 (attempt 2) |
+
+Each run's files, and the command that captured each:
+
+- `runs/<run>.json`: from `gh api repos/cybermonklabs/legion/actions/runs/<run>`, the fields `read` keeps of a listed run (`id`, `node_id`, `path`, `event`, `status`, `conclusion`, `created_at`, `run_attempt`, `head_sha`, `head_branch`).
+
+- `jobs/<run>.json`: the REST jobs, `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<run>/jobs?filter=all&per_page=100'` (for run 47336879925, `per_page=30`), its pages one after another as gh prints them, each page holding the kept jobs alone and a page that holds none left out.
+
+- `steps/<run>-1.json`: the first page of the GraphQL steps, `gh api graphql -F id="$(gh api repos/cybermonklabs/legion/actions/runs/<run> --jq .node_id)" -f query='query($id: ID!) { node(id: $id) { ... on WorkflowRun { databaseId runNumber checkSuite { checkRuns(first: 100, filterBy: {checkType: ALL}) { pageInfo { hasNextPage endCursor } nodes { name databaseId steps(first: 100) { nodes { number name status conclusion startedAt completedAt } } } } } } } }'`.
+
+- `steps/<run>-<n>.json`: each next page, `gh api graphql -F id=<the run's node_id> -F after=<page n-1's endCursor> -f query='query($id: ID!, $after: String!) { node(id: $id) { ... on WorkflowRun { databaseId runNumber checkSuite { checkRuns(first: 100, after: $after, filterBy: {checkType: ALL}) { pageInfo { hasNextPage endCursor } nodes { name databaseId steps(first: 100) { nodes { number name status conclusion startedAt completedAt } } } } } } } }'`.
+  Every page is kept, a page that holds no kept job too, since each page's `endCursor` leads to the next.
+
+- `heads/<head_sha>/<path>`: each workflow and action file the kept jobs use, at the run's head, `gh api 'repos/cybermonklabs/legion/contents/<path>?ref=<head_sha>' -H 'Accept: application/vnd.github.raw'`.
+  A workflow file keeps the text before its `jobs:` key and the kept jobs (with the jobs of `ci.yaml` and `large-pr-lanes.yaml` that call them), each with the comment lines just above its key; `codeql.yaml` and `dispatch-unit-repeat.yaml` are whole.
+  `heads/f8b63c43…/.github/actions/setup-bun/action.yml` and `…/install-crane/action.yml` are whole: through them a case's tree classes the steps that use them as `in`.
+
+The GraphQL capture asks no check run's `id`, `startedAt`, `completedAt` or `conclusion`, which `read`'s own query asks.
+The harness takes them from the REST job of the same id: a job is its check run, and the case "the GraphQL steps equal the REST steps of each fixture job" holds the two captures' steps equal.
+Job 143795552985 has 122 steps in its REST record and 100 in its GraphQL page (`steps(first: 100)`): both are trimmed to its step 18, the step its case reads.
+
+The job logs, in `job-logs/<job>.txt` (the repository's `.gitignore` ignores a `logs` directory and `*.log`), each from `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job>/logs`, trimmed to the lines of one step:
+
+- `job-logs/143795552985.txt`: lines 910 to 960, its step 18 (`Run ./base/.github/actions/install-crane`, 21:30:29Z to 21:30:31Z), whose `##[error]` lines at 21:30:31.52Z drop that step's sample.
+- `job-logs/144172037457.txt`: lines 24305 to 24323, its step 8 (`Install dependencies`, 10:09:15Z to 10:12:27Z) up to its timeout's `##[error]` line at 10:12:27.55Z.
+- `job-logs/144833580061.txt`: lines 24493 to 24530, its step 8 (`Install dependencies`, 05:25:03Z to 05:25:07Z), which holds no `##[error]` line.
+
+`head-60502d9f/` holds files of commit `60502d9f`, from the local git store with `git show 60502d9f:<path>`: `.github/workflows/ci.yaml` trimmed to its jobs `claude-envoy` and `daemon-go`, `.github/workflows/ci-job-claude-envoy.yaml` to `claude-envoy`, `.github/workflows/ci-job-daemon-go.yaml` to `daemon-go-race-legs`, and `.github/actions/install-tmux/action.yml` and `.github/scripts/install-frozen-bun.sh` whole.
+It is the head the alias table maps the window's identities to (`install-frozen-bun.sh 90`, `install-tmux`), and the tree whose 5-minute `Install tmux` limit `audit` holds job 144788370169 against.

@@ -346,6 +346,32 @@ run_tool "$root" check
 check "11m fails against 10m and 140m legs" "$(is "$status" 1)"
 check "names 10m smallest leg" "$(has_text "$out" "smallest applicable job limit 10m")"
 
+echo "case: a matrix of include alone makes each entry a leg"
+root=$(fixture include-legs)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Matrix
+on: push
+jobs:
+  harness:
+    name: harness / ${{ matrix.leg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.t }}
+    strategy:
+      matrix:
+        include:
+          - leg: live-rig-smoke
+            t: 18
+          - leg: pane-drivers
+            t: 40
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 20
+YAML
+run_tool "$root" list
+check "both entries' job limits are listed" "$(has_text "$out" "job=18m,40m")"
+run_tool "$root" check
+check "20 minutes does not fit the 18-minute leg" "$(has_text "$out" "smallest applicable job limit 18m")"
+
 echo "case: an expression limit that cannot be resolved fails check"
 root=$(fixture unresolved-expr)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

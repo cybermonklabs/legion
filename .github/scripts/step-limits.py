@@ -70,12 +70,14 @@ Subcommand (W2), the reading:
     answers/<sha256>.json  One answer's body, verbatim as GitHub gave it, named by the SHA-256 of its
                            request: "rest\\n<path>" for REST, "graphql\\n<query>\\n<variables as JSON
                            with sorted keys>" for GraphQL. A refused or unanswered call keeps none.
+    answers/<sha256>.log   A job's log, which `limits` reads for a continue-on-error step (below),
+                           named by the SHA-256 of "rest\\n<its path>" (journal kind log).
     journal.jsonl          One line per answer kept: {"answer": "answers/<sha256>.json", "kind": runs,
-                           count, steps, steps-more, tree or blob, "request": the path, or the query
-                           and its variables, and the subject: "file", "created" and "page" of a
-                           runs page; "runs", the run ids in the order of the query's node ids
-                           (of a steps-more query, the runs its pages belong to); "heads";
-                           "blobs"}. What a batch holds depends on what was read before it, so
+                           count, steps, steps-more, tree, blob or log, "request": the path, or the
+                           query and its variables, and the subject: "file", "created" and "page" of
+                           a runs page; "runs", the run ids in the order of the query's node ids
+                           (of a steps-more query, the runs its pages belong to); "heads"; "blobs";
+                           "job"}. What a batch holds depends on what was read before it, so
                            `read` finds a run's count and steps answers, a head's tree answer, a
                            blob's answer, and a further page (by its node id and cursor, aliased
                            c<n> with variables n<n> and a<n>) through the journal; a runs page is
@@ -93,13 +95,54 @@ Subcommand (W2), the reading:
                            "gone"; "blobs": each blob oid to the answer file that holds its text,
                            at data.repository.b<oid>.text.
 
-Extension points for later work items:
-  W2's next items add `limits` and `audit`, which read the cache `read` keeps; W8a adds `pairs`.
+Subcommands (W2), what a reading's cache gives, read from the cache alone (but for job logs):
+  The join: each run of a reading whose steps were read, each of its check runs resolved by name
+      to its leaf job in the files at the run's head: one " / " for each workflow call, followed
+      through the calling job of each file; the leg is the matrix entry whose rendering of the
+      job's name (its `name:`, or the job id and the leg's values in brackets) is the name's last
+      part. A re-run's copies of a job (one name, started_at and completed_at) count once. The
+      runner's own steps (Set up job, Initialize containers, Pre …, Post …, Stop containers,
+      Complete job) are left out, and the others are paired in order with the leaf job's steps,
+      each pair agreeing by display name (each ${{ … }} as any text); a pair that disagrees is an
+      unmatched record, printed and counted, and never read as "no successful run". A step's key
+      at a revision is its key at the head where the head has that key, else the ALIASES row's.
+      A successful run is a step whose conclusion is success, in a job of any conclusion; for a
+      step that continues on error at that revision, its job's log decides: its samples are read
+      longest first, up to LOG_SAMPLES of them, and one is kept when the log holds no ##[error]
+      line from the step's started_at to a second past its completed_at; a log GitHub does not
+      give makes the sample unknown and unused.
+  limits --end <T0> --cache <dir> [--days 7] [--cache-30 <dir>]
+      Each `in` step's limit at the head (the working tree), as `check --limits` reads it (below),
+      from the reading `read --end <T0> --days <n>` kept in <dir>: min(job - 1, max(2, ceil(1.5 x
+      longest / 60))) minutes over every leg it ran on, the job's limit its smallest applicable.
+      A step with no successful run takes, in order: its file's 30-day reading (any reading in
+      --cache-30, by default --cache, that `read --end <T0> --days 30 --files …` kept), its
+      kind's longest in STEP_KINDS, the longest run of its action or command in any file of those
+      readings, or 5 minutes. A step that bounds its own attempts (BOUNDS) takes ceil(bound / 60),
+      or ceil((bound + 1.5 x longest) / 60) where it does other work too, at least 2; where that
+      does not fit below the job's limit less 1, smaller bounds (D11). After the rows, `#` lines:
+      the named steps (clamped, 30-day, step-kind, same-command, 5-minute, bounded), each log
+      sample dropped or unknown, each identity with runs but no head step in a job whose steps
+      have none (the rows ALIASES may lack), each unread file, the 30-day read each file needs,
+      the unmatched records and unresolved jobs, and the counts. A row is `unread`, `pending`
+      (its 30-day read) or `unmatched` until it can be computed, and limits exits 1 while any is,
+      or while any file of the reading is unread; 2 where the cache holds no such reading.
+  audit --start <t> --end <t> --cache <dir>
+      The reader of c-setup-production: reads the runs of [start, end) as `read --files ci.yaml`
+      does (or takes that reading from the cache), and prints each `in` step at the head of the
+      files ci.yaml reaches that ran in its merge_group runs, with its runs, its longest and how
+      many ran past its limit, then a `#` line for each run past it and for each such step that
+      ran in none. It exits 1 where any ran past its limit or a file is unread.
 
-TSV format for `check --limits <tsv>` (written by W2's `limits`):
-  Tab-separated with a header row naming at least `key` and `limit_minutes`.
-  Additional columns (e.g. `samples`, `longest_seconds`, `longest_source`, `rule`, `fallback`,
-  `raw`, `rounded`, `floor`, `clamp`) are allowed and ignored by `check`.
+Extension points for later work items:
+  W8a adds `pairs`. Later items add rows to BOUNDS and ALIASES as the workflows change.
+
+TSV format for `check --limits <tsv>` (written by `limits`):
+  Tab-separated, no quoting, with a header row naming at least `key` and `limit_minutes`; a line
+  that starts with `#` is a note. `limits` writes LIMITS_COLUMNS: the key, the final limit, the
+  step, its identity, its successful runs and the longest one's run, job, step number, seconds
+  and leg, the rule and the fallback used, the raw minutes, the rounding, the floor, the clamp,
+  the job's limit, the arithmetic and a note; `check` reads the first two.
   Each row's `key` is the step's stable identity key from `list`:
     `<workflow_path>::<job_id>::<identity>::<ordinal>`
   where `<identity>` is `id:<step_id>`, else `uses:<uses_without_ref>[|with=<canonical_json>]`,
@@ -618,13 +661,16 @@ def _expand_matrix_legs(job: dict[str, Any], wf_path: str, root: Path | None,
                 filtered.append(leg)
         legs = filtered
 
-    # Apply include (GitHub semantics: merge into matching legs, or append as new leg if none matched)
+    # Apply include (GitHub semantics): an entry is added to each combination of the axes whose values it does not
+    # overwrite, and is a combination of its own where it is added to none, as each entry of a matrix of `include`
+    # alone is. Entries are added to the axes' combinations only, never to another entry's.
     if isinstance(include, list):
+        combinations = list(legs)
         for entry in include:
             if not isinstance(entry, dict):
                 continue
             matched_any = False
-            for leg in legs:
+            for leg in combinations:
                 if all(leg.get(k) == v for k, v in entry.items() if k in axes):
                     leg.update(entry)
                     matched_any = True
@@ -2714,12 +2760,14 @@ RUNNER_STEPS = frozenset({"Set up job", "Initialize containers", "Stop container
 _RUNNER_PREFIXES = ("Pre ", "Post ")
 _EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 _MATRIX_REF_RE = re.compile(r"^\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*$")
+_QUOTED_RE = re.compile(r"'((?:[^']|'')*)'")
 _LOG_TIME_RE = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z ")
 
 _TMUX_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux"
 _ZSH_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh"
 _NATS_IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
-_NATS_PULL = "uses:./.github/actions/pull-test-images|with=" + json.dumps({"images": _NATS_IMAGE}, separators=(",", ":"))
+_NATS_PULL = ("uses:./.github/actions/pull-test-images|with="
+              + json.dumps({"images": _NATS_IMAGE}, separators=(",", ":")))
 
 # ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
 # changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
@@ -2811,16 +2859,23 @@ def _scalar_text(value: Any) -> str | None:
     return None
 
 
-def _name_pattern(template: str, leg: dict[str, Any] | None) -> str:
+def _name_pattern(template: str, leg: dict[str, Any] | None, quoted: bool = False) -> str:
     """A regex for GitHub's rendering of a name: each ${{ matrix.<key> }} as the leg's value where the leg is known,
-    each other ${{ … }} as any text, the white space folded."""
+    each other ${{ … }} as any text, the white space folded. With `quoted`, an expression that holds quoted strings
+    is one of them, as `${{ cond && 'a' || 'b' }}` is: the job names of ci.yaml's pr-title and ci-ok are such."""
     template = _fold(template)
     parts, pos = [], 0
     for m in _EXPRESSION_RE.finditer(template):
         parts.append(re.escape(template[pos:m.start()]))
         ref = _MATRIX_REF_RE.match(m.group(1))
         value = _scalar_text(leg[ref.group(1)]) if leg is not None and ref and ref.group(1) in leg else None
-        parts.append(re.escape(value) if value is not None else ".*")
+        strings = [s.replace("''", "'") for s in _QUOTED_RE.findall(m.group(1))] if quoted and not ref else []
+        if value is not None:
+            parts.append(re.escape(value))
+        elif strings:
+            parts.append(f"(?:{'|'.join(re.escape(s) for s in strings)})")
+        else:
+            parts.append(".*")
         pos = m.end()
     parts.append(re.escape(template[pos:]))
     return "".join(parts)
@@ -2842,15 +2897,15 @@ class _DefJob:
     """One job of a file at some revision: the file it calls, or its steps; and the names GitHub gives it."""
     job_id: str
     calls: str | None
-    names: list[tuple[re.Pattern[str], str, bool]]  # its name on each leg, the leg's label, and whether it is literal
+    names: list[tuple[re.Pattern[str], str, bool]]  # its name on each leg, the leg's label, whether it holds no `.*`
     loose: re.Pattern[str]  # its name with each expression, and the matrix's suffix, as any text
     steps: list[_DefStep]
 
 
 def _compile_jobs(name: str, text: str | None, e2e_text: str | None) -> dict[str, _DefJob] | None:
     """The jobs of a workflow file's text as the join reads them; None for a text that holds no jobs. A job's name on
-    a leg is its `name:` with the leg's values, or GitHub's default: the job id, then the leg's values in brackets
-    (also after a `name:` that names no matrix value)."""
+    a leg is its `name:` with the leg's values (an expression of quoted strings one of them), or GitHub's default:
+    the job id, then the leg's values in brackets (also after a `name:` that names no matrix value)."""
     if text is None:
         return None
     try:
@@ -2875,10 +2930,9 @@ def _compile_jobs(name: str, text: str | None, e2e_text: str | None) -> dict[str
         legs = _expand_matrix_legs(job, path, None, e2e_text) if has_matrix else [{}]
         template = str(job.get("name") or job_id)
         refs = [r.group(1) for r in (_MATRIX_REF_RE.match(e.group(1)) for e in _EXPRESSION_RE.finditer(template)) if r]
-        literal = not _EXPRESSION_RE.search(template)
         names: list[tuple[re.Pattern[str], str, bool]] = []
         for leg in legs or []:
-            pattern = _name_pattern(template, leg)
+            pattern = _name_pattern(template, leg, quoted=True)
             values = [_scalar_text(v) for v in leg.values()]
             if leg and not refs:
                 if all(v is not None for v in values):
@@ -2887,7 +2941,7 @@ def _compile_jobs(name: str, text: str | None, e2e_text: str | None) -> dict[str
                     pattern += r" \(.*\)"
             label = ", ".join(f"{k}={_scalar_text(leg[k])}" for k in (refs or list(leg))
                               if k in leg and _scalar_text(leg[k]) is not None)
-            names.append((re.compile(pattern), label, literal and "\\(.*\\)" not in pattern))
+            names.append((re.compile(pattern), label, ".*" not in pattern))
         loose = re.compile(_name_pattern(template, None) + (r"(?: \(.*\))?" if has_matrix and not refs else ""))
         steps: list[_DefStep] = []
         counts: dict[str, int] = {}
@@ -2909,7 +2963,7 @@ class _Answers:
     """Answer files of a cache, parsed, the last few kept: a run's next pages and the blobs of one head are mostly in
     the answer read just before."""
 
-    def __init__(self, cache: Path, size: int = 8) -> None:
+    def __init__(self, cache: Path, size: int) -> None:
         self.cache, self.size = cache, size
         self.kept: dict[str, Any] = {}
 
@@ -2929,13 +2983,19 @@ class _Answers:
 
 
 class _Definitions:
-    """The workflow files at each head of a reading, each blob compiled once."""
+    """The workflow files at each head of a reading, each blob compiled once while it is among the COMPILED_KEPT
+    used last: the runs come in the order of their steps answers, close in time, so their heads share most blobs."""
+    COMPILED_KEPT = 256
+    RESOLVED_KEPT = 100_000
 
     def __init__(self, reading: dict[str, Any], answers: _Answers) -> None:
         self.heads = reading.get("heads") or {}
         self.blobs = reading.get("blobs") or {}
         self.answers = answers
         self.compiled: dict[tuple[str, str | None], dict[str, _DefJob] | None] = {}
+        self._files: dict[tuple[Any, ...], int] = {}  # the blobs of a head's files -> their number
+        self.signatures: dict[str, int] = {}  # a head -> the number of its files' blobs
+        self.resolved: dict[tuple[int, str, str], tuple[str, _DefJob, str] | None] = {}
 
     def _text(self, oid: str | None) -> str | None:
         name = self.blobs.get(oid) if oid else None
@@ -2949,14 +3009,28 @@ class _Definitions:
         if oid is None:
             return None
         e2e = h.get("e2e_scripts") if name == "e2e.yaml" else None
-        if (oid, e2e) not in self.compiled:
-            self.compiled[(oid, e2e)] = _compile_jobs(name, self._text(oid), self._text(e2e) if e2e else None)
-        return self.compiled[(oid, e2e)]
+        key = (oid, e2e)
+        if key in self.compiled:
+            jobs = self.compiled.pop(key)
+        else:
+            jobs = _compile_jobs(name, self._text(oid), self._text(e2e) if e2e else None)
+            if len(self.compiled) >= self.COMPILED_KEPT:
+                del self.compiled[next(iter(self.compiled))]
+        self.compiled[key] = jobs
+        return jobs
 
     def resolve(self, head: str, top: str, name: str) -> tuple[str, _DefJob, str] | None:
         """The leaf job a check run's name names, followed through each workflow call of the files at the run's head
         (one " / " for each), with its leg's label ("" where no one leg renders the name); None where no job, or more
-        than one, does. A literal name outranks one with expressions, which outranks the loose form."""
+        than one, does. A name that holds no `.*` outranks one that does, which outranks the loose form. Heads whose
+        files are the same blobs resolve a name alike, so each answer is kept for the next run of such a head."""
+        if head not in self.signatures:
+            h = self.heads.get(head) or {}
+            files = (tuple(sorted((h.get("workflows") or {}).items())), h.get("e2e_scripts"))
+            self.signatures[head] = self._files.setdefault(files, len(self._files))
+        key = (self.signatures[head], top, name)
+        if key in self.resolved:
+            return self.resolved[key]
         tiers: list[dict[tuple[str, str], tuple[str, _DefJob, str]]] = [{}, {}, {}]
 
         def walk(file: str, rest: str, depth: int) -> None:
@@ -2976,9 +3050,12 @@ class _Definitions:
                 elif job.loose.fullmatch(rest):
                     tiers[2].setdefault((file, job.job_id), (file, job, ""))
 
-        walk(top, _fold(name), 0)
+        walk(top, name, 0)
         found = next((tier for tier in tiers if tier), {})
-        return next(iter(found.values())) if len(found) == 1 else None
+        if len(self.resolved) >= self.RESOLVED_KEPT:
+            self.resolved.clear()  # what it holds keeps compiled files alive
+        self.resolved[key] = next(iter(found.values())) if len(found) == 1 else None
+        return self.resolved[key]
 
 
 def _pair(api_steps: list[dict[str, Any]], defs: list[_DefStep]) -> tuple[list[tuple[dict[str, Any], _DefStep]],
@@ -3049,11 +3126,13 @@ class Join:
         self.gh = ActionsReader(cache, log)
         self.reading = reading
         self.head_keys = head_keys  # the key of each step at the head, of any disposition
-        self.answers = _Answers(cache)
-        self.defs = _Definitions(reading, self.answers)
+        # A steps answer holds up to RUNS_PER_QUERY runs, several MB once parsed: keep few; a blobs answer is small.
+        self.answers = _Answers(cache, 3)
+        self.defs = _Definitions(reading, _Answers(cache, 8))
         self.runs = self.missing = self.jobs = self.copies = 0
         self.unresolved: dict[tuple[str, str], list[int]] = {}  # (file, job name) -> [jobs, a run, a job]
-        self.unmatched: dict[tuple[str, str, str], list[int]] = {}  # (leaf, API name, file's name) -> [n, run, job, step]
+        # (leaf, API name, file's name) -> [records, a run, a job, a step]
+        self.unmatched: dict[tuple[str, str, str], list[int]] = {}
         self.unmatched_keys: dict[str, int] = {}  # a head key -> the unmatched records paired with its step
 
     def run(self, visit: Callable[[Sample], None], keep: Callable[[dict[str, Any]], bool] = lambda run: True) -> None:
@@ -3143,7 +3222,8 @@ class Join:
         lines = [f"# unmatched records: {sum(r[0] for r in self.unmatched.values())}"]
         for (leaf, api, expected), (n, run, job, step) in sorted(self.unmatched.items()):
             against = f"its file's step {expected!r}" if expected else "no step of its file"
-            lines.append(f"# unmatched: {leaf}: run {run} job {job} step {step} {api!r} against {against} ({n} records)")
+            lines.append(f"# unmatched: {leaf}: run {run} job {job} step {step} {api!r} against {against} "
+                         f"({n} records)")
         lines.append(f"# unresolved jobs: {sum(r[0] for r in self.unresolved.values())}")
         for (file, name), (n, run, job) in sorted(self.unresolved.items()):
             lines.append(f"# unresolved: {file}: run {run} job {job} {name!r}: no one job of the files at the run's "
@@ -3386,7 +3466,8 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 and not pool7.join.unmatched_keys.get(r.key))
 
     need30 = [r for r in records if needs_run(r)]
-    readings30 = [rd for rd in _readings(cache30).values() if rd.get("end") == _iso(end) and rd.get("days") == LONG_DAYS]
+    readings30 = [rd for rd in _readings(cache30).values()
+                  if rd.get("end") == _iso(end) and rd.get("days") == LONG_DAYS]
     covered = {name for rd in readings30 for name, f in (rd.get("files") or {}).items() if f.get("status") == "read"}
     pending = sorted({Path(r.workflow).name for r in need30} - covered)
     pools30: list[_Pool] = []
