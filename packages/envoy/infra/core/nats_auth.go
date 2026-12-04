@@ -316,6 +316,14 @@ func (a Authorization) render(header []string) string {
 	b.WriteString("  ]\n" + block + "}\n")
 	if a.NoAuthUser != "" {
 		fallback, _ := a.user(a.NoAuthUser) // Validate has checked it names a keyed user
+		if a.Callout != nil {
+			for _, u := range a.Users {
+				if u.NKey != "" && u.Name != a.NoAuthUser {
+					fallback = u
+					break
+				}
+			}
+		}
 		b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
 		b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
 	}
