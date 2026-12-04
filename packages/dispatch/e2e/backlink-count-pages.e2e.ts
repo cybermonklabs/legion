@@ -59,6 +59,12 @@ import {
   test,
 } from "./corpus-test";
 import { blockId, connectedDot, documentEditor, typeAtEnd } from "./editor";
+import {
+  awaitEventFeedFlush,
+  installEventFeedFlushWatcher,
+  type RequestWindowRecord,
+  type WindowApiRequest,
+} from "./event-feed-flush";
 import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
@@ -2131,17 +2137,17 @@ function hundredths(ms: number | null): number | null {
   return ms === null ? null : Math.round(ms * 100) / 100;
 }
 
+/** Summary of what the mark functions spent between two reads (`marksSpent`). */
+interface MarksSpent {
+  readonly by_function: Record<string, [calls: number, selfMs: number]>;
+  readonly calls: number;
+  readonly self_ms: number;
+}
+
 /** What the mark functions spent from the read `before` to the read `after`: the calls and own
  *  time in ms of them all, and of each function whose counts changed, each time rounded to
  *  0.01 ms. */
-function marksSpent(
-  before: MarkStats,
-  after: MarkStats
-): {
-  by_function: Record<string, [calls: number, selfMs: number]>;
-  calls: number;
-  self_ms: number;
-} {
+function marksSpent(before: MarkStats, after: MarkStats): MarksSpent {
   const byFunction: Record<string, [calls: number, selfMs: number]> = {};
   let calls = 0;
   let selfMs = 0;
@@ -2184,6 +2190,9 @@ test.describe("awaited saves", () => {
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
+        // Verification v38: observe the event feed's 100 ms batch flush on every document load
+        // of today's page, identically on both `main`'s and the head's untouched web bundles.
+        if (pageKind === "today") await installEventFeedFlushWatcher(page);
 
         const beforeRuns = await largeIssueArms();
         restore = await act.beforeRuns?.();
@@ -2227,53 +2236,119 @@ test.describe("awaited saves", () => {
               : null;
           await prepared.pageClock?.install();
 
-          // The API requests the page sends inside the timed window, each with when it was sent
-          // and how long its answer took, so a slow run names what it waited for.
-          const sent: { readonly at: number; readonly request: Request }[] = [];
+          // The API requests the page sends inside the request window, each with when it was sent
+          // and how long its answer took, so a slow run names what it waited for. For today's
+          // page (Verification v38), the request window stays open past `drawn()` until the event
+          // feed's 100 ms batch carrying the act's last event has flushed and every `/api/` read
+          // it started has answered.
+          const sent: WindowApiRequest[] = [];
+          const inFlight = new Set<Request>();
+          const finishedAt = new Map<Request, number>();
           const onRequest = (request: Request) => {
             if (new URL(request.url()).pathname.startsWith("/api/")) {
               sent.push({ at: performance.now(), request });
+              inFlight.add(request);
             }
           };
+          const onRequestSettled = (request: Request) => {
+            if (inFlight.delete(request)) {
+              finishedAt.set(request, performance.now());
+            }
+          };
+          const detachRequestWatchers = () => {
+            page.off("request", onRequest);
+            page.off("requestfinished", onRequestSettled);
+            page.off("requestfailed", onRequestSettled);
+          };
+          let beforeEventId = 0n;
+          let clickPageNow = 0;
+          if (pageKind === "today") {
+            beforeEventId = BigInt((await sql("select coalesce(max(id), 0) from events")).trim());
+            // Sample the browser's monotonic clock right before the click so the flush timestamp
+            // is measured on the page's own clock relative to the click.
+            clickPageNow = await page.evaluate(() => performance.now());
+          }
           page.on("request", onRequest);
+          page.on("requestfinished", onRequestSettled);
+          page.on("requestfailed", onRequestSettled);
           const logOffset = serverLogOffset();
           const noticesFrom = liveSockets.received.length;
+          let noticesTo = noticesFrom;
+          let savedMs = 0;
+          let clock: PageClockTimes | undefined;
+          let elapsedMs: number | null = null;
+          let taken: readonly AccessLine[] = [];
+          let saveMs = 0;
+          let marks: MarksSpent | null = null;
+          let requestWindow: RequestWindowRecord | undefined;
           const started = performance.now();
-          await prepared.save();
-          await prepared.drawn();
-          const noticesTo = liveSockets.received.length;
-          const savedMs = performance.now() - started;
-          page.off("request", onRequest);
-          // An act the page's own clock times takes its click to its drawn result there as its
-          // time, on both servers.
-          const clock = await prepared.pageClock?.read();
-          const elapsedMs = clock === undefined ? savedMs : clock.limits.total_ms;
+          try {
+            await prepared.save();
+            await prepared.drawn();
+            savedMs = performance.now() - started;
+            if (pageKind !== "today") {
+              noticesTo = liveSockets.received.length;
+              detachRequestWatchers();
+            }
+            // An act the page's own clock times takes its click to its drawn result there as its
+            // time, on both servers.
+            clock = await prepared.pageClock?.read();
+            elapsedMs = clock === undefined ? savedMs : clock.limits.total_ms;
+            // The save's time is its writes' time at the server: each write the window sent, read
+            // from the server's own line of it.
+            const writes = sent
+              .map(({ request }) => ({
+                method: request.method(),
+                path: new URL(request.url()).pathname,
+              }))
+              .filter(({ method }) => !["GET", "HEAD", "OPTIONS"].includes(method));
+            if (writes.length === 0) {
+              const sentNow = sent.map(({ at, request }) => {
+                const url = new URL(request.url());
+                const took = request.timing().responseEnd;
+                return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+              });
+              throw new Error(
+                `${name}: the timed window sent no write, though every awaited act saves; it sent ${sentNow.length === 0 ? "no API request" : sentNow.join(", ")}`
+              );
+            }
+            const access = await awaitAccessLines(logOffset, writes);
+            taken = access.taken;
+            saveMs = taken.reduce((sum, line) => sum + line.elapsedMs, 0);
+            // Read the act's last event right after the save's HTTP write commits, so a later
+            // unrelated event cannot move the target id.
+            const actLastEventId =
+              pageKind === "today"
+                ? BigInt((await sql("select coalesce(max(id), 0) from events")).trim())
+                : 0n;
+            // Today's request window closes here, before the mark functions' 11 s statistics
+            // wait below, so that wait adds no request to the head's window that main's lacks.
+            if (pageKind === "today") {
+              requestWindow = await awaitEventFeedFlush({
+                actLastEventId,
+                beforeEventId,
+                clickPageNow,
+                finishedAt,
+                inFlight,
+                page,
+                sent,
+                started,
+              });
+              noticesTo = liveSockets.received.length;
+              detachRequestWatchers();
+            }
+            // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
+            // record and `after()`, which write too, so what they spent is the save's and what the
+            // server did for it in the wait.
+            marks = marksBefore === null ? null : marksSpent(marksBefore, await flushedMarkStats());
+          } finally {
+            detachRequestWatchers();
+          }
           const requests = sent.map(({ at, request }) => {
             const url = new URL(request.url());
             const took = request.timing().responseEnd;
             return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
           });
-          // The save's time is its writes' time at the server: each write the window sent, read
-          // from the server's own line of it.
-          const writes = sent
-            .map(({ request }) => ({
-              method: request.method(),
-              path: new URL(request.url()).pathname,
-            }))
-            .filter(({ method }) => !["GET", "HEAD", "OPTIONS"].includes(method));
-          if (writes.length === 0) {
-            throw new Error(
-              `${name}: the timed window sent no write, though every awaited act saves; it sent ${requests.length === 0 ? "no API request" : requests.join(", ")}`
-            );
-          }
-          const { taken } = await awaitAccessLines(logOffset, writes);
-          const saveMs = taken.reduce((sum, line) => sum + line.elapsedMs, 0);
-          // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
-          // record and `after()`, which write too, so what they spent is the save's and what the
-          // server did for it in the wait.
-          const marks =
-            marksBefore === null ? null : marksSpent(marksBefore, await flushedMarkStats());
-
           // A count Dispatch derives after the write's answer, as a document's settlement does, is
           // read until it lands.
           await expect
@@ -2314,6 +2389,7 @@ test.describe("awaited saves", () => {
               page: pageKind,
               page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
               quiet_before_ms: hundredths(quietBeforeMs),
+              request_window: requestWindow,
               requests,
               run,
               save_ms: saveMs,
