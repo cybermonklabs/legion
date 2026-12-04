@@ -48,7 +48,7 @@ import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 // ---------------------------------------------------------------------------------------------
@@ -186,19 +186,14 @@ export async function openView(
 }
 
 /** Waits until the page's reads have gone quiet after an act, and the outline has drawn every
- *  row the act drew. `rowsWithin` is how long the rows may take to draw, in ms: `SEED_ROWS_MS`
- *  where it is not given, and `LOAD_BOUND_MS` in a round that slows the processor (A29, and A30's
- *  presses; A30's cold loads use `ACTS_LOAD_BOUND_MS`), where the seed's rows take longer than
- *  `SEED_ROWS_MS`, which is sized for the processor's own speed. */
-export async function settleAfter(
-  page: Page,
-  act: () => Promise<void>,
-  rowsWithin = SEED_ROWS_MS
-): Promise<void> {
+ *  row the act drew, within `SEED_ROWS_MS`, which is sized for the processor's own speed. A30
+ *  (`takeActs`), whose processor is slowed four times, waits through `settleBeforeAct` instead,
+ *  which reads the same two things and more, within its own bound. */
+export async function settleAfter(page: Page, act: () => Promise<void>): Promise<void> {
   const traffic = watchApiRequests(page);
   await act();
   await expectLoadSettled(traffic);
-  await expectRowsDrawn(page, rowsWithin);
+  await expectRowsDrawn(page, SEED_ROWS_MS);
 }
 
 /** Presses the chord `keys` (letters) as a reader's keyboard does: every key's down and up is
@@ -2877,7 +2872,10 @@ export const LOAD_BOUND_MS = 120_000;
 /** A30's (check `c-acts`) load-end wait, in ms (INFRA-1196's architect, through this issue's
  *  architect, 2026-12-04): slowed four times, Conversation's 24-row chunks still drew past
  *  `LOAD_BOUND_MS` (A30 at cbe49f5b reached 2,244 rows at 123.3 s and ended around 125 s), so
- *  `takeActs` passes this bound to `coldLoad` while A29 keeps `LOAD_BOUND_MS`. */
+ *  `takeActs` passes this bound to `coldLoad` while A29 keeps `LOAD_BOUND_MS`. It is also the
+ *  bound of each step of `takeActs` before an act's press (Verification version 26, as this
+ *  issue's architect read it): the presses of `z` (`unfoldMainOutline`) and the wait for the page
+ *  to settle (`settleBeforeAct`) take what is left of it since the step began (`boundLeft`). */
 export const ACTS_LOAD_BOUND_MS = 300_000;
 
 /** Thrown by `coldLoad` when the load does not end within its bound (`LOAD_BOUND_MS` or
@@ -2886,6 +2884,16 @@ export class LoadTimeout extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "LoadTimeout";
+  }
+}
+
+/** Thrown by `settleBeforeAct` when the page has not settled within what is left of its step's
+ *  `ACTS_LOAD_BOUND_MS`, so `takeActs` records it on the act as a timeout, as it does a
+ *  `LoadTimeout`. */
+export class SettleTimeout extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SettleTimeout";
   }
 }
 
@@ -3036,6 +3044,16 @@ interface WindowWithFind extends Window {
   ): boolean;
 }
 
+/** How long the page has stood still, as the recorder reads it before an act's press
+ *  (`settleBeforeAct`): the ms since the view's rows' count or the document's height last changed
+ *  (`rows`), the ms since the last long task ended (`longTask`), and whether the rows' count is
+ *  known (`counted`: false while the observer has asked the next frame to count again). */
+interface Stillness {
+  readonly counted: boolean;
+  readonly longTask: number;
+  readonly rows: number;
+}
+
 /** What the recorder offers the row, inside the page. */
 interface ActsInPage {
   act(): ActRecord | null;
@@ -3044,7 +3062,7 @@ interface ActsInPage {
   ended(ms: number): boolean;
   find(): FindReading;
   load(rowsPending: string): LoadRecord;
-  quiet(ms: number): boolean;
+  still(): Stillness;
   stop(): void;
   trail(rowsPending: string): LoadTrail;
 }
@@ -3080,21 +3098,25 @@ declare global {
  *   last `click` it hears, since below 1280 px the view control is a menu whose first press
  *   opens it, and reads the frame after the one that held the target view's first rows in the
  *   viewport; Enter takes its own `keydown` and the editor's `focusin`.
- * - `quiet(ms)` says that nothing of the view's rows, the document's height or the main thread
- *   has changed for `ms`; `ended(ms)` adds, for a load, that the view's first rows have been
- *   drawn (or that the load has run 30 s without them) and that no outline carries the mark of
- *   rows to come (`pendingAttribute`). A `longtask` entry sets the time of the last change, so
- *   the recorder's own work must stay small: on the views seed (2,244 rows) with the processor
- *   slowed four times, a `querySelectorAll` of the rows over the whole document at every frame
- *   took 300 to 540 ms, so every frame was a long task and the load never ended. So no frame
- *   asks the document for the count or the height, or for the mark. A `MutationObserver` on the
- *   document keeps the count: it adds the rows that each added node holds, and a removed row, or
- *   a change of the view, asks for one whole recount at the next frame. The same observer keeps
- *   the count of the elements that carry the mark: it takes the attribute's changes
- *   (`attributeFilter`), adds the marks that each added node holds, and asks for the recount
- *   when a removed node held one. A `ResizeObserver` on the root element reads the height in its
- *   callback, which runs after the browser's layout, so the read forces none. A still page then
- *   makes no query of the document, no layout read and no long task of its own.
+ * - `ended(ms)` says, for a load, that nothing of the view's rows, the document's height or the
+ *   main thread has changed for `ms`, that the view's first rows have been drawn (or that the load
+ *   has run 30 s without them) and that no outline carries the mark of rows to come
+ *   (`pendingAttribute`). `still()` says, before an act's press, how long it has been since the
+ *   view's rows' count or the document's height last changed and since the last long task ended.
+ *   The load's own `longtask` observer ends with the load (`stop`), so `still` reads the main
+ *   thread through an observer of its own, which nothing stops, and takes what it holds that the
+ *   browser has not handed it yet (`takeRecords`). A `longtask` entry sets the time of the last
+ *   change of a load, so the recorder's own work must stay small: on the views seed (2,244 rows)
+ *   with the processor slowed four times, a `querySelectorAll` of the rows over the whole
+ *   document at every frame took 300 to 540 ms, so every frame was a long task and the load never
+ *   ended. So no frame asks the document for the count or the height, or for the mark. A
+ *   `MutationObserver` on the document keeps the count: it adds the rows that each added node
+ *   holds, and a removed row, or a change of the view, asks for one whole recount at the next
+ *   frame. The same observer keeps the count of the elements that carry the mark: it takes the
+ *   attribute's changes (`attributeFilter`), adds the marks that each added node holds, and asks
+ *   for the recount when a removed node held one. A `ResizeObserver` on the root element reads
+ *   the height in its callback, which runs after the browser's layout, so the read forces none. A
+ *   still page then makes no query of the document, no layout read and no long task of its own.
  * - `trail` is what a load that does not end shows of what kept it from ending: the last 20
  *   changes of the view's rows' count and of the document's height, each with its time, and
  *   whether an outline still carries the mark of rows to come, which the caller names. That
@@ -3198,6 +3220,9 @@ function recordActsInPage(pendingAttribute: string): void {
   } | null = null;
   let loadOpen = true;
   let changedAt = 0;
+  // When the view's rows' count or the document's height last changed, which `still` reads apart
+  // from the long tasks that `changedAt` also takes while the load is open.
+  let rowsChangedAt = 0;
   let rowCount = -1;
   let carriers = 0;
   let height = -1;
@@ -3231,6 +3256,16 @@ function recordActsInPage(pendingAttribute: string): void {
       load.shifts.push({ at: round(entry.startTime), value: shift.value });
     }
   });
+  // The end of the last long task the page ran, for `still`: an observer of its own, which `stop`
+  // does not take out, since the wait before an act's press reads the main thread after the load.
+  let longTaskEnd = 0;
+  const longTaskEnded = (entry: PerformanceEntry) => {
+    longTaskEnd = Math.max(longTaskEnd, entry.startTime + entry.duration);
+  };
+  const mainThread = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) longTaskEnded(entry);
+  });
+  mainThread.observe({ buffered: true, type: "longtask" });
 
   // The count of the view's rows `counted` names and the count of the elements that carry the mark
   // of rows to come (`carriers`), kept as nodes and attributes change: each added node adds the
@@ -3353,6 +3388,7 @@ function recordActsInPage(pendingAttribute: string): void {
     const last = trail.at(-1);
     if (last === undefined || last.rows !== rowCount || last.height !== height) {
       changedAt = now;
+      rowsChangedAt = now;
       trail.push({ at: now, height, rows: rowCount });
       if (trail.length > TRAIL) trail.shift();
     }
@@ -3498,11 +3534,22 @@ function recordActsInPage(pendingAttribute: string): void {
       ...structuredClone(load),
       pending: document.querySelector(rowsPending) !== null,
     }),
-    quiet: (ms) => performance.now() - changedAt >= ms,
+    // The main thread's observer hands over what the browser holds for it and has not delivered
+    // yet, so a long task that ended just before this read is counted.
+    still: () => {
+      for (const entry of mainThread.takeRecords()) longTaskEnded(entry);
+      const now = performance.now();
+      return {
+        counted: !recount,
+        longTask: round(now - longTaskEnd),
+        rows: round(now - rowsChangedAt),
+      };
+    },
     // The load's record is read once it is stopped, so its performance observers are taken out
     // with what they hold: on a page that stays busy, a long task after the load's end still came
     // in, and two reads a poll apart never agreed (`coldLoad`). The observers of the rows' count
-    // and the height stay, since `quiet` still reads them after the load.
+    // and the height stay, and so does the main thread's own, since `still` reads them after the
+    // load.
     stop: () => {
       for (const { observer, take } of observers) {
         for (const entry of observer.takeRecords()) take(entry);
@@ -3543,22 +3590,74 @@ export async function withSlowedProcessor(page: Page, body: () => Promise<void>)
   }
 }
 
-/** Waits until the page has changed nothing of its rows, its height or its main thread for `ms`. */
-export async function expectPageQuiet(page: Page, ms = 1_000): Promise<void> {
-  await expect
-    .poll(
-      () =>
-        page.evaluate((quiet) => {
-          if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
-          return window.__acts.quiet(quiet);
-        }, ms),
-      {
-        intervals: [100, 250, 500],
-        message: `the page never stood still for ${ms} ms`,
-        timeout: 60_000,
-      }
-    )
-    .toBe(true);
+/** How long the page stands still before an act's press (Verification version 26): no change of
+ *  the view's rows' count or the document's height, and no long task, for the last second. */
+export const SETTLED_MS = 1_000;
+
+/** What is left, in ms, of `ACTS_LOAD_BOUND_MS` since `since` (`Date.now()` at the start of a step
+ *  of `takeActs`: an act's load, or a press's step in the chain), and at least 1, since Playwright
+ *  reads a bound of 0 as none. */
+function boundLeft(since: number): number {
+  return Math.max(ACTS_LOAD_BOUND_MS - (Date.now() - since), 1);
+}
+
+/**
+ * Waits, before an act's press, until the page has settled (Verification version 26), on both
+ * builds, after the load and after any presses of `z`: its reads have gone quiet and the outline
+ * has drawn every row, as `settleAfter` reads them (nothing in flight for `LOAD_QUIET_MS`, as
+ * `expectLoadSettled` reads it, and no outline the reader sees carrying `ROWS_PENDING`, as
+ * `expectRowsDrawn` reads it), the view's rows' count and the document's height have not changed
+ * for `SETTLED_MS`, and no long task has ended in the last `SETTLED_MS` (the recorder's `still`,
+ * whose observer of `longtask` entries outlives the load). So no work left from the load or from
+ * `z` is timed into the act on one build. `traffic` watches from the start of the step, before its
+ * load or before the press that ended the step before, so every read the step sent counts.
+ *
+ * Its bound is what is left of `ACTS_LOAD_BOUND_MS` (300 s) since `since`, the start of the step
+ * (`boundLeft`), as this issue's architect read version 26: the wait counts inside the sample's
+ * 300 s. Where it reaches that bound it throws `SettleTimeout`, naming `what` and what last kept
+ * the page from settling, which `takeActs` records on the act as a timeout (`sampleTimeout`).
+ */
+export async function settleBeforeAct(
+  page: Page,
+  traffic: ApiRequests,
+  since: number,
+  what: string
+): Promise<void> {
+  const bound = boundLeft(since);
+  let moving = "the page was never read";
+  try {
+    await expect
+      .poll(
+        async () => {
+          if (!traffic.quietFor(LOAD_QUIET_MS)) {
+            moving = `a read was in flight within the last ${LOAD_QUIET_MS} ms`;
+            return false;
+          }
+          if ((await page.locator(ROWS_PENDING).filter({ visible: true }).count()) > 0) {
+            moving = "an outline was still drawing the rest of its rows in chunks";
+            return false;
+          }
+          const still = await page.evaluate(() => {
+            if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+            return window.__acts.still();
+          });
+          moving = still.counted
+            ? `the view's rows or the document's height had changed ${still.rows} ms before, and the last long task had ended ${still.longTask} ms before`
+            : "the view's rows were still to be counted again";
+          return still.counted && still.rows >= SETTLED_MS && still.longTask >= SETTLED_MS;
+        },
+        { intervals: [100, 250, 500], message: `${what}: the page never settled`, timeout: bound }
+      )
+      .toBe(true);
+  } catch (error) {
+    // Only the wait that ran to its bound is a timeout; an error the poll's read threw before it
+    // (the recorder off, the page gone) fails the sample.
+    if (Date.now() - since < ACTS_LOAD_BOUND_MS) throw error;
+    throw new SettleTimeout(
+      `${what}: the page did not settle within ${bound} ms, what was left of ${ACTS_LOAD_BOUND_MS} ms since the step began: ${moving}`,
+      { cause: error }
+    );
+  }
 }
 
 /**
@@ -3744,8 +3843,9 @@ export const ACTS_SIZES: readonly ViewSize[] = [DESKTOP, PHONE];
 
 /** The view controls A30 presses, in the view row's own order (`PRESET_ORDER`), each from the view
  *  before it: Conversation from Dashboard, which each sample loads first, and so on to Threads
- *  from Decisions. A sample starts on a document of its own, so each press is its view's first in
- *  that document. */
+ *  from Decisions, but at 390×844 Spec, which is pressed from a fresh load of plain Conversation
+ *  (`takeActs`, Verification version 25). A sample starts on a document of its own, so each press
+ *  is its view's first in that document. */
 export const PRESSED_VIEWS = [
   "conversation",
   "spec",
@@ -3782,52 +3882,196 @@ export function actKeys(size: ViewSize): string[] {
   ].map((act) => actKey(act, size));
 }
 
-/** If `error` is a wait of a sample that reached its bound (`coldLoad`'s load-end wait or a
- *  Playwright `TimeoutError`), returns its timeout value with the error's first line; otherwise
- *  returns undefined so any other error fails the row. */
+/** The width below which `main`'s outline draws one level under the node it is rooted at
+ *  (`NARROW_LEVELS = 1` under `ZOOMED_TREE_QUERY`, 1024 px, `IssueTree.tsx` at `a6d47df3`) and
+ *  folds every row below it, where this part draws every level (root R6): of A30's sizes,
+ *  390×844. */
+const MAIN_FOLDS_BELOW_PX = 1024;
+
+/** The acts that start in Conversation (Verification version 25): Enter in it, and the press of
+ *  Spec, which the chain makes from it. */
+const FROM_CONVERSATION = [ACT_NAMES.enter("conversation"), ACT_NAMES.press("spec")];
+
+/** The keys of the acts at `size` before which a sample loads plain Conversation and both builds
+ *  draw every level of its outline (Verification version 25): where `main` folds (390×844), Enter
+ *  in Conversation and the press of Spec; at 1440 px, none. A sample records the outline's rows
+ *  before each of them (`TakenActs`). */
+export function everyLevelActs(size: ViewSize): string[] {
+  return size.width < MAIN_FOLDS_BELOW_PX ? FROM_CONVERSATION.map((act) => actKey(act, size)) : [];
+}
+
+/** Conversation's outline, at both builds the one tree named `CONTROL_LABELS.tree` that view
+ *  draws (`IssueTree.tsx`), whose rows are its `[data-node-row]`s. */
+const OUTLINE = `[data-issue-page] [role="tree"][aria-label="${cssValue(CONTROL_LABELS.tree)}"]`;
+
+/** `main`'s marks of the rows its outline does not draw (`NodeRow.tsx` and `TreeRows.tsx` at
+ *  `a6d47df3`): a row whose branch is folded, and the one row a branch below the drawn levels is
+ *  cut to (`BranchMore`). */
+const MAIN_FOLDED_BRANCH = '[data-node-row][aria-expanded="false"]';
+const MAIN_ONE_LINE_BRANCH = "[data-branch-more]";
+
+/** A row of `main`'s outline that the cycle key's last state (`EVERYTHING`) still does not draw
+ *  open: a folded branch, or a branch cut to one line. None is left once the page has answered the
+ *  second `z`. */
+const MAIN_NOT_EVERYTHING = `${MAIN_FOLDED_BRANCH}, ${MAIN_ONE_LINE_BRANCH}`;
+
+/**
+ * Presses `z` twice in `main`'s Conversation, as Verification version 25 asks of a sample of its
+ * build before an act that starts there at 390×844. The cycle key (`tree-cycle`,
+ * `useTreeKeymap.ts` at `a6d47df3`) steps from the rows as the fold left them to every body down
+ * to the second level, then to everything (`EVERYTHING`, `TreeRows.tsx`), which opens every
+ * branch at every depth (`everythingOpened`, `tree-keys.ts`), so `main`'s outline draws the rows
+ * this part's does. The key acts only while the focus is on the document or in the tree
+ * (`reading`). The page's opening puts it on a row of the outline; where something else holds it
+ * before a press, it is put on the tree's tab stop, a row, never a box that types. The cycle steps
+ * by a functional update (`setCycle((held) => (held + 1) % CYCLE_STATES)`, `IssueTree.tsx`), so two
+ * presses reach the last state whether or not the first has drawn, and the wait is for what the
+ * second draws: no folded branch and no branch cut to one line. The presses are not timed. The
+ * wait takes what is left of the step's bound since `since` (`boundLeft`), and one that reaches it
+ * throws Playwright's `TimeoutError`, which `takeActs` records on the act.
+ */
+async function unfoldMainOutline(page: Page, since: number): Promise<void> {
+  const outline = page.locator(OUTLINE);
+  for (const last of [false, true]) {
+    await page.evaluate((tree) => {
+      const within = document.querySelector(tree);
+      if (within === null) throw new Error("the page draws no outline to press z in");
+      const focused = document.activeElement;
+      if (focused === null || focused === document.body || within.contains(focused)) return;
+      const stop = within.querySelector<HTMLElement>('[data-node-row][tabindex="0"]');
+      if (stop === null) throw new Error("the outline has no tab stop to put the focus on");
+      stop.focus({ preventScroll: true });
+    }, OUTLINE);
+    await page.keyboard.press("z");
+    if (last) {
+      await outline
+        .locator(MAIN_NOT_EVERYTHING)
+        .first()
+        .waitFor({ state: "detached", timeout: boundLeft(since) });
+    }
+  }
+}
+
+/**
+ * The rows of the outline the page drew before an act of `everyLevelActs`, read once the page
+ * has settled (`settleBeforeAct`), so the run shows that both builds drew the same rows
+ * (Verification version 25). In a sample of `main`'s build it first holds that the presses of `z`
+ * drew every level: its outline holds no folded branch and no branch cut to one line, and the long
+ * statement's row is in the document. `what` names the act and the size in a failure.
+ */
+async function outlineRowsBefore(
+  page: Page,
+  seed: ViewsSeed,
+  mainBuild: boolean,
+  what: string
+): Promise<number> {
+  const outline = page.locator(OUTLINE);
+  await expect(outline, `${what}: the page draws no one outline`).toHaveCount(1);
+  if (mainBuild) {
+    await expect(
+      outline.locator(MAIN_FOLDED_BRANCH),
+      `${what}, main's build: its outline still folds a branch after z twice`
+    ).toHaveCount(0);
+    await expect(
+      outline.locator(MAIN_ONE_LINE_BRANCH),
+      `${what}, main's build: its outline still cuts a branch to one line after z twice`
+    ).toHaveCount(0);
+    await expect(
+      rowOf(page, seed.long).first(),
+      `${what}, main's build: no row of the long statement is in the document after z twice`
+    ).toBeAttached();
+  }
+  return outline.locator("[data-node-row]").count();
+}
+
+/** If `error` is a wait of a sample that reached its bound (`coldLoad`'s load-end wait,
+ *  `settleBeforeAct`'s wait or a Playwright `TimeoutError`), returns its timeout value with the
+ *  error's first line; otherwise returns undefined so any other error fails the row. */
 function sampleTimeout(error: unknown): ActTimeout | undefined {
-  if (!(error instanceof LoadTimeout || error instanceof errors.TimeoutError)) return undefined;
+  if (
+    !(
+      error instanceof LoadTimeout ||
+      error instanceof SettleTimeout ||
+      error instanceof errors.TimeoutError
+    )
+  ) {
+    return undefined;
+  }
   const firstLine = error.message.split("\n", 1)[0]?.trim() ?? "";
   return { timedOut: firstLine === "" ? error.name : firstLine };
 }
 
+/** What one sample read (`takeActs`), each keyed as `actKeys` keys the act: each wanted act's
+ *  reading, and for each wanted act of `everyLevelActs` whose step reached it, the rows of the
+ *  outline the page drew before the act (`outlineRowsBefore`). */
+export interface TakenActs {
+  readonly readings: ReadonlyMap<string, ActReading>;
+  readonly rowsBefore: ReadonlyMap<string, number>;
+}
+
 /**
- * One sample of each act of `wanted` (keys from `actKeys`) in `page`, keyed as `actKeys` keys
- * them, returning each act's time in ms or the timeout it hit (`ActReading`), taking only the
- * steps those acts need. The page's processor is slowed and its recorder is on
- * (`withSlowedProcessor`, `recordActs`), and it stands where it was made: no document of the seed
- * loaded yet.
+ * One sample of each act of `wanted` (keys from `actKeys`) in `page`: each act's time in ms or
+ * the timeout it hit (`ActReading`), and the outline's rows before each act of `everyLevelActs`
+ * (`TakenActs`), taking only the steps those acts need. The page's processor is slowed and its
+ * recorder is on (`withSlowedProcessor`, `recordActs`), and it stands where it was made: no
+ * document of the seed loaded yet. `mainBuild` says whether the sample's build is `main`'s, whose
+ * outline folds every row below the first level below 1024 px (`MAIN_FOLDS_BELOW_PX`); the caller
+ * reads it from the run's commits.
  *
  * - A view's cold load and its longest task after the view row come from one cold load of the
- *   view (`coldLoad`).
+ *   view (`coldLoad`). Their time starts at the load itself, so nothing comes before it.
  * - Enter is read on the statement of 12,000 words, as A12 and A24 press it: a cold load of the
  *   view, the row focused, then the key, read from the key's `keydown` to the editor's `focusin`.
- *   The row is focused, and the page stands still, before the key is armed.
- * - A press is read in a chain from a fresh load of Dashboard: each view control is pressed from
- *   the view before it, as far as the last press `wanted` holds, and only the presses `wanted`
- *   holds are read.
+ * - A press is read in a chain of legs, each from a fresh load, in which each view control is
+ *   pressed from the view before it, as far as the last press `wanted` holds, and only the
+ *   presses `wanted` holds are read. At 1440 px one leg runs from Dashboard through all six. At
+ *   390×844 the press of Conversation is read from Dashboard as at 1440 px, and the press of
+ *   Spec from a fresh load of plain Conversation, which takes the place of the chain's step from
+ *   Conversation; the chain goes on from Spec to Verification, Plan, Decisions and Threads.
  *
- * Cold loads take `ACTS_LOAD_BOUND_MS` (300 s); every other wait of the slowed sample takes
- * `LOAD_BOUND_MS`, and not `SEED_ROWS_MS`, which is sized for the processor's own speed: slowed
- * four times, the seed's rows took longer (A30 at 29d2a97e: "an outline is still drawing the rest
- * of its rows in chunks ... Timeout: 60000ms"), and a press's click did not come within the 45 s
- * of the action timeout (58fcc420).
+ * At 390×844, before each act that starts in Conversation (Enter in it and the press of Spec,
+ * `everyLevelActs`), the sample loads plain Conversation (`coldLoad` of the address with no node
+ * in it), and a sample of `main`'s build then presses `z` twice (`unfoldMainOutline`), so that
+ * both builds draw every level of the outline (Verification version 25): `main` folds every row
+ * below the first level there, and this part draws every level, as root R6 asks. A sample of
+ * this part's build, the head under test or the control, presses nothing more. The presses of
+ * `z` are not timed. Once the page has settled, the sample holds `main`'s outline to every level
+ * drawn and records the outline's rows before the act (`outlineRowsBefore`). At 1440 px none of
+ * this is done.
  *
- * A wait that reaches its bound (`LoadTimeout` from `coldLoad` or Playwright's `TimeoutError`) is
- * recorded on the affected act(s) rather than thrown: a view's cold load marks that view's wanted
- * load acts, Enter marks that view's Enter, and a press in the chain marks that press and every
- * later wanted press of the chain, and the sample goes on to its next step. Any other error (an
- * assertion, a missing row, or an act that read no time: the page never had the view's first rows
- * and the view row's words on the screen, never drew the view row, or never answered the act)
- * fails the sample.
+ * Before every act's press (Enter, and each press of the chain), on both builds and at both
+ * sizes, after the load and after any presses of `z`, the sample waits until the page has
+ * settled (`settleBeforeAct`, Verification version 26): its reads quiet, every row of the outline
+ * drawn, its rows unchanged and no long task for the last second. The act's time starts at its
+ * own press.
+ *
+ * Cold loads take `ACTS_LOAD_BOUND_MS` (300 s), and so does each step before an act's press,
+ * from the start of the act's load or, for a press of the chain after the first of its leg, from
+ * the reading of the press before it: the presses of `z` and the settling take what is left of
+ * it (`boundLeft`). Every other wait of the slowed sample (Dashboard's rows, the focus, the key,
+ * the click and the act's answer) takes `LOAD_BOUND_MS`, and not `SEED_ROWS_MS`, which is sized
+ * for the processor's own speed: slowed four times, the seed's rows took longer (A30 at
+ * 29d2a97e: "an outline is still drawing the rest of its rows in chunks ... Timeout: 60000ms"),
+ * and a press's click did not come within the 45 s of the action timeout (58fcc420).
+ *
+ * A wait that reaches its bound (`LoadTimeout` from `coldLoad`, `SettleTimeout` from
+ * `settleBeforeAct` or Playwright's `TimeoutError`) is recorded on the affected act(s) rather
+ * than thrown: a view's cold load marks that view's wanted load acts, Enter marks that view's
+ * Enter, and a press in the chain marks that press and every later wanted press of its leg, and
+ * the sample goes on to its next step. Any other error (an assertion, `main`'s outline not drawn
+ * to every level, a missing row, or an act that read no time: the page never had the view's
+ * first rows and the view row's words on the screen, never drew the view row, or never answered
+ * the act) fails the sample.
  */
 export async function takeActs(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize,
-  wanted: readonly string[]
-): Promise<Map<string, ActReading>> {
+  wanted: readonly string[],
+  { mainBuild }: { readonly mainBuild: boolean }
+): Promise<TakenActs> {
   const readings = new Map<string, ActReading>();
+  const rowsBefore = new Map<string, number>();
   const wants = (act: string) => wanted.includes(actKey(act, size));
   const take = (act: string, ms: number | undefined) => {
     if (!wants(act)) return;
@@ -3841,6 +4085,12 @@ export async function takeActs(
   const recordTimeout = (act: string, timeout: ActTimeout) => {
     if (wants(act)) readings.set(actKey(act, size), timeout);
   };
+  const recordRows = (act: string, rows: number) => {
+    if (wants(act)) rowsBefore.set(actKey(act, size), rows);
+  };
+  // Whether `main` folds the outline at this size, so the acts that start in Conversation start
+  // from plain Conversation drawn to every level (Verification version 25).
+  const levelled = size.width < MAIN_FOLDS_BELOW_PX;
   for (const view of VIEWS) {
     if (!wants(ACT_NAMES.coldLoad(view)) && !wants(ACT_NAMES.longestTask(view))) continue;
     let record: LoadRecord;
@@ -3858,9 +4108,14 @@ export async function takeActs(
   }
   for (const view of ENTER_VIEWS) {
     if (!wants(ACT_NAMES.enter(view))) continue;
+    const what = `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`;
+    const everyLevel = levelled && view === "conversation";
     let act: ActRecord;
     try {
+      const since = Date.now();
+      const traffic = watchApiRequests(page);
       await coldLoad(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
+      if (everyLevel && mainBuild) await unfoldMainOutline(page, since);
       const statement = rowOf(page, seed.long).first();
       await expect(
         statement,
@@ -3869,11 +4124,14 @@ export async function takeActs(
       // The focus and the key take the slowed round's bound, `LOAD_BOUND_MS`, as the presses below
       // do: at 58fcc420 the key did not land within the 45 s of the action timeout.
       await statement.focus({ timeout: LOAD_BOUND_MS });
-      await expectPageQuiet(page);
+      await settleBeforeAct(page, traffic, since, what);
+      if (everyLevel) {
+        recordRows(ACT_NAMES.enter(view), await outlineRowsBefore(page, seed, mainBuild, what));
+      }
       await armAct(page, "enter", seed.long);
       await statement.press("Enter", { timeout: LOAD_BOUND_MS });
       // The act's record is frozen once the page answered it, which `actReading` waits for.
-      act = await actReading(page, `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+      act = await actReading(page, what);
     } catch (error) {
       const timeout = sampleTimeout(error);
       if (timeout === undefined) throw error;
@@ -3887,60 +4145,77 @@ export async function takeActs(
         : Math.round((act.end - act.start) * 10) / 10
     );
   }
-  const lastPress = PRESSED_VIEWS.reduce(
-    (last, view, at) => (wants(ACT_NAMES.press(view)) ? at : last),
-    -1
-  );
-  if (lastPress >= 0) {
-    const chain = PRESSED_VIEWS.slice(0, lastPress + 1);
-    const markChainTimedOut = (from: number, timeout: ActTimeout) => {
-      for (const view of chain.slice(from)) recordTimeout(ACT_NAMES.press(view), timeout);
+  // The press chain's legs, each a fresh load and the presses made from it one after another.
+  // Where `main` folds, the press of Spec starts from a fresh load of plain Conversation, which
+  // takes the place of the chain's step from Conversation (Verification version 25).
+  const legs: readonly {
+    readonly from: "conversation" | "dashboard";
+    readonly presses: readonly (typeof PRESSED_VIEWS)[number][];
+  }[] = levelled
+    ? [
+        { from: "dashboard", presses: PRESSED_VIEWS.slice(0, 1) },
+        { from: "conversation", presses: PRESSED_VIEWS.slice(1) },
+      ]
+    : [{ from: "dashboard", presses: PRESSED_VIEWS }];
+  for (const leg of legs) {
+    const lastPress = leg.presses.reduce(
+      (last, view, at) => (wants(ACT_NAMES.press(view)) ? at : last),
+      -1
+    );
+    if (lastPress < 0) continue;
+    const presses = leg.presses.slice(0, lastPress + 1);
+    const markLegTimedOut = (from: number, timeout: ActTimeout) => {
+      for (const view of presses.slice(from)) recordTimeout(ACT_NAMES.press(view), timeout);
     };
-    let ready = true;
+    // The step of the leg's first press starts with the leg's load. Each later press's step starts
+    // at the reading of the press before it, its reads watched from before that press.
+    let since = Date.now();
+    let traffic = watchApiRequests(page);
     try {
-      const traffic = watchApiRequests(page);
-      await page.goto("about:blank");
-      await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
-      await expectLoadSettled(traffic);
-      await expectPageQuiet(page);
+      if (leg.from === "dashboard") {
+        await page.goto("about:blank");
+        await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
+      } else {
+        await coldLoad(page, presetPath(seed.key, "conversation"), ACTS_LOAD_BOUND_MS);
+        if (mainBuild) await unfoldMainOutline(page, since);
+      }
     } catch (error) {
       const timeout = sampleTimeout(error);
       if (timeout === undefined) throw error;
-      markChainTimedOut(0, timeout);
-      ready = false;
+      markLegTimedOut(0, timeout);
+      continue;
     }
-    if (ready) {
-      for (let at = 0; at < chain.length; at += 1) {
-        const view = chain[at];
-        if (view === undefined) continue;
-        let act: ActRecord;
-        try {
-          await settleAfter(
-            page,
-            async () => {
-              await armAct(page, "press", view);
-              await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
-              await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
-            },
-            LOAD_BOUND_MS
-          );
-          await expectPageQuiet(page);
-          // The act's record is frozen once the page answered it, which `actReading` waits for.
-          act = await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
-        } catch (error) {
-          const timeout = sampleTimeout(error);
-          if (timeout === undefined) throw error;
-          markChainTimedOut(at, timeout);
-          break;
+    for (let at = 0; at < presses.length; at += 1) {
+      const view = presses[at];
+      if (view === undefined) continue;
+      const what = `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`;
+      let act: ActRecord;
+      let next: ApiRequests;
+      try {
+        await settleBeforeAct(page, traffic, since, what);
+        if (leg.from === "conversation" && at === 0) {
+          recordRows(ACT_NAMES.press(view), await outlineRowsBefore(page, seed, mainBuild, what));
         }
-        take(
-          ACT_NAMES.press(view),
-          act.start === null || act.onScreen === null
-            ? undefined
-            : Math.round((act.onScreen - act.start) * 10) / 10
-        );
+        next = watchApiRequests(page);
+        await armAct(page, "press", view);
+        await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
+        // The act's record is frozen once the page answered it, which `actReading` waits for.
+        act = await actReading(page, what);
+      } catch (error) {
+        const timeout = sampleTimeout(error);
+        if (timeout === undefined) throw error;
+        markLegTimedOut(at, timeout);
+        break;
       }
+      take(
+        ACT_NAMES.press(view),
+        act.start === null || act.onScreen === null
+          ? undefined
+          : Math.round((act.onScreen - act.start) * 10) / 10
+      );
+      since = Date.now();
+      traffic = next;
     }
   }
-  return readings;
+  return { readings, rowsBefore };
 }

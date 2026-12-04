@@ -12,8 +12,9 @@
  * - `1440-loads` and `390-loads`: at that size, the cold load and the longest task after the view
  *   row of each of the five views (10 acts; one cold load gives both acts of its view).
  * - `1440-keys` and `390-keys`: at that size, Enter in Spec and in Conversation, and the press of
- *   each of the six view controls (8 acts). The presses are one part, since a press is read from
- *   the view before it (`takeActs`).
+ *   each of the six view controls (8 acts). The presses are one part, since a press is read in a
+ *   chain from the view before it, or at 390×844 the press of Spec from a fresh load of plain
+ *   Conversation drawn to every level (`takeActs`, Verification version 25).
  *
  * Pure: the part names and their acts are built from the names the row takes its acts by
  * (`ACT_NAMES`, `actKey`, `ACTS_SIZES`), never retyped, and a unit test holds that the four parts

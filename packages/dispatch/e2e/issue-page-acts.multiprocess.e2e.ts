@@ -62,6 +62,29 @@
  * either build, as at least 50 ms (`longestTaskSample`, `LONG_TASK_FLOOR_MS`, Verification version
  * 23), where it keeps a round (`sampleSet`); it floors no other act's sample.
  *
+ * **The same rows at 390×844** (Verification version 25). Below 1024 px `main` folds every row of
+ * Conversation's outline below the first level (`NARROW_LEVELS = 1`), where this part draws every
+ * level, as root R6 asks. So at 390×844, before each act that starts in Conversation (Enter in it,
+ * and the press of Spec, which the chain then makes from a fresh load of plain Conversation in
+ * place of its step from Conversation), each sample loads plain `/conversation`, and a sample of
+ * `main`'s build presses `z` twice, which opens every level of its outline (the cycle key's last
+ * state, `EVERYTHING`). A build is `main`'s where its commit is the base's
+ * (`VIEWS_ACTS_BASE_COMMIT`): the base's in every run, and both builds' in an A/A run. A sample of
+ * this part's build, the head under test or the control, presses nothing more. The presses are
+ * not timed. Before the act, the row holds `main`'s outline to no folded branch and no branch cut
+ * to one line, with the long statement's row in the document, and each sample records the
+ * outline's rows before the act (`everyLevelActs`, `takeActs`), so the run shows that both builds
+ * drew the same rows. At 1440×900 nothing of this is done.
+ *
+ * **The page settles before each press** (Verification version 26). Before every act's press
+ * (Enter, and each press of the chain), at both sizes and on both builds, after the load and after
+ * any presses of `z`, the sample waits until the page has settled (`settleBeforeAct`): its reads
+ * have gone quiet, the outline has drawn every row, its rows have stopped changing and no long
+ * task has run for the last 1 s. So no work left from the load or from `z` is timed into the act on
+ * one side. That wait counts inside the step's 300 s (`ACTS_LOAD_BOUND_MS`, from the start of the
+ * act's load or of the press's step), and one that reaches it is a timeout of the act. A cold load
+ * is timed from the load itself, so nothing comes before it.
+ *
  * **How many rounds.** A round takes a sample of each build at each size that holds one of the
  * run's acts, the two builds in an order that alternates from round to round (`buildOrder`: base
  * then head, then head then base), so neither goes first every time, in one Chromium. At least
@@ -103,14 +126,17 @@
  * for each act of the run at each size, its first set's rounds, pairs, change, low, high and
  * half-width and every round's two readings as the row compared them (a longest task's at least
  * 50 ms), whether the first set flagged it and on which side, a flagged act's second set the same
- * way, and any timeouts its samples hit. It passes where no act fails, every act has a pass, and no
- * sample timed out; its failure names each failed act, each act without a pass, and each act with
- * a timeout, with its timeouts and its interval and half-width. After each round it prints
- * `VIEWS-ACTS-V20-ROUND <json>`: the part, the set, the round, `indexHtml`, the build whose page
- * `index.html` served that round (the other's was `index-b.html`'s), `longestTaskFloorMs`, and for
- * each act this round's own reading of each build as the row compares it (its time in ms or
- * `{ timedOut }`) and the change, low, high and half-width so far, so a Job stopped at its deadline
- * before a set ends leaves every sample it took.
+ * way, and any timeouts its samples hit; and for each act of `everyLevelActs` (390×844's Enter in
+ * Conversation and press of Spec), `rowsBefore`, each set's rows of the outline before the act,
+ * round by round as `{ base, head }`, a build's count absent where its step timed out before it.
+ * It passes where no act fails, every act has a pass, and no sample timed out; its failure names
+ * each failed act, each act without a pass, and each act with a timeout, with its timeouts and its
+ * interval and half-width. After each round it prints `VIEWS-ACTS-V20-ROUND <json>`: the part, the
+ * set, the round, `indexHtml`, the build whose page `index.html` served that round (the other's was
+ * `index-b.html`'s), `longestTaskFloorMs`, and for each act this round's own reading of each build
+ * as the row compares it (its time in ms or `{ timedOut }`), the change, low, high and half-width
+ * so far, and for each act of `everyLevelActs` this round's `rowsBefore` as `{ base, head }`, so a
+ * Job stopped at its deadline before a set ends leaves every sample it took.
  *
  * **Where it runs.** Four Jobs (4 CPUs each) of the orchestrator's, one for each part, each make
  * the two builds; the row is no part of a run on one build. It skips, and a skip is no pass of
@@ -134,7 +160,6 @@ import { join } from "node:path";
 import { type Browser, expect, test } from "@playwright/test";
 
 import {
-  type ActReading,
   type ActResult,
   type Build,
   buildOrder,
@@ -152,6 +177,7 @@ import {
   narrow,
   problems,
   type Round,
+  type RunCommits,
   report,
   reportJson,
   runOf,
@@ -176,8 +202,10 @@ import {
   ACTS_SIZES,
   actKey,
   actKeys,
+  everyLevelActs,
   recordActs,
   sizeName,
+  type TakenActs,
   takeActs,
   VIEWS,
   type ViewSize,
@@ -199,6 +227,11 @@ const SERVED_BY: DispatchProcess = "a";
 const LONGEST_TASK_ACTS: ReadonlySet<string> = new Set(
   ACTS_SIZES.flatMap((size) => VIEWS.map((view) => actKey(ACT_NAMES.longestTask(view), size)))
 );
+
+/** The keys of the acts at every size before which both builds draw every level of the outline
+ *  (`everyLevelActs`, Verification version 25): the acts whose rows of the outline before the act
+ *  the row records, for each build in each round. */
+const EVERY_LEVEL_ACTS: ReadonlySet<string> = new Set(ACTS_SIZES.flatMap(everyLevelActs));
 
 /** The process whose web dist holds each build's own `index.html` as the Job left it: A's the
  *  head's, B's the base's. B serves no sample, but its dist is where the base's build comes from,
@@ -342,7 +375,9 @@ test.beforeAll(async () => {
  * `servingCookies` says for `build` in round `round`, with the processor slowed four times. The
  * cookies are set before the context's first navigation, so the page, its API, its event stream
  * and its websockets all come from process A, and the page from the file of A's dist that holds
- * the build's page in that round (`arrangeDist`), whose entry chunk `pages` holds.
+ * the build's page in that round (`arrangeDist`), whose entry chunk `pages` holds. `mainBuild`
+ * says whether the build is `main`'s, whose outline the sample unfolds before an act that starts
+ * in Conversation at 390×844 (`takeActs`, Verification version 25).
  */
 async function sampleOf(
   browser: Browser,
@@ -351,14 +386,15 @@ async function sampleOf(
   build: Build,
   round: number,
   pages: BuildPages,
-  wanted: readonly string[]
-): Promise<Map<string, ActReading>> {
-  let readings = new Map<string, ActReading>();
+  wanted: readonly string[],
+  mainBuild: boolean
+): Promise<TakenActs> {
+  let taken: TakenActs = { readings: new Map(), rowsBefore: new Map() };
   await withViews(browser, seed, size, async (page, context) => {
     await context.addCookies(servingCookies(build, round));
     await recordActs(page);
     await withSlowedProcessor(page, async () => {
-      readings = await takeActs(page, seed, size, wanted);
+      taken = await takeActs(page, seed, size, wanted, { mainBuild });
     });
     // The entry chunk the page loaded is the one that the build's own page names, whichever file
     // served it this round. Nothing else in a sample can tell the base's page from the head's.
@@ -370,11 +406,22 @@ async function sampleOf(
       `the ${build}'s sample, served from ${servedFrom(build, round)}, was served the ${build}'s page`
     ).toBe(pages.entry[build]);
   });
-  const unread = wanted.filter((key) => !readings.has(key));
+  const unread = wanted.filter((key) => !taken.readings.has(key));
   if (unread.length > 0) {
     throw new Error(`a sample of the ${build}'s build read no reading for: ${unread.join("; ")}`);
   }
-  return readings;
+  return taken;
+}
+
+/** One round's rows of the outline before an act of `EVERY_LEVEL_ACTS`, by build: none for a
+ *  build whose sample did not reach the act (its step timed out). */
+type RowsBefore = Partial<Record<Build, number>>;
+
+/** A set's samples: each act's rounds, and each round's rows of the outline before each act of
+ *  `EVERY_LEVEL_ACTS`, in the order of its rounds. */
+interface SetSamples {
+  readonly rounds: Map<string, Round[]>;
+  readonly rowsBefore: Map<string, RowsBefore[]>;
 }
 
 /**
@@ -384,8 +431,10 @@ async function sampleOf(
  * the steps its size's wanted acts need. `label` names the set in a failure and in the round's
  * progress line, and `part` names the part of the acts the run takes (`acts-parts.ts`), which both
  * carry too. Each act keeps every round as the two builds' readings, so a sample's timeout stays on
- * its round, and `VIEWS-ACTS-V20-ROUND` carries each act's own readings for that round, and the
- * build `index.html` served in it.
+ * its round, and each act of `EVERY_LEVEL_ACTS` keeps every round's two counts of the outline's
+ * rows before it. `VIEWS-ACTS-V20-ROUND` carries each act's own readings for that round, its rows
+ * before the act where it has them (`rowsBefore`), and the build `index.html` served in it.
+ * `commits` says which build is `main`'s in the run (`mainBuild` of `sampleOf`).
  */
 async function sampleSet(
   browser: Browser,
@@ -393,9 +442,13 @@ async function sampleSet(
   pages: BuildPages,
   wanted: readonly string[],
   label: SetName,
-  part: string
-): Promise<Map<string, Round[]>> {
+  part: string,
+  commits: RunCommits
+): Promise<SetSamples> {
   const samples = new Map<string, Round[]>(wanted.map((key) => [key, []]));
+  const rowsBefore = new Map<string, RowsBefore[]>(
+    wanted.filter((key) => EVERY_LEVEL_ACTS.has(key)).map((key) => [key, []])
+  );
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const started = Date.now();
     let roundTimeouts = 0;
@@ -403,10 +456,22 @@ async function sampleSet(
     for (const size of ACTS_SIZES) {
       const wantedHere = actKeys(size).filter((key) => wanted.includes(key));
       if (wantedHere.length === 0) continue;
-      const readings: Partial<Record<Build, Map<string, ActReading>>> = {};
+      const readings: Partial<Record<Build, TakenActs>> = {};
       for (const build of buildOrder(round)) {
         try {
-          readings[build] = await sampleOf(browser, seed, size, build, round, pages, wantedHere);
+          // A build is `main`'s where its commit is the base's: the base's in every run, and the
+          // head's too in an A/A run. The head under test and the control are commits of this
+          // part, which draws every level, so their samples press no `z` (Verification version 25).
+          readings[build] = await sampleOf(
+            browser,
+            seed,
+            size,
+            build,
+            round,
+            pages,
+            wantedHere,
+            commits[build] === commits.base
+          );
         } catch (error) {
           throw new Error(
             `A30, part ${part}, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}, served from ${servedFrom(build, round)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -415,8 +480,8 @@ async function sampleSet(
         }
       }
       for (const key of wantedHere) {
-        const base = readings.base?.get(key);
-        const head = readings.head?.get(key);
+        const base = readings.base?.readings.get(key);
+        const head = readings.head?.readings.get(key);
         if (base === undefined || head === undefined) {
           throw new Error(
             `A30, part ${part}, ${label}, round ${round + 1}: the two builds' samples at ${sizeName(size)} do not both read ${key}`
@@ -433,6 +498,10 @@ async function sampleSet(
               ? { base: longestTaskSample(base), head: longestTaskSample(head) }
               : { base, head }
           );
+        rowsBefore.get(key)?.push({
+          base: readings.base?.rowsBefore.get(key),
+          head: readings.head?.rowsBefore.get(key),
+        });
       }
     }
     const wider =
@@ -464,6 +533,7 @@ async function sampleSet(
                 head: current?.head,
                 high: interval?.high,
                 low: interval?.low,
+                rowsBefore: rowsBefore.get(key)?.at(-1),
               },
             ];
           })
@@ -477,7 +547,7 @@ async function sampleSet(
     );
     if (mayStop([...samples.values()])) break;
   }
-  return samples;
+  return { rounds: samples, rowsBefore };
 }
 
 // SLOW(>=2s): the views seed, then rounds of two builds at two sizes, each a new context taking
@@ -501,11 +571,11 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
   // Each build's page as the Job left it, before the first round arranges A's dist for itself; the
   // dist is put back as the Job left it after the last round, and when the row fails.
   const pages = readPages();
-  let first: Map<string, Round[]>;
-  let second: Map<string, Round[]>;
+  let first: SetSamples;
+  let second: SetSamples;
   try {
-    first = await sampleSet(browser, seed, pages, run.acts, FIRST_SET, run.part);
-    const flaggedActs = [...first]
+    first = await sampleSet(browser, seed, pages, run.acts, FIRST_SET, run.part, commits);
+    const flaggedActs = [...first.rounds]
       .filter(
         ([, rounds]) =>
           !rounds.some(hasTimeout) && flaggedSide(compare(rounds), commits.kind) !== undefined
@@ -513,22 +583,33 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
       .map(([act]) => act);
     second =
       flaggedActs.length === 0
-        ? new Map<string, Round[]>()
-        : await sampleSet(browser, seed, pages, flaggedActs, SECOND_SET, run.part);
+        ? { rounds: new Map(), rowsBefore: new Map() }
+        : await sampleSet(browser, seed, pages, flaggedActs, SECOND_SET, run.part, commits);
   } finally {
     arrangeDist(pages, 0);
   }
 
   const results = new Map<string, ActResult>(
-    [...first].map(([act, rounds]) => {
-      const again = second.get(act);
+    [...first.rounds].map(([act, rounds]) => {
+      const again = second.rounds.get(act);
       return [act, { first: rounds, ...(again === undefined ? {} : { second: again }) }];
     })
   );
   console.log(
     `VIEWS-ACTS-V20 ${reportJson({
       acts: Object.fromEntries(
-        [...results].map(([act, result]) => [act, report(result, commits.kind)])
+        [...results].map(([act, result]) => [
+          act,
+          EVERY_LEVEL_ACTS.has(act)
+            ? {
+                ...report(result, commits.kind),
+                rowsBefore: {
+                  first: first.rowsBefore.get(act),
+                  second: second.rowsBefore.get(act),
+                },
+              }
+            : report(result, commits.kind),
+        ])
       ),
       baseCommit: commits.base,
       headCommit: commits.head,
