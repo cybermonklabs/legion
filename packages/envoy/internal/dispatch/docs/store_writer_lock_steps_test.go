@@ -250,7 +250,7 @@ const (
 // runs it for each document it lists. Each run's document is a new one a build without the block
 // index wrote: its version 1 and the artifact.created that recorded it, and no block index. Its
 // fence row is there, owed, from the version's insert, and is held as a row; its block nodes and
-// rows are new, and are held as their tables.
+// rows are new, and are held at their tables' writes (holdDocsTableWrites).
 func (r *docsWriterRig) tick() docsWriter {
 	return docsWriter{
 		name: "indexOwedDocument",
@@ -261,13 +261,13 @@ func (r *docsWriterRig) tick() docsWriter {
 				hold: holdFenceRow, at: docsStandStatement,
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
 			},
-			docsBlockNodesStep(),
-			docsBlockRowsStep("the block nodes"),
+			r.docsBlockNodesStep(),
+			r.docsBlockRowsStep("the block nodes"),
 			{
 				// The tuples carry the artifact.created that recorded the version, which the log
 				// held before the tick began, so no event of this path orders them.
 				name: "the block index's tuple append", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -303,8 +303,8 @@ func (r *docsWriterRig) tick() docsWriter {
 // row names no node, with the comment.created that stored it, and waits for the event log's safe
 // horizon to pass both. The owner lock is held as the advisory lock; the cursor row and the fence
 // row are there and are held as rows; the comment's node is new, and is held as a row another
-// transaction inserted and has not committed; the tuple append and the comments row are held as
-// their tables.
+// transaction inserted and has not committed; the tuple append and the comments row are held at
+// their tables' writes (holdDocsTableWrites).
 func (r *docsWriterRig) tickEvents() docsWriter {
 	awaitHorizon := func(t *testing.T, ctx context.Context) {
 		t.Helper()
@@ -343,12 +343,12 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				// The tuples carry the comment.created that stored the comment, which the log
 				// held before the tick began, so no event of this path orders them.
 				name: "the comment's tuples", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 			{
 				name: "the comment's row", order: docsProjectionStep, names: "the comment's node", fenced: true,
-				hold: holdDocsTableWrites("comments"), at: docsCommentRowStatement,
+				hold: holdDocsTableWrites(r, "comments"), at: docsCommentRowStatement,
 				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
 			},
 		},
@@ -409,12 +409,12 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			docsBlockNodesStep(),
-			docsBlockRowsStep("the block nodes"),
-			docsEventAppendStep(),
+			r.docsBlockNodesStep(),
+			r.docsBlockRowsStep("the block nodes"),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -446,22 +446,22 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 // appends ask.opened, and writes no version: the edit versioned the block's words already. It takes
 // the fence row all the same, first in its write phase, since whether it writes a version is
 // decided only after the follow (lockSettlementFence). The ask's node is the settlement's first
-// write of graph_nodes and its row the first write of asks, so each is held as its table; the
-// session is new, so its node, which comes after the ask's in the same statement, is held as a row
-// another transaction inserted and has not committed.
+// write of graph_nodes and its row the first write of asks, so each is held at its table's
+// writes; the session is new, so its node, which comes after the ask's in the same statement, is
+// held as a row another transaction inserted and has not committed.
 func (r *docsWriterRig) settledAsk() docsWriter {
 	return docsWriter{
 		name: "appendEvents",
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			askNodeStep(),
+			r.askNodeStep(),
 			askerNodeStep(),
-			askRowStep(),
-			docsEventAppendStep(),
+			r.askRowStep(),
+			r.docsEventAppendStep(),
 			{
 				name: "the tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -496,32 +496,32 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 // then writes the version, whose block index writes the block's node: the ask's node, the
 // session's and the ask's row come before the block's, and the settlement takes the fence row
 // before all of them (lockSettlementFence). The ask's node and its row are the settlement's first
-// writes of graph_nodes and of asks, so each is held as its table. The session's node and the ask
-// block's node come after the ask's, and are each held as a new row another transaction inserted
-// and has not committed: the block's address is the document's ref_key and the block's own id,
-// both known before the run. The block rows, the event and the tuple append are held as their
-// tables, so the run stops at the first of each: the version's artifact.version and the tuples
-// under it. The ask.opened and the follow's tuples after them are the steps the path without a
-// version holds.
+// writes of graph_nodes and of asks, so each is held at its table's writes. The session's node and
+// the ask block's node come after the ask's, and are each held as a new row another transaction
+// inserted and has not committed: the block's address is the document's ref_key and the block's
+// own id, both known before the run. The block rows, the event and the tuple append are held at
+// their tables' writes, so the run stops at the first of each: the version's artifact.version and
+// the tuples under it. The ask.opened and the follow's tuples after them are the steps the path
+// without a version holds.
 func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 	return docsWriter{
 		name: "appendEvents beside commitVersion",
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			askNodeStep(),
+			r.askNodeStep(),
 			askerNodeStep(),
-			askRowStep(),
+			r.askRowStep(),
 			{
 				name: "the ask block's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsBlockNode, at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
-			docsBlockRowsStep("the ask block's node"),
-			docsEventAppendStep(),
+			r.docsBlockRowsStep("the ask block's node"),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -612,12 +612,12 @@ func settlementFenceStep() docsStep {
 // askNodeStep is the node of the ask a settlement opens for a new ask block (createAskBlock),
 // marked for its cause before the asks row that carries its id. The ask's id is drawn in that
 // call, so no hold can name the node's row before the run; the write is the settlement's first of
-// graph_nodes, so the table is held. It is one of the settlement's node rows, which the fence row
-// comes before.
-func askNodeStep() docsStep {
+// graph_nodes, so the table's writes are held. It is one of the settlement's node rows, which the
+// fence row comes before.
+func (r *docsWriterRig) askNodeStep() docsStep {
 	return docsStep{
 		name: "the ask's node", order: docsNodeStep, fenced: true,
-		hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+		hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 		takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 	}
 }
@@ -625,12 +625,12 @@ func askNodeStep() docsStep {
 // askRowStep is the asks row of that ask, the row naming the ask's node by its id: asks carries no
 // foreign key into graph_nodes, but its id is the node's address, and createAskBlock writes the
 // node first. The settlement reads its document's asks `for no key update` before it
-// (loadAskBlocks), a row share lock the table hold does not conflict with, and writes no ask
-// before this insert, so the table is held.
-func askRowStep() docsStep {
+// (loadAskBlocks), which writes nothing and so passes the hold of the table's writes, and writes
+// no ask before this insert, so the table's writes are held.
+func (r *docsWriterRig) askRowStep() docsStep {
 	return docsStep{
 		name: "the ask's row", order: docsProjectionStep, names: "the ask's node", fenced: true,
-		hold: holdDocsTableWrites("asks"), at: docsAskRowStatement,
+		hold: holdDocsTableWrites(r, "asks"), at: docsAskRowStatement,
 		takes: []docsTableLock{{"asks", docsRowExclusiveMode}},
 	}
 }
@@ -650,32 +650,32 @@ func askerNodeStep() docsStep {
 
 // docsBlockNodesStep is the block index's node write: the nodes of the blocks the version changed,
 // in one statement and in ascending (kind, id). Their ids are drawn from the version, and the
-// write is the first to name them, so the table is held.
-func docsBlockNodesStep() docsStep {
+// write is the first to name them, so the table's writes are held.
+func (r *docsWriterRig) docsBlockNodesStep() docsStep {
 	return docsStep{
 		name: "the block nodes", order: docsNodeStep, fenced: true,
-		hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+		hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 		takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 	}
 }
 
 // docsBlockRowsStep is the block index's document_blocks rows, each naming its block's node:
 // names is the node step that writes those nodes.
-func docsBlockRowsStep(names string) docsStep {
+func (r *docsWriterRig) docsBlockRowsStep(names string) docsStep {
 	return docsStep{
 		name: "the block rows", order: docsProjectionStep, names: names, fenced: true,
-		hold: holdDocsTableWrites("document_blocks"), at: docsBlockRowStatement,
+		hold: holdDocsTableWrites(r, "document_blocks"), at: docsBlockRowStatement,
 		takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 	}
 }
 
 // docsEventAppendStep is the event's append, after the lock of its owner's row, which an issue's
-// foreign key reads before it as well, so no table lock tells it apart. The events table is held,
-// so what it waits at is its own insert.
-func docsEventAppendStep() docsStep {
+// foreign key reads before it as well, so no table lock tells it apart. The events table's writes
+// are held, so what it waits at is its own insert.
+func (r *docsWriterRig) docsEventAppendStep() docsStep {
 	return docsStep{
 		name: "the event", order: docsEventStep,
-		hold: holdDocsTableWrites("events"), at: docsEventStatement,
+		hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 		takes: []docsTableLock{{"events", docsRowExclusiveMode}},
 	}
 }
@@ -701,13 +701,30 @@ func holdFenceRow(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)
 	holdDocsRow(t, ctx, holder, `select 1 from document_block_versions where artifact_id = $1::uuid for no key update`, run.document)
 }
 
-// holdDocsTableWrites holds a table in share mode, which conflicts with the row exclusive lock
-// every insert, update and delete takes and with no read and no row lock, so the write stops at
-// its first write of the table and nowhere before it.
-func holdDocsTableWrites(table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
+// holdDocsTableWrites holds the writes of table: a gate (gatedDocsWrites) before each insert,
+// update and delete statement on table, which waits on an advisory key the holder takes, so the
+// write stops as its first statement that writes table runs, once every statement before it in its
+// write phase has run, and nowhere before it. A lock of the table itself would stop it sooner
+// wherever the pooled connection it drew has not prepared that statement: pgx prepares every
+// statement its connection has not cached in one round trip before the first of them runs
+// (sendBatchExtendedWithDescription), and Postgres takes a statement's table locks when it parses
+// it, so the write would wait in that round trip with no statement of its write phase run, holding
+// only the table locks of the statements its connection had not prepared. Which connection a run
+// draws is the pool's to say, so what an earlier step showed there would be too. The gate is a
+// trigger of the whole statement, so a statement that writes no row of table stops the write as
+// well, as a statement that takes the table's row exclusive lock does.
+func holdDocsTableWrites(r *docsWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
-		if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
+		key := 1_150_000_000 + docsGateKeys.Add(1)
+		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before insert or update or delete on %s for each statement execute function lock_steps_gate('%d')`,
+			key, table, key)
+		for _, statement := range []string{docsGateFunction, trigger} {
+			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("make the gate of the writes of %s: %v", table, err)
+			}
+		}
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
 			t.Fatalf("hold the writes of %s: %v", table, err)
 		}
 	}
@@ -886,9 +903,10 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 // (conn.go, sendBatchExtendedWithDescription); Postgres takes a statement's table locks when it
 // parses it and keeps them to the end of the transaction. So a write stopped at one step may
 // already hold those two modes on the tables of its later statements without having run them. No
-// writer's lock conflicts with either mode - only a `lock table` or a schema change does - so
-// neither can make a writer wait, and the order that can is the rows' (rowsLocked). A stronger
-// mode is taken only by a statement that asks for it, and held before its step it still fails.
+// writer's lock conflicts with either mode - only a `lock table` or a schema change does, and no
+// hold here takes one (holdDocsTableWrites) - so neither can make a writer wait, and the order that
+// can is the rows' (rowsLocked). A stronger mode is taken only by a statement that asks for it,
+// and held before its step it still fails.
 func docsParseTimeMode(mode string) bool {
 	return mode == docsRowShareMode || mode == docsRowExclusiveMode
 }
