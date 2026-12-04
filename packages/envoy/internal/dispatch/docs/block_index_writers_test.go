@@ -546,6 +546,13 @@ var indexPasses = map[string]string{
 	// A delivery attempt's settle states the session it reached (graphstore.QueueReached).
 	"api/comment_delivery.go#completeCommentDelivery": "the delivery attempt the sender settles",
 	"api/message_delivery.go#completeMessageDelivery": "the delivery attempt the sender settles",
+	// The settle of a forward notice (bus.KeptCopyForwarded), which a listener's walk sends for the
+	// copy its publish route kept for a role, settles the post's attempts queued under that copy's
+	// envelope (keptDeliveryAttemptsOf) as sent to the notice's session, and states that session's
+	// node under each receipt (graphstore.QueueReached over graphstore.LatestEvent), as the API's
+	// settle of a sent attempt does. For the receipts' owner, and a comment's ask, it reads the
+	// comment's own row in comments, or the message's in messages; it reads no row of the store.
+	"outbox/role_forward_notices.go#settleKeptForward": "the forward notice the listener's walk sent and the attempts queued under the copy it forwarded",
 	// An answer that flips a stored attempt to sent records the session it reached and, where
 	// that flip is what makes the attempt a delivery, the delivered_to tuple, under the answer's
 	// own event. It reads the attempt row the answer flipped and no row of either side.
