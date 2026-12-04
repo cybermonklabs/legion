@@ -24,3 +24,8 @@ test("a cut that would split a surrogate pair drops the lone high surrogate", ()
   const whole = `${"x".repeat(SEARCH_QUERY_MAX - 2)}😀`;
   expect(capSearchQuery(whole)).toBe(whole);
 });
+
+test("a cut drops a lone low surrogate at the cap", () => {
+  const query = `${"x".repeat(SEARCH_QUERY_MAX - 1)}\uDC00y`;
+  expect(capSearchQuery(query)).toBe("x".repeat(SEARCH_QUERY_MAX - 1));
+});

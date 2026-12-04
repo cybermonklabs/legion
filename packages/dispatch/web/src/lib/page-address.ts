@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { cutText } from "@legion/contracts/text-cut";
 import type {
   ColumnFiltersState,
   GroupingState,
@@ -228,15 +229,14 @@ export function addressWithParam(location: PageAddress, name: string, value: str
 }
 
 /**
- * The address's cut: at most `SEARCH_QUERY_MAX` characters, ending on a whole code point. A cut
- * that lands between the halves of a surrogate pair would leave a lone high surrogate, so that
- * half is dropped rather than written. Shared rather than copied because the Inbox's own search
- * box applies the same cut in its change handler before it navigates, and two cuts worded apart
- * would drift into two rules for how long an address may be.
+ * The address's cut: at most `SEARCH_QUERY_MAX` UTF-16 units, ending on a whole character
+ * (`cutText`), so no half of a surrogate pair, and no lone surrogate, is written last; a query
+ * that fits is written as it was typed. The Inbox's own search box makes the same cut in its
+ * change handler before it navigates (`lib/query-param.ts`), and two cuts worded apart would
+ * drift into two rules for how long an address may be.
  */
 export function capSearchQuery(next: string): string {
-  const capped = next.slice(0, SEARCH_QUERY_MAX);
-  return /[\uD800-\uDBFF]$/.test(capped) ? capped.slice(0, -1) : capped;
+  return cutText(next, SEARCH_QUERY_MAX);
 }
 
 /**

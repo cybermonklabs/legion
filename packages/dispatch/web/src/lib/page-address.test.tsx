@@ -73,6 +73,11 @@ test("a cut that would split a surrogate pair drops the lone high surrogate", ()
   expect(capSearchQuery(whole)).toBe(whole);
 });
 
+test("a cut drops a lone low surrogate at the cap", () => {
+  const query = `${"x".repeat(SEARCH_QUERY_MAX - 1)}\uDC00y`;
+  expect(capSearchQuery(query)).toBe("x".repeat(SEARCH_QUERY_MAX - 1));
+});
+
 // The one rule every page's write holds to: a reader trying filters out must be able to press
 // Back once to leave the page, not once per pick.
 test("the one write replaces the history entry rather than pushing one", () => {

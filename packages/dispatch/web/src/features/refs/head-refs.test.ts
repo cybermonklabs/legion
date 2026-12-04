@@ -95,3 +95,7 @@ test("a code span whose closing backtick ends the window counts as crossing the 
 test("the bound counts characters, so no cut splits one", () => {
   expect(headRefs("😀😀😀😀 words", 4, "…")).toBe("😀😀😀…");
 });
+
+test("closing a cut code span steps back over a lone low surrogate without dropping its neighbor", () => {
+  expect(headRefs("`ab\uDC00cd` and more", 5, "…")).toBe("`ab`…");
+});
