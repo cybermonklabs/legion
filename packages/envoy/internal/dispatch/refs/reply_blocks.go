@@ -240,8 +240,14 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 	}
 	replies, _ := repliesFrom(kind).tables()
 	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
-			left join issues i on i.key = r.issue_key
-			left join artifacts a on a.id = r.artifact_id`
+			left join lateral (
+				select i.project_key from issues i
+				where r.issue_key is not null and i.key = r.issue_key limit 1
+			) i on true
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true`
 	if repliesFrom(kind) == ItemMessage {
 		owner, joins = `'', ''`, ``
 	}
