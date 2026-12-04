@@ -13,11 +13,11 @@ It does not post the fence.
 So a request still in flight in front of Dispatch when the earlier release runs the row can land after it, and nothing then moves that status back by itself: a late `retro` stays until a person or a status repair of the earlier release moves it, and a late `done` stays until a person moves it, because the status repair of the earlier release passes over an issue Dispatch shows done.
 That needs a write Dispatch did not answer, a stop or a rollback while it is in flight, and a request that reaches Dispatch after the row ran; Dispatch runs a keyed request for at most ten minutes.
 
-To see what a project carries before it rolls back, run this with `<PROJECT>` replaced by the project's key, as the block above takes it:
+To see what a project carries before it rolls back, run this with `<PROJECT>` replaced by the project's key, as [the block of 20261120012547_set_back_observed_seq](../20261120012547_set_back_observed_seq.md) takes it:
 
 ```sql
 -- The set-backs of one project over a retro or a done: those an acceptance or a close the daemon sent and did not record queued, and those of a session's retro or done.
 select id, issue, payload->>'status' as back, payload->>'observedStatus' as sent, payload->>'observedSeq' as seq from outbox where kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'observedStatus' in ('retro', 'done') and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 
-Each project rolls back on its own, as the set-backs above do.
+Each project rolls back on its own, as the set-backs of [20261120012547_set_back_observed_seq](../20261120012547_set_back_observed_seq.md) do.
