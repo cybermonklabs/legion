@@ -6,7 +6,8 @@ import {
   compareWithBaseline,
   validateBaselineFile,
 } from "../../../scripts/data-census/against";
-import { kindsForGroup } from "../../../scripts/data-census/kinds";
+import { type CensusResult, kindsForGroup } from "../../../scripts/data-census/kinds";
+import { formatReport } from "../../../scripts/data-census/main";
 
 function makeBaseline(
   wireOverrides: Readonly<Record<string, number>> = {},
@@ -54,7 +55,36 @@ describe("baseline comparisons", () => {
     expect(equal.passesStrictRow).toBe(true);
   });
 
-  test("D4 --against with a baseline file at the ref compares head baseline against ref baseline", () => {
+  test("a kind missing from the baseline file is above it with no baseline value, and the report says it is missing", () => {
+    const raw = makeBaseline();
+    const baseline: BaselineFile = {
+      "//": raw["//"],
+      reads: raw.reads,
+      wire: Object.fromEntries(Object.entries(raw.wire).filter(([k]) => k !== "zod-import")),
+    };
+
+    const counts = { ...raw.wire, "zod-import": 3 };
+    const cmp = compareWithBaseline("wire", counts, baseline);
+    expect(cmp.above).toEqual([{ baseline: undefined, count: 3, kind: "zod-import" }]);
+    expect(cmp.passesBaselineFlag).toBe(false);
+
+    const census: CensusResult = {
+      allPackageFilesCount: 1,
+      counts,
+      fetchUrlNotRead: [],
+      filesRead: 1,
+      group: "wire",
+      hits: {},
+      productionFilesCount: 1,
+      unknownReasons: [],
+    };
+    const report = formatReport(census, { baselineComparison: cmp, json: false });
+    expect(report.exitCode).toBe(1);
+    expect(report.lines).toContain("baseline exceeded: zod-import count=3 (missing from baseline)");
+    expect(report.lines.join("\n")).not.toContain("baseline=-1");
+  });
+
+  test("--against compares each head baseline value with the ref's baseline value where the ref's baseline file has one", () => {
     const refBaseline = makeBaseline({ "assertion-of-any-or-unknown": 10, "zod-import": 2 });
     const headBaseline = makeBaseline({ "assertion-of-any-or-unknown": 11, "zod-import": 1 });
     const refCounts = { ...refBaseline.wire, "assertion-of-any-or-unknown": 50 };
@@ -66,7 +96,7 @@ describe("baseline comparisons", () => {
     ]);
   });
 
-  test("D4 --against without a baseline file at the ref compares head baseline against ref census counts", () => {
+  test("--against compares each head baseline value with the ref's census count where the ref has no baseline file", () => {
     const headBaseline = makeBaseline({ "api-path-literal": 4, "e2e-api-route-literal": 20 });
     const refCounts = {
       ...headBaseline.wire,

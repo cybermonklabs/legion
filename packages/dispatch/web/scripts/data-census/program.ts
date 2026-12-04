@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 
@@ -33,8 +33,10 @@ export interface CensusTree {
   readonly program: ts.Program;
   readonly checker: ts.TypeChecker;
   readonly productionFiles: readonly CensusSourceFile[];
-  /** Every `.ts` and `.tsx` file under `packageDir` outside `node_modules` and build outputs
-   *  (`web/dist`, `web/dist-b`), excluding `.d.ts`. Read by `fetch-to-dispatch`. */
+  /** Every `.ts` and `.tsx` file under `packageDir`, excluding `.d.ts`, outside `node_modules`,
+   *  dot-directories and `SKIPPED_DIRS` (the build outputs `web/dist` and `web/dist-b`, and
+   *  Playwright's `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`). Read by
+   *  `fetch-to-dispatch`. */
   readonly allPackageFiles: readonly string[];
   readonly unknownReasons: readonly string[];
   readonly openapiDocs: readonly OpenApiDocument[];
@@ -46,16 +48,17 @@ export interface CensusTree {
   relPath(abs: string): string;
 }
 
-const SKIPPED_DIRS: Record<string, true> = {
-  __recordings__: true,
-  __screenshots__: true,
-  dist: true,
-  "dist-b": true,
-  node_modules: true,
-  "test-results": true,
-};
+/** Directories of `packages/dispatch` whose files the census never reads, besides `node_modules`
+ *  and dot-directories: the web app's build outputs and what Playwright writes under `e2e/`. */
+const SKIPPED_DIRS = [
+  "web/dist",
+  "web/dist-b",
+  "e2e/test-results",
+  "e2e/__recordings__",
+  "e2e/__screenshots__",
+] as const;
 
-export function toPosixPath(path: string): string {
+function toPosixPath(path: string): string {
   return path.replace(/\\/g, "/");
 }
 
@@ -84,59 +87,62 @@ export function isTestOrFixturePath(rel: string): boolean {
   );
 }
 
-function isSkippedPackagePath(packageDir: string, abs: string): boolean {
+/** Whether the census skips `abs`: a path outside `packageDir`, in a `node_modules`, or in one of
+ *  `SKIPPED_DIRS`. */
+export function isSkippedPackagePath(packageDir: string, abs: string): boolean {
   const rel = toPosixPath(relative(packageDir, abs));
-  if (rel.startsWith("..") || rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
-    return true;
-  }
-  if (
-    rel === "web/dist" ||
-    rel.startsWith("web/dist/") ||
-    rel === "web/dist-b" ||
-    rel.startsWith("web/dist-b/") ||
-    rel === "e2e/test-results" ||
-    rel.startsWith("e2e/test-results/") ||
-    rel === "e2e/__recordings__" ||
-    rel.startsWith("e2e/__recordings__/") ||
-    rel === "e2e/__screenshots__" ||
-    rel.startsWith("e2e/__screenshots__/")
-  ) {
-    return true;
-  }
-  return false;
+  if (rel.startsWith("..") || /(^|\/)node_modules(\/|$)/.test(rel)) return true;
+  return SKIPPED_DIRS.some((dir) => rel === dir || rel.startsWith(`${dir}/`));
 }
 
-/** Recursively lists every `.ts`/`.tsx` file (excluding `.d.ts`) under `packageDir` outside
- *  `node_modules` and the build outputs (`web/dist`, `web/dist-b`). */
-export function listPackageTypeScriptFiles(packageDir: string): string[] {
+/** Lists every `.ts`/`.tsx` file (excluding `.d.ts`) under `packageDir` outside `node_modules`,
+ *  dot-directories and `SKIPPED_DIRS`, in no particular order. */
+function listPackageTypeScriptFiles(packageDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string): void => {
-    let entries: string[];
+    let entries: Dirent[];
     try {
-      entries = readdirSync(dir).sort();
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const name of entries) {
-      if (name.startsWith(".")) continue;
-      const full = join(dir, name);
-      let stat: Stats;
-      try {
-        stat = statSync(full);
-      } catch {
-        continue;
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const full = join(dir, entry.name);
+      let isDirectory = entry.isDirectory();
+      if (entry.isSymbolicLink()) {
+        // A link is followed to what it names; a broken one is skipped.
+        try {
+          isDirectory = statSync(full).isDirectory();
+        } catch {
+          continue;
+        }
       }
-      if (stat.isDirectory()) {
-        if (name === "node_modules") continue;
-        if (SKIPPED_DIRS[name] === true && isSkippedPackagePath(packageDir, full)) continue;
-        walk(full);
-      } else if (/\.tsx?$/.test(name) && !name.endsWith(".d.ts")) {
-        if (!isSkippedPackagePath(packageDir, full)) out.push(full);
+      if (isDirectory) {
+        if (!isSkippedPackagePath(packageDir, full)) walk(full);
+      } else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+        out.push(full);
       }
     }
   };
   walk(packageDir);
   return out;
+}
+
+/** Reads `abs` as UTF-8, or undefined when no file is there. */
+export function readTextFile(abs: string): string | undefined {
+  try {
+    return readFileSync(abs, "utf8");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 /** Collects every static/dynamic module specifier literal inside `sf`. */
@@ -178,6 +184,9 @@ export interface BuildFromFilesOptions {
   readonly fileExists: (abs: string) => boolean;
   readonly readFile: (abs: string) => string | undefined;
   readonly extraRootFiles?: readonly string[];
+  /** Reasons the census cannot complete that were found before the program is built, such as an
+   *  OpenAPI document that cannot be read. */
+  readonly unknownReasons?: readonly string[];
 }
 
 /**
@@ -212,7 +221,6 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
       rootSet.add(resolve(abs));
     }
   }
-  const hasRealRoots = rootSet.size > 0;
   for (const extra of params.extraRootFiles ?? []) rootSet.add(resolve(extra));
 
   const resolutionCache = ts.createModuleResolutionCache(
@@ -228,8 +236,8 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   });
   const checker = program.getTypeChecker();
 
-  const unknownReasons: string[] = [];
-  if (!hasRealRoots && params.allPackageFiles.length === 0) {
+  const unknownReasons = [...(params.unknownReasons ?? [])];
+  if (params.allPackageFiles.length === 0) {
     unknownReasons.push(`no TypeScript files found under ${packageDir}`);
   }
 
@@ -242,9 +250,8 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
     visitedForReach.add(resolve(mainSf.fileName));
     reachedFromMain.add(relPath(mainSf.fileName));
 
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (current === undefined) continue;
+    for (let next = 0; next < queue.length; next++) {
+      const current = queue[next];
       for (const spec of collectModuleSpecifiers(current)) {
         const resolved = ts.resolveModuleName(
           spec.text,
@@ -294,7 +301,7 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   }
 
   // Production files: reached from web/src/main.tsx OR non-test files under e2e/, strictly inside
-  // packages/dispatch (D3).
+  // packages/dispatch: a file outside it that the program resolves is never counted.
   const productionFiles: CensusSourceFile[] = [];
   for (const sf of program.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
@@ -325,22 +332,57 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   };
 }
 
-function readOpenApiDocs(packageDir: string): OpenApiDocument[] {
-  const candidates = [
-    resolve(packageDir, "../contracts/schemas/dispatch-openapi.json"),
-    resolve(packageDir, "../contracts/schemas/dispatch-openapi-v2.json"),
-  ];
+/** The OpenAPI documents `hand-written-wire-type` matches against, relative to
+ *  `packages/dispatch`. */
+const OPENAPI_DOCUMENTS = [
+  "../contracts/schemas/dispatch-openapi.json",
+  "../contracts/schemas/dispatch-openapi-v2.json",
+] as const;
+
+/** Reads both OpenAPI documents. One that is missing, or does not parse as a JSON object, is an
+ *  unknown reason rather than a document left out: without it `hand-written-wire-type` would
+ *  count too few. */
+function readOpenApiDocs(packageDir: string): {
+  readonly docs: OpenApiDocument[];
+  readonly unknownReasons: string[];
+} {
   const docs: OpenApiDocument[] = [];
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
+  const unknownReasons: string[] = [];
+  for (const rel of OPENAPI_DOCUMENTS) {
+    const path = resolve(packageDir, rel);
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
-      docs.push(parsed);
-    } catch {
-      // Leave unreadable schema out; validation catches missing schemas via unknownReasons if needed.
+      parsed = JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      unknownReasons.push(`cannot read OpenAPI document ${path}: ${message}`);
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      unknownReasons.push(`OpenAPI document ${path} is not a JSON object`);
+    } else {
+      docs.push(parsed as OpenApiDocument);
     }
   }
-  return docs;
+  return { docs, unknownReasons };
+}
+
+/** The compiler options and host every census program is built with: no emit, no library checks,
+ *  and no JSDoc parsing, since no kind reads JSDoc. */
+function censusCompiler(options: ts.CompilerOptions): {
+  readonly compilerOptions: ts.CompilerOptions;
+  readonly host: ts.CompilerHost;
+} {
+  const compilerOptions: ts.CompilerOptions = {
+    ...options,
+    declaration: false,
+    noEmit: true,
+    skipDefaultLibCheck: true,
+    skipLibCheck: true,
+  };
+  const host = ts.createCompilerHost(compilerOptions);
+  host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
+  return { compilerOptions, host };
 }
 
 export const DEFAULT_PACKAGE_DIR = resolve(import.meta.dir, "../../..");
@@ -350,21 +392,13 @@ export function buildCensusTree(packageDir = DEFAULT_PACKAGE_DIR): CensusTree {
   const absDir = resolve(packageDir);
   const configPath = join(absDir, "tsconfig.json");
   if (!existsSync(configPath)) {
-    const compilerOptions: ts.CompilerOptions = {
-      noEmit: true,
-      skipDefaultLibCheck: true,
-      skipLibCheck: true,
-    };
-    const host = ts.createCompilerHost(compilerOptions);
-    host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
     return buildCensusTreeFromFiles({
+      ...censusCompiler({}),
       allPackageFiles: [],
-      compilerOptions,
       fileExists: existsSync,
-      host,
       openapiDocs: [],
       packageDir: absDir,
-      readFile: (abs) => (existsSync(abs) ? readFileSync(abs, "utf8") : undefined),
+      readFile: readTextFile,
     });
   }
 
@@ -394,23 +428,14 @@ export function buildCensusTree(packageDir = DEFAULT_PACKAGE_DIR): CensusTree {
     }
   }
 
-  const compilerOptions: ts.CompilerOptions = {
-    ...parsed.options,
-    declaration: false,
-    noEmit: true,
-    skipDefaultLibCheck: true,
-    skipLibCheck: true,
-  };
-  const host = ts.createCompilerHost(compilerOptions);
-  host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
-
+  const openapi = readOpenApiDocs(absDir);
   return buildCensusTreeFromFiles({
+    ...censusCompiler(parsed.options),
     allPackageFiles: [...allSet].sort(),
-    compilerOptions,
     fileExists: existsSync,
-    host,
-    openapiDocs: readOpenApiDocs(absDir),
+    openapiDocs: openapi.docs,
     packageDir: absDir,
-    readFile: (abs) => (existsSync(abs) ? readFileSync(abs, "utf8") : undefined),
+    readFile: readTextFile,
+    unknownReasons: openapi.unknownReasons,
   });
 }

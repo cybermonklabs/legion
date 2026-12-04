@@ -53,7 +53,7 @@ test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the p
 
 ## Data layer census
 
-`bun run census:data` counts breaches of the web app's data layer with the TypeScript compiler API over the production files reached from `web/src/main.tsx` and the non-test files of `e2e/` (`fetch-to-dispatch` reads every `.ts` and `.tsx` file of `packages/dispatch` outside `node_modules` and `web/dist`/`web/dist-b`, tests and e2e specs included).
+`bun run census:data` counts breaches of the web app's data layer with the TypeScript compiler API over the production files reached from `web/src/main.tsx` and the non-test files of `e2e/` (`fetch-to-dispatch` reads every `.ts` and `.tsx` file of `packages/dispatch`, tests and e2e specs included, outside `node_modules`, dot-directories, the build outputs `web/dist` and `web/dist-b`, and Playwright's `e2e/test-results`, `e2e/__recordings__` and `e2e/__screenshots__`).
 
 ```bash
 bun run census:data --group wire
@@ -66,9 +66,11 @@ bun run census:data --group reads --against origin/main
   `reads` counts 6 breach kinds (`query-key-literal`, `api-singleton-import`, `event-refresh-rule`, `api-imports-feature`, `event-head-read`, `shared-worker`) plus the `timer-read` inventory (not a breach).
 - **Flags:**
   - `--baseline`: compares each count against `web/src/api/data-census-baseline.json` and exits 1 if any count exceeds its baseline.
-  - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file (or `<ref>`'s census count where `<ref>` holds no baseline file).
+  - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file, or `<ref>`'s census count for a kind that `<ref>`'s baseline file lacks (every kind, where `<ref>` holds no baseline file).
+    The temporary directory is removed when the run ends, on SIGINT or SIGTERM too.
   - `--json`: prints the report as JSON.
-- **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` with `UNKNOWN` when 0 files were read, an import failed to resolve, or arguments are invalid.
+- **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` when the arguments are invalid, which prints `error: …` and the usage.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse, an import failed to resolve, or running the census failed (a baseline file that cannot be read, a `<ref>` git cannot resolve, a failed `bun install`).
 - **Baseline and unit row:** `web/src/api/data-census-baseline.json` holds every kind's committed count, which only goes down; a pull request that lowers a count lowers its value in the same pull request.
   `web/src/__tests__/data-census.test.ts` runs in `bun run test:web` (one program and checker shared across both groups) and fails whenever any count is either above or below its committed baseline, naming the kind, count, baseline, and hits.
 

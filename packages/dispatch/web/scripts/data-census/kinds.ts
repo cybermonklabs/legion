@@ -15,7 +15,6 @@ export interface CensusKindSpec {
   readonly id: string;
   readonly group: CensusGroup;
   readonly role: KindRole;
-  readonly summary: string;
 }
 
 export interface CensusHit {
@@ -38,125 +37,47 @@ export interface CensusResult {
 
 export const CENSUS_KINDS: readonly CensusKindSpec[] = [
   // wire (12)
-  {
-    group: "wire",
-    id: "assertion-of-any-or-unknown",
-    role: "breach",
-    summary: "Type assertion whose operand is typed as any, unknown, or a Promise of either",
-  },
-  {
-    group: "wire",
-    id: "hand-written-wire-type",
-    role: "breach",
-    summary:
-      "Interface or object type literal matching an OpenAPI schema or operation parameters without deriving from a generated type",
-  },
-  {
-    group: "wire",
-    id: "api-path-literal",
-    role: "breach",
-    summary:
-      "/api/v1 or /api/v2 string or template literal in a production file outside web/src/api",
-  },
-  {
-    group: "wire",
-    id: "e2e-api-route-literal",
-    role: "breach",
-    summary: "/api/ or /auth/ string or template literal in e2e/api.ts",
-  },
-  {
-    group: "wire",
-    id: "fetch-to-dispatch",
-    role: "breach",
-    summary:
-      "fetch call targeting /api/ or /auth/ outside web/src/api/client.ts across the package",
-  },
-  {
-    group: "wire",
-    id: "client-route-method",
-    role: "breach",
-    summary: "Non-private method of DispatchApiClient other than send",
-  },
-  {
-    group: "wire",
-    id: "api-types-export",
-    role: "breach",
-    summary: "Name exported by web/src/api/types.ts",
-  },
-  {
-    group: "wire",
-    id: "tab-storage-shape-import",
-    role: "breach",
-    summary: "Import of shape from features/writes/tab-storage.ts outside that file",
-  },
-  {
-    group: "wire",
-    id: "zod-import",
-    role: "breach",
-    summary: "Production import of zod or zod/*",
-  },
-  {
-    group: "wire",
-    id: "ajv-import",
-    role: "breach",
-    summary: "Production import of an ajv package entry point",
-  },
-  {
-    group: "wire",
-    id: "api-types-file",
-    role: "breach",
-    summary: "Existence of web/src/api/types.ts (1 or 0)",
-  },
-  {
-    group: "wire",
-    id: "hand-written-shapes-file",
-    role: "breach",
-    summary: "Existence of web/src/api/hand-written-shapes.md (1 or 0)",
-  },
+  // A type assertion whose operand is typed as any, unknown, or a Promise of either.
+  { group: "wire", id: "assertion-of-any-or-unknown", role: "breach" },
+  // An interface or object type literal matching an OpenAPI schema or operation parameters
+  // without deriving from a generated type.
+  { group: "wire", id: "hand-written-wire-type", role: "breach" },
+  // A /api/v1 or /api/v2 string or template literal in a production file outside web/src/api.
+  { group: "wire", id: "api-path-literal", role: "breach" },
+  // A /api/ or /auth/ string or template literal in e2e/api.ts.
+  { group: "wire", id: "e2e-api-route-literal", role: "breach" },
+  // A fetch call targeting /api/ or /auth/ outside web/src/api/client.ts, across the package.
+  { group: "wire", id: "fetch-to-dispatch", role: "breach" },
+  // A non-private method of DispatchApiClient other than send.
+  { group: "wire", id: "client-route-method", role: "breach" },
+  // A name exported by web/src/api/types.ts.
+  { group: "wire", id: "api-types-export", role: "breach" },
+  // An import of shape from features/writes/tab-storage.ts outside that file.
+  { group: "wire", id: "tab-storage-shape-import", role: "breach" },
+  // A production import of zod or zod/*.
+  { group: "wire", id: "zod-import", role: "breach" },
+  // A production import of an ajv package entry point.
+  { group: "wire", id: "ajv-import", role: "breach" },
+  // The existence of web/src/api/types.ts (1 or 0).
+  { group: "wire", id: "api-types-file", role: "breach" },
+  // The existence of web/src/api/hand-written-shapes.md (1 or 0).
+  { group: "wire", id: "hand-written-shapes-file", role: "breach" },
   // reads (7, timer-read is inventory)
-  {
-    group: "reads",
-    id: "query-key-literal",
-    role: "breach",
-    summary: "queryKey property whose value is an array literal in a production file",
-  },
-  {
-    group: "reads",
-    id: "api-singleton-import",
-    role: "breach",
-    summary: "Import of api from web/src/api/client.ts outside write-kind modules",
-  },
-  {
-    group: "reads",
-    id: "event-refresh-rule",
-    role: "breach",
-    summary: "Refresh rule in web/src/api/event-refresh.ts",
-  },
-  {
-    group: "reads",
-    id: "api-imports-feature",
-    role: "breach",
-    summary: "Import of web/src/features/* by a file under web/src/api",
-  },
-  {
-    group: "reads",
-    id: "event-head-read",
-    role: "breach",
-    summary: "Read of property event_head in a production file",
-  },
-  {
-    group: "reads",
-    id: "shared-worker",
-    role: "breach",
-    summary: "Use of SharedWorker in a production file",
-  },
-  {
-    group: "reads",
-    id: "timer-read",
-    role: "inventory",
-    summary:
-      "Read that refetches on a timer (refetchInterval or timer callback starting a read), with its route",
-  },
+  // A queryKey property whose value is an array literal in a production file.
+  { group: "reads", id: "query-key-literal", role: "breach" },
+  // An import of api from web/src/api/client.ts outside write-kind modules.
+  { group: "reads", id: "api-singleton-import", role: "breach" },
+  // A refresh rule in web/src/api/event-refresh.ts.
+  { group: "reads", id: "event-refresh-rule", role: "breach" },
+  // An import of web/src/features/* by a file under web/src/api.
+  { group: "reads", id: "api-imports-feature", role: "breach" },
+  // A read of property event_head in a production file.
+  { group: "reads", id: "event-head-read", role: "breach" },
+  // A use of SharedWorker in a production file.
+  { group: "reads", id: "shared-worker", role: "breach" },
+  // A read that refetches on a timer (refetchInterval, or a timer callback starting a read),
+  // with its route.
+  { group: "reads", id: "timer-read", role: "inventory" },
 ];
 
 export function kindsForGroup(group: CensusGroup): readonly CensusKindSpec[] {
@@ -456,34 +377,34 @@ function scanHandWrittenWireTypes(tree: CensusTree): CensusHit[] {
   const hits: CensusHit[] = [];
 
   for (const { rel, sf } of tree.productionFiles) {
+    // The prop-set match is cheap and rarely hits, so the checker's walk of generated types runs
+    // only behind it.
     const visit = (node: ts.Node): void => {
       if (ts.isInterfaceDeclaration(node)) {
-        const extendsGenerated =
-          node.heritageClauses?.some((hc) =>
-            hc.types.some((t) => isGeneratedTypeNode(tree.checker, t))
-          ) ?? false;
-        if (!extendsGenerated) {
-          const props = propertySignatureNames(node.members);
-          const match = matchWirePropSet(index, props);
-          if (match !== undefined) {
-            hits.push({
-              file: rel,
-              line: lineOf(sf, node),
-              symbol: `${node.name.text} (${match.name})`,
-            });
-          }
+        const match = matchWirePropSet(index, propertySignatureNames(node.members));
+        if (
+          match !== undefined &&
+          !(
+            node.heritageClauses?.some((hc) =>
+              hc.types.some((t) => isGeneratedTypeNode(tree.checker, t))
+            ) ?? false
+          )
+        ) {
+          hits.push({
+            file: rel,
+            line: lineOf(sf, node),
+            symbol: `${node.name.text} (${match.name})`,
+          });
         }
       } else if (ts.isTypeLiteralNode(node)) {
-        if (!isJoinedToGeneratedIntersection(tree.checker, node)) {
-          const props = propertySignatureNames(node.members);
-          const match = matchWirePropSet(index, props);
-          if (match !== undefined) {
-            hits.push({
-              file: rel,
-              line: lineOf(sf, node),
-              symbol: `${labelForTypeLiteral(node, props)} (${match.name})`,
-            });
-          }
+        const props = propertySignatureNames(node.members);
+        const match = matchWirePropSet(index, props);
+        if (match !== undefined && !isJoinedToGeneratedIntersection(tree.checker, node)) {
+          hits.push({
+            file: rel,
+            line: lineOf(sf, node),
+            symbol: `${labelForTypeLiteral(node, props)} (${match.name})`,
+          });
         }
       }
       ts.forEachChild(node, visit);
@@ -578,7 +499,9 @@ interface FetchFileSummary {
   readonly fetchCalls: FetchCallSite[];
 }
 
-const FETCH_GLOBALS: Record<string, true> = {
+/** Names whose `fetch`, `setTimeout`, `setInterval` and `SharedWorker` members are the global
+ *  ones: the global object under each of its names, and `Bun`, whose `fetch` is the global one. */
+const GLOBAL_OBJECTS: Record<string, true> = {
   Bun: true,
   globalThis: true,
   self: true,
@@ -642,7 +565,7 @@ function isGlobalFetchCall(node: ts.CallExpression): boolean {
     ts.isPropertyAccessExpression(callee) &&
     callee.name.text === "fetch" &&
     ts.isIdentifier(callee.expression) &&
-    FETCH_GLOBALS[callee.expression.text] === true
+    GLOBAL_OBJECTS[callee.expression.text] === true
   ) {
     return !isShadowedInScope(callee.expression.text, callee.expression);
   }
@@ -676,20 +599,19 @@ function extractFetchFileSummary(
   const fnNodeToId = new Map<ts.Node, string>();
 
   // Pass 1: collect imports, re-exports, and top-level/named function declarations.
-  let anonCounter = 0;
   const registerFn = (
     node: ts.FunctionLikeDeclaration,
-    name: string | undefined,
+    name: string,
     exported: boolean
   ): string => {
-    const id = name !== undefined ? `${rel}#${name}` : `${rel}#<fn${anonCounter++}>`;
+    const id = `${rel}#${name}`;
     const uniqueId = functions.has(id) ? `${id}@${lineOf(sf, node)}` : id;
     fnNodeToId.set(node, uniqueId);
     functions.set(uniqueId, { id: uniqueId, returnExprs: [] });
-    if (name !== undefined && !localFnIds.has(name)) {
+    if (!localFnIds.has(name)) {
       localFnIds.set(name, uniqueId);
     }
-    if (exported && name !== undefined) {
+    if (exported) {
       exportsToFnId.set(name, uniqueId);
     }
     return uniqueId;
@@ -938,9 +860,13 @@ function extractFetchFileSummary(
     }
   }
 
+  let anonCounter = 0;
   const walk = (node: ts.Node, scope: LocalScope): void => {
     if (ts.isFunctionLike(node)) {
-      const fnId = fnNodeToId.get(node);
+      // Every function is a scope of its own. An unnamed one (a callback, an object's method) gets
+      // an id no call names, so its parameters trace to no caller and its returns to no call,
+      // rather than to the enclosing function's or to an outer binding of the same name.
+      const fnId = fnNodeToId.get(node) ?? `${rel}#<fn${anonCounter++}>`;
       const params = new Map<string, { readonly index: number; readonly prop?: string }>();
       for (let i = 0; i < node.parameters.length; i++) {
         const paramName = node.parameters[i].name;
@@ -959,16 +885,11 @@ function extractFetchFileSummary(
           }
         }
       }
-      const nextScope: LocalScope = {
-        fnId: fnId ?? scope.fnId,
-        locals: new Map(),
-        params,
-        parent: scope,
-      };
+      const nextScope: LocalScope = { fnId, locals: new Map(), params, parent: scope };
       if ("body" in node && node.body !== undefined) {
         const body = node.body;
         if (!ts.isBlock(body)) {
-          const fnSummary = fnId !== undefined ? functions.get(fnId) : undefined;
+          const fnSummary = functions.get(fnId);
           if (fnSummary !== undefined) {
             fnSummary.returnExprs.push(toUrlExpr(body, nextScope));
           }
@@ -1067,55 +988,39 @@ function scanFetchToDispatch(tree: CensusTree): {
       sf = ts.createSourceFile(
         abs,
         text,
-        ts.ScriptTarget.ES2022,
+        // No kind reads JSDoc, as the program's own files are parsed without it.
+        {
+          jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+          languageVersion: ts.ScriptTarget.ES2022,
+        },
         true,
         abs.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
       );
       streamedCount++;
-      if (streamedCount % 150 === 0 && typeof Bun !== "undefined" && typeof Bun.gc === "function") {
-        Bun.gc(true);
-      }
+      if (streamedCount % 150 === 0) Bun.gc(true);
     }
     summaries.set(rel, extractFetchFileSummary(tree, abs, rel, sf));
   }
 
-  const resolveExportedFn = (
+  /** Follows `exportedName` of `targetRel` through re-exports and `export *` to the file that
+   *  declares it, and returns what `pick` finds there. */
+  const resolveExported = <T>(
     targetRel: string,
     exportedName: string,
+    pick: (summary: FetchFileSummary, name: string) => T | undefined,
     seen = new Set<string>()
-  ): string | undefined => {
+  ): T | undefined => {
     const key = `${targetRel}#${exportedName}`;
     if (seen.has(key)) return undefined;
     seen.add(key);
     const summary = summaries.get(targetRel);
     if (summary === undefined) return undefined;
-    const direct = summary.exportsToFnId.get(exportedName);
+    const direct = pick(summary, exportedName);
     if (direct !== undefined) return direct;
     const re = summary.reexports.get(exportedName);
-    if (re !== undefined) return resolveExportedFn(re.targetRel, re.exportedName, seen);
+    if (re !== undefined) return resolveExported(re.targetRel, re.exportedName, pick, seen);
     for (const star of summary.starExports) {
-      const found = resolveExportedFn(star, exportedName, seen);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
-
-  const resolveExportedConst = (
-    targetRel: string,
-    exportedName: string,
-    seen = new Set<string>()
-  ): UrlExpr | undefined => {
-    const key = `${targetRel}#${exportedName}`;
-    if (seen.has(key)) return undefined;
-    seen.add(key);
-    const summary = summaries.get(targetRel);
-    if (summary === undefined) return undefined;
-    const direct = summary.consts.get(exportedName);
-    if (direct !== undefined) return direct;
-    const re = summary.reexports.get(exportedName);
-    if (re !== undefined) return resolveExportedConst(re.targetRel, re.exportedName, seen);
-    for (const star of summary.starExports) {
-      const found = resolveExportedConst(star, exportedName, seen);
+      const found = resolveExported(star, exportedName, pick, seen);
       if (found !== undefined) return found;
     }
     return undefined;
@@ -1124,7 +1029,9 @@ function scanFetchToDispatch(tree: CensusTree): {
   const resolveCalleeFnIds = (ref: CalleeRef): readonly string[] => {
     if (ref.kind === "local") return [ref.fnId];
     if (ref.kind === "imported") {
-      const id = resolveExportedFn(ref.targetRel, ref.exportedName);
+      const id = resolveExported(ref.targetRel, ref.exportedName, (s, name) =>
+        s.exportsToFnId.get(name)
+      );
       return id === undefined ? [] : [id];
     }
     return summaries.get(ref.rel)?.methodsByName.get(ref.name) ?? [];
@@ -1244,7 +1151,7 @@ function scanFetchToDispatch(tree: CensusTree): {
         if (seenConsts.has(key)) return { hasAnyLiteral: false, hasDispatch: false };
         const nextConsts = new Set(seenConsts);
         nextConsts.add(key);
-        const target = resolveExportedConst(expr.rel, expr.name);
+        const target = resolveExported(expr.rel, expr.name, (s, name) => s.consts.get(name));
         if (target === undefined) return { hasAnyLiteral: false, hasDispatch: false };
         return evalUrl(target, callHops, inlineDepth, seenParams, nextConsts);
       }
@@ -1275,19 +1182,15 @@ function scanFetchToDispatch(tree: CensusTree): {
         const callers = callsByFnId.get(expr.fnId) ?? [];
         let out: EvalOutcome = { hasAnyLiteral: false, hasDispatch: false };
         for (const callerArgs of callers) {
-          const arg = callerArgs[expr.index];
-          if (arg === undefined) continue;
-          const resolvedArg: UrlExpr =
-            expr.prop === undefined
-              ? arg
-              : arg.kind === "object" && arg.props[expr.prop] !== undefined
-                ? arg.props[expr.prop]
-                : arg.kind === "param" && arg.prop === undefined
-                  ? { fnId: arg.fnId, index: arg.index, kind: "param", prop: expr.prop }
-                  : { kind: "unknown" };
           out = mergeOutcome(
             out,
-            evalUrl(resolvedArg, callHops + 1, inlineDepth, nextParams, seenConsts)
+            evalUrl(
+              substituteParams(expr, expr.fnId, callerArgs),
+              callHops + 1,
+              inlineDepth,
+              nextParams,
+              seenConsts
+            )
           );
           if (out.hasDispatch) return out;
         }
@@ -1524,7 +1427,7 @@ function scanApiSingletonImports(tree: CensusTree): CensusHit[] {
   const hits: CensusHit[] = [];
   for (const { abs, rel, sf } of tree.productionFiles) {
     if (rel === clientRel) continue;
-    if (fileCallsDefineWriteKind(sf)) continue;
+    const fileHits: CensusHit[] = [];
     for (const stmt of sf.statements) {
       if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteralLike(stmt.moduleSpecifier)) continue;
       if (stmt.importClause?.isTypeOnly === true) continue;
@@ -1533,11 +1436,13 @@ function scanApiSingletonImports(tree: CensusTree): CensusHit[] {
       if (nb !== undefined && ts.isNamedImports(nb)) {
         for (const el of nb.elements) {
           if (!el.isTypeOnly && (el.propertyName ?? el.name).text === "api") {
-            hits.push({ file: rel, line: lineOf(sf, el), symbol: "api" });
+            fileHits.push({ file: rel, line: lineOf(sf, el), symbol: "api" });
           }
         }
       }
     }
+    // A write-kind module may import `api`; the walk that finds one runs only behind an import.
+    if (fileHits.length > 0 && !fileCallsDefineWriteKind(sf)) hits.push(...fileHits);
   }
   return sortHits(hits);
 }
@@ -1753,8 +1658,7 @@ function scanEventHeadReads(tree: CensusTree): CensusHit[] {
       } else if (
         ts.isBindingElement(node) &&
         node.parent !== undefined &&
-        ts.isObjectBindingPattern(node.parent) &&
-        !isInsideTypeContext(node)
+        ts.isObjectBindingPattern(node.parent)
       ) {
         const keyName =
           node.propertyName !== undefined
@@ -1764,7 +1668,8 @@ function scanEventHeadReads(tree: CensusTree): CensusHit[] {
             : ts.isIdentifier(node.name)
               ? node.name.text
               : undefined;
-        if (keyName === "event_head") {
+        // The key is compared first: the type-context test walks every ancestor.
+        if (keyName === "event_head" && !isInsideTypeContext(node)) {
           hits.push({ file: rel, line: lineOf(sf, node), symbol: "{ event_head }" });
         }
       }
@@ -1798,7 +1703,7 @@ function scanSharedWorker(tree: CensusTree): CensusHit[] {
           parent !== undefined &&
           ts.isPropertyAccessExpression(parent) &&
           parent.name === node &&
-          !(ts.isIdentifier(parent.expression) && FETCH_GLOBALS[parent.expression.text] === true);
+          !(ts.isIdentifier(parent.expression) && GLOBAL_OBJECTS[parent.expression.text] === true);
         if (!isDeclarationName && !isUnrelatedMember) {
           hits.push({
             file: rel,
@@ -1917,26 +1822,24 @@ function findObjectLiteralReturnedBy(
   return found;
 }
 
+/** The first Dispatch route `node` reaches: a client method's route, a route literal, or one in a
+ *  local helper it calls (up to two hops). */
 function extractRouteFromSubtree(
   checker: ts.TypeChecker,
   node: ts.Node,
   clientRoutes: ReadonlyMap<string, string>,
   depth = 0,
   seen = new Set<ts.Node>()
-): { route?: string; method?: string } {
-  if (seen.has(node)) return {};
+): string | undefined {
+  if (seen.has(node)) return undefined;
   seen.add(node);
-  let result: { route?: string; method?: string } = {};
+  let route: string | undefined;
   const visit = (n: ts.Node): void => {
-    if (result.route !== undefined) return;
+    if (route !== undefined) return;
     if (ts.isCallExpression(n)) {
       if (ts.isPropertyAccessExpression(n.expression)) {
-        const mName = n.expression.name.text;
-        const route = clientRoutes.get(mName);
-        if (route !== undefined) {
-          result = { method: mName, route };
-          return;
-        }
+        route = clientRoutes.get(n.expression.name.text);
+        if (route !== undefined) return;
       } else if (ts.isIdentifier(n.expression) && depth < 2) {
         const decl = resolveIdentifierDecl(checker, n.expression);
         if (
@@ -1944,24 +1847,21 @@ function extractRouteFromSubtree(
           !decl.getSourceFile().isDeclarationFile &&
           !decl.getSourceFile().fileName.includes("/node_modules/")
         ) {
-          const inner = extractRouteFromSubtree(checker, decl, clientRoutes, depth + 1, seen);
-          if (inner.route !== undefined) {
-            result = inner;
-            return;
-          }
+          route = extractRouteFromSubtree(checker, decl, clientRoutes, depth + 1, seen);
+          if (route !== undefined) return;
         }
       }
     }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n)) {
       if (n.text.startsWith("/api/") || n.text.startsWith("/auth/")) {
-        result = { route: n.text };
+        route = n.text;
         return;
       }
     }
     ts.forEachChild(n, visit);
   };
   visit(node);
-  return result;
+  return route;
 }
 
 function hasGithubMeta(obj: ts.ObjectLiteralExpression): boolean {
@@ -1993,7 +1893,7 @@ function extractRouteFromQueryObject(
   obj: ts.ObjectLiteralExpression,
   clientRoutes: ReadonlyMap<string, string>,
   depth = 0
-): { route?: string; method?: string; isGithub: boolean } {
+): { route?: string; isGithub: boolean } {
   let isGithub = hasGithubMeta(obj);
 
   // Check direct `queryFn` property first.
@@ -2003,12 +1903,9 @@ function extractRouteFromQueryObject(
       ts.isIdentifier(prop.name) &&
       prop.name.text === "queryFn"
     ) {
-      const found = extractRouteFromSubtree(checker, prop.initializer, clientRoutes);
-      if (found.route !== undefined) {
-        return {
-          ...found,
-          isGithub: isGithub || found.route.startsWith("/api/github/"),
-        };
+      const route = extractRouteFromSubtree(checker, prop.initializer, clientRoutes);
+      if (route !== undefined) {
+        return { isGithub: isGithub || route.startsWith("/api/github/"), route };
       }
     }
     if (
@@ -2016,12 +1913,9 @@ function extractRouteFromQueryObject(
       ts.isIdentifier(prop.name) &&
       prop.name.text === "queryFn"
     ) {
-      const found = extractRouteFromSubtree(checker, prop, clientRoutes);
-      if (found.route !== undefined) {
-        return {
-          ...found,
-          isGithub: isGithub || found.route.startsWith("/api/github/"),
-        };
+      const route = extractRouteFromSubtree(checker, prop, clientRoutes);
+      if (route !== undefined) {
+        return { isGithub: isGithub || route.startsWith("/api/github/"), route };
       }
     }
   }
@@ -2061,7 +1955,7 @@ function isTimerCall(node: ts.CallExpression): string | undefined {
     ts.isPropertyAccessExpression(callee) &&
     (callee.name.text === "setInterval" || callee.name.text === "setTimeout") &&
     ts.isIdentifier(callee.expression) &&
-    FETCH_GLOBALS[callee.expression.text] === true
+    GLOBAL_OBJECTS[callee.expression.text] === true
   ) {
     return callee.name.text;
   }
@@ -2222,6 +2116,25 @@ function scanTimerReads(tree: CensusTree): CensusHit[] {
     findSpreads(sf);
   }
 
+  /** The objects that spread the variable `obj` is the value of, or undefined when `obj` is no
+   *  variable's value or nothing spreads it. */
+  const spreadConsumersOf = (obj: ts.ObjectLiteralExpression) => {
+    let holder: ts.Node | undefined = obj.parent;
+    while (
+      holder !== undefined &&
+      (ts.isAsExpression(holder) ||
+        ts.isSatisfiesExpression(holder) ||
+        ts.isParenthesizedExpression(holder))
+    ) {
+      holder = holder.parent;
+    }
+    if (holder === undefined || !ts.isVariableDeclaration(holder)) return undefined;
+    const consumers = spreadsByDecl.get(holder);
+    return consumers !== undefined && consumers.length > 0 ? consumers : undefined;
+  };
+  const refetchSymbol = (isGithub: boolean, route: string | undefined): string =>
+    `refetchInterval${isGithub ? " [GitHub]" : ""} ${route ?? "<unknown-route>"}`;
+
   for (const { rel, sf } of tree.productionFiles) {
     const visit = (node: ts.Node): void => {
       // Part A: `refetchInterval` property in an object literal.
@@ -2233,48 +2146,23 @@ function scanTimerReads(tree: CensusTree): CensusHit[] {
         node.parent !== undefined &&
         ts.isObjectLiteralExpression(node.parent)
       ) {
-        const obj = node.parent;
-        const direct = extractRouteFromQueryObject(tree.checker, obj, clientRoutes);
-
-        // If this `refetchInterval` sits on a shared config variable (like `GITHUB`) with no
-        // direct queryFn, report each spread consumer with its own route.
-        let handledViaConsumers = false;
-        if (direct.route === undefined) {
-          let holder: ts.Node | undefined = obj.parent;
-          while (
-            holder !== undefined &&
-            (ts.isAsExpression(holder) ||
-              ts.isSatisfiesExpression(holder) ||
-              ts.isParenthesizedExpression(holder))
-          ) {
-            holder = holder.parent;
-          }
-          if (holder !== undefined && ts.isVariableDeclaration(holder)) {
-            const consumers = spreadsByDecl.get(holder);
-            if (consumers !== undefined && consumers.length > 0) {
-              handledViaConsumers = true;
-              for (const consumer of consumers) {
-                const cInfo = extractRouteFromQueryObject(tree.checker, consumer.obj, clientRoutes);
-                const isGh = direct.isGithub || cInfo.isGithub;
-                const tag = isGh ? " [GitHub]" : "";
-                const routeText = cInfo.route ?? "<unknown-route>";
-                hits.push({
-                  file: consumer.rel,
-                  line: lineOf(consumer.sf, consumer.obj),
-                  symbol: `refetchInterval${tag} ${routeText}`,
-                });
-              }
-            }
-          }
-        }
-
-        if (!handledViaConsumers) {
-          const tag = direct.isGithub ? " [GitHub]" : "";
-          const routeText = direct.route ?? "<unknown-route>";
+        const direct = extractRouteFromQueryObject(tree.checker, node.parent, clientRoutes);
+        // A `refetchInterval` on a shared config variable (like `GITHUB`) with no queryFn of its
+        // own is listed at each object that spreads it, with that object's route.
+        const consumers = direct.route === undefined ? spreadConsumersOf(node.parent) : undefined;
+        if (consumers === undefined) {
           hits.push({
             file: rel,
             line: lineOf(sf, node),
-            symbol: `refetchInterval${tag} ${routeText}`,
+            symbol: refetchSymbol(direct.isGithub, direct.route),
+          });
+        }
+        for (const consumer of consumers ?? []) {
+          const info = extractRouteFromQueryObject(tree.checker, consumer.obj, clientRoutes);
+          hits.push({
+            file: consumer.rel,
+            line: lineOf(consumer.sf, consumer.obj),
+            symbol: refetchSymbol(direct.isGithub || info.isGithub, info.route),
           });
         }
       }

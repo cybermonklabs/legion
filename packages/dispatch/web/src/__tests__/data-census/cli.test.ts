@@ -1,11 +1,48 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { runCensus } from "../../../scripts/data-census/kinds";
-import { formatReport, parseCliArgs } from "../../../scripts/data-census/main";
+import { formatReport, parseCliArgs, runCli, USAGE } from "../../../scripts/data-census/main";
+import { quietConsoleError } from "../act-warnings";
 import { createVirtualTree } from "./virtual-tree";
 
+const scratch = temporaryDirectories("data-census-cli");
+
+/** Runs the command and returns its exit code with what it printed to stdout. */
+async function runPrinting(
+  argv: readonly string[],
+  packageDir: string
+): Promise<{ readonly code: number; readonly out: string }> {
+  const printed = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const code = await runCli(argv, packageDir);
+    return { code, out: printed.mock.calls.map((call) => call.join(" ")).join("\n") };
+  } finally {
+    printed.mockRestore();
+  }
+}
+
+/** Writes a package of one production file at `root/packages/dispatch`, beside a
+ *  `packages/contracts/schemas` holding the OpenAPI documents `openapi` names, and returns the
+ *  package's directory. */
+function writePackage(root: string, openapi: Readonly<Record<string, string>>): string {
+  const packageDir = join(root, "packages/dispatch");
+  mkdirSync(join(packageDir, "web/src"), { recursive: true });
+  writeFileSync(
+    join(packageDir, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { noLib: true, types: [] }, include: ["web/src"] })
+  );
+  writeFileSync(join(packageDir, "web/src/main.tsx"), "export const ok = 1;\n");
+  const schemas = join(root, "packages/contracts/schemas");
+  mkdirSync(schemas, { recursive: true });
+  for (const [name, text] of Object.entries(openapi)) writeFileSync(join(schemas, name), text);
+  return packageDir;
+}
+
 describe("data census CLI arguments and formatting", () => {
-  test("parseCliArgs requires --group wire|reads and rejects unknown flags or groups with exit 2", () => {
+  test("parseCliArgs requires --group wire|reads and refuses unknown flags or groups, which runCli prints with the usage and exits 2", async () => {
     expect(parseCliArgs(["--group", "wire"])).toEqual({
       ok: true,
       options: { against: undefined, baseline: false, group: "wire", json: false },
@@ -23,6 +60,12 @@ describe("data census CLI arguments and formatting", () => {
     expect(badFlag.ok).toBe(false);
     const missingAgainst = parseCliArgs(["--group", "wire", "--against"]);
     expect(missingAgainst.ok).toBe(false);
+
+    const errors = quietConsoleError();
+    expect(await runCli(["--group", "other"])).toBe(2);
+    const printed = errors.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(printed).toContain('error: invalid --group "other"');
+    expect(printed).toContain(USAGE);
   });
 
   test("formatReport prints file count, hits with file/line/symbol, count lines, inventory, and exits 1 when a breach is above 0", () => {
@@ -38,7 +81,7 @@ describe("data census CLI arguments and formatting", () => {
       },
     });
     const census = runCensus(tree, "wire");
-    const report = formatReport(census, { baseline: false, json: false });
+    const report = formatReport(census, { json: false });
 
     expect(report.exitCode).toBe(1);
     const text = report.lines.join("\n");
@@ -56,43 +99,22 @@ describe("data census CLI arguments and formatting", () => {
     const tree = createVirtualTree({
       files: {
         "web/src/main.tsx": `
-          import { api } from "./api/client";
-          export const q = { queryFn: () => api.listAgents(), refetchInterval: 15_000 };
-        `,
-        "web/src/api/client.ts": `
-          class DispatchApiClient {
-            private read(path: string) { return Promise.resolve(path); }
-            listAgents() { return this.read("/api/v1/agents"); }
-          }
-          export const api = new DispatchApiClient();
-        `,
-      },
-    });
-    // Wait: main.tsx imports api from client.ts, which IS an api-singleton-import breach.
-    // Put timer-read without api-singleton-import by calling setInterval with queryClient.fetchQuery:
-    const cleanTree = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `
           export function poll(queryClient: { fetchQuery: () => void }) {
             return setInterval(() => queryClient.fetchQuery(), 15_000);
           }
         `,
       },
     });
-    const census = runCensus(cleanTree, "reads");
-    const report = formatReport(census, { baseline: false, json: false });
+    const census = runCensus(tree, "reads");
+    const report = formatReport(census, { json: false });
     expect(census.counts["timer-read"]).toBe(1);
     expect(report.exitCode).toBe(0);
     expect(report.lines.join("\n")).toContain("count timer-read 1");
-    expect(tree.productionFiles.length).toBe(2);
   });
 
   test("formatReport prints UNKNOWN and exits 2 when no files were read or an import is unresolved", () => {
     const emptyTree = createVirtualTree({ files: {} });
-    const emptyReport = formatReport(runCensus(emptyTree, "wire"), {
-      baseline: false,
-      json: false,
-    });
+    const emptyReport = formatReport(runCensus(emptyTree, "wire"), { json: false });
     expect(emptyReport.exitCode).toBe(2);
     expect(emptyReport.lines.join("\n")).toContain("UNKNOWN");
 
@@ -101,11 +123,45 @@ describe("data census CLI arguments and formatting", () => {
         "web/src/main.tsx": `import { x } from "./missing"; export const y = x;`,
       },
     });
-    const brokenReport = formatReport(runCensus(brokenTree, "wire"), {
-      baseline: false,
-      json: false,
-    });
+    const brokenReport = formatReport(runCensus(brokenTree, "wire"), { json: false });
     expect(brokenReport.exitCode).toBe(2);
     expect(brokenReport.lines.join("\n")).toContain("UNKNOWN");
+  });
+
+  test("runCli prints UNKNOWN and exits 2, before it builds anything, when the baseline file cannot be read", async () => {
+    const { code, out } = await runPrinting(["--group", "wire", "--baseline"], scratch());
+
+    expect(code).toBe(2);
+    expect(out).toContain("UNKNOWN: data census (wire) could not complete");
+    expect(out).toContain("web/src/api/data-census-baseline.json");
+    expect(out).not.toContain("no TypeScript files found");
+  });
+
+  test("runCli prints UNKNOWN and exits 2 when an OpenAPI document is missing, does not parse or is not an object, rather than counting hand-written-wire-type 0", async () => {
+    const unread = await runPrinting(
+      ["--group", "wire"],
+      writePackage(scratch(), { "dispatch-openapi.json": "{ not json" })
+    );
+    expect(unread.code).toBe(2);
+    expect(unread.out).toContain("UNKNOWN: data census (wire) could not complete");
+    expect(unread.out).toMatch(/cannot read OpenAPI document \S*\/dispatch-openapi\.json: /);
+    expect(unread.out).toMatch(/cannot read OpenAPI document \S*\/dispatch-openapi-v2\.json: /);
+    expect(unread.out).not.toContain("count hand-written-wire-type");
+
+    const notObject = await runPrinting(
+      ["--group", "wire"],
+      writePackage(scratch(), { "dispatch-openapi-v2.json": "null", "dispatch-openapi.json": "{}" })
+    );
+    expect(notObject.code).toBe(2);
+    expect(notObject.out).toMatch(
+      /OpenAPI document \S*\/dispatch-openapi-v2\.json is not a JSON object/
+    );
+
+    const read = await runPrinting(
+      ["--group", "wire"],
+      writePackage(scratch(), { "dispatch-openapi-v2.json": "{}", "dispatch-openapi.json": "{}" })
+    );
+    expect(read.code).toBe(0);
+    expect(read.out).toContain("count hand-written-wire-type 0");
   });
 });

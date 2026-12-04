@@ -61,7 +61,7 @@ describe("data census reachability and file boundaries", () => {
     expect(wire.counts["assertion-of-any-or-unknown"]).toBe(0);
   });
 
-  test("D3: files outside packages/dispatch are resolved by the program and not counted", () => {
+  test("files outside packages/dispatch are resolved by the program and not counted", () => {
     const tree = createVirtualTree({
       files: {
         "/virtual/packages/contracts/src/index.ts": `

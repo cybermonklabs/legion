@@ -28,7 +28,7 @@ const EXPECTED_READS_KINDS = [
 ] as const;
 
 describe("data census kinds inventory", () => {
-  test("every kind id equals the plan's nineteen kinds, each in one group", () => {
+  test("the wire group holds its twelve kinds and the reads group its seven, in order, each id once", () => {
     const wire = kindsForGroup("wire").map((k) => k.id);
     const reads = kindsForGroup("reads").map((k) => k.id);
 

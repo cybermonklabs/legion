@@ -1,17 +1,14 @@
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import * as ts from "typescript";
 
 import {
   buildCensusTreeFromFiles,
   type CensusTree,
+  isSkippedPackagePath,
   type OpenApiDocument,
 } from "../../../scripts/data-census/program";
 
 const VIRTUAL_ROOT = "/virtual/packages/dispatch";
-const REAL_TS_LIB_DIR = dirname(ts.getDefaultLibFilePath({ target: ts.ScriptTarget.ES2022 }));
-
-/** Shared cached lib `SourceFile`s so virtual test programs never re-parse TypeScript's lib set. */
-const libSourceCache = new Map<string, ts.SourceFile>();
 
 /** Minimal ambient lib covering Promise, Array, Record, Partial, JSON, fetch, setTimeout,
  *  setInterval, SharedWorker, URL, Response, window, globalThis, self, and Bun. Keeping virtual
@@ -93,34 +90,15 @@ declare var globalThis: WindowLike;
 declare var Bun: { fetch: typeof fetch };
 `;
 
-function cachedLibSource(
-  fileName: string,
-  languageVersion: ts.ScriptTarget | ts.CreateSourceFileOptions
-): ts.SourceFile | undefined {
-  if (fileName === MINIMAL_LIB_PATH) {
-    let sf = libSourceCache.get(fileName);
-    if (sf === undefined) {
-      sf = ts.createSourceFile(fileName, MINIMAL_LIB_TEXT, languageVersion, true, ts.ScriptKind.TS);
-      libSourceCache.set(fileName, sf);
-    }
-    return sf;
-  }
-  const realPath = join(REAL_TS_LIB_DIR, fileName.replace(/^.*\//, ""));
-  let sf = libSourceCache.get(realPath);
-  if (sf !== undefined) return sf;
-  const text = ts.sys.readFile(realPath);
-  if (text === undefined) return undefined;
-  sf = ts.createSourceFile(realPath, text, languageVersion, true, ts.ScriptKind.TS);
-  libSourceCache.set(realPath, sf);
-  return sf;
-}
+/** The minimal lib's one `SourceFile`, parsed once and shared by every virtual program. */
+let minimalLibSource: ts.SourceFile | undefined;
 
 export interface VirtualTreeOptions {
   /** Files under `/virtual/packages/dispatch`, keyed by relative path (e.g. `"web/src/main.tsx"`),
    *  or absolute paths outside `packages/dispatch` (starting with `"/"`, e.g.
    *  `"/virtual/packages/contracts/src/index.ts"`). */
   readonly files: Readonly<Record<string, string>>;
-  /** Optional `tsconfig.json` `include` globs; defaults to the real package's include list. */
+  /** The OpenAPI documents `hand-written-wire-type` matches against; none by default. */
   readonly openapiDocs?: readonly OpenApiDocument[];
   /** Non-TS files that exist in the virtual package (e.g. `web/src/api/hand-written-shapes.md`). */
   readonly extraExistingFiles?: readonly string[];
@@ -137,9 +115,7 @@ export function createVirtualTree(options: VirtualTreeOptions): CensusTree {
     existingFiles.add(abs);
     if (
       abs.startsWith(`${VIRTUAL_ROOT}/`) &&
-      !abs.includes("/node_modules/") &&
-      !abs.startsWith(`${VIRTUAL_ROOT}/web/dist/`) &&
-      !abs.startsWith(`${VIRTUAL_ROOT}/web/dist-b/`) &&
+      !isSkippedPackagePath(VIRTUAL_ROOT, abs) &&
       /\.tsx?$/.test(abs) &&
       !abs.endsWith(".d.ts")
     ) {
@@ -174,8 +150,16 @@ export function createVirtualTree(options: VirtualTreeOptions): CensusTree {
     getNewLine: () => "\n",
     getSourceFile: (fileName, languageVersion) => {
       const normalized = resolve(fileName);
-      if (normalized === MINIMAL_LIB_PATH)
-        return cachedLibSource(MINIMAL_LIB_PATH, languageVersion);
+      if (normalized === MINIMAL_LIB_PATH) {
+        minimalLibSource ??= ts.createSourceFile(
+          MINIMAL_LIB_PATH,
+          MINIMAL_LIB_TEXT,
+          languageVersion,
+          true,
+          ts.ScriptKind.TS
+        );
+        return minimalLibSource;
+      }
       const text = fileMap.get(normalized);
       if (text === undefined) return undefined;
       return ts.createSourceFile(
@@ -207,5 +191,3 @@ export function createVirtualTree(options: VirtualTreeOptions): CensusTree {
     readFile: (abs) => fileMap.get(resolve(abs)),
   });
 }
-
-export { VIRTUAL_ROOT };

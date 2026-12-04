@@ -11,7 +11,7 @@ import {
   type CensusResult,
   runCensus,
 } from "../../scripts/data-census/kinds";
-import { buildCensusTree, type CensusTree } from "../../scripts/data-census/program";
+import { buildCensusTree } from "../../scripts/data-census/program";
 
 function formatHits(hits: readonly CensusHit[]): string {
   if (hits.length === 0) return "  (no hits)";
@@ -19,21 +19,21 @@ function formatHits(hits: readonly CensusHit[]): string {
 }
 
 describe("data census baseline", () => {
-  let tree: CensusTree;
   let wire: CensusResult;
   let reads: CensusResult;
   let baseline: BaselineFile;
 
   beforeAll(() => {
-    tree = buildCensusTree();
+    // The program stays local, so it can be collected once both groups have their results.
+    const tree = buildCensusTree();
     wire = runCensus(tree, "wire");
     reads = runCensus(tree, "reads");
     baseline = readBaselineFile();
   });
 
   test("the census reads production files with no unresolved imports", () => {
-    expect(tree.productionFiles.length).toBeGreaterThan(0);
-    expect(tree.unknownReasons).toEqual([]);
+    expect(wire.productionFilesCount).toBeGreaterThan(0);
+    expect(wire.unknownReasons).toEqual([]);
   });
 
   test("the baseline file matches the census kinds and states that values only go down", () => {

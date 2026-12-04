@@ -269,6 +269,36 @@ describe("wire kinds", () => {
     expect(result.fetchUrlNotRead.length).toBe(1);
   });
 
+  test("fetch-to-dispatch gives an unnamed callback a scope of its own: its parameters trace to neither the enclosing function's callers nor an outer binding of the same name, and its returns are not the enclosing function's", () => {
+    const tree = createVirtualTree({
+      files: {
+        "web/src/main.tsx": `
+          const xs: string[] = [];
+          function f(x: string) {
+            xs.map((u) => fetch(u));
+            return x;
+          }
+          export const called = f("/api/v1/x");
+
+          const url = "/api/v1/x";
+          export const shadowed = xs.map((url) => fetch(url));
+
+          function routeOf(ids: string[]) {
+            ids.map((id) => {
+              return "/api/v1/" + id;
+            });
+            return "https://example.test/healthz";
+          }
+          export const viaReturn = () => fetch(routeOf([]));
+        `,
+      },
+    });
+
+    const result = runCensus(tree, "wire");
+    expect(result.hits["fetch-to-dispatch"]).toEqual([]);
+    expect(result.fetchUrlNotRead.map((h) => h.symbol)).toEqual(["fetch(u)", "fetch(url)"]);
+  });
+
   test("client-route-method counts public non-send methods of DispatchApiClient", () => {
     const tree = createVirtualTree({
       files: {

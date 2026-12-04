@@ -1,9 +1,11 @@
 import {
   type AgainstRunResult,
   type BaselineComparison,
+  baselineFilePath,
   compareWithBaseline,
   readBaselineFile,
   runAgainstRef,
+  verifyRef,
 } from "./against";
 import { type CensusGroup, type CensusResult, kindsForGroup, runCensus } from "./kinds";
 import { buildCensusTree, DEFAULT_PACKAGE_DIR } from "./program";
@@ -71,8 +73,9 @@ export function parseCliArgs(argv: readonly string[]): ParseCliResult {
 }
 
 export interface FormatReportOptions {
-  readonly baseline: boolean;
   readonly json: boolean;
+  /** Set under `--baseline`. With it, or with `againstResult`, the exit code reads the
+   *  comparisons instead of the breach counts. */
   readonly baselineComparison?: BaselineComparison;
   readonly againstResult?: AgainstRunResult;
 }
@@ -80,6 +83,27 @@ export interface FormatReportOptions {
 export interface FormattedReport {
   readonly lines: readonly string[];
   readonly exitCode: 0 | 1 | 2;
+}
+
+/** The report of a census that could not complete, with each reason it could not. */
+function unknownReport(
+  group: CensusGroup,
+  json: boolean,
+  unknownReasons: readonly string[]
+): FormattedReport {
+  if (json) {
+    return {
+      exitCode: 2,
+      lines: [JSON.stringify({ group, status: "UNKNOWN", unknownReasons }, null, 2)],
+    };
+  }
+  return {
+    exitCode: 2,
+    lines: [
+      `UNKNOWN: data census (${group}) could not complete`,
+      ...unknownReasons.map((r) => `  ${r}`),
+    ],
+  };
 }
 
 export function formatReport(result: CensusResult, options: FormatReportOptions): FormattedReport {
@@ -98,29 +122,7 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
   }
 
   if (unknownReasons.length > 0) {
-    if (options.json) {
-      return {
-        exitCode: 2,
-        lines: [
-          JSON.stringify(
-            {
-              group: result.group,
-              status: "UNKNOWN",
-              unknownReasons,
-            },
-            null,
-            2
-          ),
-        ],
-      };
-    }
-    return {
-      exitCode: 2,
-      lines: [
-        `UNKNOWN: data census (${result.group}) could not complete`,
-        ...unknownReasons.map((r) => `  ${r}`),
-      ],
-    };
+    return unknownReport(result.group, options.json, unknownReasons);
   }
 
   const kinds = kindsForGroup(result.group);
@@ -128,14 +130,12 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
   const inventoryKinds = kinds.filter((k) => k.role === "inventory");
   const hasBreachAboveZero = breachKinds.some((k) => (result.counts[k.id] ?? 0) > 0);
   const baselineFailed =
-    options.baseline &&
-    options.baselineComparison !== undefined &&
-    !options.baselineComparison.passesBaselineFlag;
+    options.baselineComparison !== undefined && !options.baselineComparison.passesBaselineFlag;
   const againstFailed =
     options.againstResult !== undefined && options.againstResult.comparison.raised.length > 0;
 
   let exitCode: 0 | 1;
-  if (options.baseline || options.againstResult !== undefined) {
+  if (options.baselineComparison !== undefined || options.againstResult !== undefined) {
     exitCode = baselineFailed || againstFailed ? 1 : 0;
   } else {
     exitCode = hasBreachAboveZero ? 1 : 0;
@@ -207,12 +207,12 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
   }
 
   // Baseline comparison details (when `--baseline`).
-  if (options.baseline && options.baselineComparison !== undefined) {
-    for (const entry of options.baselineComparison.above) {
-      lines.push(
-        `baseline exceeded: ${entry.kind} count=${entry.count} baseline=${entry.baseline}`
-      );
-    }
+  for (const entry of options.baselineComparison?.above ?? []) {
+    lines.push(
+      entry.baseline === undefined
+        ? `baseline exceeded: ${entry.kind} count=${entry.count} (missing from baseline)`
+        : `baseline exceeded: ${entry.kind} count=${entry.count} baseline=${entry.baseline}`
+    );
   }
 
   // `--against <ref>` output.
@@ -231,24 +231,17 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
   return { exitCode, lines };
 }
 
-export function runCli(argv: readonly string[], packageDir = DEFAULT_PACKAGE_DIR): number {
-  const parsed = parseCliArgs(argv);
-  if (!parsed.ok) {
-    console.error(`error: ${parsed.error}\n${USAGE}`);
-    return 2;
-  }
-  const { options } = parsed;
-
-  let headResult: CensusResult;
-  {
-    const tree = buildCensusTree(packageDir);
-    headResult = runCensus(tree, options.group);
-  }
-
+/** Runs the census `options` asks for. Throws when it cannot: a baseline file that cannot be
+ *  read, a ref git cannot resolve, a tsconfig that does not parse, or a failed `--against` step. */
+async function runCensusFor(options: CliOptions, packageDir: string): Promise<FormattedReport> {
+  // What fails cheaply is read before the typed build of the whole package.
   const headBaseline =
     options.baseline || options.against !== undefined
-      ? readBaselineFile(`${packageDir}/web/src/api/data-census-baseline.json`)
+      ? readBaselineFile(baselineFilePath(packageDir))
       : undefined;
+  if (options.against !== undefined) verifyRef(options.against, packageDir);
+
+  const headResult = runCensus(buildCensusTree(packageDir), options.group);
 
   const baselineComparison =
     options.baseline && headBaseline !== undefined
@@ -257,20 +250,35 @@ export function runCli(argv: readonly string[], packageDir = DEFAULT_PACKAGE_DIR
 
   let againstResult: AgainstRunResult | undefined;
   if (options.against !== undefined && headBaseline !== undefined) {
-    // Allow GC of the head TypeScript program before building the ref checkout's program,
-    // so peak memory stays well below 2 GiB even during `--against`.
-    if (typeof Bun !== "undefined" && typeof Bun.gc === "function") {
-      Bun.gc(true);
-    }
-    againstResult = runAgainstRef(options.against, options.group, headBaseline, packageDir);
+    // Let the head's TypeScript program go before the ref checkout's program is built, so peak
+    // memory stays well below 2 GiB even during `--against`.
+    Bun.gc(true);
+    againstResult = await runAgainstRef(options.against, options.group, headBaseline, packageDir);
   }
 
-  const report = formatReport(headResult, {
-    againstResult,
-    baseline: options.baseline,
-    baselineComparison,
-    json: options.json,
-  });
+  return formatReport(headResult, { againstResult, baselineComparison, json: options.json });
+}
+
+/** Runs the command and returns its exit code: 2 for invalid arguments (with `error:` and the
+ *  usage) or a census that could not complete (`UNKNOWN`), else what `formatReport` decides. */
+export async function runCli(
+  argv: readonly string[],
+  packageDir = DEFAULT_PACKAGE_DIR
+): Promise<number> {
+  const parsed = parseCliArgs(argv);
+  if (!parsed.ok) {
+    console.error(`error: ${parsed.error}\n${USAGE}`);
+    return 2;
+  }
+  const { options } = parsed;
+
+  let report: FormattedReport;
+  try {
+    report = await runCensusFor(options, packageDir);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    report = unknownReport(options.group, options.json, [message]);
+  }
   for (const line of report.lines) {
     console.log(line);
   }
@@ -278,5 +286,5 @@ export function runCli(argv: readonly string[], packageDir = DEFAULT_PACKAGE_DIR
 }
 
 if (import.meta.main) {
-  process.exitCode = runCli(process.argv.slice(2));
+  process.exitCode = await runCli(process.argv.slice(2));
 }
