@@ -1951,16 +1951,16 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	var gates map[record.DesignStep]record.DesignGate
-	var pr *record.PullRequest
+	var pulls []record.PullRequest
 	var err error
 	if orphan {
 		gates, err = a.store.GatesOf(ctx, tx, oldTree)
 		if err != nil {
 			return fmt.Errorf("read gate of re-admitted orphan %s: %w", stored.Key, err)
 		}
-		pr, err = a.store.PullRequest(ctx, tx, stored.Key)
+		pulls, err = a.store.TaskPullRequests(ctx, tx, stored.Key)
 		if err != nil {
-			return fmt.Errorf("read pull request of re-admitted orphan %s: %w", stored.Key, err)
+			return fmt.Errorf("read pull requests of re-admitted orphan %s: %w", stored.Key, err)
 		}
 	}
 	stored.Project = a.project
@@ -2069,7 +2069,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	if orphan {
-		if pr != nil {
+		for _, pr := range pulls {
 			// The carried pull request keeps its CI settlement fence: its Generation is the
 			// listener's generation of the settlement that stands, not the issue's, so a settlement
 			// of its head from before the carry, delivered late or replayed, is as stale after it as
@@ -2077,8 +2077,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
 			// deletes the run's own memory.
 			pr.Run = nil
-			if err := a.store.PutPullRequest(ctx, tx, *pr); err != nil {
-				return fmt.Errorf("carry pull request to re-admitted orphan %s: %w", stored.Key, err)
+			if err := a.store.PutPullRequest(ctx, tx, pr); err != nil {
+				return fmt.Errorf("carry pull request #%d to re-admitted orphan %s: %w", pr.Number, stored.Key, err)
 			}
 		}
 		// The carried run goes on at the step it stood at, so its plan goes with it, each task

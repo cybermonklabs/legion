@@ -1110,7 +1110,7 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 	t.Helper()
 	engine := readsAfter(after)
 	onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, issue.Key)
+		pr, err := engine.store.MergePullRequest(ctx, tx, issue.Key)
 		if err != nil || pr == nil {
 			return err
 		}

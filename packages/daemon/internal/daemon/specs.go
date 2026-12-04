@@ -164,12 +164,9 @@ type specs struct {
 	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
 	// launches work no repository.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
-	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
-	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
-	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
-	// and in a pod's role-init alike. nil for a daemon with no workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	// reviewHead finds the head of the reviewer's task, which its clone must stand at before
+	// launch. Nil for a daemon with no workflow.
+	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -284,7 +281,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
-		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
+		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue, c.Token); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
 		}
 	}
@@ -393,13 +390,31 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now
-// (record.PullRequest's HeadSHA), "" where it records no pull request of the issue, read in a
-// read-only transaction of its own at each reviewer launch, as owningArchitect reads.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
+// reviewHead reads the head of the pull request the reviewer is working on. A reviewer with no
+// delivered task (including a run from before plan rows) reads the merging pull request.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := w.records.PullRequest(ctx, tx, issue)
+		if _, agent, ok := token.Cut(); ok {
+			held, err := w.records.Issue(ctx, tx, issue)
+			if err != nil || held == nil {
+				return err
+			}
+			if step, ok := held.StepOfAgent(agent); ok && step.Task != "" && step.Role == claim.RoleReviewer {
+				pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				for _, pull := range pulls {
+					if pull.Task == step.Task {
+						head = pull.HeadSHA
+						break
+					}
+				}
+				return nil
+			}
+		}
+		pr, err := w.records.MergePullRequestRow(ctx, tx, issue)
 		if err != nil || pr == nil {
 			return err
 		}
@@ -803,25 +818,19 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		"Your issue's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
-	if corrected.PullRequest == nil {
-		return fragment
+	for _, pr := range corrected.PullRequests {
+		fragment += fmt.Sprintf(" The pull request %s#%d is open on %s. "+
+			"The daemon does not apply GitHub events of that pull request to this issue.",
+			pr.Repo, pr.Number, pr.Repo)
 	}
-	return fragment + " " + fmt.Sprintf("The pull request %s#%d is open on %s. "+
-		"The daemon does not apply GitHub events of that pull request to this issue.",
-		corrected.PullRequest.Repo, corrected.PullRequest.Number, corrected.PullRequest.Repo)
+	return fragment
 }
 
-// RepositoryCorrection is what a correction of an issue's repository left on its record
-// (record.Issue.RepoCorrection: the repository the issue left and the moment the daemon applied
-// that correction) and the pull request that correction left open on a repository the issue has
-// left (PullRequest), where the record holds one. A caller holds a correction or nil, and nil is
-// an issue no correction has reached.
+// RepositoryCorrection is the repository the issue left, the time of the correction, and the
+// open pull requests it left behind. It is absent for an issue no correction has reached.
 type RepositoryCorrection struct {
 	record.RepositoryCorrection
-	// PullRequest is the issue's recorded pull request while it is open on a repository the
-	// issue no longer works, and nil otherwise: no pull request recorded, one that is merged or
-	// closed, or one on the repository the issue works now.
-	PullRequest *LeftPullRequest
+	PullRequests []LeftPullRequest
 }
 
 // LeftPullRequest is an issue's open pull request on a repository the issue has left: the

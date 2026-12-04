@@ -252,7 +252,7 @@ func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !plan.handsTask() {
 		return nil, nil
 	}
-	return e.store.PullRequestRow(ctx, tx, issue.Key)
+	return e.store.MergePullRequestRow(ctx, tx, issue.Key)
 }
 
 // retroStood is issue as it stood in the retro of run: at that generation, in phase.Retro, with no

@@ -1810,7 +1810,18 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		if fact.Role != claim.RoleReviewer {
 			return nil
 		}
-		pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue)
+		issue, err := e.store.Issue(ctx, tx, fact.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		scope, ok, err := e.completionScope(ctx, tx, *issue, fact)
+		if err != nil || !ok {
+			return err
+		}
+		pr, err = e.scopePullRequestRow(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
 	case intake.BasePush:
 		// Asked for inside the walk that records the push, which is the last reader of what
 		// tells a redelivery from a first delivery (basePush).

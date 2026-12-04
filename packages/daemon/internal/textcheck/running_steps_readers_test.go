@@ -41,11 +41,15 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewHead"}: {calls: 1, tests: []string{
+		"TestAReviewersLaunchReadsTheHeadOfItsOwnTask"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{
 		"TestProjectShowsARootsArchitectHandshake", "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
+	{file: "internal/projection/project.go", fn: "taskView"}: {calls: 1, tests: []string{
+		"TestTheStateServesEachTaskOfAnIssue"}},
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
 	{file: "internal/record/design_news.go", fn: "newsRecords"}: {calls: 1, tests: []string{

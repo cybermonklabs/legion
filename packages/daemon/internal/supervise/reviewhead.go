@@ -62,7 +62,7 @@ func (m *Machine) reviewHeadHolds(ctx context.Context) (bool, error) {
 	if m.claim.Role != claim.RoleReviewer || m.deps.ReviewHead == nil {
 		return true, nil
 	}
-	head, err := m.deps.ReviewHead(ctx, m.claim.Issue)
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Token)
 	if err != nil {
 		return false, err
 	}

@@ -1305,7 +1305,7 @@ type Deps struct {
 	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
 	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
 	DeliveryWaits func(c Claim) error
-	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
+	// ReviewHead is the head of the reviewer's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
 	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
 	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
@@ -1313,7 +1313,7 @@ type Deps struct {
 	// process launched at the head this answers, and a process launched at another is replaced
 	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
-	ReviewHead func(ctx context.Context, issue string) (string, error)
+	ReviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.

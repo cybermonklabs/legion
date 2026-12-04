@@ -10,12 +10,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -54,7 +58,7 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewHead: func(_ context.Context, issue string) (string, error) {
+		reviewHead: func(_ context.Context, issue string, _ claim.Token) (string, error) {
 			headsRead = append(headsRead, issue)
 			return head, refuseHead
 		},
@@ -159,11 +163,31 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
+	const token claim.Token = "legion-capture-capture-1-reviewer"
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", token); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", token); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
+	}
+}
+
+func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(42, "legion/CAPTURE-1", "head-a"),
+		openOn(43, "legion/CAPTURE-1.b", "head-b"))
+	w := readRuntime(pool, "", quietLogger())
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.SetStepWait(ctx, tx, "CAPTURE-1", 1, "b", record.StepWaitNone, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const token claim.Token = "legion-capture-capture-1-reviewer-2"
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", token); err != nil || head != "head-b" {
+		t.Fatalf("%s reviews %q, %v; want head-b", token, head, err)
 	}
 }
