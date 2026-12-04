@@ -15,6 +15,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import { answerTargetsStanding } from "../../../__tests__/standing-targets";
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
@@ -721,6 +722,25 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     pass_stands: { answer: "yes" },
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
+  // The screenshot is a picture pinned to its version, which waits on that version's names read,
+  // answered standing (D10); until then it is its reference, which reads CORE-1's summary.
+  const getReferenceTargets = answerTargetsStanding();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "artifact-screenshot",
+        kind: "image",
+        latest_version: 1,
+        name: "screenshot.png",
+        primary: false,
+        slug: "screenshot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
   const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
   try {
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);
@@ -744,9 +764,12 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(
       view.container.querySelectorAll(`[aria-label="${CONTROL_LABELS.copy_command}"]`).length
     ).toBe(commands.length);
-    // The screenshot is drawn as a picture: the opened facts hold an `img` for it. Whether its
-    // bytes load is row 1's to read in the browser (`e2e/issue-page-v.e2e.ts`).
-    expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0);
+    // The screenshot is drawn as a picture: the opened facts hold an `img` for it once its
+    // version's names read answers it standing. Whether its bytes load is row 1's to read in the
+    // browser (`e2e/issue-page-v.e2e.ts`).
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0)
+    );
 
     // The focus leaving it closes what the focus opened.
     act(() => words?.blur());
@@ -787,6 +810,8 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(view.container.querySelectorAll("[data-node-body]").length).toBeGreaterThan(0);
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
   }
 });
 

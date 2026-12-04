@@ -47,7 +47,9 @@ test("a fallback link far down the document opens the artifact's page on a plain
     await openSpec(page, issue.key, "Below the link.");
     const picture = documentEditor(page).locator(`[data-dispatch-doc-picture="${source}"]`);
     await picture.scrollIntoViewIfNeeded();
-    const link = picture.getByRole("link", { name: `${issue.key} notes-md` });
+    // The link reads its target's name once the issue's summary answers, as a reference to it
+    // reads anywhere else (features/doc/picture-view.ts, `fallbackLink`): the document's file name.
+    const link = picture.getByRole("link", { name: "notes.md" });
     await expect(link).toBeInViewport();
     // The reader has not clicked into the text: the first thing they do is click the link.
     await link.click();

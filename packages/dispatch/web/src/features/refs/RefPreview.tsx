@@ -500,7 +500,12 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
     return (
       <>
         <Heading>{artifact === undefined ? shortForm(route) : artifact.name}</Heading>
-        <Body deleted={artifactDeletion} markdown="" source={undefined} tree={undefined} />
+        <Body
+          deleted={artifactDeletion}
+          markdown=""
+          source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
+          tree={undefined}
+        />
       </>
     );
   }

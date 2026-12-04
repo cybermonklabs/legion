@@ -25,6 +25,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { answerTargetsStanding } from "../../__tests__/standing-targets";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastSummary,
@@ -758,6 +759,7 @@ describe("a Dispatch picture on every surface", () => {
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
   let getIssueSummary: Mock<typeof api.getIssueSummary>;
+  let getReferenceTargets: Mock<typeof api.getReferenceTargets>;
   let whoAmI: Mock<typeof api.whoAmI>;
 
   beforeEach(() => {
@@ -766,6 +768,9 @@ describe("a Dispatch picture on every surface", () => {
     // A picture that fell back to its reference resolves it against this issue's summary, which
     // lists no document, rather than reaching the network.
     getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    // The picture pins its version, whose names read it waits on before it draws (D10): Dispatch
+    // answers that version standing.
+    getReferenceTargets = answerTargetsStanding();
     // This page's origin is not the suite's, so the shell's own `/auth/whoami` answer does not
     // resolve against it: the viewer read is answered here at the api client, as it answers
     // signed out - no identity - everywhere else in this suite.
@@ -776,6 +781,7 @@ describe("a Dispatch picture on every surface", () => {
 
   afterEach(() => {
     getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
     whoAmI.mockRestore();
     testWindow.happyDOM.setURL(pageBefore);
   });

@@ -602,11 +602,6 @@ export interface ReferenceReadOptions {
   /** Whether to read the named document's text into `markdown`. The Unfurl card and the hover
    *  card show it; an inline link shows only a title and reads none. */
   readonly text: boolean;
-  /** Whether the reference draws a picture (`DispatchPicture`), whose bytes wait on the names
-   *  read of the version a pinned reference names (`pinnedVersionChecked`). That read then starts
-   *  beside the summary rather than after it, as the editor's picture starts it
-   *  (`watchPicturePath`). Absent for every other surface. */
-  readonly picture?: boolean;
 }
 
 /** Warms every query the hover card will read for route, so a card mounted after the hover
@@ -870,11 +865,9 @@ export function useReferenceData(
   // mark is the artifact's whatever version a link pins. A reference pinned to a version of a live
   // file or image (`@vN`) may also name a deleted version while the file itself is live; the names
   // read answers that version's mark (`gone: true` with `deleted_at` and `deleted_by`) when asked
-  // with the version kept. It is read once the summary names a live file or image, or, for a
-  // picture (`options.picture`), from the start, beside the summary rather than after it, so its
-  // bytes wait on one read and not on two in a row: an answer for a document draws nothing
-  // (`picturePath` draws an image alone), and an artifact the summary then leaves out is read
-  // unpinned as above.
+  // with the version kept. It is read once the summary names a live file or image: an artifact the
+  // summary leaves out is read unpinned as above. A picture pinned to a version reads that
+  // version's names read alone, before any summary (`usePinnedPicture`).
   // Kept fresh by events as the summaries are (`EVENT_FRESH`): `artifact.removed` and
   // `artifact.restored` refresh it.
   const absentArtifact =
@@ -888,13 +881,7 @@ export function useReferenceData(
       ? (document ?? route)
       : undefined;
   const pinnedLiveFile =
-    artifact === undefined
-      ? options.picture === true && absentArtifact === undefined
-        ? pinnedRoute
-        : undefined
-      : artifact.kind === "doc"
-        ? undefined
-        : pinnedRoute;
+    artifact === undefined || artifact.kind === "doc" ? undefined : pinnedRoute;
   const markReference =
     absentArtifact !== undefined
       ? buildDispatchReference({ ...absentArtifact, version: undefined })
@@ -1438,6 +1425,46 @@ function picturePath(
   return artifact?.kind !== "image" || !version
     ? undefined
     : artifactVersionPath(named.owner, named.slug, version);
+}
+
+/**
+ * The bytes route a picture pinned to a version (`@vN`) draws (`DispatchPicture`): that
+ * version's, once the names read of its address with the version kept (`referenceTargetQuery`,
+ * the read a link to it shares) answers it standing. The browser keeps a version's bytes for a
+ * year (the server's `versionCacheControl`), so this read is what keeps a deleted version's cached
+ * bytes off the page (D10): undefined while it is unread or failed, where it answers the version
+ * gone or carrying a delete's mark, and while it holds an answer that was stale when the picture
+ * began to observe it and has not been fetched since (`heldStale`), which may be from before a
+ * delete. It reads no summary: the version's bytes are drawn whatever the artifact's kind, and
+ * bytes the browser cannot draw fail to load, which the picture reads as its reference. A version
+ * of a conversation's artifact, which no delete marks, is drawn at once with no read. Undefined
+ * for a route that pins no version of an artifact.
+ */
+export function usePinnedPicture(route: DispatchReferenceRoute | undefined): string | undefined {
+  const named = route === undefined ? undefined : referencedArtifact(route);
+  const checked =
+    route !== undefined && named?.version !== undefined && route.kind !== "agent-artifact"
+      ? buildDispatchReference(route)
+      : undefined;
+  const names = useReferenceQuery(
+    checked === undefined ? undefined : { ...referenceTargetQuery(checked), ...EVENT_FRESH }
+  );
+  const staleAtMount = useStaleAtMount(names, checked);
+  if (named?.version === undefined) {
+    return undefined;
+  }
+  if (checked !== undefined) {
+    const target = names?.data?.targets[0];
+    if (
+      names?.data === undefined ||
+      target?.gone === true ||
+      (target?.kind === "artifact" && postDeletion(target) !== null) ||
+      heldStale(staleAtMount, names)
+    ) {
+      return undefined;
+    }
+  }
+  return artifactVersionPath(named.owner, named.slug, named.version);
 }
 
 /** What `watchPicturePath` reports to an editor's picture node view (`doc/picture-view.ts`):

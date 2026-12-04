@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerTargetsStanding } from "../../__tests__/standing-targets";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -1282,7 +1283,10 @@ test("a link whose words hold a mark is one link with its words and marks", asyn
         return documented;
       }
       throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
-    })
+    }),
+    // The link to a picture pins its version, whose names read the picture waits on before it
+    // draws (D10): Dispatch answers that version standing.
+    answerTargetsStanding()
   );
   const client = clientWithIssue();
   client.setQueryData(["issue-summary", "CORE-1"], documented);

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerTargetsStanding } from "../../__tests__/standing-targets";
 import { api } from "../../api/client";
 import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
@@ -192,6 +193,9 @@ test.each(
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     questionsOf(row.questions ?? {})
   );
+  // A picture pinned to a version waits on its version's names read before it draws (D10),
+  // which Dispatch answers standing.
+  const getReferenceTargets = answerTargetsStanding();
   const bodyView = render(
     withQueries(cacheOf(row, server), <MarkdownBody markdown={body} source={source} />)
   );
@@ -208,6 +212,7 @@ test.each(
     getIssueSummary.mockRestore();
     getReferences.mockRestore();
     getReferenceQuestions.mockRestore();
+    getReferenceTargets.mockRestore();
     getArchitecture.mockRestore();
     restoreTitleReads();
   }

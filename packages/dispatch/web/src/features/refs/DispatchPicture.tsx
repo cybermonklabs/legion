@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceTarget } from "./reference-target";
+import { usePinnedPicture, useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
 /** A picture's placeholder in a rendered body, holding the `DispatchPicture` a portal renders
  *  into it: the link the engine's serializer wrote, or the element a surface put in its place
@@ -90,16 +90,17 @@ function BlockPicture({
 
 /**
  * A picture a body embeds, loaded from its version's same-origin bytes route as the reader's
- * browser loads any page resource: the version the source pins, else the artifact's latest, read
- * from the summary its link would read (`useReferenceTarget`'s `picture`), so a source written
- * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
+ * browser loads any page resource: the version the source pins, once the names read of that
+ * version answers it standing (`usePinnedPicture`), else the artifact's latest, read from the
+ * summary its link would read (`useReferenceTarget`'s `picture`), so a source written without
+ * `@vN` shows its newest picture and follows a new version when one is uploaded. Either read
+ * comes before `src`, so a browser cache cannot draw a deleted version or image (D10). `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until the reads it rests on answer the picture live (`useReferenceTarget`'s
- * `picture`: the summary, and for a pinned version its names read), and for a target that is no
- * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a deleted image or version, a version whose bytes fail - it reads as a plain reference to it,
- * its `RefLink`. A failed load is that version's: a newer latest version draws again.
+ * beside its caption. Until that read answers the picture standing, and for a target that is no
+ * picture the browser can draw - a deleted image or version, an unpinned reference to a document
+ * or another file, a version whose bytes fail - it reads as a plain reference to it, its
+ * `RefLink`. A failed load is that version's: a newer latest version draws again.
  */
 export function DispatchPicture({
   caption,
@@ -112,16 +113,12 @@ export function DispatchPicture({
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
-  // Both pinned (`@vN`) and unpinned pictures read their target state before setting `src`, so
-  // a browser cache cannot draw a deleted version or image (D10): `useReferenceTarget` checks
-  // reference-targets for pinned file versions and withholds `picture` while unread, deleted, or
-  // held stale. As a picture, it starts that check beside the summary rather than after it
-  // (`picture`). A route that names no artifact reads nothing, and so has no `picture`.
-  const target = useReferenceTarget(named !== undefined ? route : undefined, {
-    picture: true,
+  const pinned = named?.version !== undefined;
+  const latest = useReferenceTarget(named !== undefined && !pinned ? route : undefined, {
     text: false,
-  });
-  const src = target.picture;
+  }).picture;
+  const pinnedSrc = usePinnedPicture(route);
+  const src = pinned ? pinnedSrc : latest;
   if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the

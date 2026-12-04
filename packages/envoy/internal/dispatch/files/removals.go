@@ -31,8 +31,13 @@ const RemovalsOwedChannel = "dispatch_object_removals_owed"
 const HashLockNamespace int32 = 0x46494C45
 
 // lockHash is the statement LockHash sends: a transaction advisory lock, HashLockNamespace and
-// the hash's hashtext.
-const lockHash = `select pg_advisory_xact_lock($1, hashtext($2))`
+// the hash's hashtext. It names what it takes file_hash_lock and spells its key's text type, as
+// the owner lock statements do (store's ownerLock), so a session waiting on it is told apart in
+// pg_stat_activity from a wait on a project's copy lock (docs.projectCopiesLock), which takes the
+// same two-key form, and no scan of this module's SQL mistakes one for the other: the copy-lock
+// guard (api's TestCopyLockComesBeforeEveryPendingRowAndEvent) finds the copy lock by its
+// statement.
+const lockHash = `select pg_advisory_xact_lock($1, hashtext($2::text)) as file_hash_lock`
 
 // LockHash takes, in tx, the lock of the object stored under sha, held until tx ends. It is how
 // an upload of the hash (KeepForUpload), the removal pass (RemovalPass) and the backfill's move of

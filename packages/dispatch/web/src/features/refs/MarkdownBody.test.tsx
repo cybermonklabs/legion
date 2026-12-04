@@ -1,4 +1,13 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
@@ -9,6 +18,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { answerTargetsStanding } from "../../__tests__/standing-targets";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
@@ -67,19 +77,37 @@ describe("Dispatch pictures", () => {
   // (`parse-worker-fixture.ts`) and answer it: what they prove - a long name drawn and opened -
   // is proved on the path the dashboard itself takes for a body that size.
   let worker: InstalledParseWorker;
+  // A picture pinned to a version reads that version's names read before it draws (D10), which
+  // Dispatch answers standing for every picture these rows draw.
+  let targets: Mock<typeof api.getReferenceTargets>;
 
   beforeEach(() => {
     worker = installFakeParseWorker();
+    targets = answerTargetsStanding();
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
   });
 
   afterEach(() => {
     restoreParseWorker();
+    targets.mockRestore();
     testWindow.happyDOM.setURL(pageBefore);
   });
 
   test("a Dispatch picture at a version shows inline from its version's bytes, linked to its page", async () => {
+    // Until its version's names read answers, a pinned picture is its reference, which reads the
+    // summary that names it: CORE-1's, and the project document's.
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([picture])
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+      id: "artifact-plan",
+      kind: "image",
+      latest_version: 3,
+      name: "plan.png",
+      project: "CORE",
+      slug: "plan-png",
+    });
     const view = render(
       withQueries(
         <MarkdownBody
@@ -111,6 +139,8 @@ describe("Dispatch pictures", () => {
       expect(face).toHaveAttribute("src", "/api/v1/agents/ses-1/artifacts/face-png/versions/2");
       expect(face.closest("a")?.getAttribute("href")).toBe("/agents/ses-1/artifacts/face-png?v=2");
     } finally {
+      getProjectDocumentSummary.mockRestore();
+      getIssueSummary.mockRestore();
       view.unmount();
     }
   });
@@ -139,6 +169,11 @@ describe("Dispatch pictures", () => {
   });
 
   test("the inline variant shows a Dispatch picture as a thumbnail beside its caption", async () => {
+    // Until its version's names read answers, the picture is its reference, which reads CORE-1's
+    // summary.
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([picture])
+    );
     const view = render(
       withQueries(
         <MarkdownBody
@@ -149,8 +184,14 @@ describe("Dispatch pictures", () => {
     );
 
     try {
-      const link = await within(view.container).findByRole("link", { name: "shot.png" });
-      const thumbnail = link.querySelector("img");
+      // The thumbnail is drawn once its version's names read answers it standing (D10).
+      const thumbnail = await waitFor(() => {
+        const image = within(view.container)
+          .getByRole("link", { name: "shot.png" })
+          .querySelector("img");
+        expect(image).not.toBeNull();
+        return image;
+      });
       expect(thumbnail?.getAttribute("src")).toBe(
         "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
       );
@@ -159,6 +200,7 @@ describe("Dispatch pictures", () => {
       );
       expect(view.container.querySelector("div")).toBeNull();
     } finally {
+      getIssueSummary.mockRestore();
       view.unmount();
     }
   });
@@ -243,6 +285,11 @@ describe("Dispatch pictures", () => {
   });
 
   test("a plain click on a picture opens it at full size instead of following its link", async () => {
+    // Until its version's names read answers, the picture is its reference, which reads CORE-1's
+    // summary.
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([picture])
+    );
     const view = render(
       withQueries(<MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)" />)
     );
@@ -268,6 +315,7 @@ describe("Dispatch pictures", () => {
       view.unmount();
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
     } finally {
+      getIssueSummary.mockRestore();
       view.unmount();
     }
   });
@@ -1645,6 +1693,8 @@ describe("A long body parsed in the worker", () => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
       issueSummary([picture])
     );
+    // The picture reads its version's names read before it draws (D10), answered standing.
+    const getReferenceTargets = answerTargetsStanding();
     const markdown = longBody(
       "A picture over a list\n\n![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
     );
@@ -1661,6 +1711,7 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
     } finally {
+      getReferenceTargets.mockRestore();
       getIssueSummary.mockRestore();
       view.unmount();
     }

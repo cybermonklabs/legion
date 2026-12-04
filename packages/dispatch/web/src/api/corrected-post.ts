@@ -264,6 +264,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
+  "artifact-references":
+    "what links to a file, for its delete's confirmation, which names each linking item by its short form alone and draws no excerpt of its words",
   "artifact-reviews": "a document's review steps and who approved them",
   artifacts: "an issue's documents by name, which prints no version name (census C.15); no comment",
   broadcast:
