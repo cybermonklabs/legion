@@ -45,6 +45,7 @@ const (
 // consumer with a description, and applies the PodMonitoring's metricRelabeling, as the hub
 // registers it, to every series one scrape serves.
 func TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender(t *testing.T) {
+	t.Parallel()
 	exporter := installTools(t, t.TempDir(), liveTool{exporterTool, "prometheus-nats-exporter"})[0]
 	for _, row := range []struct {
 		name string
@@ -165,6 +166,7 @@ type relabelRule struct {
 // target labels Managed Prometheus adds later. Removing metricNameSourceLabels' exact check lets a
 // target label pass and makes this test fail.
 func TestMetricNameSourceLabels(t *testing.T) {
+	t.Parallel()
 	require.True(t, metricNameSourceLabels([]any{"__name__"}))
 	require.False(t, metricNameSourceLabels([]any{"job"}))
 	require.False(t, metricNameSourceLabels([]any{"__name__", "job"}))
