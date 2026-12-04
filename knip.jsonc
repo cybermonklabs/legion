@@ -104,6 +104,9 @@
         // packages/envoy/scripts/dev-broker.sh.
         "e2e/job-token-live.ts",
         "e2e/read-token-live.ts",
+        // .github/scripts/dispatch-browser-merge-reports.sh and
+        // .github/scripts/dispatch-browser-reading-leg-exits.sh load it with -c.
+        "e2e/merge.config.ts",
         // e2e/served-addresses.e2e.ts runs it as a process.
         "e2e/served-hosts-proxy.ts",
         // e2e/__tests__/row-map.test.ts runs it as a process.

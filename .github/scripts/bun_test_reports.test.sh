@@ -1216,14 +1216,14 @@ check "no gh on PATH: exits 1 with the run line, and no traceback" \
 leg_script="$script_dir/dispatch-unit-repeat-leg.sh"
 failed_rows="$script_dir/bun_test_failed_rows.py"
 start_repeat() {
-  local name=$1 pkg=$2 deadline=$3 grace=$4
+  local name=$1 pkg=$2 deadline=$3 kill_after=$4
   shift 4
   repeat_temp="$work/t-repeat-$name"
   mkdir -p "$repeat_temp"
   (
     cd "$ws/packages/$pkg"
     export RUNNER_TEMP="$repeat_temp" REPEAT_READY="$repeat_temp/ready" REPEAT_CHILD_PID="$repeat_temp/child.pid"
-    exec "$leg_script" "$deadline" "$grace" "$repeat_temp/leg" "$@"
+    exec "$leg_script" "$deadline" "$kill_after" "$repeat_temp/leg" "$@"
   ) > "$repeat_temp/log" 2>&1 &
   repeat_pid=$!
 }
@@ -1233,9 +1233,9 @@ wait_repeat() {
   leg_record=$(cat "$repeat_temp/leg/deadline.txt")
 }
 repeat_bun() {
-  local name=$1 pkg=$2 deadline=$3 grace=$4
+  local name=$1 pkg=$2 deadline=$3 kill_after=$4
   shift 4
-  start_repeat "$name" "$pkg" "$deadline" "$grace" "$wrapper" repeat "$@"
+  start_repeat "$name" "$pkg" "$deadline" "$kill_after" "$wrapper" repeat "$@"
   wait_repeat
 }
 repeat_summary() {

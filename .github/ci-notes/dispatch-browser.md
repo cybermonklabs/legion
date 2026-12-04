@@ -266,8 +266,8 @@ stack starts a server per stack and hands each its own (e2e/harness-postgres.ts)
 A leg's share is a share of the lane's row time, not of its rows. Playwright's own
 `--shard` cuts the rows into runs of equal count, and rows do not cost the same: at main
 f02514268a it gave the full lane's heaviest leg 1.115 to 1.225 times the mean row time.
-packages/dispatch/e2e/shard-reporter.ts, which the browser step names beside the failure
-reporter, takes the split over: every leg places every row of every project the lane selects
+The config's reporter list loads `packages/dispatch/e2e/shard-reporter.ts` beside the failure reporter.
+The shard reporter takes the split over: every leg places every row of every project the lane selects
 by the row times that main's full-lane runs, and each run that `--run <id>` named, measured
 (packages/dispatch/e2e/shard-weights.json), heaviest first onto the lightest leg, and keeps its
 own rows. A row is placed on its own unless Playwright must run it in order with others - a
@@ -1237,8 +1237,8 @@ the 202 s its 4 min derives from. With budgets on the steps, the
 The two dashboard downloads have separate two-minute limits. B's distinct `bun run build:web-b`
 remains local to this job. Counting B's build at the previous dashboard build's 45 s and
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
-Before the blob upload, the total was 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads: 21 min 1 s.
-The new blob upload has a two-minute step limit, this workflow's floor until it is measured.
+The other steps total 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads: 21 min 1 s.
+The blob upload has a two-minute step limit, this workflow's floor until it is measured.
 That brings the sum to 23 min 1 s and the job limit to 24 minutes.
 The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
@@ -1387,8 +1387,8 @@ container to the harness's own, for the reason .github/ci-notes/dispatch-browser
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
 -> 15 min. The two dashboard download attempts add up to four minutes.
-Before the blob upload, the limit came from 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s.
-The new blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 20 min 16 s and the job limit to 21 minutes.
+The other steps total 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s.
+The blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 20 min 16 s and the job limit to 21 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1498,7 +1498,7 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s.
-The new blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 1,017 s and the job limit to 17 minutes.
+The blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 1,017 s and the job limit to 17 minutes.
 
 ## Why the visual job restores go-envoy-test
 

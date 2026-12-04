@@ -120,19 +120,16 @@ for (const { name, tag, environment, args } of taggedRuns) {
     `the job tag changes no project's listing (${name})`,
     async () => {
       const config = "e2e/playwright.config.ts";
-      const untagged = await listing(import.meta.url, config, environment, args);
-      const tagged = await listing(
-        import.meta.url,
-        config,
-        { ...environment, DISPATCH_E2E_REPORT_TAG: tag },
-        args
-      );
+      const [untagged, tagged] = await Promise.all([
+        listing(import.meta.url, config, environment, args),
+        listing(import.meta.url, config, { ...environment, DISPATCH_E2E_REPORT_TAG: tag }, args),
+      ]);
       expect(listedProjects(tagged)).toEqual(listedProjects(untagged));
       const original = rowsOfListing(untagged);
       expect(original.length).toBeGreaterThan(0);
       expect(rowsOfListing(tagged)).toEqual(original);
     },
-    rowLimit("listing", "listing")
+    rowLimit({ atOnce: ["listing", "listing"] })
   );
 }
 

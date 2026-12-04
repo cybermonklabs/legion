@@ -19,13 +19,13 @@ import { fileURLToPath } from "node:url";
 import type { Listing } from "../configurations";
 import { runBounded } from "./bounded-subprocess";
 
-/** The working directory every listing runs in, and what a config path is read against. */
+/** The default working directory, which relative config paths are read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
-/** What `playwright test --list` reports for the config at `configPath`, relative to
- *  packages/dispatch, run under `environment` and nothing else of the shell's, with `extra`
- *  before the `--list`. The run starts no server and no browser. What one listing cost is in the
- *  line this run prints on its own stderr.
+/** What `playwright test --list` reports for the config at `configPath`, relative to `cwd`
+ *  (packages/dispatch by default), run under `environment` and nothing else of the shell's,
+ *  with `extra` before the `--list`. The run starts no server and no browser. What one listing
+ *  cost is in the line this run prints on its own stderr.
  *
  *  `from` is the caller's `import.meta.url`, which is the file that cost line names. It is
  *  needed because four callers start the same default listing with the same config path and the
@@ -41,9 +41,10 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 export async function listing(
   from: string,
   configPath: string,
-  environment: Record<string, string>,
+  environment: Record<string, string | undefined>,
   extra: readonly string[] = [],
-  reporters: readonly string[] = []
+  reporters: readonly string[] = [],
+  cwd = dispatchPackage
 ): Promise<Listing> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: [
@@ -57,7 +58,7 @@ export async function listing(
       `--reporter=${["json", ...reporters].join(",")}`,
     ],
     bound: "listing",
-    cwd: dispatchPackage,
+    cwd,
     // Nothing of the shell's environment reaches the listing, and nothing needs to: a listing
     // runs no `globalSetup`, so it starts no stack and reads no port.
     env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment },

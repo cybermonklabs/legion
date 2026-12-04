@@ -156,13 +156,13 @@ function refuses(verdict: Result, ...messages: string[]) {
   for (const message of messages) expect(text(verdict)).toContain(message);
 }
 
-let inventoryOptions: GateOptions;
 let inventoryReport: string;
+let inventoryVerdict: Result;
 let expected: Pair[];
 beforeAll(
   async () => {
     requireHostTools("jq");
-    inventoryOptions = stage(scratch, files);
+    const inventoryOptions = stage(scratch, files);
     inventoryReport = join(scratch, "report.json");
     const runResult = await run([
       "bunx",
@@ -175,38 +175,36 @@ beforeAll(
     ]);
     expect(runResult.code, runResult.stdout + runResult.stderr).toBe(0);
     writeFileSync(inventoryReport, runResult.stdout);
-    expected = (
-      await checked(["jq", "-r", "-f", join(fixtures, "expected-keys.jq"), inventoryReport])
-    )
-      .split("\n")
-      .map((line) => JSON.parse(line) as Pair);
+    const keys = await checked([
+      "jq",
+      "-r",
+      "-f",
+      join(fixtures, "expected-keys.jq"),
+      inventoryReport,
+    ]);
+    expected = keys.split("\n").map((line) => JSON.parse(line) as Pair);
     expect(expected.length).toBeGreaterThan(0);
+    inventoryVerdict = await judgeReport(inventoryReport, inventoryOptions);
   },
-  rowLimit("short", "short")
+  rowLimit("short", "short", "listing", "listing")
 );
 
-test(
-  "the resolver accounts for every passing row of the report",
-  async () => {
-    const verdict = await judgeReport(inventoryReport, inventoryOptions);
-    inventory(expected, observations(verdict.resolved), observations(verdict.passedOver));
-    expect(verdict.passedOver).toEqual([]);
-    succeeds(verdict);
-  },
-  rowLimit("listing")
-);
+test("the resolver accounts for every passing row of the report", () => {
+  inventory(
+    expected,
+    observations(inventoryVerdict.resolved),
+    observations(inventoryVerdict.passedOver)
+  );
+  expect(inventoryVerdict.passedOver).toEqual([]);
+  succeeds(inventoryVerdict);
+});
 
-test(
-  "inventory plant: a dropped passing row is named by the comparison",
-  async () => {
-    const verdict = await judgeReport(inventoryReport, inventoryOptions);
-    const resolved = observations(verdict.resolved);
-    inventory(expected, resolved, []);
-    const [removed, ...kept] = resolved;
-    expect(() => inventory(expected, kept, [])).toThrow(`${removed.join(" in ")}: 0 matches`);
-  },
-  rowLimit("listing")
-);
+test("inventory plant: a dropped passing row is named by the comparison", () => {
+  const resolved = observations(inventoryVerdict.resolved);
+  inventory(expected, resolved, []);
+  const [removed, ...kept] = resolved;
+  expect(() => inventory(expected, kept, [])).toThrow(`${removed.join(" in ")}: 0 matches`);
+});
 
 test(
   "inventory plant: removing a fixture file from the listing names all its keys",
@@ -317,14 +315,15 @@ test(
 );
 
 test(
-  "the rows read are counted in all and per job tag, including both sign-in rows",
+  "the rows read are counted per job tag, including both sign-in rows and a tag across files",
   async () => {
     const root = makeScratch();
-    const options = stage(root, [jobsFile]);
+    const options = stage(root, [jobsFile, titlesFile]);
     const report = reports(
       result(key(jobsFile, "stock environment")),
       result(key(jobsFile, "stock environment"), 1, ["job-visual"]),
       result(key(jobsFile, "fake embedder"), 1, ["job-embedder"]),
+      result(key(titlesFile, "from identifier"), 1, ["job-embedder"]),
       ...["multiprocess with embedder", "sign-in on Dispatch A", "completion on Dispatch B"].map(
         (title) => result(key(jobsFile, title), 1, ["job-multiprocess"])
       )
@@ -332,7 +331,7 @@ test(
     const verdict = await judgeReport(save(root, "run", report), options);
     succeeds(verdict);
     expect(text(verdict)).toContain(
-      "Rows read: 5 (no tag: 1, job-visual: 1, job-embedder: 1, job-multiprocess: 3)"
+      "Rows read: 6 (no tag: 1, job-visual: 1, job-embedder: 2, job-multiprocess: 3)"
     );
     expect(
       verdict.resolved
@@ -363,40 +362,30 @@ test(
   rowLimit("listing")
 );
 
-test(
-  "two rows of one title in different describe blocks resolve to their own calls",
-  async () => {
-    const verdict = await judgeReport(inventoryReport, inventoryOptions);
-    succeeds(verdict);
-    const first = verdict.resolved.find(
-      (row) => row.key === key(nestedFile, "outer", "inner", "shared title")
-    );
-    const another = verdict.resolved.find(
-      (row) => row.key === key(nestedFile, "another describe", "shared title")
-    );
-    expect(first?.call.getStart(first.file)).toBeNumber();
-    expect(another?.call.getStart(another.file)).toBeNumber();
-    expect(first?.call).not.toBe(another?.call);
-  },
-  rowLimit("listing")
-);
+test("two rows of one title in different describe blocks resolve to their own calls", () => {
+  succeeds(inventoryVerdict);
+  const first = inventoryVerdict.resolved.find(
+    (row) => row.key === key(nestedFile, "outer", "inner", "shared title")
+  );
+  const another = inventoryVerdict.resolved.find(
+    (row) => row.key === key(nestedFile, "another describe", "shared title")
+  );
+  expect(first?.call.getStart(first.file)).toBeNumber();
+  expect(another?.call.getStart(another.file)).toBeNumber();
+  expect(first?.call).not.toBe(another?.call);
+});
 
-test(
-  "rows whose titles one call builds from a table each resolve to that call by their whole key",
-  async () => {
-    const verdict = await judgeReport(inventoryReport, inventoryOptions);
-    succeeds(verdict);
-    const rows = verdict.resolved.filter(
-      (row) =>
-        row.project === "chromium" &&
-        ["first", "second", "third", "fourth"].some((title) => row.key === key(titlesFile, title))
-    );
-    expect(rows).toHaveLength(4);
-    expect(new Set(rows.map((row) => row.call)).size).toBe(1);
-    expect(rows[0].call.getText(rows[0].file)).toStartWith("test(row.title,");
-  },
-  rowLimit("listing")
-);
+test("rows whose titles one call builds from a table each resolve to that call by their whole key", () => {
+  succeeds(inventoryVerdict);
+  const rows = inventoryVerdict.resolved.filter(
+    (row) =>
+      row.project === "chromium" &&
+      ["first", "second", "third", "fourth"].some((title) => row.key === key(titlesFile, title))
+  );
+  expect(rows).toHaveLength(4);
+  expect(new Set(rows.map((row) => row.call)).size).toBe(1);
+  expect(rows[0].call.getText(rows[0].file)).toStartWith("test(row.title,");
+});
 
 test(
   "one title of four that one call builds renamed at the head fails this tree and is passed over in earlier reads",

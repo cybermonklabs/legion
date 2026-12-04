@@ -14,6 +14,9 @@
 
 import { valuesTakenAt } from "./playwright-argv";
 
+/** Job tags in merged reports, which Playwright writes without the leading `@`. */
+export const jobTags = ["job-visual", "job-embedder", "job-multiprocess"] as const;
+
 /** A row of `playwright test --list --reporter=json`: one test of one project. */
 export type ListedRow = {
   /** What Playwright expects of the row, as the listing states it before anything runs:

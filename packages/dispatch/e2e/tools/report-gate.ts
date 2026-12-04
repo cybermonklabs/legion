@@ -15,11 +15,16 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 import { runBounded } from "../__tests__/bounded-subprocess";
+import { listing } from "../__tests__/playwright-listing";
+import { jobTags } from "../configurations";
+import { unwrapped } from "../row-limits";
 import { downloadReport, type MainArtifact, mainArtifacts } from "./shard-weights";
 
-const tags = ["no tag", "job-visual", "job-embedder", "job-multiprocess"] as const;
+const tags = ["no tag", ...jobTags] as const;
 type JobTag = (typeof tags)[number];
 const listNames = ["slow-rows.txt", "timeouts.txt"] as const;
+const listsDirectory = "e2e/report-gate";
+const recordFile = `${listsDirectory}/slowest.json`;
 const slowMs = 2_000;
 const timeoutPolicyMs = 60_000;
 const timeoutProbeMs = 1;
@@ -189,7 +194,7 @@ export function passingRows(
 }
 
 /** Direct files and downloaded artifacts are single reports; a parent of artifacts is a batch. */
-export function reportPaths(path: string): string[] {
+function reportPaths(path: string): string[] {
   const kind = statSync(path, { throwIfNoEntry: false });
   if (kind?.isFile()) return [path];
   if (!kind?.isDirectory()) return [];
@@ -313,48 +318,49 @@ const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
 
 type JobListing = Map<string, Map<string, ListedTest>>;
 
+/** Wait for every listing, then throw the first failure in the original listing order. */
+async function listingsInOrder<T>(pending: Promise<T>[]): Promise<T[]> {
+  return (await Promise.allSettled(pending)).map((result) => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+}
+
 /** The wildcard includes projects Playwright excludes from its default run. */
 async function listSource(
   source: string,
   tag: JobTag,
-  timeoutFiles?: ReadonlySet<string>
+  files?: ReadonlySet<string>,
+  probe = false
 ): Promise<JobListing> {
-  const listing: JobListing = new Map();
   // Playwright treats a positional file argument as a regular expression on the absolute path.
-  const filter = timeoutFiles
-    ? `^(?:${[...timeoutFiles].map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`
+  const filter = files
+    ? `^(?:${[...files].map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`
     : undefined;
-  for (const env of jobEnvironments[tag]) {
-    // Run in the source tree's package, including when it is a separate worktree.
-    // Like playwright-listing.ts, pass only the environment the listing needs.
-    const { code, named, stderr, stdout } = await runBounded({
-      argv: [
-        "bunx",
-        "playwright",
-        "test",
-        "--config",
-        join(source, "playwright.config.ts"),
-        "--project=*",
-        ...(filter ? [`--timeout=${timeoutProbeMs}`] : []),
-        "--list",
-        "--pass-with-no-tests",
-        "--reporter=json",
-        ...(filter ? [filter] : []),
-      ],
-      bound: "listing",
-      cwd: dirname(source),
-      env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, ...env },
-      from: import.meta.url,
-    });
-    if (code !== 0) throw new Error(`listing ${named} exited ${code}:\n${stderr}\n${stdout}`);
-    const report = JSON.parse(stdout) as Report;
+  const extra = [
+    "--project=*",
+    ...(probe ? [`--timeout=${timeoutProbeMs}`] : []),
+    "--pass-with-no-tests",
+    ...(filter ? [filter] : []),
+  ];
+  const config = join(source, "playwright.config.ts");
+  const cwd = dirname(source);
+  const reports = await listingsInOrder(
+    jobEnvironments[tag].map(async (env) => {
+      const { HOME, PATH, TMPDIR } = process.env;
+      const environment = { HOME, PATH, TMPDIR, ...env };
+      return (await listing(import.meta.url, config, environment, extra, [], cwd)) as Report;
+    })
+  );
+  const listed: JobListing = new Map();
+  for (const report of reports) {
     const projects = projectsOf(report);
     for (const suite of report.suites) {
       for (const [key, spec] of specsOf(suite, [suite.title])) {
-        let tests = listing.get(key);
+        let tests = listed.get(key);
         if (!tests) {
           tests = new Map();
-          listing.set(key, tests);
+          listed.set(key, tests);
         }
         for (const test of spec.tests) {
           tests.set(test.projectName, {
@@ -368,7 +374,7 @@ async function listSource(
       }
     }
   }
-  return listing;
+  return listed;
 }
 
 function callAt(file: ts.SourceFile, line: number, column: number): ts.CallExpression | undefined {
@@ -389,24 +395,41 @@ function callAt(file: ts.SourceFile, line: number, column: number): ts.CallExpre
 }
 
 /** Find each passing row's call in this tree, never at a position reported by a test run. */
-export async function resolveRows(
+async function resolveRows(
   rows: ReadonlyMap<string, PassingRow>,
   source: string
 ): Promise<Resolution> {
   source = resolve(source);
-  const listings = new Map<JobTag, JobListing>();
+  const filesByTag = new Map<JobTag, Set<string>>();
+  for (const [key, row] of rows) {
+    let path: string | undefined;
+    for (const observation of row.observations) {
+      const tag = listingTag(observation.tag);
+      let paths = filesByTag.get(tag);
+      if (!paths) {
+        paths = new Set();
+        filesByTag.set(tag, paths);
+      }
+      if (tag !== "no tag") {
+        path ??= join(source, (JSON.parse(key) as string[])[0]);
+        paths.add(path);
+      }
+    }
+  }
+  const pending = [...filesByTag].map(([tag, paths]) =>
+    listSource(source, tag, tag === "no tag" ? undefined : paths)
+  );
+  const settled = await Promise.allSettled(pending);
+  const listings = new Map([...filesByTag.keys()].map((tag, index) => [tag, settled[index]]));
   const files = new Map<string, ts.SourceFile>();
   const resolved: ResolvedRow[] = [];
   const missing: UnresolvedRow[] = [];
   for (const [key, row] of rows) {
     for (const observation of row.observations) {
-      const tag = observation.tag === "job-visual" ? "no tag" : observation.tag;
-      let listing = listings.get(tag);
-      if (!listing) {
-        listing = await listSource(source, tag);
-        listings.set(tag, listing);
-      }
-      const candidates = listing.get(key);
+      // Surface a listing failure when its tag is first needed, just as with the source reads.
+      const listing = listings.get(listingTag(observation.tag));
+      if (listing?.status === "rejected") throw listing.reason;
+      const candidates = listing?.value.get(key);
       // A renamed project does not rename the source row. Prefer the matching project's metadata.
       const listed = candidates?.get(observation.project) ?? candidates?.values().next().value;
       if (!listed) {
@@ -451,28 +474,11 @@ function groupByKey<Row extends Observation>(rows: readonly Row[]): Map<string, 
 const markerPattern = /^\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
 
 function markerAbove(call: ts.CallExpression, file: ts.SourceFile): boolean {
-  // The parser separates real trivia from strings, templates and expressions. Scan only that trivia.
-  const start = call.getFullStart();
-  const length = call.getStart(file) - start;
-  if (length === 0) return false;
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    false,
-    undefined,
-    file.text,
-    undefined,
-    start,
-    length
-  );
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-    if (
-      token !== ts.SyntaxKind.SingleLineCommentTrivia ||
-      !markerPattern.exec(scanner.getTokenText())?.groups?.reason.trim()
-    )
-      continue;
-    const point = scanner.getTokenStart();
-    const { character } = file.getLineAndCharacterOfPosition(point);
-    if (file.text.slice(point - character, point).trim() === "") return true;
+  const { text } = file;
+  for (const { pos, end } of ts.getLeadingCommentRanges(text, call.getFullStart()) ?? []) {
+    if (!markerPattern.exec(text.slice(pos, end))?.groups?.reason.trim()) continue;
+    const { character } = file.getLineAndCharacterOfPosition(pos);
+    if (text.slice(pos - character, pos).trim() === "") return true;
   }
   return false;
 }
@@ -575,20 +581,6 @@ type TimeoutEffect = { kind: "slow" } | { kind: "set"; value?: TimeoutRef } | { 
 type TimeoutBody = ts.FunctionLikeDeclaration & { body: ts.ConciseBody };
 type Site = { call: ts.CallExpression; guarded: boolean };
 
-function unwrap(expression: ts.Expression): ts.Expression {
-  while (
-    ts.isParenthesizedExpression(expression) ||
-    ts.isAsExpression(expression) ||
-    ts.isTypeAssertionExpression(expression) ||
-    ts.isNonNullExpression(expression) ||
-    ts.isSatisfiesExpression(expression) ||
-    ts.isAwaitExpression(expression)
-  ) {
-    expression = expression.expression;
-  }
-  return expression;
-}
-
 function constValue(node: ts.Declaration | undefined): ts.Expression | undefined {
   return node && ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0
     ? node.initializer
@@ -685,7 +677,7 @@ class TimeoutSource {
 
   body(expression: ts.Expression | undefined): TimeoutBody | undefined {
     if (!expression) return;
-    expression = unwrap(expression);
+    expression = unwrapped(expression);
     const declaration = this.declaration(expression);
     return typedBody(expression) ?? typedBody(declaration) ?? typedBody(constValue(declaration));
   }
@@ -696,7 +688,7 @@ class TimeoutSource {
 
   fold(ref: TimeoutRef, seen = new Set<ts.Expression>()): Scalar | undefined {
     const { args } = ref;
-    const expression = unwrap(ref.expression);
+    const expression = unwrapped(ref.expression);
     if (seen.has(expression)) return;
     seen.add(expression);
     const fold = (expression: ts.Expression) => this.fold({ expression, args }, seen);
@@ -767,7 +759,7 @@ class TimeoutSource {
   }
 
   isTestReceiver(ref: TimeoutRef, seen = new Set<ts.Declaration>()): boolean {
-    const expression = unwrap(ref.expression);
+    const expression = unwrapped(ref.expression);
     if (!ts.isIdentifier(expression) && !ts.isPropertyAccessExpression(expression)) return false;
     const declaration = this.declaration(expression);
     const binding = this.parameter(declaration, ref.args);
@@ -794,7 +786,7 @@ class TimeoutSource {
   }
 
   member(expression: ts.Expression, args?: TimeoutArguments) {
-    expression = unwrap(expression);
+    expression = unwrapped(expression);
     if (ts.isPropertyAccessExpression(expression))
       return { receiver: expression.expression, name: expression.name.text };
     if (ts.isElementAccessExpression(expression)) {
@@ -940,7 +932,7 @@ class TimeoutSource {
           continue;
         }
         // A callback passed to another API is not a helper called by name.
-        const callee = unwrap(inner.expression);
+        const callee = unwrapped(inner.expression);
         if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) continue;
         const helper = this.body(callee);
         if (!helper) continue;
@@ -978,7 +970,7 @@ class TimeoutSource {
     const visited = new Set<ts.Expression>();
     const render = (ref: TimeoutRef): string | undefined => {
       const { args } = ref;
-      const expression = unwrap(ref.expression);
+      const expression = unwrapped(ref.expression);
       if (visited.has(expression)) return;
       visited.add(expression);
       const value = renderExpression(expression, args);
@@ -1094,7 +1086,7 @@ if (typeof value === "number" && Number.isFinite(value) && value >= 0) console.l
   ): Promise<number[] | undefined> {
     const folded = this.fold(ref);
     if (typeof folded === "number") return [folded];
-    const expression = unwrap(ref.expression);
+    const expression = unwrapped(ref.expression);
     if (seen.has(expression)) return;
     seen.add(expression);
     const read = (expression: ts.Expression) =>
@@ -1190,11 +1182,12 @@ function reportSetsTimeout(row: ResolvedRow, timeout: number | undefined): boole
   );
 }
 
+function slowAnnotated(test: ReportTest): boolean {
+  return test.annotations?.some(({ type }) => type === "slow") === true;
+}
+
 function staticSetsTimeout(row: ResolvedRow): boolean {
-  return (
-    row.listed.test.timeout !== row.listed.projectTimeout ||
-    row.listed.test.annotations?.some(({ type }) => type === "slow") === true
-  );
+  return row.listed.test.timeout !== row.listed.projectTimeout || slowAnnotated(row.listed.test);
 }
 
 function limitFailure(timeout: number, ms: number): string | undefined {
@@ -1230,8 +1223,13 @@ async function timeoutViolations(
       group.add(row.listed.path);
     }
   }
-  const probes = new Map<JobTag, JobListing>();
-  for (const [tag, paths] of probeFiles) probes.set(tag, await listSource(source, tag, paths));
+  const probes = new Map(
+    await listingsInOrder(
+      [...probeFiles].map(
+        async ([tag, paths]) => [tag, await listSource(source, tag, paths, true)] as const
+      )
+    )
+  );
   let runtime: TimeoutSource | undefined;
   const effectsByCall = new Map<ts.CallExpression, TimeoutEffect[]>();
   const violations: Violation[] = [];
@@ -1276,7 +1274,7 @@ async function timeoutViolations(
         if (!setsTimeout && effects.length === 0) continue;
         if (reportTimeout !== undefined) values = [reportTimeout];
         else {
-          let slow = row.listed.test.annotations?.some(({ type }) => type === "slow") ?? false;
+          let slow = slowAnnotated(row.listed.test);
           values = [row.listed.test.timeout * (slow ? 3 : 1)];
           for (const effect of effects) {
             if (effect.kind === "slow") {
@@ -1458,7 +1456,7 @@ const usage =
 const recordCommand = "bun e2e/tools/report-gate.ts record";
 const recordUsage =
   `Usage: ${recordCommand} [--runs 20] [--from <dir>] [--out <file>] [--keep-reports <dir>]\n` +
-  "  Online writes e2e/report-gate/slowest.json unless --out names another file.\n" +
+  `  Online writes ${recordFile} unless --out names another file.\n` +
   "  --keep-reports saves the selected online reports in an empty directory.\n" +
   "  --from reads local reports and writes to stdout unless --out is given.";
 
@@ -1488,7 +1486,7 @@ async function recordMainCommand(args: string[]): Promise<number> {
     return 2;
   }
   try {
-    const { from, out = from === undefined ? "e2e/report-gate/slowest.json" : undefined } = values;
+    const { from, out = from === undefined ? recordFile : undefined } = values;
     const { runs, rows } =
       from === undefined
         ? await recordMain(limit ?? 20, values["keep-reports"])
@@ -1526,8 +1524,8 @@ async function main(args: string[]): Promise<number> {
       options: {
         "earlier-tree": { type: "boolean" },
         base: { type: "string" },
-        record: { type: "string", default: "e2e/report-gate/slowest.json" },
-        lists: { type: "string", default: "e2e/report-gate" },
+        record: { type: "string", default: recordFile },
+        lists: { type: "string", default: listsDirectory },
         source: { type: "string", default: "e2e" },
       },
     });

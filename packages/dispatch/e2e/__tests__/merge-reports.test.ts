@@ -256,14 +256,14 @@ git tag unlisted
 add_lists() {
   touch packages/dispatch/e2e/report-gate/{slow-rows,timeouts}.txt
   git add packages/dispatch/e2e/report-gate/{slow-rows,timeouts}.txt
-  git commit -qm 'Add empty lists'
+  git commit -qm "$1"
 }
 add_key() {
   printf '%s\\n' "$1" > packages/dispatch/e2e/report-gate/slow-rows.txt
-  git commit -qam 'Add a slow-row key'
+  git commit -qam "$2"
 }
-add_lists
-add_key "$1"
+add_lists 'Add empty lists'
+add_key "$1" 'Add a slow-row key'
 git switch -qc topic
 git commit --allow-empty -qm 'First topic change'
 git commit --allow-empty -qm 'Second topic change'
@@ -272,8 +272,9 @@ git merge -q --no-ff topic -m 'Pull request merge'
 git switch -qc queue
 git commit --allow-empty -qm 'Merge-group entry'
 git switch -qc bootstrap unlisted
-add_lists
-add_key "$1"
+# Different messages keep these commits distinct even when git writes them in the same second.
+add_lists 'Add empty lists on bootstrap'
+add_key "$1" 'Add a slow-row key on bootstrap'
         `,
         "fixture",
         added,

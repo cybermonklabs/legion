@@ -384,7 +384,7 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 21 min 1 s from the existing steps + 2 min for the blob upload -> 24 min.
+    # 21 min 1 s for the other steps + 2 min for the blob upload -> 24 min.
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -497,7 +497,7 @@ jobs:
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 18 min 16 s from the existing steps + 2 min for the blob upload -> 21 min.
+  # 18 min 16 s for the other steps + 2 min for the blob upload -> 21 min.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
@@ -599,7 +599,7 @@ jobs:
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 897 s from the existing steps + 120 s for the blob upload = 1,017 s -> 17 min.
+  # 897 s for the other steps + 120 s for the blob upload = 1,017 s -> 17 min.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
@@ -754,7 +754,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-each-reading-goes-to-the-step-summary-and-to-the-log
       - name: Reading one, the rows
         if: always()
-        # 3 x (30 + 30) + 10 + 20 = 210 s, + (4 + 1) x 1.15 = 215.75 s -> 4 min.
+        # 3 x (30 + 30) + 10 + 20 = 210 s on the read's ladder, + 30 s for the rest of the reading -> 4 min.
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}

@@ -6,6 +6,7 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  jobTags,
   stubProjectNames,
   tagged,
 } from "./configurations";
@@ -17,12 +18,7 @@ import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
 
 const reportTag = process.env.DISPATCH_E2E_REPORT_TAG;
-if (
-  reportTag !== undefined &&
-  reportTag !== "@job-visual" &&
-  reportTag !== "@job-embedder" &&
-  reportTag !== "@job-multiprocess"
-) {
+if (reportTag !== undefined && !jobTags.some((tag) => reportTag === `@${tag}`)) {
   throw new Error(`Invalid DISPATCH_E2E_REPORT_TAG: ${JSON.stringify(reportTag)}`);
 }
 

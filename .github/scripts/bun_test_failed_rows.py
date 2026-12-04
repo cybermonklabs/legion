@@ -9,13 +9,12 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from bun_test_record import REPORTS_DIR, read_run, runs  # noqa: E402
+from bun_test_record import CRASH_REASON, read_run, reports_directory, runs  # noqa: E402
+from bun_test_run import ANSI  # noqa: E402
 
-ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 CRASH = re.compile(r"✗ (.+) \(worker crashed: ([^)]+)\)")
 INTERRUPTED = re.compile(r"\s+(.+) \([^()]+\)")
-CRASH_PREFIX = "clause 4: the --parallel worker running "
-CRASH_SUFFIX = " crashed: the tests of that file it had not reported are not in the report"
+CRASH_PREFIX, CRASH_SUFFIX = ("clause 4: " + CRASH_REASON).split("{}")
 
 
 def worker_causes(stderr: Path):
@@ -51,8 +50,7 @@ def main() -> int:
     seed = args.seed or "UNKNOWN"
     flags = [f"--seed={seed}", f"--rerun-each={args.rerun_each}"]
     lane_command = shlex.join([*command, *flags])
-    report_root = Path(os.environ["RUNNER_TEMP"]) / REPORTS_DIR / Path.cwd().relative_to(
-        Path(os.environ["GITHUB_WORKSPACE"]).resolve())
+    report_root = reports_directory(os.environ["RUNNER_TEMP"], os.environ["GITHUB_WORKSPACE"], os.getcwd())
     reports = runs(report_root)
     deadline = args.leg / "deadline.txt"
     leg = dict(line.split("=", 1) for line in deadline.read_text().splitlines() if "=" in line) if deadline.is_file() else {}

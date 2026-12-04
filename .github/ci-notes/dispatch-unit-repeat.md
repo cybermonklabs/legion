@@ -31,7 +31,8 @@ web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2
 times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
-The repeat-lane inventory checks the nine legs and their recorded commands in a workflow run.
+No test checks these budgets against their rules.
+When a budget or a measurement changes, work out the budget again by hand from the readings below.
 
 ### What was measured, on 2026-11-20 to 2026-11-22
 

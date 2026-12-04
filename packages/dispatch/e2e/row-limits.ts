@@ -543,7 +543,7 @@ type TestNames = {
 
 /** `node` with whatever wraps an expression without changing what it names taken off:
  *  parentheses, `await`, `!` and a type assertion. */
-function unwrapped(node: ts.Expression): ts.Expression {
+export function unwrapped(node: ts.Expression): ts.Expression {
   let inner = node;
   while (
     ts.isParenthesizedExpression(inner) ||

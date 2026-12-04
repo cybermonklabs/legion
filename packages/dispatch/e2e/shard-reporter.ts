@@ -108,7 +108,7 @@ function titlesBelowFile(entry: Suite | TestCase): string[] {
 /** The name of the project whose suite `projectSuite` is: the project's own, else the suite's
  *  title, which Playwright 1.64.1 makes the project's name (`buildProjectSuite`,
  *  playwright/lib/runner/index.js:2671-2672). A row's project and the setup projects left out of
- *  the placement and of the leg's lists are all read through this, so they name a project alike. */
+ *  the placement are both read through this, so they name a project alike. */
 function projectOf(projectSuite: Suite): string {
   return projectSuite.project()?.name ?? projectSuite.title;
 }

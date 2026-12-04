@@ -476,15 +476,6 @@ itself, whose tests import its sources by relative path.
   (`git grep -n setDefaultTimeout -- '*.ts'` lists the files); each moves to its command's guard as
   it is carried to the shared wait.
 
-- The Dispatch harness scans every TypeScript and JavaScript source file below `packages/dispatch/e2e/__tests__` for Bun row and hook limits, regardless of its name or directory.
-  The scan does not try to predict which files Bun will run.
-  Use `rowLimit` for a row or hook that waits for a bounded child.
-  For a row or hook that drives a process and uses a separate limit, explain what it drives and why that duration is enough on the line immediately above the limit.
-  The directory check allows refusals only in the explicitly listed fixtures that its tests read as negative controls.
-
-- A Playwright fixture that exercises the report gate uses rows that open no browser and a config whose `outputDir` is in the test's temporary directory.
-  For a row's identity, compare the gate's source keys with those read from the real JSON report independently, including tests whose titles Playwright builds while loading a spec.
-
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a
   whole non-parallel run. It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout`
   from a preload holds only for the first file of a non-parallel (shared-process) `bun test`: a
@@ -506,6 +497,15 @@ itself, whose tests import its sources by relative path.
   and its own `--timeout` is the guard. The declared guard wins over the
   command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it; a package
   that declares none takes the command line's `--timeout`, unchanged.
+
+- The Dispatch harness scans every TypeScript and JavaScript source file below `packages/dispatch/e2e/__tests__` for Bun row and hook limits, regardless of its name or directory.
+  The scan does not try to predict which files Bun will run.
+  Use `rowLimit` for a row or hook that waits for a bounded child.
+  For a row or hook that drives a process and uses a separate limit, explain what it drives and why that duration is enough on the line immediately above the limit.
+  The directory check allows refusals only in the explicitly listed fixtures that its tests read as negative controls.
+
+- A Playwright fixture that exercises the report gate uses rows that open no browser and a config whose `outputDir` is in the test's temporary directory.
+  For a row's identity, compare the gate's source keys with those read from the real JSON report independently, including tests whose titles Playwright builds while loading a spec.
 
 ## A test that looks for a process it started
 

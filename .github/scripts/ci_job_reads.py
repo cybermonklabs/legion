@@ -3074,6 +3074,9 @@ def browser_gate(filter, job):
         Read(f"{ENVOY}/internal/dispatch/delivery/**", f"filter {filter} held it by hand before the filters were computed", but=("**/*_test.go",)),
         Read(f"{ENVOY}/internal/dispatch/pmdoc/**", f"filter {filter} held it by hand before the filters were computed", but=("**/*_test.go",)),
         Read(f"{ENVOY}/internal/cipher/policy/**", f"filter {filter} held it by hand before the filters were computed", but=("**/*_test.go",)),
+        # The merge step's reads, after the same entries as when the callers held them.
+        Read(EDITED_MIGRATIONS_BASE, f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} finds the base for the report gate's only-shrink check"),
+        Read(".github/scripts/fetch-depth-if-shallow.sh", f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)}: edited-migrations-base.sh fetches the base through it"),
     ])
 
 

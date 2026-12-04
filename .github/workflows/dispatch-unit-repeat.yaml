@@ -154,6 +154,8 @@ jobs:
             deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
             job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8
+    env:
+      LANE_COMMAND: bun run ${{ matrix.script }} ${{ matrix.preload }} --randomize
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,8 +230,7 @@ jobs:
         run: >-
           exec ../../.github/scripts/dispatch-unit-repeat-leg.sh ${{ matrix.deadline_seconds }} 60 "$RUNNER_TEMP/repeat-leg"
           ../../.github/scripts/bun_test_run.py repeat-${{ matrix.lane }}
-          bun run ${{ matrix.script }} ${{ matrix.preload }}
-          --randomize --seed "${{ steps.seed.outputs.seed }}" --rerun-each ${{ matrix.reruns }} ${{ matrix.target }}
+          $LANE_COMMAND --seed "${{ steps.seed.outputs.seed }}" --rerun-each ${{ matrix.reruns }} ${{ matrix.target }}
         working-directory: packages/dispatch
         env:
           CI: "true"
@@ -237,7 +238,7 @@ jobs:
         if: always()
         run: >-
           ../../.github/scripts/bun_test_failed_rows.py
-          --command 'bun run ${{ matrix.script }} ${{ matrix.preload }} --randomize ${{ matrix.target }}'
+          --command "$LANE_COMMAND ${{ matrix.target }}"
           --seed "${{ steps.seed.outputs.seed }}" --rerun-each ${{ matrix.reruns }} --leg "$RUNNER_TEMP/repeat-leg"
         working-directory: packages/dispatch
       # Uploaded whether or not the leg passed, so a red leg's report reaches the run. Kept four
