@@ -6,12 +6,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// WrapWatch replaces the bucket's jetstream handle with the one wrap builds over it. Every call the
+// WrapBucket replaces the bucket's jetstream handle with the one wrap builds over it. Every call the
 // store makes on the bucket goes through that handle, its gets and puts (bus.KeyValue's GetWithin,
 // CreateWithin, UpdateWithin and PutWithin) and a listing's watch, so a test can hold or fail a
 // call NATS would answer: two writes that both read before either claims, a write that ends
 // partway, a reply held back, or a watch that delivers no key and no end-of-existing-keys marker.
-func (s *Store) WrapWatch(wrap func(jetstream.KeyValue) jetstream.KeyValue) {
+func (s *Store) WrapBucket(wrap func(jetstream.KeyValue) jetstream.KeyValue) {
 	s.kvMu.Lock()
 	defer s.kvMu.Unlock()
 	s.kv = bus.NewKeyValue(s.kv.Legacy(), wrap(s.kv.WatchHandle()), s.kv.Streams())

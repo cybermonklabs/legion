@@ -36,7 +36,17 @@ const serverFrame = "github.com/nats-io/nats-server/v2/server."
 // the wait ends at its first read.
 func AwaitStreamDeleteCleanups(t testing.TB) {
 	t.Helper()
-	awaitStreamDeleteCleanups(t, allGoroutines)
+	// One buffer serves every read: each dump is read whole before the next is taken.
+	buf := make([]byte, 1<<20)
+	awaitStreamDeleteCleanups(t, func() []byte {
+		for {
+			n := runtime.Stack(buf, true)
+			if n < len(buf) {
+				return buf[:n]
+			}
+			buf = make([]byte, 2*len(buf))
+		}
+	})
 }
 
 // awaitStreamDeleteCleanups is AwaitStreamDeleteCleanups on the goroutine dumps dump reads.
@@ -56,16 +66,4 @@ func awaitStreamDeleteCleanups(t testing.TB, dump func() []byte) {
 // nats-server is in it at all.
 func streamDeleteCleanups(dump []byte) (running int, hasServerFrame bool) {
 	return bytes.Count(dump, []byte(streamDeleteCleanup)), bytes.Contains(dump, []byte(serverFrame))
-}
-
-// allGoroutines is the stack of every goroutine of this process (runtime.Stack), whole.
-func allGoroutines() []byte {
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return buf[:n]
-		}
-		buf = make([]byte, 2*len(buf))
-	}
 }

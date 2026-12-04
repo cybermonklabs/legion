@@ -1434,18 +1434,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedIn(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedIn is every token the rig launched in the Sandbox name (wanted).
+func (g *rig) wantedIn(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var tokens []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1652,14 +1658,7 @@ func (g *rig) recreatePod(name, bound string) string {
 		recreated = string(pod.UID)
 		return true
 	})
-	var wanted []claim.Token
-	g.commandsMu.Lock()
-	for token := range g.wanted {
-		if SandboxName(token) == name {
-			wanted = append(wanted, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	wanted := g.wantedIn(name)
 	g.eventually("the controller stand-in to connect the rig's launchers from the pod it recreated", func() bool {
 		for _, token := range wanted {
 			if session := launcherSessionOf(g, token); session == nil || session.podUID != recreated {

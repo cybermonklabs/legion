@@ -79,7 +79,7 @@ func WithLogger(log *slog.Logger) Option {
 // TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
 // cluster (bus.EnsureKeyValue).
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
-	o := options{replicas: 1, clk: clock.Real(), log: slog.Default()}
+	o := options{replicas: 1, log: slog.Default()}
 	for _, opt := range opts {
 		opt(&o)
 	}

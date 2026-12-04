@@ -18,12 +18,13 @@ import (
 // allows, or whitespace) is ErrInvalidSubject, each refused before anything is sent. nats.go's own
 // refusal of a key outside its alphabet is named the ErrInvalidKey it is (invalidKey), so every
 // key a call refuses however often it is named is an ErrRefused. A write (Put, PutString, Create,
-// Update) is held to the longest subject any call on its key builds, a watcher's create request, so
-// a key written through it stays readable, watchable and deletable, and a value the bus refuses for
-// its size, past the server's max payload or the bucket's largest value, is ErrTooLarge naming the
-// size and the bound (tooLarge). Any other call is held only to the subject it builds itself, so
-// a key an earlier build stored past the write bound still lists and deletes, and still reads
-// while its get fits: a store serves it or skips it, and a reaper removes it.
+// Update, CreateWithin, UpdateWithin, PutWithin) is held to the longest subject any call on its key
+// builds, a watcher's create request, so a key written through it stays readable, watchable and
+// deletable, and a value the bus refuses for its size, past the server's max payload or the
+// bucket's largest value, is ErrTooLarge naming the size and the bound (tooLarge). Any other call
+// is held only to the subject it builds itself, so a key an earlier build stored past the write
+// bound still lists and deletes, and still reads while its get fits: a store serves it or skips it,
+// and a reaper removes it.
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
@@ -726,9 +727,9 @@ func (kv KeyValue) RefusesRead(key string) error {
 	return nil
 }
 
-// RefusesWrite answers the refusal a Put, PutString, Create or Update of key through this handle
-// would answer before anything is sent, and nil when a write of key would reach the bucket. It
-// sends nothing itself.
+// RefusesWrite answers the refusal a Put, PutString, Create, Update, CreateWithin, UpdateWithin or
+// PutWithin of key through this handle would answer before anything is sent, and nil when a write
+// of key would reach the bucket. It sends nothing itself.
 //
 // It is for a caller that builds a key from text it does not control and must know, before it
 // acts, whether this build can ever write that key, rather than meet the refusal partway through
@@ -820,10 +821,16 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
+}
+
+// existsOnMismatch is an Update's refusal matching nats.ErrKeyExists whichever wrong-last-sequence
+// code the stream sent (Update).
+func existsOnMismatch(err error) error {
 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
-		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return err
 }
 
 // GetWithin is Get under ctx: the same read of key's latest value, made through the bucket's
@@ -911,11 +918,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
-	err = legacyAnswer(err)
-	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
-		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
-	}
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
 // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a

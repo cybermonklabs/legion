@@ -134,9 +134,7 @@ func TestProvisionChecksOutPastTheRunnersBudget(t *testing.T) {
 // such a command, however slow a loaded machine makes it, ends only there.
 func TestProvisionFailsWhenTheCheckoutOutlivesItsBound(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	run.timeout = testwait.Remaining(t)
-	run.tools = slowCheckoutTools(t, checkoutDelay)
+	run := slowCheckoutRunner(t, checkoutDelay, testwait.Remaining(t))
 	req := provisionRequest(t)
 	req.CheckoutBound = time.Second
 	working, err := Location(req.StateDir, req.Repo, req.Issue)
