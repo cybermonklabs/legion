@@ -390,3 +390,450 @@ class UniqueKeyLoader(yaml.SafeLoader):
                         f"GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last "
                         f"copy and reports nothing")
         return node
+
+
+# The fast YAML loader when libyaml is compiled in, falling back to SafeLoader.
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+# The ways a line of shell runs or sources a script, or keeps its path in a variable to run later:
+# the path as a command's first word (a line's start, or after `;`, `&`, `|`, `!`, `$(`, `( `, a
+# shell keyword, exec, time, env's assignments, timeout's limit, or bash or sh with their flags,
+# `bash -c '<path>'` among them), a `${{ ... }}` expression allowed as its first part
+# (`${{ github.workspace }}/.github/scripts/<x>`); `source` or `.` followed, anywhere later on the
+# line, by the path or the bare name, however a `$(...)` builds its directory; and a shell
+# assignment (no space around the `=`) whose value ends in the path. A path named in a comment, a
+# description or a Python string runs nothing and is no reach.
+COMMAND_PLACE = (
+    r"(?:^|[;&|!]|\$\(|\(\s|\b(?:then|do|else|if|while|until|exec|time)\s|\b(?:bash|sh)(?:\s+-\w+)*\s"
+    r"|\btimeout\s+\S+\s|\benv(?:\s+\w+=\S*)*\s)\s*[\"']?(?:\$\{\{[^}]*\}\})?[^\s\"';&|()]*/"
+)
+SOURCED = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
+ASSIGNED = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
+# A local action, at the root of the checkout or of another checkout inside it (`./base/`).
+LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/([^/]+)/?$")
+
+
+def runs_any(text: str, names: set[str]) -> list[str]:
+    """The names among `names` that a line of shell text outside a comment runs or sources, by a
+    path ending in that name in one of the places above."""
+    found = set()
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for name in names:
+            end = re.escape(name) + r"(?![\w.-])"
+            if any(re.search(place + end, line) for place in (COMMAND_PLACE, SOURCED, ASSIGNED)):
+                found.add(name)
+    return sorted(found)
+
+
+def helper_reachers(helper: str = "gh-read.sh", root: Path = Path(".")) -> tuple[set[str], set[str]]:
+    """The basenames of the scripts of .github/scripts that reach `helper`, `helper` itself among
+    them, and the names of the actions of .github/actions whose steps' `run:` reaches one: a
+    script reaches it when a line of it runs or sources `helper` or a script that does
+    (runs_any), followed until nothing more joins. Test files and their libraries run no step's
+    API call and are left out."""
+    texts: dict[str, str] = {}
+    for script in (root / ".github/scripts").glob("*.sh"):
+        if script.name.endswith(".test.sh") or "test-lib" in script.name:
+            continue
+        try:
+            texts[script.name] = script.read_text(errors="replace")
+        except OSError:
+            continue
+    scripts = {helper}
+    while True:
+        joined = {name for name, text in texts.items() if name not in scripts and runs_any(text, scripts)}
+        if not joined:
+            break
+        scripts |= joined
+    actions: set[str] = set()
+    for action in (root / ".github/actions").glob("*/action.y*ml"):
+        try:
+            doc = yaml.load(action.read_text(errors="replace"), Loader=YAML_LOADER)
+        except (OSError, yaml.YAMLError):
+            continue
+        runs = doc.get("runs") if isinstance(doc, dict) else None
+        steps = runs.get("steps") if isinstance(runs, dict) else None
+        if not isinstance(steps, list):
+            continue
+        text = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
+        if runs_any(text, scripts):
+            actions.add(action.parent.name)
+    return scripts, actions
+
+
+# Generalised script reach for step-limits.py: every repository script under .github/scripts,
+# .github/actions, scripts, or packages/*/scripts (test files, fixtures and non-scripts aside)
+# that a workflow step, a local action or another reached script runs or sources.
+_SKIP_SCRIPT_DIRS = {"testdata", "fixtures", "__fixtures__", "__tests__", "node_modules"}
+_TEST_SCRIPT_SUFFIXES = (
+    ".test.sh", ".test.bash", ".test.ts", ".test.mts", ".test.js", ".test.mjs", ".test.cjs",
+    ".test.py", "_test.go", "_test.py",
+)
+_NON_SCRIPT_SUFFIXES = (
+    ".md", ".mdx", ".txt", ".json", ".jsonc", ".jsonl", ".yaml", ".yml", ".go", ".jq", ".toml",
+    ".golden", ".patch", ".tsv", ".csv", ".log", ".png", ".jpg", ".svg", ".lock", ".html", ".css",
+)
+_HEREDOC_START = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+_SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=(.*)$")
+_SHELL_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "exec", "time", "!", "sudo"}
+_INTERPRETERS = {"bash", "sh", "python3", "python", "bun", "node"}
+_ACTION_PATH_VAR = re.compile(r"^(?:\$GITHUB_ACTION_PATH|\$\{GITHUB_ACTION_PATH\})/(.+)$")
+_DIRNAME_VAR = re.compile(r"^\$\(dirname[^)]*\)/(.+)$")
+_LEADING_VAR = re.compile(r"^(?:\$\{\{[^}]*\}\}|\$\{?[A-Za-z_]\w*\}?)/+")
+_LEADING_DOTSLASH = re.compile(r"^(?:\./)+")
+
+
+def is_test_script(path: Path) -> bool:
+    """Whether `path` is a test file, test helper library or fixture excluded from script reach."""
+    name = path.name
+    if set(path.parts) & _SKIP_SCRIPT_DIRS:
+        return True
+    if name.endswith(_TEST_SCRIPT_SUFFIXES) or "test-lib" in name:
+        return True
+    return False
+
+
+def repository_scripts(root: Path = Path(".")) -> set[str]:
+    """Every non-test script path (POSIX, relative to `root`) under .github/scripts,
+    .github/actions, scripts and packages/*/scripts."""
+    resolved = root.resolve()
+    found: set[str] = set()
+    roots: list[Path] = []
+    for rel in (".github/scripts", ".github/actions", "scripts"):
+        base = resolved / rel
+        if base.is_dir():
+            roots.append(base)
+    packages_dir = resolved / "packages"
+    if packages_dir.is_dir():
+        for pkg_scripts in sorted(packages_dir.glob("*/scripts")):
+            if pkg_scripts.is_dir():
+                roots.append(pkg_scripts)
+    for base in roots:
+        for path in base.rglob("*"):
+            if not path.is_file():
+                continue
+            rel_path = path.relative_to(resolved)
+            if is_test_script(rel_path):
+                continue
+            name = rel_path.name
+            if name.endswith(_NON_SCRIPT_SUFFIXES):
+                continue
+            if rel_path.suffix == "" and name in {"README", "LICENSE", "Makefile"}:
+                continue
+            found.add(rel_path.as_posix())
+    return found
+
+
+def local_action_dir(uses: str, root: Path = Path(".")) -> Path | None:
+    """The action directory under `root` for a local `uses:` (including `./base/.github/actions/<x>`
+    from a second checkout, falling back to `root/.github/actions/<x>` where the second checkout
+    directory is absent on disk), or None if `uses` is not a local action."""
+    match = LOCAL_ACTION.match(uses.strip())
+    if not match:
+        return None
+    action_name = match.group(1)
+    direct = root / uses.strip().removeprefix("./").rstrip("/")
+    if direct.is_dir() and ((direct / "action.yml").is_file() or (direct / "action.yaml").is_file()):
+        return direct
+    fallback = root / ".github/actions" / action_name
+    if fallback.is_dir() and ((fallback / "action.yml").is_file() or (fallback / "action.yaml").is_file()):
+        return fallback
+    return None
+
+
+def shell_lines(text: str) -> list[str]:
+    """Non-empty shell lines outside `#` comments and heredoc bodies."""
+    out: list[str] = []
+    heredoc_end: str | None = None
+    for line in text.splitlines():
+        if heredoc_end is not None:
+            if line.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        out.append(line)
+        match = _HEREDOC_START.search(line)
+        if match:
+            heredoc_end = match.group(1)
+    return out
+
+
+def _split_clauses(line: str) -> list[str]:
+    """Split a shell line into command clauses on unquoted &&, ||, ;, &, |, plus inner $(...)
+    command substitutions (without tearing apart `source "$(dirname "$0")/foo.sh"`)."""
+    clauses: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if line[i:i + 2] in ("&&", "||"):
+            clauses.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        if ch in (";", "&", "|"):
+            clauses.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        if ch == "(" and (i == 0 or line[i - 1] != "$"):
+            clauses.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        clauses.append("".join(buf))
+    for m in _SUBSHELL_CMD.finditer(line):
+        inner = m.group(1).strip()
+        if inner and not inner.startswith("dirname "):
+            clauses.append(inner)
+    return clauses
+
+
+def _split_shell_words(clause: str) -> list[str]:
+    words: list[str] = []
+    i = 0
+    n = len(clause)
+    while i < n:
+        while i < n and clause[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        quote: str | None = None
+        while i < n:
+            ch = clause[i]
+            if quote:
+                if ch == quote:
+                    quote = None
+                i += 1
+            elif ch in ("'", '"'):
+                quote = ch
+                i += 1
+            elif clause[i:i + 3] == "${{":
+                end = clause.find("}}", i + 3)
+                i = end + 2 if end >= 0 else n
+            elif clause[i:i + 2] == "$(":
+                depth = 1
+                i += 2
+                while i < n and depth > 0:
+                    if clause[i] == "(":
+                        depth += 1
+                    elif clause[i] == ")":
+                        depth -= 1
+                    i += 1
+            elif ch.isspace():
+                break
+            else:
+                i += 1
+        words.append(clause[start:i])
+    return words
+
+
+def _norm_rel(base_rel: str, target: str) -> str | None:
+    joined = posixpath.normpath(posixpath.join(base_rel, target)) if base_rel else posixpath.normpath(target)
+    if joined.startswith("..") or joined == ".":
+        return None
+    return joined
+
+
+def _resolve_script_token(
+    tok: str,
+    candidates: set[str],
+    current_rel: str | None,
+    working_dir: str | None,
+    allow_bare: bool,
+) -> str | None:
+    tok = tok.strip("\"'`").rstrip(")")
+    if not tok:
+        return None
+    if not allow_bare and "/" not in tok:
+        return None
+    m_act = _ACTION_PATH_VAR.match(tok)
+    if m_act and current_rel is not None:
+        rel = _norm_rel(current_rel, m_act.group(1))
+        return rel if rel in candidates else None
+    m_dir = _DIRNAME_VAR.match(tok)
+    if m_dir and current_rel is not None:
+        rel = _norm_rel(current_rel, m_dir.group(1))
+        return rel if rel in candidates else None
+    cleaned = _LEADING_VAR.sub("", tok)
+    cleaned = _LEADING_DOTSLASH.sub("", cleaned)
+    if cleaned in candidates:
+        return cleaned
+    if working_dir:
+        rel = _norm_rel(working_dir.rstrip("/"), cleaned)
+        if rel in candidates:
+            return rel
+    if current_rel is not None:
+        rel = _norm_rel(current_rel, cleaned)
+        if rel in candidates:
+            return rel
+    for prefix in (".github/scripts/", ".github/actions/", "scripts/", "packages/"):
+        idx = cleaned.find(prefix)
+        if idx >= 0:
+            sub = cleaned[idx:]
+            if sub in candidates:
+                return sub
+    return None
+
+
+def _extract_clause_scripts(
+    clause: str,
+    candidates: set[str],
+    current_rel: str | None,
+    working_dir: str | None,
+) -> set[str]:
+    found: set[str] = set()
+    words = _split_shell_words(clause)
+    if not words:
+        return found
+    idx = 0
+    while idx < len(words):
+        word = words[idx]
+        if word in _SHELL_KEYWORDS:
+            idx += 1
+            continue
+        m_asg = _ENV_ASSIGN.match(word)
+        if m_asg:
+            ref = _resolve_script_token(m_asg.group(1), candidates, current_rel, working_dir, False)
+            if ref:
+                found.add(ref)
+            idx += 1
+            continue
+        break
+    if idx >= len(words):
+        return found
+    cmd = words[idx]
+    if cmd in ("source", "."):
+        if idx + 1 < len(words):
+            ref = _resolve_script_token(words[idx + 1], candidates, current_rel, working_dir, True)
+            if ref:
+                found.add(ref)
+        return found
+    if cmd == "env":
+        idx += 1
+        while idx < len(words):
+            if words[idx] in ("-u", "-C"):
+                idx += 2
+            elif words[idx].startswith("-") or "=" in words[idx]:
+                idx += 1
+            else:
+                break
+        if idx >= len(words):
+            return found
+        cmd = words[idx]
+    if cmd == "timeout":
+        idx += 1
+        while idx < len(words) and words[idx].startswith("-"):
+            if words[idx] in ("-k", "-s", "--kill-after", "--signal"):
+                idx += 2
+            else:
+                idx += 1
+        idx += 1
+        if idx >= len(words):
+            return found
+        cmd = words[idx]
+    if cmd in _INTERPRETERS:
+        idx += 1
+        is_inline = False
+        while idx < len(words) and words[idx].startswith("-"):
+            if words[idx] in ("-c", "-e"):
+                is_inline = True
+            idx += 1
+        if idx < len(words):
+            if is_inline and cmd in ("bash", "sh"):
+                inner = words[idx].strip("\"'")
+                for sub in _split_clauses(inner):
+                    found.update(_extract_clause_scripts(sub, candidates, current_rel, working_dir))
+                return found
+            if cmd == "bun" and words[idx] == "run" and idx + 1 < len(words):
+                idx += 1
+            ref = _resolve_script_token(words[idx], candidates, current_rel, working_dir, False)
+            if ref:
+                found.add(ref)
+        return found
+    ref = _resolve_script_token(cmd, candidates, current_rel, working_dir, False)
+    if ref:
+        found.add(ref)
+    return found
+
+
+def find_reached_scripts(
+    text: str,
+    candidates: set[str],
+    root: Path = Path("."),
+    current_dir: Path | None = None,
+    working_dir: str | None = None,
+    file_ext: str = ".sh",
+) -> set[str]:
+    """Every script in `candidates` that `text` directly runs, sources or assigns as a path."""
+    if file_ext in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs"):
+        return set()
+    current_rel: str | None = None
+    if current_dir is not None:
+        try:
+            current_rel = current_dir.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            current_rel = current_dir.as_posix()
+    found: set[str] = set()
+    for line in shell_lines(text):
+        for clause in _split_clauses(line):
+            found.update(_extract_clause_scripts(clause, candidates, current_rel, working_dir))
+    return found
+
+
+def expand_reached_scripts(
+    initial: set[str],
+    candidates: set[str],
+    root: Path = Path("."),
+    edges_cache: dict[str, set[str]] | None = None,
+) -> set[str]:
+    """Transitive closure of scripts reached from `initial` through run/source/assign."""
+    resolved_root = root.resolve()
+    seen = set(initial)
+    queue = list(initial)
+    while queue:
+        cur = queue.pop()
+        if edges_cache is not None and cur in edges_cache:
+            neighbors = edges_cache[cur]
+        else:
+            path = resolved_root / cur
+            try:
+                text = path.read_text(errors="replace")
+            except OSError:
+                neighbors = set()
+            else:
+                cur_parent = posixpath.dirname(cur)
+                neighbors = set()
+                if path.suffix not in (".py", ".ts", ".mts", ".js", ".mjs", ".cjs"):
+                    for line in shell_lines(text):
+                        for clause in _split_clauses(line):
+                            neighbors.update(_extract_clause_scripts(clause, candidates, cur_parent, None))
+            if edges_cache is not None:
+                edges_cache[cur] = neighbors
+        for nxt in neighbors:
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return seen

@@ -45,13 +45,13 @@
 #      that reaches gh-read.sh and sets no STEP_TIMEOUT_MINUTES, whose wait would see only the
 #      job's limit. A step reaches gh-read.sh when its `run:` runs or sources it, or a script of
 #      .github/scripts that does, followed through the scripts that run or source each other (test
-#      files aside; COMMAND_PLACE below says what counts as a run), or when its `uses:` is an
+#      files aside; workflow_paths.py's COMMAND_PLACE says what counts as a run), or when its `uses:` is an
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
 #      `pgvector`) whose `command:` is not the line `.github/scripts/postgres-service-settings.sh
 #      --command` prints, the words compared as written, or whose job has no step whose `run:`
-#      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
+#      runs .github/scripts/postgres-service-settings.sh, in a place workflow_paths.py's COMMAND_PLACE counts as
 #      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
 #      first argument on the same line: the id in a comment or another command reads nothing. The
 #      command line is the server's settings (crash safety off, max_connections,
@@ -163,8 +163,8 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
-                            one_line, repeated_keys, scalar)
+from workflow_paths import (LOCAL_ACTION, MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events,
+                            helper_reachers, mapping_get, one_line, repeated_keys, runs_any, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -542,72 +542,6 @@ def unique_callees(start: Path) -> list[str]:
 
 
 HELPER = "gh-read.sh"
-# The ways a line of shell runs or sources a script, or keeps its path in a variable to run later:
-# the path as a command's first word (a line's start, or after `;`, `&`, `|`, `!`, `$(`, `( `, a
-# shell keyword, exec, time, env's assignments, timeout's limit, or bash or sh with their flags,
-# `bash -c '<path>'` among them), a `${{ ... }}` expression allowed as its first part
-# (`${{ github.workspace }}/.github/scripts/<x>`); `source` or `.` followed, anywhere later on the
-# line, by the path or the bare name, however a `$(...)` builds its directory; and a shell
-# assignment (no space around the `=`) whose value ends in the path. A path named in a comment, a
-# description or a Python string runs nothing and is no reach.
-COMMAND_PLACE = (
-    r"(?:^|[;&|!]|\$\(|\(\s|\b(?:then|do|else|if|while|until|exec|time)\s|\b(?:bash|sh)(?:\s+-\w+)*\s"
-    r"|\btimeout\s+\S+\s|\benv(?:\s+\w+=\S*)*\s)\s*[\"']?(?:\$\{\{[^}]*\}\})?[^\s\"';&|()]*/"
-)
-SOURCED = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
-ASSIGNED = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
-# A local action, at the root of the checkout or of another checkout inside it (`./base/`).
-LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/([^/]+)/?$")
-
-
-def runs_any(text: str, names: set[str]) -> list[str]:
-    """The names among `names` that a line of shell text outside a comment runs or sources, by a
-    path ending in that name in one of the places above."""
-    found = set()
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
-            continue
-        for name in names:
-            end = re.escape(name) + r"(?![\w.-])"
-            if any(re.search(place + end, line) for place in (COMMAND_PLACE, SOURCED, ASSIGNED)):
-                found.add(name)
-    return sorted(found)
-
-
-def helper_reachers() -> tuple[set[str], set[str]]:
-    """The basenames of the scripts of .github/scripts that reach HELPER, HELPER itself among
-    them, and the names of the actions of .github/actions whose steps' `run:` reaches one: a
-    script reaches it when a line of it runs or sources HELPER or a script that does
-    (runs_any), followed until nothing more joins. Test files and their libraries run no step's
-    API call and are left out."""
-    texts: dict[str, str] = {}
-    for script in Path(".github/scripts").glob("*.sh"):
-        if script.name.endswith(".test.sh") or "test-lib" in script.name:
-            continue
-        try:
-            texts[script.name] = script.read_text(errors="replace")
-        except OSError:
-            continue
-    scripts = {HELPER}
-    while True:
-        joined = {name for name, text in texts.items() if name not in scripts and runs_any(text, scripts)}
-        if not joined:
-            break
-        scripts |= joined
-    actions: set[str] = set()
-    for action in Path(".github/actions").glob("*/action.y*ml"):
-        try:
-            doc = yaml.safe_load(action.read_text(errors="replace"))
-        except (OSError, yaml.YAMLError):
-            continue
-        runs = doc.get("runs") if isinstance(doc, dict) else None
-        steps = runs.get("steps") if isinstance(runs, dict) else None
-        if not isinstance(steps, list):
-            continue
-        text = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
-        if runs_any(text, scripts):
-            actions.add(action.parent.name)
-    return scripts, actions
 
 
 def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], set[str]]) -> None:
@@ -852,7 +786,7 @@ def check_action(path: Path) -> None:
 
 
 
-REACHERS = helper_reachers()
+REACHERS = helper_reachers(HELPER)
 COMMAND = service_command()
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
