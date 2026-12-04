@@ -77,7 +77,9 @@ import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The board's twelve columns, in the order the route sends them, with their labels. */
+/** The board's thirteen columns at this head, in the order the route sends them (`legion.Columns`
+ *  in legion/board_rules.go), with their labels (`legionBoardColumnLabels` in
+ *  api/legion_board.go). k2 holds the route to this list. */
 const BOARD_COLUMNS: readonly (readonly [string, string])[] = [
   ["queue", "Queue"],
   ["design", "Design"],
@@ -85,6 +87,7 @@ const BOARD_COLUMNS: readonly (readonly [string, string])[] = [
   ["implementing", "Implementing"],
   ["testing", "Testing"],
   ["reviewing", "Reviewing"],
+  ["step", "Deployment step"],
   ["accepting", "Accepting"],
   ["retro", "Retro"],
   ["merging", "Merging"],
@@ -144,20 +147,9 @@ const WAITING_WORDS: readonly (readonly [string, string])[] = [
   ["person", "A person"],
 ];
 
-/** The phases Time per phase draws, in the board's order and Other last. */
-const WORK_PHASES = [
-  "design",
-  "planning",
-  "implementing",
-  "testing",
-  "reviewing",
-  "accepting",
-  "retro",
-  "merging",
-  "awaiting_person",
-  "held",
-  "other",
-];
+/** The phases Time per phase draws, in the board's order and Other last: every column of the
+ *  board from Design to Held, then Other. */
+const WORK_PHASES = [...BOARD_COLUMNS.map(([id]) => id).filter((id) => id !== "queue"), "other"];
 
 /** The duration picks, their address values and their words, each length with its lower bound
  *  and without its upper. */
@@ -435,16 +427,16 @@ async function columnsMenuNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** k2's thirteenth column, which a newer server adds after Held, by its id and its label. */
+/** k2's added column, which a newer server adds after Held, by its id and its label. */
 const X_PHASE = { id: "x_phase", label: "X phase" } as const;
 
-/** The hours k2 gives the issue in the thirteenth column under that column's own key. */
+/** The hours k2 gives the issue in the added column under that column's own key. */
 const X_PHASE_HOURS = 2;
 
-/** Adds the thirteenth column after Held to a board snapshot, holding the card of `key`, with the
+/** Adds one more column after Held to a board snapshot, holding the card of `key`, with the
  *  column's hours in that issue's facts: what a newer server sends for an issue in a phase this
  *  build does not know. The route's last column is Held, which the row asserts. */
-function addThirteenthColumn(board: Board, key: string): void {
+function addNewerColumn(board: Board, key: string): void {
   const card: Card = {
     blocked_by: null,
     children: 0,
@@ -465,7 +457,7 @@ function addThirteenthColumn(board: Board, key: string): void {
   };
   board.columns = [
     ...(board.columns ?? []),
-    // The generated column ids name today's twelve: a newer server's column is none of them.
+    // The generated column ids name today's columns: a newer server's column is none of them.
     { id: X_PHASE.id as string as Column["id"], label: X_PHASE.label, cards: [card] },
   ];
   const now = new Date().toISOString();
@@ -492,8 +484,8 @@ function addThirteenthColumn(board: Board, key: string): void {
 
 // SLOW(>=2s): ACME seeded with two more issues through later reads, then Open read in the table
 // with the Queue filter and on the Board by Legion phase, then a third issue and Open read again
-// under one board frame that adds a thirteenth column.
-test("Open's Legion queue lists the Queue column's cards in the board's order, and its Board by Legion phase draws the board's twelve columns and a thirteenth one a newer server adds", async ({
+// under one board frame that adds one more column.
+test("Open's Legion queue lists the Queue column's cards in the board's order, and its Board by Legion phase draws each of the board's columns and one more a newer server adds", async ({
   browser,
 }) => {
   const daemon = await seedAcme();
@@ -557,16 +549,16 @@ test("Open's Legion queue lists the Queue column's cards in the board's order, a
     }
     expect(await columnCount(page, "queue")).toBe(board.header.queue_length);
 
-    // One board frame, the snapshot, with a thirteenth column after Held that holds the card of C,
+    // One board frame, the snapshot, with one more column after Held that holds the card of C,
     // an open issue with hours under that column's key; no later frame reaches the page. The
     // Board draws it as a column, the table names it in C's cell and in the Legion phase filter,
     // and Time per phase, which has no colour for it, counts its hours as Other.
-    const c = (await createIssue({ project: ACME, title: "Worked in a thirteenth column" })).key;
+    const c = (await createIssue({ project: ACME, title: "Worked in a newer column" })).key;
     const routed = await context.newPage();
     await routeLive(routed, {
       hold: true,
       edit: (frame) => {
-        if (frame.body !== undefined) addThirteenthColumn(frame.body, c);
+        if (frame.body !== undefined) addNewerColumn(frame.body, c);
       },
     });
     await routed.setViewportSize({ height: 1600, width: 1440 });
@@ -598,7 +590,7 @@ test("Open's Legion queue lists the Queue column's cards in the board's order, a
     ).toEqual([...BOARD_COLUMNS.map(([, label]) => label), X_PHASE.label, "None"]);
     expect(phasePicks.find(([words]) => words === X_PHASE.label)?.[1]).toBe(1);
 
-    // C's Time per phase: its hours under the thirteenth column's key are Other's, with no line of
+    // C's Time per phase: its hours under the added column's key are Other's, with no line of
     // their own.
     const cHours = routedTable.locator(`tr[data-issue-row="${c}"] [data-phase-hours]`);
     await expect(cHours).toHaveAttribute(
@@ -619,7 +611,7 @@ test("Open's Legion queue lists the Queue column's cards in the board's order, a
     await routed.mouse.move(5, 5);
     await expect(routed.getByRole("tooltip")).toHaveCount(0);
 
-    // Time per phase's filter offers no pick for the thirteenth column, and its Other pick lists C.
+    // Time per phase's filter offers no pick for the added column, and its Other pick lists C.
     const hourPicks = (await readFilter(routed, "Time per phase")).options.map(([words]) => words);
     expect(hourPicks).toContain("Other");
     expect(hourPicks).not.toContain(X_PHASE.label);

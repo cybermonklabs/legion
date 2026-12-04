@@ -25,15 +25,18 @@ export function sinceMs(since: string | null | undefined): number | undefined {
 }
 
 /**
- * The Legion phases of today's board route, in its order (`legionBoardColumnOrder` in
- * `packages/envoy/internal/dispatch/api/legion_board.go`): every column of the route, each by its
- * id and its title, with Retro between Accepting and Merging. An issue is in a phase only while
- * the daemon holds a card for it, and its Dispatch status is a column of its own. Once the board
- * answers, the page takes the phases from the route's own columns (`legionPhasesOf`), so a column
- * a newer server adds is a phase too; until then, and in a project with no daemon, it draws these.
- * Time per phase draws the ones from Design to Held (`WORK_PHASES`). Each id is one of the
- * generated column ids (`LegionBoardColumn["id"]`), and `issues-legion.test.ts` holds this list to
- * that whole set: a column that the route adds and this list lacks fails that test.
+ * The Legion phases of today's board route, in its order (`legion.Columns` in
+ * `packages/envoy/internal/dispatch/legion/board_rules.go`, titled by `legionBoardColumnLabels`
+ * in `packages/envoy/internal/dispatch/api/legion_board.go`): every column of the route, each by
+ * its id and its title, with Deployment step between Reviewing and Accepting, Retro between
+ * Accepting and Merging, and Waiting on children between Merging and Waiting on a person. An
+ * issue is in a phase only while the daemon holds a card for it, and its Dispatch status is a
+ * column of its own. Once the board answers, the page takes the phases from the route's own
+ * columns (`legionPhasesOf`), so a column a newer server adds is a phase too; until then, and in
+ * a project with no daemon, it draws these. Time per phase draws the ones from Design to Held
+ * (`WORK_PHASES`). Each id is one of the generated column ids (`LegionBoardColumn["id"]`), and
+ * `issues-legion.test.ts` holds this list to that whole set: a column that the route adds and
+ * this list lacks fails that test.
  */
 export const LEGION_PHASES = [
   { id: "queue", title: "Queue" },
@@ -42,6 +45,7 @@ export const LEGION_PHASES = [
   { id: "implementing", title: "Implementing" },
   { id: "testing", title: "Testing" },
   { id: "reviewing", title: "Reviewing" },
+  { id: "step", title: "Deployment step" },
   { id: "accepting", title: "Accepting" },
   { id: "retro", title: "Retro" },
   { id: "merging", title: "Merging" },
@@ -84,15 +88,14 @@ function legionPhaseTitle(phase: string): string {
 /** The part of `hours_by_phase` that no phase took (`breakdownOther` on #3578). */
 export const OTHER_PHASE = "other";
 
-/** The Legion phases Time per phase has no fixed colour for: Queue, which never has hours, and
- *  Waiting on children, the route's twelfth column, which the spec's Time per phase does not
- *  list. Their hours count as Other's. */
-const UNCOLOURED_PHASES: readonly string[] = ["queue", "awaiting_children"];
+/** The Legion phase Time per phase has no fixed colour for: Queue, which never has hours, since
+ *  those hours leave queued time out. Its hours, if a server ever sent some, count as Other's. */
+const UNCOLOURED_PHASES: readonly string[] = ["queue"];
 
 /** Time per phase's phases, in the board's order and Other last: the Legion phases from Design to
- *  Held that have a fixed colour (`legionPhaseFill`). A key of `hours_by_phase` that is none of
- *  these, such as a phase a newer server adds or Waiting on children, has no colour of its own:
- *  its hours count as Other's. */
+ *  Held, each with a fixed colour (`legionPhaseFill`). A key of `hours_by_phase` that is none of
+ *  these, such as a phase a newer server adds, has no colour of its own: its hours count as
+ *  Other's. */
 export const WORK_PHASES: readonly string[] = [
   ...LEGION_PHASES.flatMap((phase) => (UNCOLOURED_PHASES.includes(phase.id) ? [] : [phase.id])),
   OTHER_PHASE,

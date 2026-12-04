@@ -5157,7 +5157,7 @@ test("a column the board route adds after Held is a Legion phase pick, cell and 
           id === "held" ? [{ ...phaseCard("CORE-1", "2026-11-17T07:00:00Z"), phase: "held" }] : [],
       })),
       {
-        // The generated column ids name today's twelve: a newer server's column is none of them.
+        // The generated column ids name today's columns: a newer server's column is none of them.
         id: "x_phase" as string as LegionBoardColumn["id"],
         label: "X phase",
         cards: [{ ...phaseCard("CORE-2", "2026-11-17T07:00:00Z"), phase: "x_phase" }],
@@ -5199,7 +5199,7 @@ test("a view's Legion phases keep their list while the board's columns are the s
   expect(drawn.result.current).toBe(LEGION_PHASES);
   const columns = [
     ...today,
-    // The generated column ids name today's twelve: a newer server's column is none of them.
+    // The generated column ids name today's columns: a newer server's column is none of them.
     { id: "x_phase" as string as LegionBoardColumn["id"], label: "X phase", cards: [] },
   ];
   board = { columns };

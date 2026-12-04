@@ -9,10 +9,12 @@
 // WIDGETS is seeded with `seedLegionFactsFixture`, with two issues more, so 26 open issues carry
 // Legion work: each has a role event and phase observations in three phases at least, and the
 // facts consumer's row (`waitForIssueFacts`, up to 75 s, the one wait of this row). Issue P walks
-// every phase from Design to Held and holds an ask open on the way, so its facts carry ten parts;
-// the row adds an eleventh, Other, to every board frame P is in with `page.routeWebSocket`, since
-// phase observations of `breakdownParts` leave no hour to Other (metrics/breakdown.go). Each
-// expected value is read from the board route.
+// the phase of every column of the board route from Design to Held, `step` (Deployment step) and
+// `awaiting_children` (Waiting on children) among them, and holds an ask open on the way, so its
+// facts carry one part for each of those twelve columns; the row adds a thirteenth, Other, to
+// every board frame P is in with `page.routeWebSocket`, since phase observations of
+// `breakdownParts` leave no hour to Other (metrics/breakdown.go). Each expected value is read
+// from the board route.
 import type { LegionBoardResponse as Board } from "../web/src/api/types";
 import { getLegionBoard } from "./api";
 import {
@@ -48,16 +50,19 @@ const SECOND = `${WIDGETS}-26`;
 /** The hours the row adds to P under Other in every board frame. */
 const OTHER_HOURS = 1.5;
 
-/** P's ten parts, the keys the board's `hours_by_phase` holds for it. */
+/** P's parts, the keys the board's `hours_by_phase` holds for it: one for each column of the
+ *  board route from Design to Held. */
 const P_KEYS = [
   "design",
   "planning",
   "implementing",
   "testing",
   "reviewing",
+  "step",
   "accepting",
   "retro",
   "merging",
+  "awaiting_children",
   "awaiting_person",
   "held",
 ];
@@ -72,9 +77,11 @@ const PHASES: readonly (readonly [string, string, string, string])[] = [
   ["implementing", "Implementing", "#009E73", "#009E73"],
   ["testing", "Testing", "#F0E442", "#F0E442"],
   ["reviewing", "Reviewing", "#0072B2", "#0072B2"],
+  ["step", "Deployment step", "#117733", "#117733"],
   ["accepting", "Accepting", "#D55E00", "#D55E00"],
   ["retro", "Retro", "#666666", "#666666"],
   ["merging", "Merging", "#CC79A7", "#CC79A7"],
+  ["awaiting_children", "Waiting on children", "#882255", "#882255"],
   ["awaiting_person", "Waiting on a person", "#000000", "#FFFFFF"],
   ["held", "Held", "#999999", "#999999"],
   ["other", "Other", "#D9D9D9", "#D9D9D9"],
@@ -129,7 +136,8 @@ async function writeEvent(
 }
 
 /** WIDGETS with 26 open issues of Legion work: the fixture's 24 cards, each given two older phase
- *  observations and a role event, P with a phase observation in each of nine phases and an ask a
+ *  observations and a role event, P with a phase observation in the phase of each column of the
+ *  board route from Design to Held but Waiting on a person, eleven phases in all, and an ask a
  *  Legion session of it held open for half an hour of its Implementing, and SECOND with three
  *  phases. Answers every key. */
 async function seedPhases(daemonUrl: string): Promise<string[]> {
@@ -158,20 +166,27 @@ async function seedPhases(daemonUrl: string): Promise<string[]> {
     observe(key, older ?? "design", "10 hours");
     observe(key, newer ?? "planning", "6 hours");
   }
-  // P: from its first worker event 21 hours ago, two hours in each phase and the last four in
-  // Held, the ask taking half an hour out of Implementing.
+  // P: from its first worker event 25 hours ago, two hours in each phase and the last four in
+  // Held, the ask taking half an hour out of Implementing. Each is the phase `legion.Columns`
+  // (legion/board_rules.go) puts in its column, which `breakdownParts` (metrics/breakdown.go)
+  // counts under that column's key: `step` in Deployment step, `awaiting_children` in Waiting on
+  // children, and `design`, the timeline's name for `admitted` with a slot, in Design. P is no
+  // root with children, so its Waiting on children hours are no root's wait on a working child,
+  // which `issueParts` leaves out.
   const walk = [
     "design",
     "planning",
     "implementing",
     "testing",
     "reviewing",
+    "step",
     "accepting",
     "retro",
     "merging",
+    "awaiting_children",
     "held",
   ];
-  for (const [index, phase] of walk.entries()) observe(P, phase, `${20 - index * 2} hours`);
+  for (const [index, phase] of walk.entries()) observe(P, phase, `${24 - index * 2} hours`);
   observe(SECOND, "design", "9 hours");
   observe(SECOND, "planning", "5 hours");
   observe(SECOND, "implementing", "2 hours");
@@ -185,12 +200,12 @@ async function seedPhases(daemonUrl: string): Promise<string[]> {
   await writeEventsForFacts(
     ...fixture.keys.map((key) => roleEventStatement(key, "implementer", "12 hours")),
     roleEventStatement(SECOND, "planner", "10 hours"),
-    roleEventStatement(P, "architect", "21 hours")
+    roleEventStatement(P, "architect", "25 hours")
   );
   const session = `{"kind":"session","id":"s-architect-${P}","origin":{"session_title":"Legion architect · ${P}"}}`;
   const ask = `{"id":"00000000-0000-4000-8000-000000000025"}`;
-  await writeEvent(P, "ask.opened", session, ask, "15 hours 30 minutes");
-  await writeEvent(P, "ask.answered", `{"kind":"user","id":"alice"}`, ask, "15 hours");
+  await writeEvent(P, "ask.opened", session, ask, "19 hours 30 minutes");
+  await writeEvent(P, "ask.answered", `{"kind":"user","id":"alice"}`, ask, "19 hours");
   await waitForIssueFacts(keys);
   return keys;
 }
@@ -223,7 +238,7 @@ function boxes(cell: Locator) {
 
 // SLOW(>=2s): the facts consumer's rows of 26 issues, up to 75 s, then one cell read on hover, on
 // focus, at two sizes, in two schemes and in both modes on two pages.
-test("Time per phase opens on Share, its tooltip names each of P's eleven parts on hover and on focus inside the window, each part takes its fixed fill in both schemes, and Hours draws each page's bars and totals through a reload", async ({
+test("Time per phase opens on Share, its tooltip names each of P's parts, one for each board column from Design to Held and Other, on hover and on focus inside the window, each part takes its fixed fill in both schemes, and Hours draws each page's bars and totals through a reload", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -232,6 +247,12 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
   try {
     const keys = await seedPhases(daemon.url);
     expect(keys.length, "the open issues with Legion work").toBeGreaterThanOrEqual(26);
+    // P's parts are the board route's columns from Design to Held, in its order.
+    const routeColumns = ((await getLegionBoard(WIDGETS)).columns ?? []).map(({ id }) => id);
+    expect(
+      routeColumns.slice(routeColumns.indexOf("design"), routeColumns.indexOf("held") + 1),
+      "the board route's columns from Design to Held"
+    ).toEqual(P_KEYS);
     await expect
       .poll(
         async () => {
@@ -255,7 +276,7 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
     await expect(cell).toBeVisible();
     await expect
       .poll(() => cell.evaluate((node) => node.querySelectorAll("[data-phase-segment]").length))
-      .toBe(11);
+      .toBe(PHASES.length);
 
     // The mode control opens on Share.
     const modes = page.getByRole("group", { name: "Time per phase as" });
@@ -268,7 +289,8 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
       "false"
     );
 
-    // On hover: eleven lines, no Queue, each with its swatch, words, hours and share.
+    // On hover: a line for each of P's parts, no Queue, each with its swatch, words, hours and
+    // share.
     const board = await getLegionBoard(WIDGETS);
     const pHours = hoursOf(board, P);
     const pTotal = totalOf(pHours);
@@ -277,7 +299,7 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
     await expect(page.getByRole("tooltip").locator("[data-phase-hours-line]")).toHaveCount(
       PHASES.length
     );
-    // The count wait above drew all eleven lines of the tooltip that this loop walks.
+    // The count wait above drew every line of the tooltip that this loop walks.
     const lines = await tooltipLines(page);
     expect(lines.map((line) => line.phase)).toEqual(PHASES.map(([phase]) => phase));
     expect(lines.map((line) => line.name)).toEqual(PHASES.map(([, name]) => name));
@@ -306,7 +328,7 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
     }
     await expect(cell).toBeFocused();
     await expect(page.getByRole("tooltip")).toBeVisible();
-    expect((await tooltipLines(page)).length).toBe(11);
+    expect((await tooltipLines(page)).length).toBe(PHASES.length);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
 
@@ -413,7 +435,7 @@ test("Time per phase opens on Share, its tooltip names each of P's eleven parts 
     ] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await expect(cell.locator("[data-phase-segment]")).toHaveCount(PHASES.length);
-      // The count wait above drew P's eleven segments, and emulateMedia set the scheme's fills
+      // The count wait above drew each of P's segments, and emulateMedia set the scheme's fills
       // before it resolved.
       const segments = await cell.evaluate((node) =>
         [...node.querySelectorAll("[data-phase-segment]")].map((segment) => {

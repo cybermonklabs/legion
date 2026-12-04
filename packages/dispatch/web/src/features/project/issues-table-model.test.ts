@@ -671,6 +671,7 @@ test("each card column picks what the rows' cards hold, in the board's words and
     "Implementing",
     "Testing",
     "Reviewing",
+    "Deployment step",
     "Accepting",
     "Retro",
     "Merging",
@@ -753,11 +754,9 @@ test("the facts columns pick counted zeros, Root or Child, and only the phases w
   expect(["root", "child", "none"].map(showOf("legion"))).toEqual(["Root", "Child", "None"]);
   // Several phases select the rows with hours in any of them, and no row is None.
   expect(countsOf("phase_hours")).toEqual({ implementing: 1, reviewing: 1, design: 1, other: 1 });
-  expect(["design", "held", "other"].map(showOf("phase_hours"))).toEqual([
-    "Design",
-    "Held",
-    "Other",
-  ]);
+  expect(
+    ["design", "step", "awaiting_children", "held", "other"].map(showOf("phase_hours"))
+  ).toEqual(["Design", "Deployment step", "Waiting on children", "Held", "Other"]);
   expect(keysWhere([{ id: "phase_hours", value: ["reviewing", "design"] }]).sort()).toEqual([
     "CORE-1",
     "CORE-7",
@@ -769,6 +768,23 @@ test("the facts columns pick counted zeros, Root or Child, and only the phases w
   const hours = columnFilterSpec("phase_hours");
   expect(hours?.kind === "picks" ? hours.always : "no picks").toBeUndefined();
   expect(hours?.kind === "picks" ? hours.order : []).not.toContain("none");
+  // Every phase from Design to Held has a pick, Deployment step and Waiting on children among
+  // them, then Other.
+  expect(hours?.kind === "picks" ? hours.order : []).toEqual([
+    "design",
+    "planning",
+    "implementing",
+    "testing",
+    "reviewing",
+    "step",
+    "accepting",
+    "retro",
+    "merging",
+    "awaiting_children",
+    "awaiting_person",
+    "held",
+    "other",
+  ]);
 });
 
 // Time per phase draws no phase a newer server adds: such a key's hours are Other's in its filter
@@ -955,12 +971,13 @@ test("Group by offers main's groupings and Legion phase, in the board's order wi
     "awaiting_person",
     "none",
   ]);
-  // Retro heads its group between Accepting and Merging.
+  // Deployment step heads its group between Reviewing and Accepting, and Retro between Accepting
+  // and Merging.
   expect(
-    ["none", "merging", "retro", "accepting"].sort((a, b) =>
+    ["none", "merging", "retro", "accepting", "step", "reviewing"].sort((a, b) =>
       compareGroups("legion_phase", a, b, order)
     )
-  ).toEqual(["accepting", "retro", "merging", "none"]);
+  ).toEqual(["reviewing", "step", "accepting", "retro", "merging", "none"]);
   expect(readUrl(new URLSearchParams("group=legion_phase")).grouping).toEqual(["legion_phase"]);
 });
 
@@ -969,7 +986,7 @@ test("each measure names its method word for word as the Design's table gives it
     work_hours:
       "Dispatch counts the hours from the first Legion worker event until the issue closes, or until Dispatch last read it. It does not count Backlog or Icebox hours, or hours when Legion has admitted the issue but not started it.",
     phase_hours:
-      "Each hour goes to Waiting on a person while the issue's ask or root waits, else to that hour's phase. Other holds the rest, and a root's hours waiting on its children do not count.",
+      "Each hour goes to Waiting on a person while the issue's ask or root waits, else to that hour's phase. Other holds the rest, and a root's hours while a child of it works do not count.",
     review_rounds:
       "Dispatch counts each start of the Reviewing phase. For an issue with no recorded Legion phases, it counts each move to Needs review.",
     waited:

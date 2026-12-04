@@ -109,7 +109,7 @@ const METHODS: Readonly<Record<string, string>> = {
   "Work time":
     "Dispatch counts the hours from the first Legion worker event until the issue closes, or until Dispatch last read it. It does not count Backlog or Icebox hours, or hours when Legion has admitted the issue but not started it.",
   "Time per phase":
-    "Each hour goes to Waiting on a person while the issue's ask or root waits, else to that hour's phase. Other holds the rest, and a root's hours waiting on its children do not count.",
+    "Each hour goes to Waiting on a person while the issue's ask or root waits, else to that hour's phase. Other holds the rest, and a root's hours while a child of it works do not count.",
   "Review rounds":
     "Dispatch counts each start of the Reviewing phase. For an issue with no recorded Legion phases, it counts each move to Needs review.",
   "Time waiting":
@@ -133,9 +133,11 @@ const PHASE_WORDS: readonly (readonly [string, string])[] = [
   ["implementing", "Implementing"],
   ["testing", "Testing"],
   ["reviewing", "Reviewing"],
+  ["step", "Deployment step"],
   ["accepting", "Accepting"],
   ["retro", "Retro"],
   ["merging", "Merging"],
+  ["awaiting_children", "Waiting on children"],
   ["awaiting_person", "Waiting on a person"],
   ["held", "Held"],
   ["other", "Other"],

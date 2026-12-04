@@ -302,7 +302,7 @@ function boardFacts(workHours: number): LegionBoardFacts {
   };
 }
 
-/** The board route's answer: its twelve columns with `cards` in them, and the facts its map
+/** The board route's answer: its thirteen columns with `cards` in them, and the facts its map
  *  holds. */
 function legionBoard(
   cards: Partial<Record<LegionPhase, LegionBoardCard[]>>,
@@ -428,10 +428,10 @@ const PHASE_BOARD = () =>
     queue: [legionCard("CORE-2", { phase: "admitted", waiting_place: 1 })],
   });
 
-// By Legion phase: one column for each of the board's twelve columns in its order, empty ones
+// By Legion phase: one column for each of the board's columns in its order, empty ones
 // included, then the None rail with the count of the rows with no card; no Show Icebox and no
 // Done rail.
-test("by Legion phase the Board draws the twelve phases and the None rail, and no Show Icebox", async () => {
+test("by Legion phase the Board draws the board's phases and the None rail, and no Show Icebox", async () => {
   const sockets = liveSockets(restores);
   const { listing } = board(PHASE_ROWS(), "?layout=board&group=legion_phase", DAEMON);
   // The view's columns read the board, so it waits for it.
@@ -469,7 +469,7 @@ test("by Legion phase a column the board route adds after Held is a Board column
     columns: [
       ...(routed.columns ?? []),
       {
-        // The generated column ids name today's twelve: a newer server's column is none of them.
+        // The generated column ids name today's columns: a newer server's column is none of them.
         id: "x_phase" as string as LegionBoardColumn["id"],
         label: "X phase",
         cards: [legionCard("CORE-3", { phase: "x_phase" })],

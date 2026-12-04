@@ -28,6 +28,8 @@ import {
   legionPhasesOf,
   listedDoneRows,
   readLegionItems,
+  WORK_PHASES,
+  workPhaseOf,
   workPhaseTitle,
 } from "./issues-legion";
 
@@ -118,7 +120,7 @@ const servedColumns = (key: string): Record<string, unknown> => ({
   priority: 1,
 });
 
-test("the Legion phases are the board's columns, in its order, by their titles, with Retro between Accepting and Merging", () => {
+test("the Legion phases are the board's columns, in its order, by their titles, with Deployment step between Reviewing and Accepting and Retro between Accepting and Merging", () => {
   expect(LEGION_PHASES.map(({ id, title }) => [id, title])).toEqual([
     ["queue", "Queue"],
     ["design", "Design"],
@@ -126,6 +128,7 @@ test("the Legion phases are the board's columns, in its order, by their titles, 
     ["implementing", "Implementing"],
     ["testing", "Testing"],
     ["reviewing", "Reviewing"],
+    ["step", "Deployment step"],
     ["accepting", "Accepting"],
     ["retro", "Retro"],
     ["merging", "Merging"],
@@ -134,9 +137,34 @@ test("the Legion phases are the board's columns, in its order, by their titles, 
     ["held", "Held"],
   ]);
   expect(workPhaseTitle("retro")).toBe("Retro");
+  expect(workPhaseTitle("step")).toBe("Deployment step");
+  expect(workPhaseTitle("awaiting_children")).toBe("Waiting on children");
   expect(workPhaseTitle("awaiting_person")).toBe("Waiting on a person");
   // A phase a newer daemon names, which this build does not know, shows as the daemon wrote it.
   expect(workPhaseTitle("rebasing")).toBe("rebasing");
+});
+
+test("Time per phase's phases are every Legion phase from Design to Held, then Other, and a key none of them names is Other", () => {
+  expect(WORK_PHASES).toEqual([
+    "design",
+    "planning",
+    "implementing",
+    "testing",
+    "reviewing",
+    "step",
+    "accepting",
+    "retro",
+    "merging",
+    "awaiting_children",
+    "awaiting_person",
+    "held",
+    "other",
+  ]);
+  expect(workPhaseOf("step")).toBe("step");
+  expect(workPhaseOf("awaiting_children")).toBe("awaiting_children");
+  // Queue never has hours, and a phase a newer server adds has no colour: both are Other's.
+  expect(workPhaseOf("queue")).toBe("other");
+  expect(workPhaseOf("x_phase")).toBe("other");
 });
 
 test("the Legion phases are each column id of the board route's contract, and no other", () => {
@@ -158,7 +186,7 @@ test("the page's Legion phases are the board route's columns in its order under 
   expect(legionPhasesOf(undefined)).toBe(LEGION_PHASES);
   const columns = [
     ...LEGION_PHASES.map(({ id, title }) => ({ id, label: title, cards: [] })),
-    // The generated column ids name today's twelve: a newer server's column is none of them.
+    // The generated column ids name today's columns: a newer server's column is none of them.
     { id: "x_phase" as string as LegionBoardColumn["id"], label: "X phase", cards: [] },
   ];
   const phases = legionPhasesOf({ columns });

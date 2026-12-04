@@ -62,7 +62,9 @@ const STATUS_WORDS: readonly (readonly [string, string])[] = [
 const STATUS_ORDER = STATUS_WORDS.map(([status]) => status);
 const statusWord = (status: string) => STATUS_WORDS.find(([id]) => id === status)?.[1] ?? status;
 
-/** The board's twelve columns, in the order the route sends them, with their labels. */
+/** The board's thirteen columns at this head, in the order the route sends them, with their
+ *  labels (`legion.Columns` in legion/board_rules.go, `legionBoardColumnLabels` in
+ *  api/legion_board.go). */
 const LEGION_COLUMNS = [
   "Queue",
   "Design",
@@ -70,6 +72,7 @@ const LEGION_COLUMNS = [
   "Implementing",
   "Testing",
   "Reviewing",
+  "Deployment step",
   "Accepting",
   "Retro",
   "Merging",
@@ -589,7 +592,7 @@ test("the display menu reads Group by on the Issues tab in both layouts and on b
 });
 
 // SLOW(>=2s): the seed's later reads, then seven Boards read column by column.
-test("the Board of a view draws the table's rows in the view's sort, its status columns and rails, and by Legion phase the board's twelve columns and the None rail", async ({
+test("the Board of a view draws the table's rows in the view's sort, its status columns and rails, and by Legion phase each of the board's columns and the None rail", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -689,9 +692,14 @@ test("the Board of a view draws the table's rows in the view's sort, its status 
       ])
     );
 
-    // By Legion phase: the twelve Legion phases, empty ones too, and the None rail with the
-    // count of Open's rows with no card; no Show Icebox and no Done rail.
+    // By Legion phase: each of the board's thirteen columns in its order under its label, the
+    // route's own, empty ones too, and the None rail with the count of Open's rows with no card;
+    // no Show Icebox and no Done rail.
     const cards = cardsOf(board);
+    expect(
+      (board.columns ?? []).map((column) => column.label),
+      "the board route's columns"
+    ).toEqual(LEGION_COLUMNS);
     await page.goto(`/projects/${ACME}/issues?layout=board&group=legion_phase`);
     await expect(page.locator('section[data-board-column="queue"]')).toBeVisible();
     const phases = await drawnColumns(page);

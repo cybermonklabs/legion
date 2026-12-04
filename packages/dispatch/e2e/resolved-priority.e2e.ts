@@ -220,11 +220,9 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await page.setViewportSize(BOARD);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    await expect(page.getByRole("button", { name: "Hide lanes" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    const lanesToggle = page.getByRole("button", { exact: true, name: "Lanes" });
+    await lanesToggle.click();
+    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     await expect(
       p0Lane.getByRole("article", { name: `${tree.root} ${TITLES.root}` }),

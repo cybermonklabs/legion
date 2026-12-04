@@ -108,7 +108,7 @@ test("Legion tree's picks are root, child and none, and two of them select their
   ]);
 });
 
-test("Legion phase's picks are the board's column ids in its order, Retro between Accepting and Merging, and None last", () => {
+test("Legion phase's picks are the board's column ids in its order, Deployment step between Reviewing and Accepting, Retro between Accepting and Merging, and None last", () => {
   expect(legionPhasePicks(LEGION_PHASES)).toEqual([
     "queue",
     "design",
@@ -116,6 +116,7 @@ test("Legion phase's picks are the board's column ids in its order, Retro betwee
     "implementing",
     "testing",
     "reviewing",
+    "step",
     "accepting",
     "retro",
     "merging",
@@ -164,6 +165,18 @@ test("f.phase_hours offers only the phases Time per phase draws and other: a key
   ]);
   const picked = expandView(at("view=done&f.phase_hours=other")).getAll("f.phase_hours");
   expect(phaseHoursPicks({ x_phase: 2 }).some((phase) => picked.includes(phase))).toBe(true);
+});
+
+// Both have a fixed colour in Time per phase, so their hours are no longer Other's.
+test("f.phase_hours picks Deployment step and Waiting on children as phases of their own", () => {
+  expect(phaseHoursPicks({ step: 1, awaiting_children: 2, merging: 0 })).toEqual([
+    "step",
+    "awaiting_children",
+  ]);
+  const picked = expandView(at("view=done&f.phase_hours=awaiting_children")).getAll(
+    "f.phase_hours"
+  );
+  expect(picked).toEqual(["awaiting_children"]);
 });
 
 test("the Queue filter keeps its address values Queued and Not queued", () => {

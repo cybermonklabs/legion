@@ -8,30 +8,35 @@ import { PhaseHoursCell, type PhaseHoursMode, PhaseHoursModeControl } from "./is
 
 /** The Design's colour for each phase, in the board's order with Other last: one in both
  *  schemes, but Waiting on a person's. Retro's `#666666` is from the spec's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7). */
+ *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7), and Deployment step's and
+ *  Waiting on children's are the green and the wine of Paul Tol's muted palette. */
 const DESIGN_COLOURS: Readonly<Record<string, string>> = {
   design: "bg-[#E69F00]",
   planning: "bg-[#56B4E9]",
   implementing: "bg-[#009E73]",
   testing: "bg-[#F0E442]",
   reviewing: "bg-[#0072B2]",
+  step: "bg-[#117733]",
   accepting: "bg-[#D55E00]",
   retro: "bg-[#666666]",
   merging: "bg-[#CC79A7]",
+  awaiting_children: "bg-[#882255]",
   awaiting_person: "bg-[#000000] dark:bg-[#FFFFFF]",
   held: "bg-[#999999]",
   other: "bg-[#D9D9D9]",
 };
 
-/** Hours in every part `hours_by_phase` can hold, given out of the board's order. */
+/** Hours in every part `hours_by_phase` can hold, given out of the board's order: 32 in all. */
 const EVERY_PART: Record<string, number> = {
   other: 1,
   held: 1,
+  awaiting_children: 4,
   reviewing: 3,
   retro: 1,
   design: 2,
   awaiting_person: 3,
   implementing: 8,
+  step: 3,
   planning: 2,
   merging: 1,
   testing: 2,
@@ -81,7 +86,7 @@ test("Share draws each phase with hours in its colour, in the board's order and 
   expect(waiting).toHaveClass("dark:bg-[#FFFFFF]");
   // Each segment's part of the bar is its share of the row's total.
   const implementing = document.querySelector<HTMLElement>('[data-phase-segment="implementing"]');
-  expect(implementing?.style.flexGrow).toBe(String(8 / 25));
+  expect(implementing?.style.flexGrow).toBe(String(8 / 32));
   // The bar runs across the whole cell.
   const bar = document.querySelector<HTMLElement>("[data-phase-hours-bar]");
   expect(bar?.style.width).toBe("100%");
@@ -157,6 +162,36 @@ test("a row with Retro hours draws its Retro segment and its tooltip line betwee
   ]);
   const retro = lines.find((line) => line.dataset.phaseHoursLine === "retro");
   expect(retro?.querySelector("[data-phase-swatch]")).toHaveClass("bg-[#666666]");
+});
+
+test("a row with Deployment step and Waiting on children hours draws their segments and tooltip lines in the board's order, in their own colours", async () => {
+  const user = userEvent.setup();
+  cell({ awaiting_children: 2, merging: 1, step: 1, reviewing: 1 });
+  expect(segments()).toEqual([
+    { className: "bg-[#0072B2]", phase: "reviewing" },
+    { className: "bg-[#117733]", phase: "step" },
+    { className: "bg-[#CC79A7]", phase: "merging" },
+    { className: "bg-[#882255]", phase: "awaiting_children" },
+  ]);
+  await user.hover(screen.getByRole("button", { name: "Time per phase, 5.0 h" }));
+  const lines = [
+    ...screen.getByRole("tooltip").querySelectorAll<HTMLElement>("[data-phase-hours-line]"),
+  ];
+  expect(lines.map((line) => [...line.children].slice(1).map((part) => part.textContent))).toEqual([
+    ["Reviewing", "1.0 h", "20%"],
+    ["Deployment step", "1.0 h", "20%"],
+    ["Merging", "1.0 h", "20%"],
+    ["Waiting on children", "2.0 h", "40%"],
+  ]);
+  for (const [phase, fill] of [
+    ["step", "bg-[#117733]"],
+    ["awaiting_children", "bg-[#882255]"],
+  ] as const)
+    expect(
+      lines
+        .find((line) => line.dataset.phaseHoursLine === phase)
+        ?.querySelector("[data-phase-swatch]")
+    ).toHaveClass(fill);
 });
 
 test("the cell is a Tab stop whose tooltip has one line per phase with hours: its swatch, name, hours and share", async () => {

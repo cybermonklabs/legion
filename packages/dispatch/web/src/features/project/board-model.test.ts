@@ -178,7 +178,7 @@ test("by Status the columns are the picked statuses in order, Icebox a rail unti
   expect(statusColumns(["done"], false, true)).toEqual(["done"]);
 });
 
-test("by Legion phase the columns are the twelve phases in the board's order and the None rail, kept by the filter's picks", () => {
+test("by Legion phase the columns are the Legion phases in the board's order and the None rail, kept by the filter's picks", () => {
   const phaseColumns = (phaseFilterPicks: readonly string[]) =>
     ids(
       boardColumns({
