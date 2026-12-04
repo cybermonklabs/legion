@@ -94,6 +94,17 @@
 #     (highest versions before and after preparation), prepare_seconds, backfill_wait_seconds,
 #     quiet_wait_seconds, created_at and last_used_at (UTC).
 #
+# Local stack files under $LOADTEST_ROOT:
+#   stack.json (mode 600): name (stack name), root, dispatch_token, listener_token, ports
+#     (postgres, proxy, proxy_stats, nats, nats_monitor, listener, dispatch, pprof, metrics,
+#     envoy_proxy), pids, pg_direct, envoy_rtt and dispatch_log.
+#   seed.meta.json: migration (highest version applied), migrations (all applied versions in
+#     order), build_commit and build_dirty (Dispatch checkout), dispatch_commit,
+#     dispatch_binary_sha256 and dispatch_build ($LOADTEST_ROOT/bin/envoy-dispatch.json),
+#     created_at (UTC), seed_seconds, postgres_version, counts (projects, issues, comments,
+#     artifacts, artifact_versions, ref_targets, ref_target_versions, ref_sources,
+#     artifact_refs, events) and event_extension ({min_events, cloned_comment_events} or null).
+#
 # Requires Linux, Go, uv (for Python 3.12 and pgserver 0.1.4), gcc (for the btree_gin extension),
 # jq, curl and flock. CPU pinning also needs taskset. Git records the build commit when installed
 # and is required to build from another commit. The stack does not need Docker.
@@ -1071,10 +1082,10 @@ cmd_seed() {
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
 
-  note "seeding through Dispatch (14 to 27 min on 2 vCPU); log $LOGS/seed.log"
+  note "seeding through Dispatch (historical timings: dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md); log $LOGS/seed.log"
   loadgen seed -out "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed.log" >&2
 
-  note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
+  note "writing production-shaped references (historical timings: dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
 
   # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox has

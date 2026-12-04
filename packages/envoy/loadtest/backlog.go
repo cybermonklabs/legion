@@ -106,7 +106,17 @@ func backlogMsgID(p backlogPlan) string {
 }
 
 func runBacklog(args []string) error {
-	fs := newCommandFlagSet("backlog", "-sessions <n> -per <n> [flags]", "Publishes envelopes to the sessions' NATS agent subjects. Writes a JSON summary of the sends and acknowledgements.")
+	fs := newCommandFlagSet("backlog", "-sessions <n> -per <n> [flags]", `Publishes envelopes to the sessions' NATS agent subjects.
+Prints a JSON summary to stdout and also writes it to -out when set.
+
+Summary fields:
+  nats, sessions, per, over_s, id_base, id_from, id_to, envelopes, started_at,
+  started_ns, ended_ns, published, publish_duplicates, publish_errors,
+  publish_pending and first_error (when set).
+
+Failed or unacknowledged publishes are counted and reported on stderr.
+These counts do not make the command fail unless no envelopes were stored.
+Exits 1 if published is 0 and envelopes is greater than 0.`)
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
 	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
 	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")

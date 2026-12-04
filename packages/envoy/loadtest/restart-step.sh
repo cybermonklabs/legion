@@ -36,9 +36,10 @@
 # restart-report.json in the step directory and fails when a relay frame would reach a session's
 # transcript twice. A step that failed for any other reason fails this script.
 #
-# The step directory holds, beside what a step writes: restart.json (the kill, the start that
-# stayed up and its first answer, in Unix ns, and the start attempts), backlog.json and warm.json
-# (the backlog runs' summaries) and restart-report.json.
+# The step directory holds, beside what a step writes: restart.json (old_pid, new_pid, kill_ns,
+# first_start_ns, restart_ns, answered_ns in Unix ns, and starts), backlog.json and warm.json
+# (the backlog runs' summaries; see `loadgen backlog -h`) and restart-report.json (see `loadgen
+# restart-report -h`).
 #
 # One run at a time per LOADTEST_ROOT: this script takes the root's lock (common.sh) and the
 # run-step.sh it starts inherits it. A failure of this script ends that step, so the root is free

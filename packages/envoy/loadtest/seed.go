@@ -79,7 +79,13 @@ var seedProjects = []struct {
 }{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := newCommandFlagSet("seed", "[flags]", "Seeds projects, issues, specs and comments through the Dispatch API.\nReads the stack and writes seed.json under $LOADTEST_ROOT by default.")
+	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API.
+Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
+
+JSON fields:
+  projects lists project keys.
+  issues lists issues sorted by key. Each has key, project, artifact_id, spec_name,
+  spec_bytes, quotes, anchored_comment_ids, plain_comment_ids and route.`)
 	var ef endpointFlags
 	ef.register(fs)
 	out := fs.String("out", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")

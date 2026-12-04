@@ -477,6 +477,9 @@ parse() {
   OPT=() POS=()
   while [ $# -gt 0 ]; do
     case $1 in
+      -h | --help)
+        help_text
+        ;;
       --*)
         flag=${1#--}
         if [[ $vflags == *" $flag "* ]]; then
@@ -488,7 +491,7 @@ parse() {
           OPT[$flag]=1
           shift
         else
-          die "$CMD takes no $1 (vm.sh with no arguments prints the usage)"
+          die "$CMD takes no $1 (see vm.sh --help)"
         fi
         ;;
       *)

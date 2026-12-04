@@ -265,10 +265,21 @@ Files under -out:
   give the largest send minus scheduled time in the window. In warm-up, the fields
   are requests_warmup_max_lateness_ms and events_warmup_max_lateness_ms. Each
   maximum is null when that span had no arrivals of that kind.
-  accept-backlog.json records listener backlog and TCP opens.
-  relay-frames.csv records consumer deliveries. lost-pairs.json records up to
-  %s lost event/session pairs when there are losses. envelope-*.json holds
-  sample receipts. -live-resume adds reconnects.json. -probe writes probe.json.
+  accept-backlog.json records listener backlog and TCP opens: port, limit,
+  limit_source, limit_error, backlog_error and readings. Each reading has at,
+  in_window, rx_queue, tx_queue, active_opens, passive_opens, active_opens_per_s,
+  passive_opens_per_s and error. Unread numeric values are null. Error fields
+  are omitted when empty.
+  relay-frames.csv has one row per relay frame. Columns in order: session,
+  subject, stream_seq, delivered, stored_at_ns, recv_ns, event_id, duplicate,
+  identity, done.
+  lost-pairs.json records up to %s lost event/session pairs when there are
+  losses. Its fields are lost, written, limit, truncated and pairs. Each pair
+  has event_id, kind, marker, issue, commit_ns, session, class, sub_sent_ns,
+  sub_ack_ns, unsub_sent_ns, unsub_ack_ns, write_status, write_error (when set),
+  event_receipts, event_relay_frames, session_received and session_last_recv_ns.
+  envelope-*.json holds sample receipts. -live-resume adds reconnects.json.
+  -probe writes probe.json.
   Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
   also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
   sampling during the window is off unless -heap-samples is set.

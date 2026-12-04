@@ -268,7 +268,7 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 
 ## Differences from production
 
-- The local stack shares one host with its generator. Its single Dispatch process, NATS server and listener use local Postgres behind a latency proxy by default. The database version, CPU limits, sandbox and network paths may differ from production. Use local results for comparisons on the same setup, not as production capacity numbers.
+- The local stack shares one host with its generator. Its single Dispatch process, NATS server and listener use local Postgres behind a latency proxy by default. The local stack runs PostgreSQL 16.2 (the `pgserver` wheel), while production Dispatch runs PostgreSQL 18 since 2026-10-28 (`POSTGRES_18`). Local runs compare before and after on one version; absolute numbers on PostgreSQL 18 come from the cluster load test. CPU limits, sandbox and network paths may also differ from production, so do not read local results as production capacity numbers.
 
 - The default seed is synthetic. A project replay restores a reconstructed seed, not a live production database. The cluster and VM copies isolate the services but do not reproduce every production dependency.
 

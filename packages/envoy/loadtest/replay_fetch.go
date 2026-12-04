@@ -41,7 +41,18 @@ const (
 func runReplayFetch(args []string) error {
 	fl := newCommandFlagSet("replay-fetch", "-project <key> -at <time> -until <time> -out <dir> [flags]", `Reads a Dispatch project's state at -at and its writes through the exclusive -until time.
 Sets no state on the server. Writes a replay bundle, caches responses in its raw/
-directory and prints JSON counts.
+directory and prints JSON counts to stdout.
+
+Bundle files under -out:
+  state.json: project, at, until, issues and block_maps (when present).
+  docs/<id>.md: Markdown for documents in the starting state.
+  window.jsonl: One JSON event per line, as Dispatch served it.
+  created-docs/<id>.md: Version 1 Markdown for documents and specs created during the window.
+  roster.json: Sessions the replay acts as. Entries have session_id and source,
+  and session_title, machine and cwd when set.
+  bundle.meta.json: project, at, until, fetched_at, counts, created_specs and files.
+  created_specs, when present, maps new issue keys to their spec IDs.
+  files maps each other bundle file's path to its SHA-256 hash.
 
 Reads DISPATCH_URL and DISPATCH_TOKEN_FILE from its own environment. Run
 "$LOADTEST_ROOT/bin/loadgen" replay-fetch ... directly. stack.sh loadgen uses
