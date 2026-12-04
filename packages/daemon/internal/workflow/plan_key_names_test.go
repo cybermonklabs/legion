@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,55 @@ func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing
 		t.Fatalf("the default steps after version 1 are named %q, want the names they held", got)
 	}
 	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
+}
+
+// A default step stored with no name, since a key holds its role's name, runs on its role's own
+// claim all the same, and its entry keeps its worker's design news on the record of that claim's
+// name. The owner gives `implementer:a tester reviewer` at generation 0, which records key a's name
+// implementer; the issue is drawn into a group that runs the project's default steps, so its first
+// step passes that plan over and stores the default implementer with no name. The tree's gate
+// stands approved at version 3. The planner's completion moves the issue into implementing, whose
+// running step names the implementer's claim, and whose entry writes the record implementer for
+// the session of the implementer's claim, from the planner's before it, and writes nothing on the
+// issue's own record (agent ""), the key owner's. The fault: the step and its entry name the
+// stored name, none, so the entry writes the issue's own record, and the implementer has none.
+func TestADefaultStepStoredWithNoNameKeepsItsWorkersNewsOnTheRecordOfItsRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, claim.RoleImplementer, ""), "ses-implementer")
+	mustTake(t, "the owner's plan at generation 0", apply(planID(key, 0, 1), ownersPlan(t, key, 0, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
+	drawnInto(t, pool, key, "planning", "b", "default")
+	firstStep(t, pool, engine, key)
+	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
+		t.Fatalf("premise: the default steps after the first step are named %q, want the implementer with no name, since key a holds implementer", got)
+	}
+	if own, held := holderRecords(t, pool, key, key)[""]; held {
+		t.Fatalf("premise: the issue's own record before the implementer's entry is %+v, want none", own)
+	}
+
+	move(t, pool, engine, key, TriggerPlannerCompleted, "", record.PhaseRow{})
+	issue := issueOf(t, pool, engine, key)
+	if issue.Phase != phase.Implementing {
+		t.Fatalf("premise: %s after the planner's completion stands in %s, want implementing", key, issue.Phase)
+	}
+	records := holderRecords(t, pool, key, key)
+	if own, held := records[""]; held {
+		t.Fatalf("the implementer's entry wrote the issue's own record %+v, the key owner's, want none", own)
+	}
+	implementer := claim.Agent(claim.RoleImplementer)
+	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	if got, held := records[implementer]; !held || got.Session != "ses-implementer" || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the record %s after its entry = %+v (held %t), want its own for the session ses-implementer at %v; the holder records are %+v",
+			implementer, got, held, took3, records)
+	}
+	if len(issue.Running) != 1 || issue.Running[0].Agent != implementer {
+		t.Fatalf("%s's running steps in implementing are %+v, want one, its agent %s, the name of the claim it runs on", key, issue.Running, implementer)
+	}
 }
 
 // The version in force given again is taken and names nothing, whatever names its rows hold: its
