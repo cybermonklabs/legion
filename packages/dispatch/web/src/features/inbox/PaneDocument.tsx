@@ -26,6 +26,7 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { openingText } from "./inbox-words";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /**
@@ -540,7 +541,7 @@ export function DocumentPane({
     }
     const drawn =
       !document.ready || artifact === undefined || user === undefined ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
+        <LoadingSkeleton label={openingText(loadingName)} sr="sr-inbox-document-loading" />
       ) : (
         <PaneDocument
           anchoredThread={anchoredThread}

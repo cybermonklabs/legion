@@ -1,3 +1,5 @@
+import { offlineSurfaceText, stoppedAnewText } from "../writes/write-words";
+
 /**
  * The decision card's words (dispatch://INFRA-5702/spec#b-r-two-lists): every word the decision
  * card draws, the same on every surface. The card reads its words from here, so a test, a browser
@@ -71,3 +73,20 @@ export const DECISION_ACT_WORDS = Object.freeze({
   } as const),
   your_change: "Your change",
 } as const);
+
+export const DECISION_CHANGE_OFFLINE = offlineSurfaceText(DECISION_ACT_WORDS.stopped.change);
+
+export function decisionKeepStopped(label: string): string {
+  const { stopped } = DECISION_ACT_WORDS;
+  return stoppedAnewText(
+    `${stopped.keep.before}${label}${stopped.keep.after}`,
+    stopped.keep_done,
+    stopped.keep_anew
+  );
+}
+
+export const DECISION_CHANGE_STOPPED = stoppedAnewText(
+  DECISION_ACT_WORDS.stopped.change,
+  DECISION_ACT_WORDS.stopped.change_done,
+  DECISION_ACT_WORDS.stopped.change_anew
+);

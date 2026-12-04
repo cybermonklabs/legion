@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError, api, NetworkError } from "../api/client";
 import type {
   AnswerAskInput,
   Artifact,
@@ -18,14 +18,22 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../api/types";
+import {
+  ASK_ANSWER_LATE,
+  ASK_ANSWER_OFFLINE,
+  ASK_CLARIFICATION_OFFLINE,
+} from "../features/ask-body/ask-body-words";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import { ASK_REPLY_OFFLINE } from "../features/inbox/inbox-words";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { mockBrowserNetwork } from "./browser-network-fixture";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -1002,6 +1010,74 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
     expect(view.getByTestId("ask-ask-1")).toBeTruthy();
   } finally {
     view.unmount();
+  }
+});
+
+test("the answer shows what is kept offline and offers Stop trying only after the deadline online", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const browser = mockBrowserNetwork();
+  const input = ask({ options: [{ label: "Ship" }] });
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={input}
+      answerAsk={async () => {
+        throw new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"));
+      }}
+      getAskThread={emptyThread(input)}
+    />
+  );
+  try {
+    await tick(0);
+    await browser.set(false);
+    expect(view.getByText(ASK_ANSWER_OFFLINE)).toHaveAttribute("role", "status");
+    await browser.set(true);
+    await user.click(view.getByRole("radio", { name: "Ship" }));
+    await act(async () => view.getByRole("button", { name: "Answer" }).click());
+    await tick(0);
+    expect(view.queryByText(ASK_ANSWER_LATE)).not.toBeInTheDocument();
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(view.getByText(ASK_ANSWER_LATE)).toHaveAttribute("data-sr", "sr-ask-late");
+    expect(view.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
+    await browser.set(false);
+    expect(view.getByText(ASK_ANSWER_OFFLINE)).toHaveAttribute("data-sr", "sr-ask-offline");
+    expect(view.queryByText(ASK_ANSWER_LATE)).not.toBeInTheDocument();
+    await browser.set(true);
+    await act(async () => view.getByRole("button", { name: "Stop trying" }).click());
+    await tick(1_000);
+    expect(view.queryByText(ASK_ANSWER_LATE)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    await browser.restore();
+    realClock();
+  }
+});
+
+test("Ask back and the reply composer say which text they keep offline", async () => {
+  const browser = mockBrowserNetwork();
+  const user = userEvent.setup();
+  const input = ask({ options: [{ label: "Ship" }] });
+  const { view } = renderCard(
+    <>
+      <AskCard ask={input} getAskThread={emptyThread(input)} />
+      <AskReplyComposer ask={answered(input, ["Ship"])} />
+    </>
+  );
+  try {
+    await view.findByRole("button", { name: "Answer" });
+    await browser.set(false);
+    await user.click(view.getByLabelText("Your answer"));
+    await user.paste("Why now?");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    expect(view.getByText(ASK_CLARIFICATION_OFFLINE)).toHaveAttribute("data-sr", "sr-ask-offline");
+    expect(view.getByText(ASK_REPLY_OFFLINE)).toHaveAttribute("data-sr", "sr-ask-reply-offline");
+    await browser.set(true);
+    expect(view.queryByText(ASK_CLARIFICATION_OFFLINE)).not.toBeInTheDocument();
+    expect(view.queryByText(ASK_REPLY_OFFLINE)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await browser.restore();
   }
 });
 

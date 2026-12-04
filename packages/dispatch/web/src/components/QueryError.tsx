@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
+import { isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { AGENT_LIST_REFILLING, RETRY_TEXT } from "./component-words";
 import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -14,6 +15,7 @@ export interface QueryErrorProps {
   /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
    *  Tab stop, and a press of it sends nothing then. */
   retrying?: boolean;
+  sr?: string;
 }
 
 /**
@@ -22,7 +24,12 @@ export interface QueryErrorProps {
  */
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
   return (
-    <p className={className} data-testid="agent-list-refilling" role="status">
+    <p
+      className={className}
+      data-sr="sr-ask-agent-list-refilling"
+      data-testid="agent-list-refilling"
+      role="status"
+    >
       {AGENT_LIST_REFILLING}
     </p>
   );
@@ -37,11 +44,15 @@ export function QueryError({
   message,
   onRetry,
   retrying = false,
+  sr: alertRegion,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  // The contract scanner reads the bare `sr` identifier on `data-sr={sr}`.
+  const sr = refilling ? undefined : alertRegion;
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
+      data-sr={sr}
       role={refilling ? undefined : "alert"}
     >
       {/* A refusal that lists its findings one per line (`SPEC_FORM`) keeps those lines. */}
@@ -52,7 +63,7 @@ export function QueryError({
           {...heldPress(retrying, onRetry)}
           type="button"
         >
-          Retry
+          {RETRY_TEXT}
         </button>
       )}
     </div>

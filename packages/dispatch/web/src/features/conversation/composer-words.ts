@@ -1,5 +1,5 @@
 import { STOPPED_UPLOAD_WORDS } from "../artifacts/upload-words";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, offlineSurfaceText, SEND_KIND_WORDS } from "../writes/write-words";
 
 /**
  * The sentences the mention composer and the parts it draws say in answer to the reader's act, in
@@ -13,6 +13,11 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
  * where it goes, what a stopped one may have done - are a module of their own (`send-words.ts`,
  * which says why), so that a send imports them without the rest of these words.
  */
+
+export const COMPOSER_OFFLINE = {
+  comment: offlineSurfaceText(SEND_KIND_WORDS.comment.what),
+  message: offlineSurfaceText(SEND_KIND_WORDS.message.what),
+} as const;
 
 /** A table of words whose every string may be another host's: the shape of `COMPOSER_WORDS`. */
 type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : WordsLike<T[K]> };
@@ -138,3 +143,44 @@ export const WRITTEN_ELSEWHERE_WORDS = {
   reply:
     "This message was written as a reply. Reply to that message again to send it, or discard it.",
 } as const;
+
+export const PENDING_SEND_WORDS = {
+  signOut: "Waiting for a sign-out in another tab",
+  waiting: "Waiting to send",
+  sending: "Sending…",
+} as const;
+
+export const DISCARD_DRAFT_WORDS = {
+  prompt: "Discard draft?",
+  discard: "Discard",
+  keep: "Keep",
+} as const;
+
+export const DELETED_REPLY_WAY = "Press Cancel reply to send it as a message that answers none.";
+export const CLOSED_SEND_TEXT = "This issue is closed. Reopen it to send.";
+export const OFFERED_DRAFT_SEND_TEXT = "Use your draft or discard it before you send.";
+export const REPLACEMENT_LEAD = "Replace with:";
+export const KEPT_REPLY_STOPPED =
+  "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread.";
+
+export function composerRefusedText(reason: string): string {
+  return `${COMPOSER_WORDS.refused.before}${reason}`;
+}
+
+export function uploadPastedElsewhereText(what: string): string {
+  return `This file was pasted ${what}. Go back to it to try the upload again.`;
+}
+
+export function oneUploadLandedElsewhereText(what: string): string {
+  return `The file pasted ${what} is uploaded. Its reference joins the message when you go back to it.`;
+}
+
+export function uploadLandedElsewhereText(n: number, what: string): string {
+  return n === 1
+    ? oneUploadLandedElsewhereText(what)
+    : `The ${n} files pasted ${what} are uploaded. Their references join the message when you go back to it.`;
+}
+
+export function keptDraftLead(label: string, what?: string): string {
+  return `You wrote this draft${what === undefined ? "" : ` as ${what},`} for other words: “${label}”. It is kept here:`;
+}

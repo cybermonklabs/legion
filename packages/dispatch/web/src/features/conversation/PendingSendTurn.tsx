@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { apiErrorMessage } from "../../api/client";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -14,8 +15,15 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { COMPOSER_OFFLINE, PENDING_SEND_WORDS } from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { SessionSends } from "./useSessionSends";
+
+function pendingSendText(held: Exclude<HeldSend, { status: "refused" }>, online: boolean): string {
+  if (!online) return COMPOSER_OFFLINE.message;
+  if (held.signingOutElsewhere) return PENDING_SEND_WORDS.signOut;
+  return held.status === "late" ? KEYED_SEND_LATE_TEXT : PENDING_SEND_WORDS[held.status];
+}
 
 /**
  * One message of the viewer's to a session that Dispatch has not yet made, as its own turn: the
@@ -42,6 +50,7 @@ export function PendingSendTurn({
   held: HeldSend;
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
+  const { online } = useBrowserOnline();
   return (
     <div
       className="mt-4 flex flex-col items-end gap-1"
@@ -78,10 +87,14 @@ export function PendingSendTurn({
               Discard
             </RefusableButton>
           </>
-        ) : held.signingOutElsewhere ? (
+        ) : (
           <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Waiting for a sign-out in another tab
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-sr="sr-inbox-pending-send"
+              role="status"
+            >
+              {pendingSendText(held, online)}
             </p>
             {held.status === "waiting" ? (
               <RefusableButton
@@ -91,27 +104,7 @@ export function PendingSendTurn({
               >
                 Discard
               </RefusableButton>
-            ) : null}
-          </>
-        ) : held.status === "waiting" ? (
-          <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Waiting to send
-            </p>
-            <RefusableButton
-              look="secondary-compact"
-              onPress={() => sends.discard(held)}
-              refusal={null}
-            >
-              Discard
-            </RefusableButton>
-          </>
-        ) : (
-          <>
-            <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-              {held.status === "late" ? KEYED_SEND_LATE_TEXT : "Sending…"}
-            </p>
-            {held.status === "late" ? (
+            ) : held.status === "late" && !held.signingOutElsewhere ? (
               <StopTrying onStop={() => sends.stop(held)} stopping={held.stopping} />
             ) : null}
           </>

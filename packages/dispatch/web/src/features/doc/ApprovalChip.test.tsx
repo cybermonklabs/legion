@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -16,9 +17,10 @@ import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
+import { REQUEST_CHANGES_FAILED, REVIEW_LATE, REVIEW_OFFLINE } from "./doc-words";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -382,6 +384,48 @@ test("a change request the reader stopped says it may have been made, not that i
     realClock();
   }
 });
+
+test.each(["Approve", "Request changes"])(
+  "%s shows a kept review offline and offers Stop trying when late online",
+  async (action) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const browser = mockBrowserNetwork();
+    const post = spyOn(api, "createArtifactReview").mockRejectedValue(
+      new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
+    );
+    const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+    try {
+      const button = screen.getByRole("button", { name: action });
+      let send = button;
+      if (action === "Request changes") {
+        await user.click(button);
+        const dialog = screen.getByRole("dialog", { name: action });
+        await user.click(within(dialog).getByLabelText("Reason"));
+        await user.paste("Needs another pass");
+        send = within(dialog).getByRole("button", { name: action });
+      }
+      await browser.set(false);
+      expect(screen.queryByText(REVIEW_OFFLINE)).not.toBeInTheDocument();
+      await act(async () => send.click());
+      await tick(0);
+      expect(screen.getByText(REVIEW_OFFLINE)).toHaveAttribute("role", "status");
+      expect(screen.queryByText("Submitting…")).not.toBeInTheDocument();
+      await browser.set(true);
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(screen.queryByText(REVIEW_OFFLINE)).not.toBeInTheDocument();
+      expect(screen.getByText(REVIEW_LATE)).toHaveAttribute("data-sr", "sr-spec-approval-late");
+      await act(async () => screen.getByRole("button", { name: "Stop trying" }).click());
+      await tick(1_000);
+      expect(screen.queryByText(REVIEW_LATE)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      post.mockRestore();
+      await browser.restore();
+      realClock();
+    }
+  }
+);
 
 test("Request changes requires a reason before it can submit, then posts it", async () => {
   const user = userEvent.setup();
@@ -752,13 +796,14 @@ test("a second approval takes the earlier form refusal away", async () => {
 
 /** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
  *  page draws them. */
-function renderChipInShell(target: Artifact) {
+function renderChipInShell(target: Artifact, outline = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant="header" />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} variant="header" />
+      {outline ? <NoTooltips>{chip}</NoTooltips> : chip}
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
@@ -794,6 +839,58 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+test("an open Request changes dialog is the only alert for its refused write", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" })
+  );
+  const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }));
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), "Add a rollback step.");
+    await user.click(dialog.getByRole("button", { name: "Request changes" }));
+    const alert = await dialog.findByRole("alert");
+    expect(alert.textContent).toBe(REQUEST_CHANGES_FAILED);
+    expect(screen.getAllByRole("alert")).toEqual([alert]);
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createArtifactReview.mockRestore();
+  }
+});
+
+test("Pending changes owns a refusal answered after Request changes closes", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }), true);
+  try {
+    const open = screen.getByRole("button", { name: "Request changes" });
+    await user.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), "Add a rollback step.");
+    await user.click(dialog.getByRole("button", { name: "Request changes" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
+    await act(async () => {
+      answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
+    });
+    const corner = within(await screen.findByTestId("pending-writes"));
+    const alert = await corner.findByRole("alert");
+    expect(alert.textContent).toBe("Not saved: Change request on Design notes — not a reviewer");
+    await user.click(open);
+    const reopened = within(screen.getByRole("dialog", { name: "Request changes" }));
+    expect(reopened.getByText(REQUEST_CHANGES_FAILED)).toBeInTheDocument();
+    expect(reopened.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("alert")).toEqual([alert]);
+  } finally {
+    view.unmount();
+    createArtifactReview.mockRestore();
   }
 });
 

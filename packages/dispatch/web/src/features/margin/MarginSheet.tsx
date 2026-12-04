@@ -33,6 +33,7 @@ import {
   MarginKeptDrafts,
 } from "./CommentsTab";
 import { marginReplySendKey } from "./margin-context";
+import { MARGIN_LOAD_FAILED } from "./margin-words";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
@@ -402,8 +403,9 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
                 <div className="pt-3">
                   <QueryError
-                    message="Could not load this issue's margin."
+                    message={MARGIN_LOAD_FAILED}
                     onRetry={actions.onRetryIssue}
+                    sr="sr-spec-margin-load-error"
                   />
                 </div>
               ) : null}

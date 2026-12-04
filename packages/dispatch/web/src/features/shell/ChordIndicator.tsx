@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { useFootInset } from "../../hooks/useFootInset";
 import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
 import { usePendingChord } from "./keymap";
+import { CHORD_PENDING_SUFFIX } from "./shell-words";
 
 /** Shows a half-typed chord (`g …`) so the pending key is visible until it completes or times out.
  *  It is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's layers and the
@@ -19,6 +20,7 @@ export function ChordIndicator(): ReactNode {
   return (
     <output
       className={`fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      data-sr="sr-shell-chord"
       data-testid="chord-indicator"
       ref={indicatorRef}
     >
@@ -26,7 +28,7 @@ export function ChordIndicator(): ReactNode {
         {pending}
       </kbd>
       <span aria-hidden="true">…</span>
-      <span className="sr-only">then…</span>
+      <span className="sr-only">{CHORD_PENDING_SUFFIX}</span>
     </output>
   );
 }

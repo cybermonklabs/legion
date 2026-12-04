@@ -815,7 +815,9 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
       await queryClient.refetchQueries({ queryKey: myRepliesKey });
     });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
+    const notice = document.querySelector('[data-sr="sr-inbox-held"]');
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice).toHaveTextContent("This item left your Inbox.");
     await waitFor(() => expect(shortRow("reply:c3")).toHaveFocus());
     // Still there once every frame and task the going asked for has run, with the bar still up
     // over the other marked row.
@@ -1275,6 +1277,8 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
+    expect(document.querySelector("[data-inbox-row-left]")?.textContent).toBe("");
+    expect(document.querySelector("[data-inbox-arrivals]")?.textContent).toBe("");
 
     act(() => width.setWidth(1279));
     await waitFor(() => expect(address()).toBe("/"));
@@ -1574,7 +1578,9 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     });
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
-    expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
+    const line = document.querySelector("[data-inbox-row-left]");
+    expect(line?.getAttribute("role")).toBe("status");
+    expect(line?.textContent).toBe("This item left your Inbox.");
     expect(shortRow("ask-b")).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "History back" }));
     expect(address()).toBe("/agents");
@@ -1705,7 +1711,7 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
   }
 });
 
-test("below 1280 px the line saying the open row left is a live region that is always there, and the reader's next key or a wider window ends it", async () => {
+test("the held status stays mounted across widths and clears on the reader's next key or press", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(1024);
   const rows = [
@@ -1736,6 +1742,7 @@ test("below 1280 px the line saying the open row left is a live region that is a
     // it appears in it.
     expect(line()?.getAttribute("role")).toBe("status");
     expect(line()?.textContent).toBe("");
+    const status = line();
 
     await withdraw("ask-a");
     await user.keyboard("j");
@@ -1745,7 +1752,11 @@ test("below 1280 px the line saying the open row left is a live region that is a
     await withdraw("ask-b");
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(line()?.textContent).toBe(""));
+    expect(line()).toBe(status);
+    expect(line()?.textContent).toBe("This item left your Inbox.");
+    await user.pointer({ keys: "[MouseLeft]", target: document.body });
+    expect(line()?.textContent).toBe("");
+    expect(line()?.getAttribute("role")).toBe("status");
   } finally {
     unmount();
     width.restore();

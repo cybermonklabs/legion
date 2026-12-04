@@ -53,6 +53,7 @@ export interface OutstandingAnswerWrite<TVariables> {
   /** The method of the newest press's request where the reader stopped it, else undefined. */
   readonly method: WriteMethod | undefined;
   readonly mutate: (variables: TVariables) => void;
+  readonly pressedKey: string | undefined;
   readonly reset: () => void;
   readonly retry: () => void;
   /** When the newest press was made, or 0 before any press. */
@@ -213,6 +214,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
             failure instanceof SendStoppedError && entry !== undefined
               ? made.get(entry.press)?.current.method
               : undefined,
+          pressedKey: entry?.state === "out" ? entry.pressedKey : undefined,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,
         };

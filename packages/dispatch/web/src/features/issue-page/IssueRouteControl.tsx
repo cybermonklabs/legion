@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from "react";
 
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,

@@ -1,6 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
@@ -43,6 +44,9 @@ import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { StopTrying } from "../writes/StopTrying";
+import { useLateKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -52,8 +56,11 @@ import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskAgent } from "./ask-agent";
 import {
+  ASK_ANSWER_LATE,
+  ASK_ANSWER_OFFLINE,
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
+  ASK_CLARIFICATION_OFFLINE,
   ASK_FORM_WORDS,
   ASK_LINE_WORDS,
 } from "./ask-body-words";
@@ -240,6 +247,11 @@ export function AskBody({
     unsentAnswer,
     upload,
   } = form;
+  const { online } = useBrowserOnline();
+  const writes = useWrites();
+  const late = useLateKeyedWrite(
+    mutation.variables?.ask.id === ask.id ? mutation.pressedKey : undefined
+  );
   const inBlock = frame === "block";
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
@@ -443,6 +455,7 @@ export function AskBody({
       draft={answerText}
       field={(props) => (
         <MentionField
+          sr="sr-ask-answer-reference-search"
           {...props}
           askAnswer={true}
           className={`font-normal ${growingField}`}
@@ -529,6 +542,7 @@ export function AskBody({
                   )
                 : answerFailure.message
             }
+            sr="sr-ask-answer-refused"
           />
         )}
       </>
@@ -700,11 +714,34 @@ export function AskBody({
           </fieldset>
         )}
         {answerArea}
+        {!online ? (
+          <p
+            className={`text-sm ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+            data-sr="sr-ask-offline"
+            role="status"
+          >
+            {clarification.isPending || (choiceShown && !mutation.isPending)
+              ? ASK_CLARIFICATION_OFFLINE
+              : ASK_ANSWER_OFFLINE}
+          </p>
+        ) : late !== undefined ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <p
+              className={`text-sm ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              data-sr="sr-ask-late"
+              role="status"
+            >
+              {ASK_ANSWER_LATE}
+            </p>
+            <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
+          </div>
+        ) : null}
         {answerFailure === null ? null : (
           <QueryError
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
             retrying={mutation.isPending}
+            sr="sr-ask-answer-refused"
           />
         )}
         {clarification.error === null ? null : (
@@ -712,6 +749,7 @@ export function AskBody({
             message={clarificationFailure(clarification)}
             onRetry={() => submitGuard.retryLast(clarification)}
             retrying={clarification.isPending}
+            sr="sr-ask-clarification-refused"
           />
         )}
       </form>

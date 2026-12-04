@@ -14,10 +14,10 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
-import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import { RETRY_TEXT } from "./components/component-words";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -67,6 +67,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { ConnectionNotice } from "./features/shell/ConnectionNotice";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -79,6 +80,13 @@ import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
+import {
+  CONNECTION_ERROR_HEADING,
+  LOADING_DISPATCH_LABEL,
+  LOADING_NAV_LABEL,
+  SIGN_OUT_FAILED_TEXT,
+  SIGN_OUT_STOPPED_NEXT,
+} from "./features/shell/shell-words";
 import {
   SIGN_OUT_SETTLE_MS,
   SignInChannel,
@@ -105,13 +113,9 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
-  badgeBlocking,
   borderDefault,
   borderStrong,
   borderTransparent,
-  calloutDangerBg,
-  calloutDangerBorder,
-  calloutWarningBorder,
   canvasText,
   card,
   linkHoverText,
@@ -132,7 +136,6 @@ import {
   railNeedsYouBadgeText,
   railText,
   skeletonBg,
-  statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
@@ -279,14 +282,24 @@ function IssueFrameFallback(): ReactNode {
   );
 }
 
-function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
+function ShellMessagePage({
+  children,
+  title,
+  titleId,
+}: {
+  children?: ReactNode;
+  title: string;
+  titleId?: string;
+}): ReactNode {
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
       <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
         <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
           Dispatch
         </p>
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
+        <h1 className="mt-3 text-2xl font-semibold" id={titleId}>
+          {title}
+        </h1>
         {children}
       </section>
     </main>
@@ -355,14 +368,19 @@ function SignInPage(): ReactNode {
 
 function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
-    <ShellMessagePage title="Couldn't reach Dispatch.">
-      <div className="mt-4" role="alert">
+    <ShellMessagePage title={CONNECTION_ERROR_HEADING} titleId="connection-error-heading">
+      <div
+        aria-labelledby="connection-error-heading"
+        className="mt-4"
+        data-sr="sr-shell-connection-error"
+        role="alert"
+      >
         <button
           className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
           onClick={onRetry}
           type="button"
         >
-          Retry
+          {RETRY_TEXT}
         </button>
       </div>
     </ShellMessagePage>
@@ -381,14 +399,24 @@ function ShellSkeleton(): ReactNode {
         className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
         <span className="text-lg font-semibold">Dispatch</span>
-        <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
+        <div
+          aria-label={LOADING_NAV_LABEL}
+          className="mt-6 space-y-2"
+          data-sr="sr-shell-loading-navigation"
+          role="status"
+        >
           {[0, 1, 2, 3].map((row) => (
             <div className={`h-4 w-full animate-pulse rounded ${railActiveBg}`} key={row} />
           ))}
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-6">
-        <div aria-label="Loading Dispatch" className="space-y-3" role="status">
+        <div
+          aria-label={LOADING_DISPATCH_LABEL}
+          className="space-y-3"
+          data-sr="sr-shell-loading-dispatch"
+          role="status"
+        >
           {[0, 1, 2].map((row) => (
             <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
           ))}
@@ -405,9 +433,9 @@ function ShellSkeleton(): ReactNode {
 function signOutFailure(error: Error): string {
   return error instanceof SendStoppedError
     ? stoppedWriteNote("the sign-out", "made", {
-        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
+        anew: SIGN_OUT_STOPPED_NEXT,
       })
-    : "The sign-out did not go through. You are still signed in, with every change.";
+    : SIGN_OUT_FAILED_TEXT;
 }
 
 function NavigationContents({
@@ -510,10 +538,14 @@ function NavigationContents({
         </button>
         {signOutError === undefined ? null : (
           // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
-          <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
+          <p
+            className={`mt-1 px-2 text-sm ${railDangerText}`}
+            data-sr="sr-shell-sign-out-error"
+            role="alert"
+          >
             {signOutError}{" "}
             <button className="font-medium underline" onClick={onSignOut} type="button">
-              Retry
+              {RETRY_TEXT}
             </button>
           </p>
         )}
@@ -738,7 +770,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
-  const connection = useLiveSocketPill();
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
   const inboxCount = useInboxCount();
@@ -1055,35 +1086,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            takes the pointer. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
           <DraftsNotKept />
-          {connection === "stuck" ? (
-            <p
-              aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
-              data-testid="connection-pill"
-            >
-              Live updates are not reaching this page
-              <button className="underline" onClick={() => window.location.reload()} type="button">
-                Reload
-              </button>
-            </p>
-          ) : connection === "reconnecting" ? (
-            <p
-              aria-live="polite"
-              className={`rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
-              data-testid="connection-pill"
-            >
-              Reconnecting…
-            </p>
-          ) : null}
+          <ConnectionNotice />
         </div>
         {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
             column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display

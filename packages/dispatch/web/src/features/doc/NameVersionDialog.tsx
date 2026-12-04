@@ -14,7 +14,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
+import { NAME_VERSION_FAILED, NAME_VERSION_STOPPED } from "./doc-words";
 
 export interface NameVersionDialogProps {
   /** What the last Save was answered with, or null while none failed. */
@@ -88,14 +89,14 @@ export function NameVersionDialog({
             />
           </label>
           {error === null ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
+            <p
+              className={`text-sm ${dangerText}`}
+              data-sr="sr-spec-name-version-refused"
+              role="alert"
+            >
               {/* A version the reader stopped may have been named, and Save is a press of its
                   own, under a key of its own. */}
-              {error instanceof SendStoppedError
-                ? stoppedWriteNote("the new version", "made", {
-                    anew: "Saving it again names a new version.",
-                  })
-                : "Could not name this version. Try again."}
+              {error instanceof SendStoppedError ? NAME_VERSION_STOPPED : NAME_VERSION_FAILED}
             </p>
           )}
           <div className="flex items-center justify-end gap-2">

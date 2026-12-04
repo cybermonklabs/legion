@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
   connectionDotConnected,
@@ -40,7 +41,8 @@ export function ConnectionDot({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const notice = pendingNotice(connection, pending);
+  const { online } = useBrowserOnline();
+  const notice = pendingNotice(connection, pending, online);
   const label = connectionLabel(connection, notice);
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
@@ -54,6 +56,7 @@ export function ConnectionDot({
           ? "inline-flex shrink-0 items-center"
           : "inline-flex items-center gap-1"
       }
+      data-sr="sr-spec-connection-dot"
       role="status"
       title={tooltips ? label : undefined}
     >

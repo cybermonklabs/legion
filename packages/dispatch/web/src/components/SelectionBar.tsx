@@ -106,6 +106,8 @@ export interface SelectionBarProps {
    *  stands over keeps at its end (`roomProperty`) is published at every size. The actions in
    *  it are the page's, and each carries the page's size itself. */
   readonly size?: ControlSize;
+  /** The notice's screen-reader contract id, where its host is in scope. */
+  readonly sr?: string;
   /** The bar's own words in place of the count, for what a count cannot say: the Inbox's
    *  `Every row selected`, which covers rows a fold or a page is holding back, and its
    *  `Snoozing 3…`, which is the press that is in the air rather than what is still marked. */
@@ -1019,7 +1021,7 @@ function markShown(
  * (`IssuesTable`); a press on a row's mark arms it while the bar is drawn. A going with nothing
  * armed leaves the focus on the body and scrolls nothing.
  */
-export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactNode {
+export function SelectionBar({ returnFocus, sr, ...bar }: SelectionBarProps): ReactNode {
   // Set by the drawn bar to what held the focus when the focus dropped with it - the bar's
   // element, or a control in it, as the bar goes, the bar's element as well where the reader's
   // press on a control outside it that the bar's press holds took the focus from it, or the
@@ -1041,7 +1043,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
     }
   });
   if (bar.count === 0 && bar.state === undefined) return null;
-  return <DrawnBar {...bar} wentHolding={wentHolding} />;
+  return <DrawnBar {...bar} sr={sr} wentHolding={wentHolding} />;
 }
 
 /** How the bar's line of actions stands at each size; each control keeps its own text on one line
@@ -1119,6 +1121,7 @@ function DrawnBar({
   roomProperty = SELECTION_BAR_TOP_PROPERTY,
   rows,
   size = "comfortable",
+  sr,
   state,
   wentHolding,
 }: Omit<SelectionBarProps, "returnFocus"> & {
@@ -1253,7 +1256,7 @@ function DrawnBar({
         {children}
       </div>
       {notice === undefined ? null : (
-        <p className={dangerText} role="alert">
+        <p className={dangerText} data-sr={sr} role="alert">
           {notice}
         </p>
       )}

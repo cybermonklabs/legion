@@ -6,7 +6,7 @@ import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import type { HeldSends } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
 import { requestFor, type SentRequest } from "./send-request";
@@ -234,7 +234,9 @@ test("a stopped send carried away goes on under a new key, and carried back is i
       const back = reloaded.get(agentKey);
       expect(back?.request).toEqual(agentSend);
       expect(back?.status === "refused" && back.refusal.message).toBe(
-        new SendStoppedError().message
+        "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+          "After 24 hours, a Retry is a new write, and it can be delivered twice."
       );
     } finally {
       createAgentMessage.mockRestore();

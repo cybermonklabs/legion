@@ -23,6 +23,8 @@ export interface AskSnoozeWrite {
    *  the time it renders, so this - not the row's own `snoozed_until` - is what the reader
    *  just asked for. */
   pendingUntil: string | null | undefined;
+  /** Whether the pending write was pressed while offline. */
+  pressedOffline: boolean;
   /** Repeats the failed save. */
   retry: () => void;
   /** Snoozes the row until `until` (RFC3339), or brings it back with null. */
@@ -172,6 +174,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
           pendingUntil: entry?.state === "out" ? entry.press.until : undefined,
+          pressedOffline: entry?.state === "out" && entry.pressedOffline,
           retry: () => writes.retry(askId),
           submit: (until) => writes.press({ askId, until }),
         };

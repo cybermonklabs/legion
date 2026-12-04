@@ -1,6 +1,7 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -24,31 +25,22 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
+import { StopTrying } from "../writes/StopTrying";
+import { useLateKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
+import {
+  APPROVAL_REQUEST_WORDS,
+  APPROVE_LATE,
+  APPROVE_OFFLINE,
+  APPROVE_STOPPED_TEXT,
+} from "./inbox-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
-
-/** The words of the request's documents and of its Approve. */
-const APPROVAL_REQUEST_WORDS = Object.freeze({
-  approve: "Approve",
-  approved: "Approved",
-  approving: "Approving…",
-  awaiting: "Awaiting approval",
-  /** After a count in the phone item: "2 await you". */
-  await_you: "await you",
-  /** After one document's name and version in the phone item, read out and in its title:
-   *  "Verification v2 awaits you". */
-  awaits_you: "awaits you",
-  documents: "Documents of this request",
-  /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
-  edited:
-    "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
-  failed: "Could not send your approval.",
-} as const);
 
 /** One requested document and its approval state at the named version. */
 interface RequestDocument {
@@ -143,16 +135,18 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
+  readonly pressedOffline: boolean;
 }
 
 function approvalFailureMessage(error: Error): string {
   if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("your approval", "recorded", {
-      anew: "Pressing Approve again sends a new approval.",
-    });
+    return APPROVE_STOPPED_TEXT;
   }
-  if (error instanceof ApiError) {
-    return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
+  if (error instanceof ApiError && error.code === "ASK_EDITED") {
+    return APPROVAL_REQUEST_WORDS.edited;
+  }
+  if (error instanceof ApiError && error.message !== "") {
+    return error.message;
   }
   return APPROVAL_REQUEST_WORDS.failed;
 }
@@ -214,6 +208,8 @@ export function ApprovalRequestReview({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const refusalSurface = useRefusalSurface();
+  const { online } = useBrowserOnline();
+  const writes = useWrites();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
@@ -243,6 +239,13 @@ export function ApprovalRequestReview({
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
   });
+  const ownsPress = approve.variables?.ask.id === ask.id;
+  const late = useLateKeyedWrite(ownsPress ? approve.pressedKey : undefined);
+  const offline =
+    !online &&
+    ownsPress &&
+    approve.isPending &&
+    (approve.variables?.pressedOffline || late !== undefined);
   const refusal =
     approve.error !== null && !isSpecFormRefusal(approve.error)
       ? approve.error
@@ -280,17 +283,44 @@ export function ApprovalRequestReview({
               approve.mutate({
                 ask,
                 at: pressOn(refusalSurface, versions),
+                pressedOffline: !isBrowserOnline(),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             })
           )}
           type="button"
         >
-          {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {approve.isPending && !offline
+            ? APPROVAL_REQUEST_WORDS.approving
+            : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
+      {offline ? (
+        <p
+          className={`basis-full text-sm ${textMutedOnCanvas}`}
+          data-sr="sr-inbox-approval-offline"
+          role="status"
+        >
+          {APPROVE_OFFLINE}
+        </p>
+      ) : online && late !== undefined ? (
+        <div className="flex basis-full flex-wrap items-center gap-2">
+          <p
+            className={`text-sm ${textMutedOnCanvas}`}
+            data-sr="sr-inbox-approval-late"
+            role="status"
+          >
+            {APPROVE_LATE}
+          </p>
+          <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
+        </div>
+      ) : null}
       {refusal === undefined ? null : (
-        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
+        <p
+          className={`basis-full text-sm whitespace-pre-line ${dangerText}`}
+          data-sr="sr-inbox-approval-refused"
+          role="alert"
+        >
           {approvalFailureMessage(refusal)}
         </p>
       )}

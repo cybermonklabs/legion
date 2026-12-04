@@ -34,8 +34,8 @@
  * - from `../../api/types`, the type of an actor;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
- * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
- *   `isViewer`, whether an actor is the signed-in person;
+ * - from `../../components/component-words`, `ASK_RESOLUTION_WORDS`, the words of a closed question;
+ * - from `../refs/actor`, `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
@@ -67,9 +67,10 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { ASK_RESOLUTION_WORDS } from "../../components/component-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
-import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
+import { isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import {
   freeze,
@@ -718,6 +719,10 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a decision's Change form says when Dispatch refused its send, whatever the server
    *  answered: the reader's words stay in the field, to send again (`DecisionActions.tsx`). */
   change_not_sent: "Could not send the change.",
+  /** What Change says when it stopped before Dispatch answered. Send makes a new comment
+   *  rather than retrying the stopped write (`DecisionActions.tsx`). */
+  change_not_confirmed:
+    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
   /** What Left on a row of the Decisions list says, and so does the key that zooms out, since
    *  the list has no level above its rows: the outline's own report for those keys speaks of
    *  the whole issue, which the list is not (`decisions-filter/DecisionsFilterBody.tsx`). */

@@ -19,8 +19,11 @@
  * `DECLARED_WORDS` holds every word of the three lists (R13).
  */
 import {
+  ASK_ANSWER_FAILURE_WORDS,
+  ASK_ANSWER_OFFLINE,
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
+  ASK_CLARIFICATION_OFFLINE,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
   ASK_HAND_ON_WORDS,
@@ -142,10 +145,10 @@ const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 /**
  * The ask body's words that it draws wherever it draws the part that holds them, which is on
  * load: every word of `ask-body/ask-body-words.ts` but `ASK_BODY_ANSWERS`. The list's urgency
- * words are read as a copy, since the table is `inbox/ask-urgency.ts`'s own. Its words for how a
+ * words are read as a copy, since the table is `inbox/inbox-words.ts`'s own. Its words for how a
  * question was closed (`ASK_SHARED_WORDS.resolution`) are not taken in again: they are
- * `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which `NODE_STATE_WORDS.ask` holds already, and one
- * of them, "Retracted", is a check state's word too, which only that table may say.
+ * `ASK_RESOLUTION_WORDS` from `components/component-words.ts`. `NODE_STATE_WORDS.ask` holds them
+ * already, and one of them, "Retracted", is a check state's word too, which only that table may say.
  */
 export const ASK_BODY_WORDS = freeze({
   approval: approvalWords,
@@ -159,15 +162,18 @@ export const ASK_BODY_WORDS = freeze({
   urgency: { ...ASK_SHARED_WORDS.urgency },
 } as const);
 
-/** The ask body's words that answer the reader's own act, and that it never draws on load. */
+/** The ask body's notices for a reader's act or an offline connection, absent on online load. */
 export const ASK_BODY_ANSWERS = freeze({
   approval: { diff_failed, diff_loading },
   card: { unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
   form: {
     answering,
+    answer_offline: ASK_ANSWER_OFFLINE,
     changed,
     clarification_failed,
+    clarification_offline: ASK_CLARIFICATION_OFFLINE,
+    failure: ASK_ANSWER_FAILURE_WORDS,
     refused,
     saving,
     sending,

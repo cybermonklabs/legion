@@ -8,6 +8,7 @@ import {
   useRef,
 } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -25,6 +26,14 @@ import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import {
+  PENDING_REFUSAL_REASONS,
+  pendingConflictText,
+  pendingLateText,
+  pendingOfflineText,
+  pendingRefusedText,
+  pendingSavingText,
+} from "./write-words";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
  *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
@@ -35,9 +44,11 @@ function refusalReason(keyed: boolean, refusal: Error): string {
     return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   }
   const retry = retryNote(keyed, refusal, "saved");
-  return refusal instanceof SendInterruptedError
-    ? `this page was closed before Dispatch confirmed it. ${retry}`
-    : `Dispatch has not confirmed it. ${retry}`;
+  const reason =
+    refusal instanceof SendInterruptedError
+      ? PENDING_REFUSAL_REASONS.interrupted
+      : PENDING_REFUSAL_REASONS.unconfirmed;
+  return `${reason} ${retry}`;
 }
 
 /** The reader's own text a write a conflict refused carried, drawn as they wrote it, with a way
@@ -243,6 +254,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still within its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
+  const { online } = useBrowserOnline();
   const writes = useWrites();
   const rows = useWriteSelection("indicator", shown);
   // Before the early return, so it outlives the panel going while nothing is pending.
@@ -252,6 +264,7 @@ export function PendingWritesIndicator(): ReactNode {
     (row) => row.status !== "refused" && !waitingToSend(row) && !heldForSignOut(row)
   );
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
+  const pendingText = !online ? pendingOfflineText : late ? pendingLateText : pendingSavingText;
   const named = rows.filter(
     (row) =>
       row.status === "late" ||
@@ -260,8 +273,8 @@ export function PendingWritesIndicator(): ReactNode {
       waitingToSend(row) ||
       uploadedPercent(row) !== undefined
   );
-  const count = out.length === 1 ? "1 change" : `${out.length} changes`;
   const actionable = rows.some((row) => row.status === "late" || row.status === "refused");
+  const refusalClass = `min-w-0 flex-1 ${dangerText}`;
   return (
     <section
       aria-label="Pending changes"
@@ -273,8 +286,13 @@ export function PendingWritesIndicator(): ReactNode {
       ref={panel}
     >
       {out.length === 0 ? null : (
-        <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
-          {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
+        <p
+          aria-live="polite"
+          className={`font-medium ${textSecondaryOnSurface}`}
+          data-sr="sr-shell-pending-writes"
+          role="status"
+        >
+          {pendingText(out.length)}
         </p>
       )}
       {named.length === 0 ? null : (
@@ -283,6 +301,12 @@ export function PendingWritesIndicator(): ReactNode {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
             const draft = conflict === undefined ? undefined : writeDraft(row);
+            const refusalText =
+              row.status !== "refused"
+                ? undefined
+                : conflict === undefined
+                  ? pendingRefusedText(row.label, refusalReason(row.keyed, row.refusal))
+                  : pendingConflictText(conflict, row.label);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -291,12 +315,17 @@ export function PendingWritesIndicator(): ReactNode {
               >
                 {row.status === "refused" ? (
                   <>
-                    <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {conflict ?? "Not saved"}: {row.label}
-                      {conflict === undefined
-                        ? ` — ${refusalReason(row.keyed, row.refusal)}`
-                        : null}
-                    </span>
+                    {row.refusal instanceof SendStoppedError ? (
+                      <span className={refusalClass}>{refusalText}</span>
+                    ) : (
+                      <span
+                        className={refusalClass}
+                        data-sr="sr-shell-pending-refused"
+                        role="alert"
+                      >
+                        {refusalText}
+                      </span>
+                    )}
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
                     {conflict === undefined ? (
                       <button

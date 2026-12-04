@@ -1,4 +1,6 @@
 import { createContext, type ReactNode, useContext, useState } from "react";
+
+import { useBrowserOnline } from "../../api/browser-online";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -6,6 +8,7 @@ import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { SNOOZE_OFFLINE, snoozeFailed, snoozePendingText, UNSNOOZE_OFFLINE } from "./inbox-words";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -157,6 +160,7 @@ export function SnoozeControl({
   snoozedUntil: string | null;
 }): ReactNode {
   const write = useAskSnooze(askId);
+  const { online } = useBrowserOnline();
   const bulkSnoozing = useContext(BulkSnoozingContext).has(askId);
   // A snooze out over this row: its own pick's write, whose variable is a moment where an
   // un-snooze's is null, or the bar's.
@@ -170,9 +174,10 @@ export function SnoozeControl({
   const failure = write.failed ? (
     <div className="basis-full">
       <QueryError
-        message={write.error ?? `Could not snooze ${label}.`}
+        message={write.error || snoozeFailed(label)}
         onRetry={write.retry}
         retrying={held}
+        sr="sr-inbox-snooze-refused"
       />
     </div>
   ) : null;
@@ -185,13 +190,23 @@ export function SnoozeControl({
   // lets go of the ask once its write does, so a settled row says nothing of the last thing done
   // to it.
   const going = write.pendingUntil === null ? "Un-snoozing" : snoozing ? "Snoozing" : undefined;
-  const pendingLabel = going === undefined ? undefined : `${going}…`;
+  const offline = !online && write.pending && write.pressedOffline;
+  const pendingLabel = going === undefined || offline ? undefined : `${going}…`;
+  const offlineNotice = offline ? (
+    <p
+      className={`basis-full text-sm ${textMutedOnCanvas}`}
+      data-sr="sr-inbox-snooze-offline"
+      role="status"
+    >
+      {write.pendingUntil === null ? UNSNOOZE_OFFLINE : SNOOZE_OFFLINE}
+    </p>
+  ) : null;
   // Drawn first in both branches below and empty while no write is out, so the row keeps its own
   // one status, the same node, across a press: a screen reader reads a status already there when
   // its words change.
   const status = (
-    <span className="sr-only" role="status">
-      {going === undefined ? null : `${going} ${label}…`}
+    <span className="sr-only" data-sr="sr-inbox-snooze-pending" role="status">
+      {going === undefined || offline ? null : snoozePendingText(going, label)}
     </span>
   );
 
@@ -222,6 +237,7 @@ export function SnoozeControl({
         >
           {pendingLabel ?? "Un-snooze"}
         </button>
+        {offlineNotice}
         {failure}
       </>
     );
@@ -236,8 +252,9 @@ export function SnoozeControl({
         held={held}
         label={`Snooze ${label}`}
         marks={ROW_SNOOZE_MARKS}
-        onPick={(until) => write.submit(until)}
+        onPick={write.submit}
       />
+      {offlineNotice}
       {failure}
     </>
   );

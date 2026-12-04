@@ -10,6 +10,7 @@ import {
 import type { ReadHold } from "../../api/query-client";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { MARGIN_ACTION_FAILED } from "./margin-words";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -44,7 +45,7 @@ function actionFailure(
     id,
     message:
       stoppedNote(action, "this action", "saved") ??
-      apiErrorMessage(action.error, "Could not save this action."),
+      apiErrorMessage(action.error, MARGIN_ACTION_FAILED),
     retryable: !apiErrorCodeIn(action.error, permanentRefusals),
   };
 }

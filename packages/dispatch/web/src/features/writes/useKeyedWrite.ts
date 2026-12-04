@@ -24,7 +24,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
-import { plainWrite, useWrites, type WriteKind } from "./write-store";
+import { plainWrite, useWriteSelection, useWrites, type WriteKind } from "./write-store";
 
 /** A write a surface makes for the reader: `useMutation`'s options, but for `mutationFn`, which
  *  the write path makes from `write` or `request` and `label`. Its data is Dispatch's answer, or
@@ -143,6 +143,12 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
 > & {
   readonly unanswered: UnansweredLanding<TVariables> | undefined;
   readonly forgetUnanswered: () => void;
+  /** The key of the press this result describes, before any fallback to a different key. */
+  readonly pressedKey: string | undefined;
+  /** Makes a press and returns its key so a shared surface can track that press. */
+  readonly mutateWithKey: (
+    ...args: Parameters<UseMutateFunction<TData | null, DefaultError, TVariables, TContext>>
+  ) => string;
   /** The surface's Retry of its newest press, the press its refusal is about. Where the reader
    *  stopped that press it is made again, under its key (`again`): it may have reached Dispatch,
    *  which answers a `POST` or a `PATCH` under that key with what it did there, and a `PUT` or a
@@ -172,6 +178,15 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  not end stopped. */
   readonly method: WriteMethod | undefined;
 };
+
+/** The store's late row for the press the surface owns, not another press of the same kind. */
+export function useLateKeyedWrite(pressedKey: string | undefined) {
+  return useWriteSelection(pressedKey ?? "", (rows) => {
+    if (pressedKey === undefined) return undefined;
+    const row = rows.find((write) => write.pressedKey === pressedKey && write.status === "late");
+    return row?.status === "late" ? row : undefined;
+  });
+}
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
  *  `SendStoppedError`, and its `method` the method of that press's request. */
@@ -446,6 +461,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       const press = { key: newSendKey(), variables: variables as TVariables };
       newestMade.current = press;
       makePress(press, pressCallbacks(callbacks));
+      return press.key;
     },
     [makePress]
   );
@@ -515,6 +531,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     method: newestMethod,
     mutate,
     mutateAsync,
+    mutateWithKey: mutate,
+    pressedKey: newest?.key,
     retry,
     stopped,
     unanswered,

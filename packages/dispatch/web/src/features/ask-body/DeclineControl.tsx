@@ -104,7 +104,7 @@ export function declineRefusal(error: Error): string {
     ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
         anew: ASK_DECLINE_WORDS.again,
       })
-    : apiErrorMessage(error, ASK_DECLINE_WORDS.failed);
+    : apiErrorMessage(error, "") || ASK_DECLINE_WORDS.failed;
 }
 
 /**
@@ -193,6 +193,7 @@ function DeclineDialog({
             {ASK_DECLINE_WORDS.explained}
           </p>
           <MentionField
+            sr="sr-ask-decline-reference-search"
             body={note}
             className="text-sm"
             describedBy={[countId]}
@@ -222,7 +223,7 @@ function DeclineDialog({
             {` ${ASK_DECLINE_WORDS.left}`}
           </p>
           {error === null ? null : (
-            <p className={`text-sm ${tones.failed}`} role="alert">
+            <p className={`text-sm ${tones.failed}`} data-sr="sr-ask-decline-refused" role="alert">
               {declineRefusal(error)}
             </p>
           )}
@@ -382,7 +383,7 @@ function DeclineButton({
           card was drawn for the ask again after the reader moved away. */}
       {open || write.error === null ? null : (
         <div className="mt-2" {...marks?.authorText}>
-          <QueryError message={declineRefusal(write.error)} />
+          <QueryError message={declineRefusal(write.error)} sr="sr-ask-decline-refused" />
         </div>
       )}
       {open ? (

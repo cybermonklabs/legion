@@ -19,6 +19,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { Chip } from "../../components/Chip";
@@ -127,6 +128,13 @@ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
+  bulkSnoozeOffline,
+  INBOX_LOADING_LABEL,
+  MARK_ALL_REFUSED_TEXT,
+  MARK_ALL_STOPPED_TEXT,
+  PEOPLE_LIST_FAILED,
+} from "./inbox-words";
+import {
   type InboxListRow,
   rowId,
   rowLastActivityAt,
@@ -136,7 +144,7 @@ import {
   threadReferenceRoute,
 } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
+import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import {
   AskAnswerWritesContext,
@@ -182,6 +190,7 @@ import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { useInboxAnnouncements } from "./useInboxAnnouncements";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
@@ -526,14 +535,16 @@ function ShortRowFrame({
 function RowWriteNote({
   out,
   refusal,
+  sr,
 }: {
   out: string | undefined;
   refusal: string | undefined;
+  sr: string;
 }): ReactNode {
   if (refusal !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError message={refusal} />
+        <QueryError message={refusal} sr={sr} />
       </div>
     );
   }
@@ -655,14 +666,17 @@ function AskShortRow({
                 ? undefined
                 : answerFailure({ error: answer.error, method: answer.method }).message
             }
+            sr="sr-ask-answer-refused"
           />
           <RowWriteNote
             out={decline.isPending ? "Declining…" : undefined}
             refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
+            sr="sr-ask-decline-refused"
           />
           <RowWriteNote
             out={clarification.isPending ? "Asking back…" : undefined}
             refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
+            sr="sr-ask-clarification-refused"
           />
         </>
       )}
@@ -705,7 +719,9 @@ function ThreadShortRow({
     <ShortRowFrame
       actions={
         <>
-          {reference === undefined ? null : <CopyRefButton route={reference} />}
+          {reference === undefined ? null : (
+            <CopyRefButton route={reference} sr="sr-inbox-row-copy-reference" />
+          )}
           <DismissControl shown={selected} thread={thread} />
         </>
       }
@@ -743,6 +759,7 @@ function ThreadShortRow({
         <RowWriteNote
           out={reply.isPending ? "Replying…" : undefined}
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
+          sr="sr-inbox-ask-reply-refused"
         />
       )}
     </ShortRowFrame>
@@ -1124,6 +1141,7 @@ function InboxBody({
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
   const filter = filterOverride ?? addressRoute;
+  const { online } = useBrowserOnline();
   // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
   // Below that width the page draws the same short rows, and a row the reader opens is read in
   // place of the list; the drawer is the list of cards at every width.
@@ -1279,26 +1297,6 @@ function InboxBody({
   // An ended write re-renders the list even where nothing else it holds changes, so the mark
   // never waits on a later read, which might be the one that takes the row away on its own.
   const [, setWritesEnded] = useState(0);
-  /** Below 1280 px, whether the row the reader was reading left their Inbox on its own -
-   *  withdrawn, resolved, answered elsewhere - so the list they are back at says so. */
-  const [rowLeft, setRowLeft] = useState(false);
-  // The line speaks for the moment the reader is brought back to the list: their next key or
-  // press anywhere on the page ends it, and so does the window reaching the column's width,
-  // where the list it spoke of is no longer the one they see.
-  useEffect(() => {
-    if (!rowLeft) return;
-    if (columns) {
-      setRowLeft(false);
-      return;
-    }
-    const clear = () => setRowLeft(false);
-    document.addEventListener("keydown", clear, true);
-    document.addEventListener("pointerdown", clear, true);
-    return () => {
-      document.removeEventListener("keydown", clear, true);
-      document.removeEventListener("pointerdown", clear, true);
-    };
-  }, [columns, rowLeft]);
   /** The rows the reader can see, in the order they see them, as this list last rendered them:
    *  what the motion hold is read against, what the selection steps through, and the rows a
    *  write out may keep. Written on every render below, and read before that as the record of
@@ -1521,6 +1519,7 @@ function InboxBody({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePressedOffline,
     snoozeRefusal,
     snoozeRefused,
     snoozing: bulkSnoozing,
@@ -1549,28 +1548,48 @@ function InboxBody({
     }
     if (ended) setWritesEnded((count) => count + 1);
   });
+  const leftByReader = (id: string): boolean =>
+    writtenHere.current.has(id) ||
+    bulkSnoozing.size > 0 ||
+    dismissedHere(id) ||
+    dismissWrite.pending.has(id) ||
+    answered.current === id;
   const paneSelection = usePaneSelection({
     bulkSnoozing: bulkSnoozing.size,
     candidates,
     columns,
     filter,
-    leftByReader: (id) =>
-      writtenHere.current.has(id) ||
-      bulkSnoozing.size > 0 ||
-      dismissedHere(id) ||
-      dismissWrite.pending.has(id) ||
-      answered.current === id,
+    leftByReader,
     listRef,
-    // The status line is for a row gone from the reader's Inbox, not one that only left this
-    // list's filter or section - a priority changed elsewhere, say - which is still there.
-    onOpenRowLeft: (id) => {
-      if (!inInbox(id)) setRowLeft(true);
-    },
     openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
     pane,
     presented,
     rowsReady: threads.ready,
     snoozing,
+  });
+  const {
+    arrivals,
+    clearHeld,
+    held: heldNotice,
+  } = useInboxAnnouncements({
+    bands,
+    drawnIds,
+    filterSignature: JSON.stringify([
+      buildInboxPath({ ...filter, item: undefined }),
+      viewer,
+      [...folded],
+      [...pages],
+    ]),
+    focusedId: () => {
+      const row = focusedRow();
+      return row !== null && listRef.current?.contains(row) ? row.dataset.inboxRow : undefined;
+    },
+    inInbox,
+    leftByReader: (id) => leftByReader(id) || answersOut.has(id) || declinesOut.has(id),
+    listed: byId,
+    openedId: paneSelection.openedId,
+    rowsReady:
+      threads.ready && adoptedInbox !== undefined && viewer !== undefined && !inbox.isError,
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
@@ -1604,7 +1623,7 @@ function InboxBody({
   const openRow = useReadingViewLanding({
     columns,
     open: (id) => {
-      setRowLeft(false);
+      clearHeld();
       paneSelection.open(id);
     },
     openId: paneSelection.id,
@@ -2460,7 +2479,7 @@ function InboxBody({
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
 
   if (inbox.isPending || whoAmI.isPending) {
-    return <LoadingSkeleton label="Loading your inbox" />;
+    return <LoadingSkeleton label={INBOX_LOADING_LABEL} sr="sr-inbox-loading" />;
   }
   if (inbox.isError || viewer === undefined || place === undefined) {
     return <p className={dangerText}>Could not load your inbox.</p>;
@@ -2712,6 +2731,7 @@ function InboxBody({
               options={fieldOptions(field, candidates, viewer, chosen)}
               searchLabel={`Search ${DIMENSION_LABELS[field].toLowerCase()}`}
               selected={chosen}
+              sr="sr-inbox-field-filter-error"
               triggerAriaLabel={`Filter by ${DIMENSION_LABELS[field].toLowerCase()}`}
             />
           );
@@ -2724,7 +2744,7 @@ function InboxBody({
             drawn only once the thread read has answered, as every field's above is. */}
         <MultiSelect
           emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-          error={people.isError ? "Could not load the people list." : null}
+          error={people.isError ? PEOPLE_LIST_FAILED : null}
           label="Assignee"
           onChange={chooseAssignees}
           onOpenChange={(open) => {
@@ -2746,6 +2766,7 @@ function InboxBody({
           options={assigneeOptions}
           searchLabel="Search people"
           selected={selection}
+          sr="sr-inbox-assignee-filter-error"
           triggerAriaLabel="Filter by assignee"
         >
           {assigneeTriggerText(selection, viewer)}
@@ -2875,12 +2896,18 @@ function InboxBody({
           <p
             className={`text-sm whitespace-nowrap ${dangerText}`}
             data-inbox-mark-all-refused=""
+            data-sr="sr-inbox-mark-all-refused"
             role="alert"
           >
             {MARK_ALL_REFUSED_TEXT}
           </p>
         ) : markAll.failure === "stopped" ? (
-          <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
+          <p
+            className={`text-sm ${dangerText}`}
+            data-inbox-mark-all-stopped=""
+            data-sr="sr-inbox-mark-all-stopped"
+            role="alert"
+          >
             {MARK_ALL_STOPPED_TEXT}
           </p>
         ) : null}
@@ -2953,10 +2980,18 @@ function InboxBody({
   // has taken them out of the list. Settled, the count is what a second press would act on: the
   // rows still marked. Said here rather than left to the bar's own count so the bar still stands
   // over an emptied selection, which is where a refusal of that press lands.
-  let barState: string | undefined;
+  let barState: ReactNode;
   if (!bulkBarShown) barState = undefined;
-  else if (bulkSnoozing.size !== 0) barState = `Snoozing ${bulkSnoozing.size}…`;
-  else if (allRows) barState = "Every row selected";
+  else if (bulkSnoozing.size !== 0) {
+    barState =
+      !online && snoozePressedOffline ? (
+        <span data-sr="sr-inbox-bulk-snooze-offline" role="status">
+          {bulkSnoozeOffline(bulkSnoozing.size)}
+        </span>
+      ) : (
+        `Snoozing ${bulkSnoozing.size}…`
+      );
+  } else if (allRows) barState = "Every row selected";
   else barState = `${selectedCount} selected`;
   const selectionBar = (
     <SelectionBar
@@ -2988,6 +3023,7 @@ function InboxBody({
       // bar's Snooze holds in its head counts as the bar's press, as a marked row's does.
       rows={landAtPlace.rows}
       size={BAR_SIZE}
+      sr="sr-inbox-bulk-snooze-refused"
       state={barState}
     >
       {/* The picker stays while its own write is out. While Later is folded, the optimistic
@@ -3137,19 +3173,45 @@ function InboxBody({
   // own (`selectionBar`), so `h` with rows marked reaches its Snooze from the view as well.
   const notices = (
     <>
+      {dismissWrite.offline === undefined ? null : (
+        <p
+          className={`text-sm ${textMutedOnCanvas}`}
+          data-sr="sr-inbox-dismiss-offline"
+          role="status"
+        >
+          {dismissWrite.offline}
+        </p>
+      )}
       {dismissWrite.refusal === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
+        <p
+          className={`text-sm ${dangerText}`}
+          data-inbox-dismiss-refused=""
+          data-sr="sr-inbox-dismiss-refused"
+          role="alert"
+        >
           {dismissWrite.refusal}
         </p>
       )}
-      {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
-          line as it appears; empty, it takes no room. */}
+      {/* Keep both regions mounted so a screen reader hears new text. Show the held notice
+          only in list mode and only when it has text, so it never shifts the other views.
+          Keep the arrivals region `sr-only` in every mode. */}
       <p
-        className={`text-sm empty:sr-only ${textMutedOnCanvas}`}
+        aria-live="polite"
+        className={`text-sm empty:sr-only ${mode === "list" ? textMutedOnCanvas : "sr-only"}`}
         data-inbox-row-left=""
+        data-sr="sr-inbox-held"
         role="status"
       >
-        {rowLeft ? "This item left your Inbox." : null}
+        {heldNotice === undefined ? null : <span key={heldNotice.revision}>{heldNotice.text}</span>}
+      </p>
+      <p
+        aria-live="polite"
+        className="sr-only"
+        data-inbox-arrivals=""
+        data-sr="sr-inbox-arrivals"
+        role="status"
+      >
+        {arrivals === undefined ? null : <span key={arrivals.revision}>{arrivals.text}</span>}
       </p>
     </>
   );

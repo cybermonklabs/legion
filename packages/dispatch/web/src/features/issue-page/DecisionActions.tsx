@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { api } from "../../api/client";
 import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -39,11 +40,13 @@ import {
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
+import { DECISION_CHANGE_OFFLINE } from "../decision-card/decision-card-words";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -343,6 +346,7 @@ function ChangeComposer({
   // The words the reader typed before the body last closed, if it did.
   const [body, setBody] = useState(() => drafts?.get(decision.ref) ?? "");
   const queryClient = useQueryClient();
+  const { online } = useBrowserOnline();
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   const send = useKeyedWrite({
@@ -441,7 +445,9 @@ function ChangeComposer({
       />
       {send.error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
-          {ANSWER_LINES.change_not_sent}
+          {send.error instanceof SendStoppedError
+            ? ANSWER_LINES.change_not_confirmed
+            : ANSWER_LINES.change_not_sent}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
@@ -467,6 +473,16 @@ function ChangeComposer({
           {CONTROL_LABELS.cancel}
         </button>
       </p>
+      {online ? null : (
+        <p
+          className={`text-xs ${tones.muted}`}
+          data-sr="sr-spec-decision-change-offline"
+          role="status"
+          {...pageChrome}
+        >
+          {DECISION_CHANGE_OFFLINE}
+        </p>
+      )}
     </form>
   );
 }

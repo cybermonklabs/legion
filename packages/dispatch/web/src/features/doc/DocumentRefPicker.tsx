@@ -138,6 +138,7 @@ export function DocumentRefPicker({
       <RefPickerList
         onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
         picker={picker}
+        sr="sr-spec-document-reference-search"
       />
     </div>
   );

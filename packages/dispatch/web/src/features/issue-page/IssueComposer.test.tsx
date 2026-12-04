@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import {
   endAsAReload,
   newQueryClient,
@@ -36,6 +37,7 @@ import {
 import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
+import { COMPOSER_OFFLINE } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2240,7 +2242,9 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
     await user.keyboard("Agreed{Enter}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await jump(SEND_DEADLINE_MS);
-    const late = within(composerBox()).getByText(COMPOSER_ANSWER_WORDS.late);
+    const late = within(composerBox()).getByText(
+      "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the comment is posted once."
+    );
     expect(late).toHaveClass(pageMutedText);
     const lateLine = late.parentElement;
     if (lateLine === null) throw new Error("the box drew the late line alone");
@@ -3278,7 +3282,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   try {
     await clocked.keyboard("{Enter}");
     await jump(SEND_DEADLINE_MS);
-    await drawn(COMPOSER_ANSWER_WORDS.late);
+    await drawn(COMPOSER_ANSWER_WORDS.late.comment);
     found.push(...unlisted("a late send"));
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.stop_trying })
@@ -3296,7 +3300,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await jump(IDEMPOTENCY_KEY_TTL_MS);
     await clocked.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
     await jump(0);
-    await drawn(stopped.expired);
+    within(composerBox()).getByText(
+      "Dispatch has not confirmed your comment, which may have been posted, and the first try is " +
+        "24 hours old or more, so a Retry is a new write that can be posted a second time if the first try was."
+    );
     found.push(...unlisted("a send whose key expired"));
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
@@ -3308,6 +3315,66 @@ test("every string the box draws, in each of its states, is a word or sentence o
   }
 
   expect(found).toEqual([]);
+});
+
+test("the box says a reply to a message is delivered, not posted, when late or stopped", async () => {
+  const user = userEvent.setup();
+  const attempts: ((refusal: Error) => void)[] = [];
+  const createMessage = stub(
+    spyOn(api, "createMessage").mockImplementation((key, input, bounds) => {
+      bounds?.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/messages` });
+      const { promise, reject } = Promise.withResolvers<never>();
+      attempts.push(reject);
+      return promise;
+    })
+  );
+  const page = renderPage({}, messageOutline());
+  await act(() => page.client.setQueryData(["issue-messages", KEY], [plannerThread()]));
+  await page.press(user, "message-1", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("My reply to the message");
+
+  jest.useFakeTimers();
+  const clocked = userOnFakeClock();
+  const browser = mockBrowserNetwork();
+  try {
+    await clocked.keyboard("{Enter}");
+    await untilAttempted(createMessage, 1);
+    await jump(SEND_DEADLINE_MS);
+    const box = within(composerBox());
+    box.getByText(
+      "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the message is delivered once."
+    );
+    await browser.set(false);
+    expect(box.getByText(COMPOSER_OFFLINE.message)).toHaveAttribute(
+      "data-sr",
+      "sr-composer-offline"
+    );
+    expect(box.queryByText(COMPOSER_ANSWER_WORDS.late.message)).not.toBeInTheDocument();
+    await browser.set(true);
+    expect(box.getByText(COMPOSER_ANSWER_WORDS.late.message)).toBeInTheDocument();
+    await clocked.click(box.getByRole("button", { name: CONTROL_LABELS.stop_trying }));
+    await act(async () =>
+      attempts.at(-1)?.(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    );
+    await jump(0);
+    box.getByText(
+      "Dispatch has not confirmed your message, which may have been delivered: if you retry within " +
+        "24 hours of the first try, Dispatch keeps it only once, and after that a Retry is a new write " +
+        "that can be delivered twice."
+    );
+
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    await clocked.click(box.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await jump(0);
+    box.getByText(
+      "Dispatch has not confirmed your message, which may have been delivered, and the first try is " +
+        "24 hours old or more, so a Retry is a new write that can be delivered a second time if the first try was."
+    );
+  } finally {
+    await browser.restore();
+    realClock();
+  }
 });
 
 /** The sentences of `phrase`: each run up to a full stop, a question mark or an exclamation,

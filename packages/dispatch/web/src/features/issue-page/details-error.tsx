@@ -9,7 +9,8 @@ import {
   useState,
 } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
+import { isAgentListRefilling, type WriteMethod } from "../../api/client";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";

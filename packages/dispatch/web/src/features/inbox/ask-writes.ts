@@ -1,5 +1,6 @@
 import { type Context, useCallback, useContext, useMemo, useState } from "react";
 
+import { isBrowserOnline } from "../../api/browser-online";
 import type { Ask } from "../../api/types";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -20,10 +21,29 @@ export function pressAsk({ ask }: AskPress): string {
 /** The newest press of one ask's write of one kind in an Inbox, and what became of it: `out`
  *  until Dispatch decides it, then `landed` where the kind keeps a landed press (`keepsLanded`),
  *  or `failed` with the error Dispatch refused it with or the reader's stop. `at` is when the
- *  press was made. The next press of the ask takes its place. */
+ *  press was made, and `pressedKey` the key it went under. The next press of the ask takes its
+ *  place. */
 export type AskPressState<P> =
-  | { readonly at: number; readonly press: P; readonly state: "landed" | "out" }
-  | { readonly at: number; readonly failure: Error; readonly press: P; readonly state: "failed" };
+  | {
+      readonly at: number;
+      readonly press: P;
+      readonly pressedKey: string;
+      readonly state: "landed";
+    }
+  | {
+      readonly at: number;
+      readonly press: P;
+      readonly pressedKey: string;
+      readonly pressedOffline: boolean;
+      readonly state: "out";
+    }
+  | {
+      readonly at: number;
+      readonly failure: Error;
+      readonly press: P;
+      readonly pressedKey: string;
+      readonly state: "failed";
+    };
 
 /** One kind of an Inbox's ask writes - its snoozes, its hand-ons, its answers, its declines, its
  *  questions back or its replies - held by ask (`useAskWrites`). */
@@ -98,12 +118,23 @@ export function useAskWrites<TData, P, TContext = unknown>(
       const entry = current.get(askId);
       if (entry?.press !== press) return current;
       if (failure !== undefined) {
-        return new Map(current).set(askId, { at: entry.at, failure, press, state: "failed" });
+        return new Map(current).set(askId, {
+          at: entry.at,
+          failure,
+          press,
+          pressedKey: entry.pressedKey,
+          state: "failed",
+        });
       }
       if (keepsLanded?.(askId) !== true) return without(current, askId);
-      return new Map(current).set(askId, { at: entry.at, press, state: "landed" });
+      return new Map(current).set(askId, {
+        at: entry.at,
+        press,
+        pressedKey: entry.pressedKey,
+        state: "landed",
+      });
     });
-  const { again, mutate, stopped } = useKeyedWrite<TData, P, TContext>({
+  const { again, mutateWithKey, stopped } = useKeyedWrite<TData, P, TContext>({
     ...options,
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);
@@ -128,9 +159,15 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (state === "out") out.add(askId);
       if (state !== "landed") live.add(askId);
     }
-    const holdOut = (press: P) =>
+    const holdOut = (press: P, pressedKey: string, pressedOffline: boolean) =>
       setNewest((current) =>
-        new Map(current).set(askIdOf(press), { at: Date.now(), press, state: "out" })
+        new Map(current).set(askIdOf(press), {
+          at: Date.now(),
+          press,
+          pressedKey,
+          pressedOffline,
+          state: "out",
+        })
       );
     return {
       forget: (askId: string) =>
@@ -143,19 +180,21 @@ export function useAskWrites<TData, P, TContext = unknown>(
       newest,
       out,
       press: (press: P) => {
-        holdOut(press);
-        mutate(press);
+        const pressedOffline = !isBrowserOnline();
+        holdOut(press, mutateWithKey(press), pressedOffline);
       },
       retry: (askId: string) => {
         const entry = newest.get(askId);
         if (entry?.state !== "failed") return;
         const { press } = entry;
-        holdOut(press);
+        const pressedOffline = !isBrowserOnline();
         const kept = stopped((variables) => variables === press);
-        if (kept === undefined || !again(kept)) mutate(press);
+        const pressedKey =
+          kept !== undefined && again(kept) ? entry.pressedKey : mutateWithKey(press);
+        holdOut(press, pressedKey, pressedOffline);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, stopped]);
+  }, [again, askIdOf, forgetLanded, mutateWithKey, newest, stopped]);
 }
 
 /** The writes of one kind of the Inbox around the caller, which provides every kind of its ask

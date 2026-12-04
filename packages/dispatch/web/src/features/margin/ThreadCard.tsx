@@ -55,6 +55,7 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
+import { DELETED_EDIT_WORDS, MARGIN_SAVING } from "./margin-words";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   composerOwner,
@@ -286,7 +287,9 @@ function CommentBody({
           <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={deleted} />
         </span>
-        {showReference && reference !== undefined ? <CopyRefButton route={reference} /> : null}
+        {showReference && reference !== undefined ? (
+          <CopyRefButton route={reference} sr="sr-spec-margin-copy-reference" />
+        ) : null}
       </p>
     </>
   );
@@ -321,16 +324,15 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   if (draft === undefined) return null;
   return (
     <div className="mt-2 space-y-2">
-      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
-        <p>
-          This comment was deleted, and Dispatch saves no edit of a deleted comment. Your unsaved
-          edit is kept in this browser.
-        </p>
-        {status === "copied" ? <p>Your edit is copied.</p> : null}
+      <div
+        className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`}
+        data-sr="sr-spec-margin-deleted-edit-kept"
+        role="status"
+      >
+        <p>{DELETED_EDIT_WORDS.kept}</p>
+        {status === "copied" ? <p>{DELETED_EDIT_WORDS.copied}</p> : null}
         {typeof status === "object" ? (
-          <p className={dangerText}>
-            Your edit was not copied: this browser refused the clipboard. It is still kept here.
-          </p>
+          <p className={dangerText}>{DELETED_EDIT_WORDS.copyFailed}</p>
         ) : null}
       </div>
       <div className="flex flex-wrap gap-3">
@@ -510,7 +512,11 @@ export function ThreadCard({
   const keptReply =
     rootDeleted === null && !expanded && (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p
+          className={`text-sm ${textMutedOnSurfaceMuted}`}
+          data-sr="sr-spec-margin-kept-reply"
+          role="status"
+        >
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>
         {reopenControl === undefined ? (
@@ -645,8 +651,12 @@ export function ThreadCard({
                 ) : null}
                 {editButton(root)}
                 {pendingAction ? (
-                  <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
-                    Saving…
+                  <span
+                    className={`text-xs ${textMutedOnSurfaceMuted}`}
+                    data-sr="sr-spec-margin-action-saving"
+                    role="status"
+                  >
+                    {MARGIN_SAVING}
                   </span>
                 ) : null}
               </div>
@@ -788,6 +798,7 @@ export function ThreadCard({
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}
               retrying={pendingAction}
+              sr="sr-spec-margin-action-refused"
             />
           </div>
         )}

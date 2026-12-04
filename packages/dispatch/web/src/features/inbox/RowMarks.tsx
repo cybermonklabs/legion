@@ -11,8 +11,8 @@ import type { AskUrgency } from "../../api/types";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
-import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
+import { URGENCY_LABELS } from "./inbox-words";
 import type { InboxRowType } from "./list-row";
 
 /** One character per kind, in place of the word the row used to spend a badge on. */

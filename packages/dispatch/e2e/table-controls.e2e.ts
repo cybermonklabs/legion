@@ -7,7 +7,8 @@
  */
 
 import type { APIResponse, Locator, Route } from "@playwright/test";
-import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { AGENT_LIST_REFILLING } from "../web/src/components/component-words";
 import { CONTROL } from "../web/src/components/control-names";
 import * as theme from "../web/src/theme/classes";
 import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";

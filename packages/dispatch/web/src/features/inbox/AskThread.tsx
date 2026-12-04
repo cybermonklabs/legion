@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import type {
   Ask,
@@ -46,6 +47,7 @@ import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
+import { ASK_REPLY_OFFLINE, ASK_REPLY_SUBJECT, REPLY_FAILED } from "./inbox-words";
 import {
   AskReplyWritesContext,
   type OutstandingAnswerWrite,
@@ -110,7 +112,9 @@ function AskReply({
         </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
-        {reference === undefined ? null : <CopyRefButton route={reference} />}
+        {reference === undefined ? null : (
+          <CopyRefButton route={reference} sr="sr-inbox-ask-reply-copy-reference" />
+        )}
       </p>
     </li>
   );
@@ -255,7 +259,7 @@ export function replyRefusal(reply: {
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
 }): string {
-  return stoppedNote(reply, "your reply", "posted") ?? "Could not post your reply.";
+  return stoppedNote(reply, ASK_REPLY_SUBJECT, "posted") ?? REPLY_FAILED;
 }
 
 /**
@@ -301,6 +305,7 @@ export function AskReplyComposer({
 }): ReactNode {
   const queryClient = useQueryClient();
   const tooltips = useTooltips();
+  const { online } = useBrowserOnline();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
   // The uploads behind the reply, held by the composer rather than by the box it writes in, as
@@ -391,6 +396,7 @@ export function AskReplyComposer({
         draft={draft.text}
         field={(props) => (
           <MentionField
+            sr="sr-inbox-ask-reply-reference-search"
             {...props}
             held={held}
             issueKey={ask.issue_key ?? undefined}
@@ -409,11 +415,21 @@ export function AskReplyComposer({
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
       />
+      {online ? null : (
+        <p
+          className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
+          data-sr="sr-ask-reply-offline"
+          role="status"
+        >
+          {ASK_REPLY_OFFLINE}
+        </p>
+      )}
       {submit.error === null ? null : (
         <QueryError
           message={replyRefusal(submit)}
           onRetry={submit.retry}
           retrying={submit.isPending}
+          sr="sr-inbox-ask-reply-refused"
         />
       )}
     </form>

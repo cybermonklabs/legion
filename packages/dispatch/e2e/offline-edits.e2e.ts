@@ -1,7 +1,8 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { DOC_OFFLINE_EMPTY } from "../web/src/features/doc/doc-words";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
@@ -9,6 +10,12 @@ const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
 /** Every fact this file polls for lands in milliseconds: Playwright's default 100/250/500/1000
  *  ladder would first see it a quarter-second late. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
+
+const unsentNotice = /\d+ edits? saved in this browser, not sent yet\./u;
+
+function connectionNotice(page: Page) {
+  return page.locator('[data-sr="sr-spec-connection-dot"]').and(page.getByRole("status"));
+}
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
  *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock. The close that
@@ -88,6 +95,7 @@ test("an edit typed while the document transport is down survives a reload @webk
 
     transport.hold();
     await transport.sever();
+    await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
     await typeAtEnd(page, paragraph);
     await waitForPersistedTyping(page, issue.primary_artifact_id, paragraph);
     await page.reload();
@@ -120,10 +128,9 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
 
     transport.hold();
     await transport.sever();
+    await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
     await typeAtEnd(page, paragraph);
-    await expect(
-      page.getByRole("status", { name: /edit(?:s)? saved in this browser, not sent yet/u })
-    ).toBeVisible();
+    await expect(page.getByRole("status", { name: unsentNotice })).toBeVisible();
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
@@ -166,6 +173,10 @@ test("two disconnected tabs restore each browser-held edit once @webkit @firefox
     firstTransport.hold();
     secondTransport.hold();
     await Promise.all([firstTransport.sever(), secondTransport.sever()]);
+    await Promise.all([
+      expect(connectionNotice(firstPage)).toContainText(DOC_OFFLINE_EMPTY),
+      expect(connectionNotice(secondPage)).toContainText(DOC_OFFLINE_EMPTY),
+    ]);
     await typeAtEnd(firstPage, first);
     await typeAtEnd(secondPage, second);
     await Promise.all([
@@ -206,6 +217,7 @@ test("read-only admission preserves edits until a later read-write reload @pr", 
 
     transport.hold();
     await transport.sever();
+    await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
     await typeAtEnd(page, paragraph);
     await waitForPersistedTyping(page, issue.primary_artifact_id, paragraph);
     await patchIssue(issue.key, { status: "done" });
@@ -238,7 +250,6 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
   await patchIssue(issue.key, { status: "done" });
   const alice = await asUser(browser, "alice");
   const paragraph = "typed after the reopened reconnect";
-  const unsentNotice = /saved in this browser/u;
   try {
     const page = await alice.newPage();
     const transport = await documentTransport(page);
@@ -248,7 +259,7 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     await expect(connectedDot(page)).toHaveText("connected");
     const editor = documentEditor(page);
     await expect(editor).toHaveAttribute("contenteditable", "false");
-    await expect(page.getByRole("status", { name: unsentNotice })).toHaveCount(0);
+    await expect(page.getByRole("status", { name: /saved in this browser/u })).toHaveCount(0);
     expect(await pendingEditCount(page, issue.primary_artifact_id)).toBe(0);
 
     // The issue reopens while the page is open. The reopen drops the document's socket; the
@@ -267,6 +278,7 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     transport.hold();
     await transport.sever();
     await expect(connectedDot(page)).toHaveCount(0);
+    await expect(connectionNotice(page)).toContainText(DOC_OFFLINE_EMPTY);
     await expect(page.getByRole("status", { name: unsentNotice })).toHaveCount(0);
     expect(await pendingEditCount(page, issue.primary_artifact_id)).toBe(0);
 
@@ -274,9 +286,7 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     await typeAtEnd(page, paragraph);
     await waitForPersistedTyping(page, issue.primary_artifact_id, paragraph);
     await page.reload();
-    await expect(
-      page.getByRole("status", { name: /edit(?:s)? saved in this browser, not sent yet/u })
-    ).toBeVisible();
+    await expect(page.getByRole("status", { name: unsentNotice })).toBeVisible();
     await transport.release();
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)

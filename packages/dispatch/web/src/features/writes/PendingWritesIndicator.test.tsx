@@ -12,12 +12,7 @@ import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import {
-  expiredRetryNote,
-  FIRST_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  sameKeyRetryNote,
-} from "./keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -66,6 +61,33 @@ test("the indicator shows nothing while no write is out", () => {
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
   } finally {
     unmount();
+  }
+});
+
+test("offline, the indicator counts one and two active writes in this tab, even past their deadline", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const reply = Promise.withResolvers<unknown>();
+  try {
+    act(() => window.dispatchEvent(new Event("offline")));
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => reply.promise);
+    const status = within(screen.getByTestId("pending-writes")).getByRole("status");
+    expect(status).toHaveAttribute("data-sr", "sr-shell-pending-writes");
+    expect(status.textContent).toBe("1 change kept in this tab until Dispatch can be reached");
+    indicatorWrite(writes, "CORE-2 pinned", "PUT", () => reply.promise);
+    await jump(SEND_DEADLINE_MS);
+    expect(status.textContent).toBe("2 changes kept in this tab until Dispatch can be reached");
+
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(status.textContent).toBe("Dispatch has not confirmed 2 changes — still trying");
+    reply.resolve({});
+    await settle();
+  } finally {
+    unmount();
+    window.dispatchEvent(new Event("online"));
+    realClock();
   }
 });
 
@@ -820,9 +842,10 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
     await settle();
 
     const indicator = await screen.findByTestId("pending-writes");
-    expect(
-      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
-    ).toBeTruthy();
+    const alert = within(indicator).getByRole("alert");
+    expect(alert).toHaveAttribute("data-sr", "sr-shell-pending-refused");
+    expect(alert.textContent).toBe("Not saved: CORE-1 set to done — the key names another write");
+    expect(within(indicator).getByRole("button", { name: "Discard" })).toBeInTheDocument();
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
 
     patchIssue.mockResolvedValueOnce({ key: "CORE-1" } as never);
@@ -966,9 +989,11 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
     const indicator = screen.getByTestId("pending-writes");
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${expiredRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. The first try is 24 hours " +
+          "old or more, so a Retry is a new write. It can be saved a second time if the first try was."
       )
     ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).not.toBeInTheDocument();
     expect(attempts).toBe(1);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
 
@@ -1221,9 +1246,14 @@ test("a stopped write that goes under its key says its Retry asks again under th
   try {
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+          "After 24 hours, a Retry is a new write, and it can be saved twice."
       )
     ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(indicator).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(indicator).getByRole("button", { name: "Discard" })).toBeInTheDocument();
   } finally {
     unmount();
     realClock();
@@ -1257,11 +1287,15 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
   const { client, unmount } = mountIndicator();
   try {
     act(() => writesOf(client).resume("alice"));
+    const indicator = within(await screen.findByTestId("pending-writes"));
     expect(
-      await screen.findByText(
+      await indicator.findByText(
         "Not saved: CORE-2 pinned — this page was closed before Dispatch confirmed it. A Retry sends the same change again, which is the same however often it is made."
       )
     ).toBeTruthy();
+    expect(indicator.queryByRole("alert")).not.toBeInTheDocument();
+    expect(indicator.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(indicator.getByRole("button", { name: "Discard" })).toBeInTheDocument();
   } finally {
     unmount();
     window.sessionStorage.removeItem(`dispatch.write:${key}`);

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, CredentialSession } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {

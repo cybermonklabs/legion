@@ -50,9 +50,6 @@ export interface PaneSelectionOptions {
   leftByReader: (id: string) => boolean;
   /** The list's root, where the selected row's own element is looked up. */
   listRef: RefObject<HTMLElement | null>;
-  /** Below the column's width, the row with this id, which the reading view showed, left the list
-   *  without the reader's own write, and the list is back at that place. */
-  onOpenRowLeft: (id: string) => void;
   /** Opens the folded band, for an `?item=` naming a row the reader deferred. */
   openFoldedBand: () => void;
   /** Whether this list selects at all: the Inbox page does at every width, the drawer never
@@ -81,6 +78,8 @@ export interface PaneSelection {
   close: () => void;
   /** The row the column is showing, by its `rowId`, or undefined while it shows none. */
   id: string | undefined;
+  /** The selection if the address holds the reader's own pick, not the column's default. */
+  openedId: string | undefined;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -128,7 +127,6 @@ export function usePaneSelection({
   filter,
   leftByReader,
   listRef,
-  onOpenRowLeft,
   openFoldedBand,
   pane,
   presented,
@@ -412,8 +410,8 @@ export function usePaneSelection({
 
   /** Below the column's width the address is the selection: no `?item=` is the list, and a row
    *  the column picked by itself is not open either. An open row the reader's own write takes
-   *  out of the list hands the view to where it was heading; one that leaves on its own brings
-   *  the list back at its place, saying so; with nowhere to go the view gives way to the list. */
+   *  out of the list hands the view to where it was heading. When a row leaves on its own, the
+   *  list comes back at its place. With nowhere to go the view gives way to the list. */
   const settleReadingView = (): void => {
     // An address that names no row is the list with nothing open, whatever was open before: the
     // browser's Back, or the reading view's own Inbox control. Read before the rows are, since
@@ -429,11 +427,10 @@ export function usePaneSelection({
     }
     // Before the Inbox's read has landed there are no rows to read `?item=` against, so it is
     // left unread. Once the list has answered and holds nothing, the row the address names
-    // cannot be shown: the view gives way to the list - saying so when the row left on its own -
-    // unless it is keeping a question for an unsent answer.
+    // cannot be shown: the view gives way to the list unless it is keeping a question for an
+    // unsent answer.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) onOpenRowLeft(selectedId);
         leaveView();
       }
       return;
@@ -447,10 +444,9 @@ export function usePaneSelection({
     if (paneSubject.current?.kept === true) return;
     const next = nextAfterSelected();
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
-    // the reader never opened: the list comes back at that place, and says the row left.
+    // the reader never opened: the list comes back at that place.
     if (selectedId !== undefined && !leftByReader(selectedId)) {
       returnTo.current = shown(visible, next) ? next : undefined;
-      onOpenRowLeft(selectedId);
       leaveView();
       return;
     }
@@ -528,6 +524,7 @@ export function usePaneSelection({
   return {
     close: leaveView,
     id: openId,
+    openedId: openId === filter.item && entry.inboxDefaultPick !== true ? openId : undefined,
     neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),

@@ -52,6 +52,7 @@ export function RefPickerParties({
     return (
       <p
         className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+        data-sr="sr-spec-reference-parties-refilling"
         data-testid="agent-list-refilling"
         role="status"
       >
@@ -80,9 +81,11 @@ export function RefPickerParties({
  */
 export function RefPickerNotes({
   picker,
+  searchFailure,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   picker: RefPicker;
+  searchFailure?: ReactNode;
   words?: RefPickerWords;
 }): ReactNode {
   // A failed registry cannot answer whether a party matches.
@@ -109,11 +112,17 @@ export function RefPickerNotes({
         </p>
       )}
       <RefPickerParties picker={picker} words={words} />
-      {picker.searchFailure === undefined ? null : (
-        <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
-          {picker.searchFailure}
-        </p>
-      )}
+      {picker.searchFailure === undefined
+        ? null
+        : (searchFailure ?? (
+            <p
+              className={`px-3 py-2 text-sm ${dangerText}`}
+              data-sr="sr-spec-reference-search-shared"
+              role="status"
+            >
+              {picker.searchFailure}
+            </p>
+          ))}
       {state === undefined ? null : state === "unreachable" ? (
         <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
           {words.states.unreachable}
@@ -327,6 +336,7 @@ export function RefPickerList({
   id,
   onTake,
   picker,
+  sr,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
@@ -336,6 +346,7 @@ export function RefPickerList({
    *  the host writes it. */
   onTake: (insertion: RefPickerInsertion) => void;
   picker: RefPicker;
+  sr?: string;
   /** The words the list draws - its accessible name, its states, its rows' parts controls - as
    *  the host's picker was given them (`RefPickerOptions.words`). */
   words?: RefPickerWords;
@@ -428,7 +439,17 @@ export function RefPickerList({
       role="listbox"
     >
       {picker.rows.map(row)}
-      <RefPickerNotes picker={picker} words={words} />
+      <RefPickerNotes
+        picker={picker}
+        searchFailure={
+          picker.searchFailure === undefined ? undefined : (
+            <p className={`px-3 py-2 text-sm ${dangerText}`} data-sr={sr} role="status">
+              {picker.searchFailure}
+            </p>
+          )
+        }
+        words={words}
+      />
     </div>
   );
 }

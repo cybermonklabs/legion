@@ -27,6 +27,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import { inboxDismissRequest } from "../../api/client";
 import {
   dismissedThreadsQuery,
@@ -44,9 +45,18 @@ import type {
 } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
+import {
+  dismissOffline,
+  dismissRefused,
+  dismissStopped,
+  RESTORE_ALL_OFFLINE,
+  restoreOffline,
+  restoreRefused,
+  restoreStopped,
+} from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
 
@@ -135,33 +145,18 @@ export function dismissesThread(thread: MyReplyRow, body: InboxDismissRequest): 
   return inWriteScope(thread, body);
 }
 
-/** `count` threads, in the words the page says a press over them in. */
-function threadsOf(count: number): string {
-  return `${count} ${count === 1 ? "thread" : "threads"}`;
-}
-
 /** What the page says about a press the server refused: the rows are back, so it says what did
  *  not happen and the reason the server gave, as a refused bulk snooze does (`snoozeRefusalText`
  *  in `useInboxSelection.ts`). */
 export function dismissRefusalText(count: number, restore: boolean, reason: string): string {
-  const what = restore
-    ? `move ${threadsOf(count)} back to the Inbox`
-    : `dismiss ${threadsOf(count)}`;
-  return `Could not ${what}: ${reason}.`;
+  return restore ? restoreRefused(count, reason) : dismissRefused(count, reason);
 }
 
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
  *  a key of its own. The error's own words are a composer's, of a message and its Retry. */
 export function dismissStoppedText(count: number, restore: boolean): string {
-  const them = count === 1 ? "it" : "them";
-  return restore
-    ? stoppedWriteNote(`the move of ${threadsOf(count)} back to the Inbox`, "made", {
-        anew: `Moving ${them} back again sends a new write.`,
-      })
-    : stoppedWriteNote(`the dismissal of ${threadsOf(count)}`, "made", {
-        anew: `Dismissing ${them} again sends a new write.`,
-      });
+  return restore ? restoreStopped(count) : dismissStopped(count);
 }
 
 /** One row a press took out of a cached read, and where it stood in it, so a refusal puts it back
@@ -234,6 +229,8 @@ interface DismissedPages {
 }
 
 export interface InboxDismiss {
+  /** The newest offline press still out, if the browser is offline. */
+  readonly offline: string | undefined;
   /** The row ids whose own press is still out, so each control says what it is doing. Empty for
    *  a press made under the narrowing, which names no row. */
   readonly pending: ReadonlySet<string>;
@@ -260,6 +257,8 @@ export function useInboxDismiss({
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const { online } = useBrowserOnline();
+  const [offlinePresses, setOfflinePresses] = useState<readonly InboxDismissInput[]>([]);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
@@ -363,6 +362,9 @@ export function useInboxDismiss({
     },
     onSettled: (_data, error, input, context) => {
       const refused = error !== null;
+      setOfflinePresses((current) =>
+        current.includes(input) ? current.filter((press) => press !== input) : current
+      );
       if ("rows" in input) {
         const ids = input.rows.map(({ id }) => id);
         live(ids, false);
@@ -380,7 +382,17 @@ export function useInboxDismiss({
     target: () => "inbox:dismiss",
   });
 
+  const offlinePress = online ? undefined : offlinePresses.at(-1);
+  const offline =
+    offlinePress === undefined
+      ? undefined
+      : !("rows" in offlinePress)
+        ? RESTORE_ALL_OFFLINE
+        : offlinePress.restore === true
+          ? restoreOffline(offlinePress.rows.length)
+          : dismissOffline(offlinePress.rows.length);
   return {
+    offline,
     pending,
     refusal,
     submit: (input) => {
@@ -390,6 +402,9 @@ export function useInboxDismiss({
           input.rows.map(({ id }) => id),
           true
         );
+      }
+      if (("rows" in input || input.restore === true) && !isBrowserOnline()) {
+        setOfflinePresses((current) => [...current, input]);
       }
       write.mutate(input);
     },

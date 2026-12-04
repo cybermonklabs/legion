@@ -405,6 +405,20 @@ The rules a row follows:
   (`e2e/no-browser-rows.ts`).
 - A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
   `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
+- `e2e/tools/check-contract-rows.ts` checks that each id in `docs/accessibility.md` has a
+  listed Chromium row and that every listed row for that id ran and passed. From
+  `packages/dispatch`, collect the ids, list the rows, then run the contract rows:
+
+  ```bash
+  report_dir="$(mktemp -d)"
+  sed -nE 's/^- \[((sr|off|focus)-[a-z0-9-]+)\] .*/\1/p' docs/accessibility.md > "$report_dir/ids.txt"
+  bun run build:contracts
+  PLAYWRIGHT_JSON_OUTPUT_NAME="$report_dir/list.json" \
+    bunx playwright test --config e2e/playwright.config.ts --project=chromium --list --reporter=json
+  PLAYWRIGHT_JSON_OUTPUT_NAME="$report_dir/rows.json" \
+    bun run e2e -- --project=chromium --grep '\[(sr|off|focus)-' --reporter=json
+  bun e2e/tools/check-contract-rows.ts "$report_dir/ids.txt" "$report_dir/list.json" "$report_dir/rows.json"
+  ```
 - A helper whose next step depends on what the page shows reads it with `settledState`
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding

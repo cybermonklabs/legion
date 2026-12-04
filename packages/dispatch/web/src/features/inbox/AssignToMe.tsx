@@ -18,6 +18,7 @@ import {
 } from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
+import { assignToMeFailed } from "./inbox-words";
 
 /** What one ask's Assign to me write is doing, as every control drawn for the ask shows it: the
  *  write's own `error`, `failed` and `pending`, and whether the refused save may be made again
@@ -299,9 +300,10 @@ export function AssignToMe({
       {write.failed ? (
         <div className="basis-full">
           <QueryError
-            message={write.error ?? `Could not assign ${issueKey} to you.`}
+            message={write.error || assignToMeFailed(issueKey)}
             onRetry={write.retry}
             retrying={write.pending}
+            sr="sr-inbox-assign-to-me-refused"
           />
         </div>
       ) : null}

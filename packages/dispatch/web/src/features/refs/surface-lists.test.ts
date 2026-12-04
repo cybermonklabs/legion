@@ -2232,9 +2232,19 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "tone.text",
   },
   {
+    file: `${FEATURES}/inbox/Inbox.tsx`,
+    holds: "the Inbox's own announcement of what happened to the held row (`inbox-words.ts`)",
+    written: "heldNotice.text",
+  },
+  {
+    file: `${FEATURES}/inbox/Inbox.tsx`,
+    holds: "the Inbox's own announcement of arrivals above the held row (`inbox-words.ts`)",
+    written: "arrivals.text",
+  },
+  {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
     holds: "the server's own words for why it refused a snooze",
-    written: "first.reason",
+    written: "said",
   },
   {
     file: `${FEATURES}/issue-page/IssueActionsMenu.tsx`,

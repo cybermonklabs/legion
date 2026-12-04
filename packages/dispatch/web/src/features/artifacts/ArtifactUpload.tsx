@@ -41,7 +41,22 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
+import {
+  ARTIFACT_UPLOADING_TEXT,
+  FILE_UPLOADING_TEXT,
+  STOPPED_UPLOAD_WORDS,
+  UPLOAD_BASE_REFUSAL,
+  UPLOAD_BASE_REQUIRED_REFUSAL,
+  UPLOAD_BASE_UNREADABLE_REFUSAL,
+  UPLOAD_CANCEL_LABEL,
+  UPLOAD_FAILED_TEXT,
+  UPLOAD_LABEL,
+  UPLOAD_REFERENCE_NOT_ADDED,
+  UPLOAD_STOPPED_ANEW,
+  UPLOAD_SUMMARY_LABEL,
+  uploadBaseUnreadableText,
+  uploadWithoutAnswerSubject,
+} from "./upload-words";
 
 /** Why a closed issue's Artifacts tab, or its document's repair, takes no upload: Dispatch refuses
  *  one until the issue is reopened. */
@@ -154,29 +169,6 @@ export async function uploadFile(
   );
 }
 
-/** What the row says when the document moved under an upload that named the version it was
- *  replacing. The server writes its own refusal for a caller holding the `dispatch` command,
- *  naming the command that reads the token and the argument that sends it; a person uploading
- *  here runs no command and pastes no token. Pressing Upload again reads the token afresh, so it
- *  names the version the document is at now - but reading what changed first is the point of the
- *  guard, which is why the row says to open the document rather than only to try again. */
-export const UPLOAD_BASE_REFUSAL =
-  "This document changed while you were uploading it. Open it to see what it says now, then upload again.";
-
-/** What the row says when the upload named no version and Dispatch requires every replacement to
- *  name one (`400 PRECONDITION_REQUIRED`). It does not mean the document changed: the page names
- *  the version for every document whose token it could read, and ends an upload whose read
- *  failed, so what reaches this is an upload whose read found no document under the name while
- *  the server found one - a document created in the moment between that read and the post. */
-export const UPLOAD_BASE_REQUIRED_REFUSAL =
-  "The page could not say which text this upload replaces, and Dispatch requires it. Open the document to see what it says now, then upload again.";
-
-/** What the row says when the version's token could not be read at all
- *  (`UploadBaseUnreadableError`), followed by what Dispatch said of that read where it answered
- *  at all. */
-export const UPLOAD_BASE_UNREADABLE_REFUSAL =
-  "Could not read the document this upload would replace, so nothing was uploaded.";
-
 // A refused upload is described by the server, which names the bound it hit: a markdown document
 // is at most 1 MiB and any other file at most 25 MiB, so a 413 is not one message. The refusals
 // about the version an upload replaces are the exception: the server writes those for the
@@ -188,8 +180,9 @@ export const UPLOAD_BASE_UNREADABLE_REFUSAL =
 // this (`stoppedNote` in `DraftUploadStatus`, `stoppedWriteNote` in `ArtifactUploadStatus`).
 export function uploadErrorMessage(error: unknown): string {
   if (error instanceof UploadBaseUnreadableError) {
-    const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
-    return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
+    return error.cause instanceof ApiError
+      ? uploadBaseUnreadableText(error.cause.message)
+      : UPLOAD_BASE_UNREADABLE_REFUSAL;
   }
   if (error instanceof ApiError) {
     if (error.code === "PRECONDITION_FAILED") {
@@ -428,16 +421,18 @@ export function useDraftUpload<Draft = void>(
  *  would add the file's reference to the wrong message. */
 export function DraftUploadStatus<Draft>({
   showRefusal = true,
+  sr,
   upload,
 }: {
   showRefusal?: boolean;
+  sr?: string;
   upload: DraftUpload<Draft>;
 }): ReactNode {
   return (
     <>
       {upload.pending > 0 ? (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          Uploading file…
+        <p className={`text-sm ${textMutedOnSurfaceMuted}`} data-sr={sr} role="status">
+          {FILE_UPLOADING_TEXT}
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
@@ -448,11 +443,12 @@ export function DraftUploadStatus<Draft>({
           }
           onRetry={upload.retry}
           retrying={upload.isPending}
+          sr="sr-spec-draft-upload-refused"
         />
       ) : null}
       {upload.madeUnanswered === null ? null : (
-        <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
-          Its reference was not added to your message.
+        <LandedWithoutAnswer what={uploadWithoutAnswerSubject(upload.madeUnanswered)}>
+          {UPLOAD_REFERENCE_NOT_ADDED}
         </LandedWithoutAnswer>
       )}
     </>
@@ -670,9 +666,11 @@ export function useArtifactUpload(
  *  (`heldPress`). */
 export function ArtifactUploadRow({
   refusalShownBy,
+  sr,
   upload,
 }: {
   readonly refusalShownBy?: string;
+  readonly sr?: string;
   readonly upload: ArtifactUpload;
 }): ReactNode {
   const ownRefusalId = useId();
@@ -691,7 +689,7 @@ export function ArtifactUploadRow({
             refusal={upload.refusal}
             refusalShownBy={upload.refusal === null ? undefined : (refusalShownBy ?? ownRefusalId)}
           >
-            Upload
+            {UPLOAD_LABEL}
           </RefusableButton>
           {upload.refusal === null || refusalShownBy !== undefined ? null : (
             <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
@@ -705,11 +703,11 @@ export function ArtifactUploadRow({
             {upload.pendingFile.name}
           </span>
           <input
-            aria-label="Summary (optional)"
+            aria-label={UPLOAD_SUMMARY_LABEL}
             className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
             disabled={upload.summaryHeld}
             onChange={(event) => upload.setSummary(event.target.value)}
-            placeholder="Summary (optional)"
+            placeholder={UPLOAD_SUMMARY_LABEL}
             value={upload.summary}
           />
           <button
@@ -717,18 +715,24 @@ export function ArtifactUploadRow({
             {...heldPress(upload.isPending, upload.confirm)}
             type="button"
           >
-            Upload
+            {UPLOAD_LABEL}
           </button>
           <button
             className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
             {...heldPress(upload.isPending, upload.cancel)}
             type="button"
           >
-            Cancel
+            {UPLOAD_CANCEL_LABEL}
           </button>
         </>
       )}
-      <ArtifactUploadStatus upload={upload} />
+      {upload.isPending ? (
+        <p className={`w-full text-sm ${textMutedOnSurface}`} data-sr={sr} role="status">
+          {ARTIFACT_UPLOADING_TEXT}
+        </p>
+      ) : (
+        <ArtifactUploadStatus upload={upload} />
+      )}
     </div>
   );
 }
@@ -739,8 +743,12 @@ export function ArtifactUploadRow({
 export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): ReactNode {
   if (upload.isPending) {
     return (
-      <p className={`w-full text-sm ${textMutedOnSurface}`} role="status">
-        Uploading artifact…
+      <p
+        className={`w-full text-sm ${textMutedOnSurface}`}
+        data-sr="sr-spec-artifact-uploading-standalone"
+        role="status"
+      >
+        {ARTIFACT_UPLOADING_TEXT}
       </p>
     );
   }
@@ -751,14 +759,18 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
           "the upload",
           "stored",
           staged
-            ? { again: "Upload", method: upload.method, stopped: upload.error }
+            ? { again: UPLOAD_LABEL, method: upload.method, stopped: upload.error }
             : {
-                anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
+                anew: UPLOAD_STOPPED_ANEW,
               }
         )
       : undefined;
     return (
-      <p className={`w-full text-sm ${dangerText}`} role="alert">
+      <p
+        className={`w-full text-sm ${dangerText}`}
+        data-sr="sr-spec-artifact-upload-refused"
+        role="alert"
+      >
         {stopped ?? uploadErrorMessage(upload.error)}
       </p>
     );
@@ -766,7 +778,7 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
   if (upload.madeUnanswered !== null) {
     return (
       <div className="w-full">
-        <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`} />
+        <LandedWithoutAnswer what={uploadWithoutAnswerSubject(upload.madeUnanswered)} />
       </div>
     );
   }

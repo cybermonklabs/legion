@@ -4,6 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactText, Decision, IssueDecisions } from "../../api/types";
@@ -23,8 +24,10 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { DECISION_CHANGE_OFFLINE } from "../decision-card/decision-card-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { SendExpiredError, SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
@@ -346,7 +349,7 @@ test("a refused send shows the plain words and keeps the draft", async () => {
     await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
+    expect(alert.textContent).toBe("Could not send the change.");
     expect(document.body.textContent, "the row draws the server's own words").not.toContain(
       "occurrence"
     );
@@ -357,6 +360,28 @@ test("a refused send shows the plain words and keeps the draft", async () => {
     createComment.mockRestore();
   }
 });
+
+test.each([new SendStoppedError(), new SendExpiredError()])(
+  "a Change that ends with $name says it may have been posted and keeps the draft",
+  async (error) => {
+    const createComment = spyOn(api, "createComment").mockRejectedValue(error);
+    const user = userEvent.setup();
+    const { unmount } = renderActions();
+    try {
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+      const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+      await user.type(field, "Keep one preset.");
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+      );
+      expect(field).toHaveValue("Keep one preset.");
+    } finally {
+      unmount();
+      createComment.mockRestore();
+    }
+  }
+);
 
 /** The colours of the Change form's lines on each surface: `main`'s on today's page, and the new
  *  page's own pairs inside `NoTooltips`. */
@@ -560,6 +585,34 @@ test("a Change whose document read fails names no place, and its refusal keeps t
   } finally {
     unmount();
     createComment.mockRestore();
+  }
+});
+
+test("an offline Change keeps the draft, skips the anchor read and sends with the quote alone", async () => {
+  const browser = mockBrowserNetwork();
+  const stopped = spyOn(api, "createComment").mockRejectedValue(new SendStoppedError());
+  const user = userEvent.setup();
+  const { text, unmount } = renderActions({ ...read, decisions: [ABOVE, OWN] });
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+    await user.type(field, "Say where.");
+    await browser.set(false);
+    expect(screen.getByText(DECISION_CHANGE_OFFLINE)).toHaveAttribute("role", "status");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    const alert = await screen.findByRole("alert");
+    expect(text).not.toHaveBeenCalled();
+    expect(stopped.mock.calls[0]?.[1]).toMatchObject({
+      anchor: { quote: "Draw it once." },
+      body: "Say where.",
+    });
+    expect(stopped.mock.calls[0]?.[1]?.anchor?.occurrence).toBeUndefined();
+    expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+    expect(field).toHaveValue("Say where.");
+  } finally {
+    unmount();
+    stopped.mockRestore();
+    await browser.restore();
   }
 });
 

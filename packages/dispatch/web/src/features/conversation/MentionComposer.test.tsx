@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -49,12 +50,7 @@ import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
-import {
-  KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
-  SendExpiredError,
-  SendStoppedError,
-} from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
@@ -66,6 +62,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
+import { COMPOSER_OFFLINE } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -220,6 +217,23 @@ function renderComposer(options: ComposerOptions = {}) {
   const view = render(composer(options));
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
+
+test("a comment composer says what it keeps offline before a send", async () => {
+  const browser = mockBrowserNetwork();
+  const { view } = renderComposer();
+  try {
+    expect(screen.queryByText(COMPOSER_OFFLINE.comment)).not.toBeInTheDocument();
+    await browser.set(false);
+    const notice = screen.getByText(COMPOSER_OFFLINE.comment);
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice).toHaveAttribute("data-sr", "sr-composer-offline");
+    await browser.set(true);
+    expect(notice).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await browser.restore();
+  }
+});
 
 /** Whether a send holds the composer's controls: their fieldset is `aria-disabled`. It is never
  *  `disabled`, which takes the focus off the control the reader sent from. */
@@ -3988,7 +4002,10 @@ async function failToTheDeadline(): Promise<void> {
   await jump(15_000);
 }
 
-const stoppedText = new SendStoppedError().message;
+const stoppedText =
+  "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+  "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+  "After 24 hours, a Retry is a new write, and it can be delivered twice.";
 
 // A lasting outage would hold a message to one session, its draft and its Send, for good. Once it
 // is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
@@ -4046,6 +4063,39 @@ test("a send kept failing shows Stop trying once late, which stops it for Retry 
   }
 });
 
+test("a late message composer replaces its late words offline without removing Stop trying", async () => {
+  const post = spyOn(api, "createAgentMessage").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  jest.useFakeTimers();
+  const browser = mockBrowserNetwork();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await failToTheDeadline();
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeInTheDocument();
+    await browser.set(false);
+    expect(screen.getByText(COMPOSER_OFFLINE.message)).toHaveAttribute(
+      "data-sr",
+      "sr-composer-offline"
+    );
+    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
+    await browser.set(true);
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+  } finally {
+    view.unmount();
+    await browser.restore();
+    post.mockRestore();
+    realClock();
+  }
+});
+
 // A stopped send waits for the reader, and a day later Dispatch has forgotten the key its
 // attempts went out under: the Retry sends nothing under that key. The composer says what
 // happened in the refusal's own words - a Retry is a new message, delivered a second time if the
@@ -4079,7 +4129,12 @@ test("a stopped send the reader comes back to a day later says its key has run o
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(tried);
-    expect(screen.getByText(new SendExpiredError().message)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Dispatch has not confirmed your message: it may have been delivered. The first try is " +
+          "24 hours old or more, so a Retry is a new write. It can be delivered a second time if the first try was."
+      )
+    ).toBeTruthy();
     expect(field.value).toBe("Status please");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();

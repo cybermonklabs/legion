@@ -155,6 +155,7 @@ interface SharedProps {
    *  and the selection bar say a refusal), and the text box names them as its description while
    *  they stand. */
   readonly error?: string | null;
+  readonly sr?: string;
   /** Shown in place of the list when nothing is left to choose or nothing matches the search. A
    *  single pick shows it over its `onCreate` row too: that row takes the typed value as it is,
    *  and the message says no option holds it. */
@@ -307,6 +308,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     searchLabel,
     searchPlaceholder = searchLabel,
     size,
+    sr,
     triggerAriaLabel,
     triggerClassName,
     triggerDescribedBy,
@@ -980,6 +982,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           {error === null ? null : (
             <p
               className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}
+              data-sr={sr}
               id={errorId}
               role="alert"
             >

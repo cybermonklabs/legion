@@ -9,7 +9,7 @@ import type { DOMOutputSpec, Node as ProseMirrorNode } from "prosemirror-model";
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../inbox/inbox-words";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 
 /**

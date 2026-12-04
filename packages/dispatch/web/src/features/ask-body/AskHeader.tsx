@@ -348,6 +348,7 @@ function askHeaderFacts(
     copy: (className, failureIn) =>
       copied === undefined ? null : (
         <CopyRefButton
+          sr="sr-ask-copy-reference"
           className={className}
           copiedMark={true}
           failureIn={failureIn}

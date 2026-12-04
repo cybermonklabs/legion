@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -45,6 +46,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { dismissOffline, RESTORE_ALL_OFFLINE, restoreOffline } from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -757,6 +759,59 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
     restore: true,
   });
 });
+
+test.each([
+  { restore: false, selectAll: false, words: dismissOffline(1) },
+  { restore: true, selectAll: false, words: restoreOffline(1) },
+  { restore: true, selectAll: true, words: RESTORE_ALL_OFFLINE },
+])(
+  "a dismiss or restore pressed offline says what it keeps: $words",
+  async ({ restore, selectAll, words }) => {
+    const browser = mockBrowserNetwork();
+    const user = userEvent.setup();
+    const rows = [replyRow("c1"), replyRow("c9")];
+    const dismissed = answerInboxDismisses();
+    const landing = Promise.withResolvers<{ dismissed: number }>();
+    dismissed.mockReturnValue(landing.promise);
+    const client = seeded(restore ? [] : rows);
+    if (restore) {
+      client.setQueryData(dismissedThreadsQuery().queryKey, {
+        pageParams: [undefined],
+        pages: [threadsRead(rows)],
+      });
+    }
+    renderInbox(client, restore ? "/?show=dismissed" : "/");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await browser.set(false);
+      expect(screen.queryByText(words)).not.toBeInTheDocument();
+      if (selectAll) {
+        const first = screen.getAllByLabelText("Select Root")[0];
+        if (first === undefined) throw new Error("first thread has no checkbox");
+        await user.click(first);
+        await user.click(screen.getByRole("button", { name: "Select all" }));
+        await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+      } else {
+        const control = document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
+        if (control === null) throw new Error("first thread has no dismiss control");
+        await user.click(control);
+      }
+      const notice = await screen.findByText(words);
+      expect(notice).toHaveAttribute("role", "status");
+      expect(notice).toHaveAttribute("data-sr", "sr-inbox-dismiss-offline");
+      await waitFor(() => expect(rowIds()).toEqual(selectAll ? [] : ["reply:c9"]));
+      expect(dismissed.mock.calls[0]?.[0]).toMatchObject(
+        selectAll ? { dismiss_through: AS_OF, restore: true } : { threads: ["reply:c1"] }
+      );
+      await act(async () => landing.resolve({ dismissed: selectAll ? 2 : 1 }));
+      await waitFor(() => expect(notice).not.toBeInTheDocument());
+    } finally {
+      cleanup();
+      client.clear();
+      await browser.restore();
+    }
+  }
+);
 
 /** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
  *  short rows beside a reading column, below it cards. */

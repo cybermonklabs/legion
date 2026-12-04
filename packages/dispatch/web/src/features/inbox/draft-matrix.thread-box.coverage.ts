@@ -453,11 +453,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane()) return …', {
     reason: REASONS[13],
   }),
-  ...answers("InboxBody | - | form | if (!rowLeft) return …", { reason: REASONS[13] }),
-  ...answers("InboxBody | - | form | if (columns) return …", { reason: REASONS[13] }),
   ...answers("usePaneSelection | - | form | (columns || entry.inboxDefaultPick !== true) ? …", {
     reason: REASONS[13],
   }),
+  ...answers(
+    "usePaneSelection | - | form | (openId === filter.item && entry.inboxDefaultPick !== true) ? …",
+    { reason: REASONS[13] }
+  ),
   ...answers("usePaneSelection | - | form | if (!columns || selectedId === undefined) return …", {
     reason: REASONS[13],
   }),

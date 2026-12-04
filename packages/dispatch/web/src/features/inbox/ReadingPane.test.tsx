@@ -1292,8 +1292,12 @@ test("a stopped approval says it may have been recorded", async () => {
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // Approval refreshes the open document's version. Answer with the same text as the seed.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId, number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
-  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
@@ -1304,10 +1308,12 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     await act(async () => answer.resolve({} as Ask));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {
     view.unmount();
     answer.resolve({} as Ask);
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 

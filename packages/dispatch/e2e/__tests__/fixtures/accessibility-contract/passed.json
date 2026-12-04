@@ -1,0 +1,175 @@
+{
+  "config": {
+    "argv": [
+      "/opt/node/bin/node",
+      "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/node_modules/.bin/playwright",
+      "test",
+      "--config",
+      "e2e/__tests__/fixtures/accessibility-contract/report.config.ts",
+      "--reporter=json"
+    ],
+    "configFile": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/e2e/__tests__/fixtures/accessibility-contract/report.config.ts",
+    "rootDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/e2e/__tests__/fixtures/accessibility-contract",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "contract-fixture",
+        "name": "contract-fixture",
+        "testDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/e2e/__tests__/fixtures/accessibility-contract",
+        "testIgnore": [],
+        "testMatch": ["/sample\\.fixture\\.ts$/"],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "contract-fixture",
+        "testDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/e2e/__tests__/fixtures/accessibility-contract",
+        "snapshotDir": "/legion/workspaces/cybermonklabs/legion/infra-7683/packages/dispatch/e2e/__tests__/fixtures/accessibility-contract",
+        "testIgnore": [],
+        "testMatch": {},
+        "timeout": 30000,
+        "use": {},
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "contract-fixture"
+      }
+    ],
+    "quiet": false,
+    "reporter": [["json"]],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.64.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "sample.fixture.ts",
+      "file": "sample.fixture.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "[sr-fixture-a] fixture row",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "contract-fixture",
+              "projectName": "contract-fixture",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 9,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T04:46:48.315Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "471b1686ad20e2a79a7f-c62f349c37035c826fd7",
+          "file": "sample.fixture.ts",
+          "line": 5,
+          "column": 1
+        }
+      ],
+      "suites": [
+        {
+          "title": "fixture group",
+          "file": "sample.fixture.ts",
+          "line": 10,
+          "column": 6,
+          "specs": [
+            {
+              "title": "[sr-fixture-b] fixture row",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "contract-fixture",
+                  "projectName": "contract-fixture",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-04T04:46:48.365Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "471b1686ad20e2a79a7f-52df87a762516cb2dec2",
+              "file": "sample.fixture.ts",
+              "line": 11,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-04T04:46:47.636Z",
+    "duration": 784.1270000000001,
+    "expected": 2,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

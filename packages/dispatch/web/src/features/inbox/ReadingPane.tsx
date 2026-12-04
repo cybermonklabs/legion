@@ -35,6 +35,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { openingText } from "./inbox-words";
 import type { InboxListRow } from "./list-row";
 import {
   artifactQueryOptions,
@@ -477,7 +478,7 @@ function ApprovalBody({
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (
-            <LoadingSkeleton label={`Opening ${approval.name}`} />
+            <LoadingSkeleton label={openingText(approval.name)} sr="sr-inbox-approval-loading" />
           ) : (
             <>
               {onPhone ? (

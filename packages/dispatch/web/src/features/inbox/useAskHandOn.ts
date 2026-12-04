@@ -1,10 +1,12 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { createContext, useMemo } from "react";
+import { createContext, useMemo, useRef } from "react";
 
+import { isBrowserOnline } from "../../api/browser-online";
 import { api, type WriteMethod } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { HAND_ON_SUBJECT } from "../ask-body/ask-body-words";
 import { type KeyedWriteOptions, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
 import { invalidateOwnerReads } from "./owner-reads";
@@ -16,6 +18,7 @@ export interface AskHandOnWrite {
   /** True after a hand-on failed until the next attempt starts. */
   failed: boolean;
   pending: boolean;
+  pressedOffline: boolean;
   /** Repeats the failed hand-on. */
   retry: () => void;
   /** Hands the ask to `askedOf`, the email of somebody who has signed in. */
@@ -30,10 +33,6 @@ interface HandOnPress extends AskPress {
 
 /** A hand-on is a `PUT`. */
 const HAND_ON_METHOD: WriteMethod = "PUT";
-
-/** What a stopped hand-on may have done and what Retry does with it: said of the hand-on, since
- *  the error's own words are a composer's, of a message. */
-const STOPPED_HAND_ON = "the hand-on of this question";
 
 /**
  * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
@@ -121,13 +120,21 @@ function handOnWrite(
  */
 export function useAskHandOn(ask: Ask): AskHandOnWrite {
   const mutation = useKeyedWrite(handOnWrite(useQueryClient()));
+  const pressedOffline = useRef(false);
   return {
-    // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`).
-    error: stoppedNote(mutation, STOPPED_HAND_ON, "made") ?? mutation.error?.message,
+    // A hand-on the reader stopped may have been made, and Retry makes it again.
+    error: stoppedNote(mutation, HAND_ON_SUBJECT, "made") ?? mutation.error?.message,
     failed: mutation.isError,
     pending: mutation.isPending,
-    retry: mutation.retry,
-    submit: (askedOf) => mutation.mutate({ ask, askedOf }),
+    pressedOffline: pressedOffline.current && mutation.variables?.ask.id === ask.id,
+    retry: () => {
+      pressedOffline.current = !isBrowserOnline();
+      mutation.retry();
+    },
+    submit: (askedOf) => {
+      pressedOffline.current = !isBrowserOnline();
+      mutation.mutate({ ask, askedOf });
+    },
   };
 }
 
@@ -166,11 +173,12 @@ export function useAskHandOnWrites(): AskHandOnWrites {
               ? undefined
               : (stoppedNote(
                   { error: entry.failure, method: HAND_ON_METHOD },
-                  STOPPED_HAND_ON,
+                  HAND_ON_SUBJECT,
                   "made"
                 ) ?? entry.failure.message),
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
+          pressedOffline: entry?.state === "out" && entry.pressedOffline,
           retry: () => writes.retry(ask.id),
           submit: (askedOf) => writes.press({ ask, askedOf }),
         };

@@ -5,15 +5,19 @@
 
 import { expect, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { api } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, InboxRow } from "../../api/types";
+import { AskHandOn } from "../ask-body/AskHandOn";
+import { HAND_ON_OFFLINE } from "../ask-body/ask-body-words";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
@@ -74,6 +78,44 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
     unmount();
     getInbox.mockRestore();
     handAskTo.mockRestore();
+  }
+});
+
+test("a person picked offline shows the kept hand-on instead of the busy label", async () => {
+  const browser = mockBrowserNetwork();
+  const user = userEvent.setup();
+  const ask = issueAsk({ id: "ask-1" });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reply = Promise.withResolvers<InboxRow>();
+  const hand = spyOn(api, "handAskTo").mockReturnValue(reply.promise);
+  const people = spyOn(api, "listUsers").mockResolvedValue([{ login: "bob" }]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <AskHandOn ask={ask} assignee="alice" />
+    </QueryClientProvider>
+  );
+  try {
+    const picker = screen.getByLabelText("Hand this question to");
+    await user.click(picker);
+    const bob = await screen.findByRole("option", { name: "bob" });
+    await browser.set(false);
+    expect(screen.queryByText(HAND_ON_OFFLINE)).not.toBeInTheDocument();
+    await user.click(bob);
+    expect(await screen.findByText(HAND_ON_OFFLINE)).toHaveAttribute(
+      "data-sr",
+      "sr-ask-hand-on-offline"
+    );
+    expect(hand).toHaveBeenCalledWith(ask.id, "bob", keyedAttempt);
+    expect(screen.queryByText("Handing on…")).not.toBeInTheDocument();
+    await browser.set(true);
+    expect(screen.queryByText(HAND_ON_OFFLINE)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await act(async () => reply.resolve({ ...ask, asked_of: "bob" }));
+    client.clear();
+    await browser.restore();
+    hand.mockRestore();
+    people.mockRestore();
   }
 });
 

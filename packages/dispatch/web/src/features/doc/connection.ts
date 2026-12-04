@@ -5,35 +5,42 @@ import type { Doc } from "yjs";
 
 import { reconnectDelayMs } from "../../api/live-socket";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import {
+  connectionNoticeText,
+  DOC_CONNECTION_LABELS,
+  DOC_OFFLINE_EMPTY,
+  EDITS_NOT_KEPT,
+  readOnlyEditsText,
+  rebuiltEditsText,
+  unsentEditsText,
+} from "./doc-words";
 import type { PendingState, PendingSync } from "./pending-sync";
 
 const presenceColors = ["#0284c7", "#7c3aed", "#c2410c", "#047857", "#be123c", "#4338ca"] as const;
 
 export type ConnectionState = "connecting" | "connected" | "offline" | "failed";
-function savedEdits(count: number): string {
-  return count === 1 ? "1 edit" : `${count} edits`;
-}
-
 export function pendingNotice(
   connection: ConnectionState,
-  pending: PendingState | undefined
+  pending: PendingState | undefined,
+  browserOnline: boolean
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
   }
   if (pending.rebuiltAt !== undefined) {
-    return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
+    return rebuiltEditsText(new Date(pending.rebuiltAt).toLocaleString());
   }
   if (pending.readOnly && pending.count > 0) {
-    return `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`;
+    return readOnlyEditsText(pending.count);
   }
-  if (connection === "offline" || connection === "connecting") {
+  if (connection === "offline" || connection === "connecting" || !browserOnline) {
     if (!pending.stored) {
-      return "Edits typed now will not survive a reload.";
+      return EDITS_NOT_KEPT;
     }
     if (pending.count > 0) {
-      return `${savedEdits(pending.count)} saved in this browser, not sent yet.`;
+      return unsentEditsText(pending.count);
     }
+    if (!pending.readOnly) return DOC_OFFLINE_EMPTY;
   }
   return undefined;
 }
@@ -43,18 +50,8 @@ export function connectionLabel(
   connection: ConnectionState,
   notice: string | undefined = undefined
 ): string {
-  let label: string;
-  switch (connection) {
-    case "connecting":
-      label = "Connecting to the document…";
-      break;
-    case "failed":
-      label = "The document could not load";
-      break;
-    default:
-      label = connection;
-  }
-  return notice === undefined ? label : `${label} · ${notice}`;
+  const label = DOC_CONNECTION_LABELS[connection];
+  return notice === undefined ? label : connectionNoticeText(label, notice);
 }
 
 export interface DocumentConnection {

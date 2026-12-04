@@ -577,10 +577,6 @@ type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
 };
 
-/** What every view says while Envoy's agent list refills: the server's own `ENVOY_REFILLING`
- *  message, shown wherever a view would otherwise say an agent is absent. */
-export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
-
 // The agents list and the subscriber reads answer this 503 while the Envoy listener refills its
 // copy of the session registry: the list is not known yet, so nothing on it may be read as gone.
 // It is transient, so the shared retry policy keeps retrying it like any other 5xx.

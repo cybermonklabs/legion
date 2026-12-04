@@ -4,6 +4,7 @@ The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
 The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `README.md` has the commands, the end-to-end suite and the rules its rows follow, what each spec costs the browser lane and how to measure a new one, the stubbed layer, the review of each route, and the local instance;
 `docs/testing.md` at the repository root has the rules a unit test follows.
+This package's `docs/accessibility.md` is the screen-reader, focus-order and offline contract of the shell, the Inbox, the ask card and the Spec tab.
 
 ## Code (paths under `web/src/`)
 
@@ -75,3 +76,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - Each route of `app.tsx` is in `packages/dispatch/e2e/review-routes.ts`, reviewed or excluded with a reason.
 
 - In a unit test, silence `console.error` only with `quietConsoleError()` (`__tests__/act-warnings.ts` says why): a row's own spy or replacement turns the act rule off.
+
+- A live region of the shell, the Inbox, the ask card or the Spec tab carries a `data-sr` id that is a line of `packages/dispatch/docs/accessibility.md`, and its words live in its surface's words module (`*-words.ts`), which the component and the rows import.
+  `packages/dispatch/e2e/__tests__/accessibility-contract.test.ts` checks both, and each line's id stands in the title of a Playwright row that checks it.

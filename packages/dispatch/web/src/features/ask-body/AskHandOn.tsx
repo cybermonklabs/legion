@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
@@ -9,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { PEOPLE_LIST_FAILED } from "../inbox/inbox-words";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
 import {
@@ -21,7 +23,7 @@ import {
   badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
-import { ASK_HAND_ON_WORDS } from "./ask-body-words";
+import { ASK_HAND_ON_WORDS, HAND_ON_OFFLINE } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
 /** The row that heads the people: no pick takes it, and it is the value where the server names
@@ -122,6 +124,8 @@ function HandOnControl({
   const [wanted, setWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
+  const { online } = useBrowserOnline();
+  const offline = !online && write.pending && write.pressedOffline;
   const page = usePageWords();
   // The trigger is held (`aria-disabled`, which keeps the focus on it) from the pick until the
   // commit after the write's answer (`useHeldThroughAnswer`). Inside an Inbox the write's
@@ -190,7 +194,7 @@ function HandOnControl({
           chevron={false}
           disabledOption={NOBODY}
           emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
-          error={people.isError ? "Could not load the people list." : null}
+          error={people.isError ? PEOPLE_LIST_FAILED : null}
           label={ASK_HAND_ON_WORDS.hand_to}
           mode="single"
           onOpenChange={(next) => setOpen(next && !held)}
@@ -203,6 +207,7 @@ function HandOnControl({
           }
           options={options}
           searchLabel="Search people"
+          sr="sr-ask-hand-on-people-error"
           triggerClassName={page === null ? badgeSelectTrigger : badgeSelectPageTrigger}
           // The server's own answer, `""` where it names nobody, which only a Dispatch older
           // than every project naming a default answers: the Nobody row holds that value, so it
@@ -214,7 +219,7 @@ function HandOnControl({
             className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
             {...marks?.pageChrome}
           >
-            {write.pending
+            {write.pending && !offline
               ? ASK_HAND_ON_WORDS.handing_on
               : waitingOn === ""
                 ? ASK_HAND_ON_WORDS.asked_of_nobody
@@ -222,6 +227,16 @@ function HandOnControl({
           </span>
         </MultiSelect>
       </span>
+      {offline ? (
+        <p
+          className="basis-full"
+          data-sr="sr-ask-hand-on-offline"
+          role="status"
+          {...marks?.pageChrome}
+        >
+          {HAND_ON_OFFLINE}
+        </p>
+      ) : null}
       {handedOnBy === "" || handedOnAt === null ? null : (
         <span
           className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
@@ -234,9 +249,10 @@ function HandOnControl({
       {write.failed ? (
         <span className="basis-full" {...marks?.authorText}>
           <QueryError
-            message={write.error ?? ASK_HAND_ON_WORDS.failed}
+            message={write.error || ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
+            sr="sr-ask-hand-on-refused"
           />
         </span>
       ) : null}
