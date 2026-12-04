@@ -1,21 +1,15 @@
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) over the agents' world: the
- * two surfaces of the Agents page that show a stored message, the two parts of a session's live
- * view that show its own turn, the header's line quoting the session's answer to a switch, and
- * the viewer's own message the live view holds while Dispatch has not made it. Each row stores
- * `readingText` where its surface shows it - a message a person sends the session, the session's
- * reply to one, a turn of the replay the session answers a viewer with, or a draft the viewer
- * sends - reaches the surface as its row's `reach` says, and holds it to R6: each form the text
- * names a node by reads as that node's current name and opens it, the party as `@` and its
- * current name, and none is left as the characters written.
+ * two surfaces of the Agents page that show a stored message, the text and reasoning in a live
+ * turn, the heading and body of a live event, the header's line quoting the session's answer to
+ * a switch, and the viewer's own message the live view holds while Dispatch has not made it.
+ * Each row puts `readingText` where its surface shows it and holds that surface to R6.
  *
- * All six hosts are a record a reader reads (`ReferenceHost` "record"): neither a turn of the
- * Agents page nor a part of the live view, its header's line among them, sits inside a link or a
- * button, so each reference is a link. A live turn is no record of the reference graph (the
- * reading list's reason for both of its rows), and neither is a message Dispatch has not made
- * yet, which costs each its `#id` links and nothing else: every other form draws there through
- * the same renderer as it does in a stored body. The session's answer to a switch is a message
- * on no issue, which belongs to no document, so its `#id` names nothing either.
+ * The event heading and body show the characters as written and link nothing. The other hosts
+ * allow links (`ReferenceHost` "record"): none sits inside a link or button. A live turn and
+ * a message Dispatch has not made yet are not records of the reference graph. They cannot
+ * resolve `#id`, but the other forms draw as they do in a stored body. The session's answer to
+ * a switch is a message on no issue and belongs to no document, so its `#id` names nothing either.
  *
  * An Agents row shows a message sent to its session on an issue and one sent to it alone, on no
  * issue, which is each row's `direct-message` arm: such a message, and a reply to it, is a
@@ -65,18 +59,26 @@ function messageTheSession(issue: string, body: string) {
     target: `session:${READING_SESSION_ID}`,
   });
 }
-/** Sets what the reading session answers a viewer's replay request with: one finished turn of
- *  its own, made of `parts`. The harness runs Dispatch with NATS disabled, so the test hook
- *  stands in for the session; answering a replay makes it a responder, as a running session
- *  with a streaming plugin is. */
-async function replayTurn(parts: readonly { text: string; type: "reasoning" | "text" }[]) {
+/** Sets what the reading session answers a viewer's replay request with: a finished assistant
+ *  turn, or a version-1 user-shaped runtime event when given an event id. The test hook stands in
+ *  for the session because the harness runs Dispatch with NATS disabled. */
+async function replayTurn(
+  parts: readonly { text: string; type: "reasoning" | "text" }[],
+  eventId?: `e:${string}`
+) {
   await publishAgentStreamFrame(
     READING_SESSION_ID,
     {
       frames: [
         {
           kind: "message",
-          message: { at: 1_000, id: "a1000", parts, role: "assistant", streaming: false },
+          message: {
+            at: 1_000,
+            id: eventId ?? "a1000",
+            parts,
+            role: eventId === undefined ? "assistant" : "user",
+            streaming: false,
+          },
           seq: 1,
           v: 1,
         },
@@ -195,6 +197,39 @@ test("agent-turn-reasoning: a live turn's reasoning draws every form but a quest
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const reasoning = frontLiveView(page).getByTestId("agent-reasoning");
   await expectReadsReferences(reasoning, world, "link");
+});
+
+// SLOW(>=2s): the reading world, a replayed event, and a reload to read the event again.
+test("agent-event-words: the live event heading and body keep their literal characters after reload", async ({
+  page,
+}) => {
+  const words = readingText(await seedReadingWorld());
+  const source = `**Runtime source:** ${words}`;
+  const preview = `${words}\nOne\nTwo\nThree\nFour\nFive`;
+  const body = `${preview}\nFull event tail.`;
+  await replayTurn(
+    [
+      { text: source, type: "text" },
+      { text: body, type: "text" },
+    ],
+    "e:omp:reading"
+  );
+  await page.goto(`/agents/${READING_SESSION_ID}/live`);
+  const event = frontLiveView(page).getByTestId("agent-message-event");
+  const heading = event.getByRole("heading");
+  const shown = event.getByTestId("agent-event-body");
+  const toggle = event.getByRole("button");
+  await toggle.click();
+  await expect(shown).toContainText("Full event tail.");
+
+  await page.reload();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(await heading.textContent()).toBe(source);
+  expect(await shown.textContent()).toBe(`${preview}…`);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(await shown.textContent()).toBe(body);
+  await expect(event.locator("a")).toHaveCount(0);
 });
 
 /** The model the reading session runs before a switch, and the one the header switches it to. */

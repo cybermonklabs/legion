@@ -7,8 +7,10 @@ Built (LEGION-232): the live view at `/agents/<session>/live`, `packages/dispatc
 Runtime announcements (`e:` IDs) and Oh My Pi Envoy cards (`c<timestamp>:` IDs) use version-1 user-shaped messages for older browsers.
 The browser shows the source as a heading on a separate event row, not in the viewer's bubble.
 It reads the source from the first runtime text part or the card's prefixed heading.
-The body renders as literal text. A complete card fence renders as a code block without parsing its contents.
-Long bodies show a preview. A button opens the complete text the publisher sent.
+`MarkdownBody` draws the heading and body in the literal host (`ReferenceHostIs` with `host="diff"`).
+Neither is a Dispatch record or has a stored tree. Markdown punctuation and link syntax remain literal.
+A complete card fence displays its contents as code, without the outer backticks.
+Long bodies show a preview, including after reload. A button opens the complete body from the live stream or replay.
 The browser sorts by `sortAt` when the publisher supplies it, or by the host timestamp `at` otherwise.
 The browser draws `at` even when it sorts by `sortAt`.
 The publisher's `order` breaks ties. Version-1 messages without an order break ties by ID, live and on replay.

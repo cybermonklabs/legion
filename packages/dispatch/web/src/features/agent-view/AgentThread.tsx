@@ -53,6 +53,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
+import { ReferenceHostIs } from "../refs/reference-host";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
@@ -242,28 +243,35 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
     return { body, code, previewEnd: eventPreviewEnd(body), source };
   }, [content, piCard]);
   const foldable = previewEnd < body.length;
-  const Body = code ? "pre" : "div";
+  const EventBodyTag = code ? "pre" : "div";
   return (
     <div
       className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
       data-message-id={turn}
       data-testid="agent-message-event"
     >
-      <h2
-        className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
-        data-testid="agent-event-source"
-      >
-        {source}
-      </h2>
-      {body === "" ? null : (
-        <Body
-          className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
-          data-testid="agent-event-body"
-          id={bodyId}
+      {/* The stream supplies exact characters, not Markdown to interpret. */}
+      <ReferenceHostIs host="diff">
+        <h2
+          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+          data-testid="agent-event-source"
         >
-          {foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-        </Body>
-      )}
+          <MarkdownBody markdown={source} surface="agent-event-words" variant="inline" />
+        </h2>
+        {body === "" ? null : (
+          <EventBodyTag
+            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
+            data-testid="agent-event-body"
+            id={bodyId}
+          >
+            <MarkdownBody
+              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
+              surface="agent-event-words"
+              variant="inline"
+            />
+          </EventBodyTag>
+        )}
+      </ReferenceHostIs>
       {foldable ? (
         <button
           aria-controls={bodyId}

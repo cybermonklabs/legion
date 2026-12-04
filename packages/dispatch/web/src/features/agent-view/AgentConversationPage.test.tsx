@@ -566,11 +566,13 @@ test("runtime events and Pi cards name their senders and keep their full folded 
       },
     } satisfies AgentStreamFrame;
   };
-  const shortSource = "Oh My Pi plug-in R&D <native>:";
-  const shortBody = "  Notice: **literal**\n<img src=x onerror=alert(1)>";
+  const shortSource = "Oh My Pi plug-in **R&D** [source](dispatch://CORE-1) <native>:";
+  const shortBody =
+    "  Notice: **literal** [web](https://example.test/path) [issue](dispatch://CORE-1)\n<img src=x onerror=alert(1)>";
   const short = eventFrame(1, "e:omp:short", shortSource, shortBody);
   const longSource = "Claude Code background result:";
   const longBody = `Opening words.\n${"  line with café and 🚀\r\n".repeat(4_000)}Final words.  `;
+  const longPreview = `${longBody.split("\n", 6).join("\n")}…`;
   const long = eventFrame(2, "e:claude:long", longSource, longBody);
   const cardSource = "Envoy message from ExpertPathReport:";
   const cardBody = "envoy:\n  from: ExpertPathReport\n  message: <script>ignored()</script>";
@@ -598,20 +600,23 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
   expect(sourceOf(shortRow)).toBe(shortSource);
   expect(bodyOf(shortRow).textContent).toBe(shortBody);
-  expect(shortRow.querySelector("img, strong")).toBeNull();
+  expect(shortRow.querySelector("a, img, strong")).toBeNull();
   expect(within(shortRow).queryByRole("button")).toBeNull();
   expect(sourceOf(longRow)).toBe(longSource);
   expect(sourceOf(cardRow)).toBe(cardSource);
   expect(bodyOf(cardRow).textContent).toBe(cardBody);
+  expect(bodyOf(cardRow).tagName).toBe("PRE");
   expect(cardRow.querySelector("script")).toBeNull();
   expect(thread.queryByTestId("agent-message-user")).toBeNull();
 
   const toggle = within(longRow).getByRole("button", { name: "Show full event" });
+  const targetId = bodyOf(longRow).id;
   expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(toggle).toHaveAttribute("aria-controls", bodyOf(longRow).id);
-  expect(bodyOf(longRow).textContent).toContain("Opening words.");
-  expect(bodyOf(longRow).textContent).not.toContain("Final words.");
-  await userEvent.setup().click(toggle);
+  expect(toggle).toHaveAttribute("aria-controls", targetId);
+  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
+  expect(bodyOf(longRow).textContent).toBe(longPreview);
+  const user = userEvent.setup();
+  await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(bodyOf(longRow).textContent).toBe(longBody);
 
@@ -622,11 +627,17 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
   expect(rows()[1]).toBe(longRow);
   expect(within(longRow).getByRole("button", { name: "Hide full event" })).toBe(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle).toHaveAttribute("aria-controls", targetId);
+  expect(document.getElementById(targetId)).toBe(bodyOf(longRow));
   expect(bodyOf(longRow).textContent).toBe(longBody);
   expect(sourceOf(shortRow)).toBe(shortSource);
   expect(bodyOf(shortRow).textContent).toBe(shortBody);
   expect(sourceOf(cardRow)).toBe(cardSource);
   expect(bodyOf(cardRow).textContent).toBe(cardBody);
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(bodyOf(longRow).textContent).toBe(longPreview);
 });
 
 test("the live thread keeps journal order when it merges stored messages", async () => {
