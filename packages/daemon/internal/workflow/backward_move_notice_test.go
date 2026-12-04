@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A worker's own move back tells the architect that it is that move whatever its words. Main's
-// notice said "moved back to <to> by the <role>" before the role's words (noticeFor),
+// A worker's own move back tells the architect that it is that move whatever its words. An earlier
+// release's notice said "moved back to <to> by the <role>" before the role's words (noticeFor),
 // and the record said it only through the reason block, which a move whose role gave no words
 // leaves out. Such a notice named the role, the phase and the phase it moved to alone: what a
 // tester's fail, or a reviewer's request for changes, names when its completion carries no

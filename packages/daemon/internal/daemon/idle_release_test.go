@@ -70,6 +70,26 @@ type releaseRuntime struct {
 	// before its answer reaches the daemon: a test replaces the issue's pod there, as a launch can
 	// while a read is in flight.
 	afterPodRead func()
+	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
+}
+
+func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {

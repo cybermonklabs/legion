@@ -2506,6 +2506,26 @@
     },
     {
       "kind": "abandoned-session-note",
+      "variant": "another-agent",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: abandoned-session-note\nissue: ALPHA-1060\nsession: b6fae849-6983-e4cb-12e4-4c510269c7f7\nof_another_agent: true\nwhy: \"nasmsiy petqzb pdiyru ranzmu obf irjvsv yowresbls qvqurbj blm hikimoe lforhtuaw zod hewqbpb zaryvdlos ltqagkaa encfn iztrqe nxswfzsw vni vql gavpthj nvrj cwxw o \\\"a: b\\\"\"\nbranch: legion/ALPHA-1060"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "variant": "another-agent",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: abandoned-session-note\nissue: BRAVO-2060\nsession: a41bf580-2a41-cbd8-6369-4139a02cd069\nof_another_agent: true\nwhy: \"krlsloh jyi qryuj fyi dmz kiku wooqhqfm eavabfj wojugqjdn nifcso yirsa ytzrxnywa ohwyv lrajlbv uzbjlhga wse oesozth cvdqsx vwsvqsfj snaxdrgvb fqqjslr ddm whsijx \\\"back\\\\slash\\\"\"\nbranch: legion/BRAVO-2060"
+    },
+    {
+      "kind": "abandoned-session-note",
       "variant": "controller",
       "sample": 1,
       "reader": "controller",
@@ -4527,6 +4547,46 @@
         "phase": "reviewing",
         "issue": "BRAVO-2100",
         "pull_request": "bravo-labs/bravo-yard#702"
+      }
+    },
+    {
+      "kind": "pull-request-missing",
+      "variant": "at-another-head",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "pull-request-missing on ALPHA-1100",
+      "payload": {
+        "kind": "pull-request-missing",
+        "issue": "ALPHA-1100",
+        "topic": "notifications.role.legion-alpha-alpha-1100-implementer",
+        "handoff_commit": "1c9b55605200c30c59c9c007466e631766ce6894",
+        "pull_request": "alpha-works/alpha-tower#711",
+        "repo": "alpha-works/alpha-tower",
+        "branch": "legion/ALPHA-1100",
+        "head": "e060c21d9a6154fb8e0d96370c5173ffa8fcd75f"
+      }
+    },
+    {
+      "kind": "pull-request-missing",
+      "variant": "at-another-head",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "pull-request-missing on BRAVO-2100",
+      "payload": {
+        "kind": "pull-request-missing",
+        "issue": "BRAVO-2100",
+        "topic": "notifications.role.legion-bravo-bravo-2100-implementer",
+        "handoff_commit": "9254a9bfa3f1ef758be3b616982ff4fa54d76570",
+        "pull_request": "bravo-labs/bravo-yard#712",
+        "repo": "bravo-labs/bravo-yard",
+        "branch": "legion/BRAVO-2100",
+        "head": "28c61404d2a0f0e4664d12281b98c706b66d972c"
       }
     },
     {
@@ -14614,6 +14674,197 @@
       }
     },
     {
+      "kind": "pod-wait-held",
+      "variant": "no-idle-release",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1246",
+      "summary": "pod-wait-held on ALPHA-1246",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1246",
+        "holds": "no-idle-release",
+        "waiting_roles": [
+          "checker"
+        ],
+        "lacks_role": "checker",
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "no-idle-release",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2246",
+      "summary": "pod-wait-held on BRAVO-2246",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2246",
+        "holds": "no-idle-release",
+        "waiting_roles": [
+          "critic"
+        ],
+        "lacks_role": "critic",
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "suspension",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1245",
+      "summary": "pod-wait-held on ALPHA-1245",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1245",
+        "holds": "suspension",
+        "waiting_roles": [
+          "checker"
+        ],
+        "suspended": [
+          {
+            "role": "implementer",
+            "state": "suspended",
+            "suspended_by": "operator"
+          },
+          {
+            "role": "tester",
+            "state": "suspended",
+            "suspended_by": "controller"
+          }
+        ],
+        "idle_minutes": 30
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "suspension",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2245",
+      "summary": "pod-wait-held on BRAVO-2245",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2245",
+        "holds": "suspension",
+        "waiting_roles": [
+          "critic",
+          "linter"
+        ],
+        "suspended": [
+          {
+            "role": "planner",
+            "state": "suspended",
+            "suspended_by": "operator"
+          },
+          {
+            "role": "reviewer",
+            "state": "suspended",
+            "suspended_by": "controller"
+          }
+        ],
+        "idle_minutes": 40
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "unpushed-work",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1247",
+      "summary": "pod-wait-held on ALPHA-1247",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1247",
+        "holds": "unpushed-work",
+        "waiting_roles": [
+          "checker"
+        ],
+        "lacks_slot": "checker-2",
+        "round_opens": false,
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "unpushed-work",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2247",
+      "summary": "pod-wait-held on BRAVO-2247",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2247",
+        "holds": "unpushed-work",
+        "waiting_roles": [
+          "critic"
+        ],
+        "lacks_slot": "critic-2",
+        "round_opens": false,
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "workspace-unread",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1248",
+      "summary": "pod-wait-held on ALPHA-1248",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1248",
+        "holds": "workspace-unread",
+        "retry_after": "1h0m0s",
+        "waiting_roles": [
+          "checker"
+        ],
+        "lacks_slot": "checker-2",
+        "lacks_role": "checker",
+        "round_opens": false,
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "workspace-unread",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2248",
+      "summary": "pod-wait-held on BRAVO-2248",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2248",
+        "holds": "workspace-unread",
+        "retry_after": "1h0m0s",
+        "waiting_roles": [
+          "critic"
+        ],
+        "lacks_slot": "critic-2",
+        "lacks_role": "critic",
+        "round_opens": false,
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
       "kind": "memory-guard-kill",
       "variant": "guard",
       "sample": 1,
@@ -16113,6 +16364,48 @@
         "kind": "memory-kill",
         "issue": "BRAVO-2260",
         "cause": "guard",
+        "process": "node-uiini",
+        "pid": 4002,
+        "size": "5.00 GiB",
+        "pod_memory": "8.00 GiB",
+        "limit": "8.00 GiB",
+        "heavy_work_runs": "where_deployment_instructions_say"
+      }
+    },
+    {
+      "kind": "memory-kill",
+      "variant": "guard-agent",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1260",
+      "summary": "memory-kill on ALPHA-1260",
+      "payload": {
+        "kind": "memory-kill",
+        "issue": "ALPHA-1260",
+        "cause": "guard-agent",
+        "process": "node-tjyz ",
+        "pid": 4001,
+        "size": "4.00 GiB",
+        "pod_memory": "7.00 GiB",
+        "limit": "8.00 GiB",
+        "heavy_work_runs": "where_deployment_instructions_say"
+      }
+    },
+    {
+      "kind": "memory-kill",
+      "variant": "guard-agent",
+      "sample": 2,
+      "reader": "architect",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2260",
+      "summary": "memory-kill on BRAVO-2260",
+      "payload": {
+        "kind": "memory-kill",
+        "issue": "BRAVO-2260",
+        "cause": "guard-agent",
         "process": "node-uiini",
         "pid": 4002,
         "size": "5.00 GiB",

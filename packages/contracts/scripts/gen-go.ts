@@ -28,11 +28,21 @@ import {
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
   DOCUMENT_BLOCK_NESTING_MAX,
+  DOCUMENT_BUSY_CLOSE_CODE,
+  DOCUMENT_BUSY_CLOSE_REASON,
+  DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
+  DOCUMENT_CLIENT_ID_PARAMETER,
+  DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
+  DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_TYPED_BLOCK_NESTING_MAX,
+  DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   ID_AMBIGUOUS,
@@ -167,7 +177,7 @@ import {
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
-  uncapturedTopicRefusal,
+  uncapturedTopicWarning,
 } from "../src/subject";
 import {
   renderDispatchFrameSchema,
@@ -254,13 +264,13 @@ const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
   ["project"]
 );
-// The refusal interpolates a topic and a session id, reading neither, so any text that appears
+// The warning interpolates a topic and a session id, reading neither, so any text that appears
 // nowhere else in the sentence stands in for them.
 const topicSentinel = "zztopiczz";
 const sessionSentinel = "zzsessionzz";
-const uncapturedTopicRefusalText = goConcat(
+const uncapturedTopicWarningText = goConcat(
   splitAtSentinels(
-    uncapturedTopicRefusal(topicSentinel, sessionSentinel),
+    uncapturedTopicWarning(topicSentinel, sessionSentinel),
     topicSentinel,
     sessionSentinel
   ),
@@ -379,17 +389,6 @@ const ControllerNoticeSuffix = ${JSON.stringify(controllerNoticeSuffix)}
 
 func ControllerRoleToken(project string) string {
 	return ${controllerRoleToken}
-}
-
-// UncapturedTopicRefusal is what a caller that named topic, a notification topic no stream
-// subject captures and no role lane (bus.ReachesNoSession), is told: nothing would ever be
-// delivered to sessionID on it. POST /v1/interests/subscribe leaves such a topic out of the
-// registration and names it in this warning (splitUncapturedTopics in cmd/listener), and either
-// plugin's explicit subscribe refuses such a topic in the same words. Generated from
-// uncapturedTopicRefusal in packages/contracts, which both plugins build their refusal from, so
-// the listener and the hosts cannot word it apart.
-func UncapturedTopicRefusal(topic, sessionID string) string {
-	return ${uncapturedTopicRefusalText}
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
@@ -834,6 +833,36 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 // close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+
+// DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
+// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
+// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
+// sends either code yet.
+// Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
+// DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
+// DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+// DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
+// reading of them cannot drift apart.
+const DocumentTooLargeCloseCode = ${DOCUMENT_TOO_LARGE_CLOSE_CODE}
+const DocumentTooLargeCloseReason = ${JSON.stringify(DOCUMENT_TOO_LARGE_CLOSE_REASON)}
+const DocumentTooTangledCloseReason = ${JSON.stringify(DOCUMENT_TOO_TANGLED_CLOSE_REASON)}
+const DocumentNeedsRebuildCloseReason = ${JSON.stringify(DOCUMENT_NEEDS_REBUILD_CLOSE_REASON)}
+const DocumentUpdateRefusedCloseReason = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_CLOSE_REASON)}
+const DocumentClientIdRefusedCloseReason = ${JSON.stringify(DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON)}
+const DocumentBusyCloseCode = ${DOCUMENT_BUSY_CLOSE_CODE}
+const DocumentBusyCloseReason = ${JSON.stringify(DOCUMENT_BUSY_CLOSE_REASON)}
+
+// DocumentClientIdParameter is the query parameter a document websocket's page is to present the
+// Yjs client id it holds for that document under, and DocumentClientIdMessagePrefix starts the
+// stateless message that socket is to be sent first, naming the client id Dispatch gives the page.
+// No server reads the parameter or sends the message yet.
+// Generated from DOCUMENT_CLIENT_ID_PARAMETER and DOCUMENT_CLIENT_ID_MESSAGE_PREFIX in
+// packages/contracts so the server's admission and the dashboard's reading of it cannot drift
+// apart.
+const DocumentClientIdParameter = ${JSON.stringify(DOCUMENT_CLIENT_ID_PARAMETER)}
+const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAGE_PREFIX)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -1367,11 +1396,41 @@ function envelopeObjects(schema: Schema) {
   );
 }
 
+// The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
+// key names and codes its Dispatch client reads a keyed write's answer by are written into its
+// dispatch package as well (packages/daemon/internal/dispatch/keyed_generated.go), from the same
+// constants, so the daemon's reading of Dispatch's keyed layer cannot drift from the server's.
+function renderDaemonKeyed() {
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package dispatch
+
+// IdempotencyKeyHeader is the request header a write names its intent with, the same on every
+// retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
+// Dispatch replayed from the first request under the key rather than ran again. Generated from
+// IDEMPOTENCY_KEY_HEADER and IDEMPOTENCY_REPLAYED_HEADER in packages/contracts.
+const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
+const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
+
+// IdempotencyKeyMax is the longest key Dispatch takes. Generated from IDEMPOTENCY_KEY_MAX.
+const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
+
+// The codes of the keyed layer's own answers: a key used for another request (422), a key whose
+// first request still runs (409), and a key whose request committed and whose answer was lost
+// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
+// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
+const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
+const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+`;
+}
+
 // The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
 // which the listener and its clients import and which imports the standard library and
-// httpoutage alone; the generated file imports the standard library alone.
+// httpoutage alone, and so is the one sentence of a registration's answer that a plugin reads by
+// its words; the generated file imports the standard library alone.
 function renderListenerwireEnvelope(envelope: Schema) {
-  return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json. DO NOT EDIT.
+  return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json and src/subject.ts. DO NOT EDIT.
 
 package listenerwire
 
@@ -1381,6 +1440,18 @@ import (
 )
 
 ${renderEnvelope(envelope)}
+
+// UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
+// notification topic that no stream subject captures yet, that is no role lane and that reaches
+// no private stream subject: the registration keeps it for sessionID in the row, and nothing is
+// delivered on it until a stream subject captures it (uncapturedTopics in cmd/listener). Generated
+// from uncapturedTopicWarning in packages/contracts, so the listener and the plugins read one
+// sentence. A plugin hides the warning of a topic its caller did not name only when the warning is
+// this exact text for that topic and the answer's session_id (warningsForNamedTopics in
+// @legion/envoy-client). A plugin built on other words shows every such warning.
+func UncapturedTopicWarning(topic, sessionID string) string {
+	return ${uncapturedTopicWarningText}
+}
 `;
 }
 
@@ -1686,6 +1757,11 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+    rendered: renderDaemonKeyed(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

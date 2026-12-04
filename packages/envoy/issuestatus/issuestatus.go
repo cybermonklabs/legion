@@ -16,12 +16,15 @@
 // reader of the lifecycle reads it through.
 package issuestatus
 
+// Triage is the status every issue is created in, the first of Order.
+const Triage = "triage"
+
 // Order is each status of Dispatch's issue lifecycle once, in the order Dispatch lists issues in:
 // the first is where an issue is created, and the last is where it ends. A caller reads it and
 // changes none of it: the one slice is the list model.IssueStatuses holds, which every status
 // check and every status-ordered statement of Dispatch reads.
 var Order = []string{
-	"triage",
+	Triage,
 	"icebox",
 	"backlog",
 	"todo",

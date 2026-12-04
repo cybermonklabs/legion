@@ -81,7 +81,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -662,8 +661,9 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 // relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
 // delivery, and once holding a task in its turn when the process dies. Each time the first prompt
 // the relaunched process is sent carries the note (sentence), the catch-up notice the daemon
-// publishes at that process's ready opens with it (catch-up), and the claim row holds the record
-// (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
+// publishes at that process's ready carries the relaunch's facts in its `relaunch` object
+// (catch-up), and the claim row holds the record (claim-row). The second time the subagent was
+// started in the turn before the task's, and Oh My
 // Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
 // newest report, which names the subagent, is older than the task's turn: the row keeps the
 // subagent and records no report of that turn (supervise's recordEnd), and the note says that
@@ -680,7 +680,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	r.holdsTheSentence(prompt, relaunchDiedWords, relaunchSubagentWords)
 	r.note("holding no task: the first prompt the relaunched process was sent, %s after the death, reads:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
-	r.catchUpOpensWithTheSentence(pane, told)
+	r.catchUpCarriesTheRelaunch(pane, told)
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && !e.TaskTurn && e.Reported
 	})
@@ -701,7 +701,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	r.holdsNoLine(prompt, relaunchReportedWords)
 	r.note("holding a task in its turn: the first prompt the relaunched process was sent, %s after the death, reads:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
-	r.catchUpOpensWithTheSentence(pane, told)
+	r.catchUpCarriesTheRelaunch(pane, told)
 	ended = r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && e.Turn && e.TaskTurn && !e.Reported
 	})
@@ -897,42 +897,33 @@ func (r *busyRelaunchLive) holdsNoLine(prompt seenRequest, lines ...string) {
 	}
 }
 
-// catchUpOpensWithTheSentence waits for the catch-up the daemon publishes to the root architect at
+// catchUpCarriesTheRelaunch waits for the catch-up the daemon publishes to the root architect at
 // the relaunched process's ready — read at the run's Envoy listener stand-in, which records every
 // notice the daemon publishes — and holds that it carries the relaunch's facts, the death and the
 // subagent, in its `relaunch` object, decoded here by its keys alone, so the driver names no
 // symbol the base commit lacks.
-func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int) {
+func (r *busyRelaunchLive) catchUpCarriesTheRelaunch(pane *busyPane, told int) {
 	r.t.Helper()
+	var notices []listenerPublish
 	r.await(pane.issue+"'s architect's catch-up for the relaunched process", time.Minute, func() bool {
-		return len(r.architectNotices(pane.issue, "catch-up")) > told
+		notices = r.architectNotices(pane.issue, "catch-up")
+		return len(notices) > told
 	})
-	architect, err := claim.NewToken(r.project, pane.issue, claim.RoleArchitect)
-	if err != nil {
-		r.t.Fatal(err)
+	var notice struct {
+		Relaunch *struct {
+			Cause   string   `json:"cause"`
+			Stopped []string `json:"stopped"`
+		} `json:"relaunch"`
 	}
-	type relaunchFacts struct {
-		Cause   string   `json:"cause"`
-		Stopped []string `json:"stopped"`
+	payload := notices[len(notices)-1].Payload
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+		r.t.Fatalf("decode the notice payload %q: %v", payload, err)
 	}
-	var last *relaunchFacts
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var notice struct {
-			Kind     string         `json:"kind"`
-			Relaunch *relaunchFacts `json:"relaunch"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
-			r.t.Fatalf("decode the notice payload %q: %v", published.Payload, err)
-		}
-		if notice.Kind == "catch-up" {
-			last = notice.Relaunch
-		}
-	}
-	if last == nil || !strings.HasPrefix(last.Cause, relaunchCatchUpDiedCause) || !slices.Contains(last.Stopped, "subagent") {
-		r.fails("catch-up", "the catch-up published at the relaunched process's ready does not carry the death and the subagent; it carries %+v", last)
+	if notice.Relaunch == nil || !strings.HasPrefix(notice.Relaunch.Cause, relaunchCatchUpDiedCause) || !slices.Contains(notice.Relaunch.Stopped, "subagent") {
+		r.fails("catch-up", "the catch-up published at the relaunched process's ready does not carry the death and the subagent; it carries %+v", notice.Relaunch)
 		return
 	}
-	r.note("the catch-up published at the relaunched process's ready carries the relaunch %+v", *last)
+	r.note("the catch-up published at the relaunched process's ready carries the relaunch %+v", *notice.Relaunch)
 }
 
 // claimRowHolds reads the claim row's `ended_work` and holds that it records a death and that want

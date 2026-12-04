@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's resumeTask (workflow/awaiting_reconcile.go) ends every resume that its last
+// An earlier release's resumeTask (workflow/awaiting_reconcile.go) ends every resume that its last
 // switch sends to `default` with " Continue.": nothing still with the person, and the gate in
 // question absent (`case gate == nil`), open, or closed under a design gate that is not armed. It
 // writes " Continue." after " Waiting on you: %s; read each thread and reply." as well, since that
@@ -25,9 +25,9 @@ import (
 //
 // INFRA-3686's R2: "It gives no step that the reader's role prompt or a skill gives, and a step
 // that a text gives today goes into the reader's prompt where the prompt does not give it." The
-// record of these resumes must therefore state what main's " Continue." rested on: nothing still
+// record of these resumes must therefore state what an earlier release's " Continue." rested on: nothing still
 // with the person, and, under a closed gate, that the gate is closed and not armed.
-func TestARootResumeThatMainEndedWithContinueListsNothingWithThePersonAndNamesAClosedUnarmedGate(t *testing.T) {
+func TestARootResumeThatAnEarlierReleaseEndedWithContinueListsNothingWithThePersonAndNamesAClosedUnarmedGate(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	words := &record.ActWords{Text: "Use the smaller cut.", By: "user:alice", At: answered}
@@ -50,7 +50,7 @@ func TestARootResumeThatMainEndedWithContinueListsNothingWithThePersonAndNamesAC
 		t.Run(tc.name, func(t *testing.T) {
 			task := RootResume("LEGION-208", waiting, record.DesignStepSpec, stepGates(record.DesignStepSpec, tc.gate), tc.asks, tc.armed)
 			if len(task.WithPerson) > 0 || task.ApprovalRequest > 0 {
-				t.Fatalf("the resume lists something still with the person (%v, %d), so main's switch would not reach `default`",
+				t.Fatalf("the resume lists something still with the person (%v, %d), so an earlier release's switch would not reach `default`",
 					task.WithPerson, task.ApprovalRequest)
 			}
 			if tc.gate != nil && (task.GateOpen == nil || *task.GateOpen || task.GateArmed == nil || *task.GateArmed) {
@@ -60,7 +60,7 @@ func TestARootResumeThatMainEndedWithContinueListsNothingWithThePersonAndNamesAC
 	}
 }
 
-// Main's resumeTask (workflow/awaiting_reconcile.go) gives the step to register the
+// An earlier release's resumeTask (workflow/awaiting_reconcile.go) gives the step to register the
 // document at its current version only where the gate in question is closed and not armed: its
 // gate switch writes
 //
@@ -74,7 +74,7 @@ func TestARootResumeThatMainEndedWithContinueListsNothingWithThePersonAndNamesAC
 // The design gate is open at version 5: this resume is your design-approved wake, so act on it as
 // on design-approved. Continue.", and was never told to register the document again.
 // INFRA-3686's R2: "a step that a text gives today goes into the reader's prompt where the prompt
-// does not give it" — the step with main's condition, so the record of such a resume names the
+// does not give it" — the step with that release's condition, so the record of such a resume names the
 // gate open (gate_open: true) and not armed (gate_armed: false), which the reader acts on.
 func TestAResumeOfAnOpenGateThatIsNotArmedNamesTheGateOpenAndNotArmed(t *testing.T) {
 	t.Parallel()
@@ -90,7 +90,7 @@ func TestAResumeOfAnOpenGateThatIsNotArmedNamesTheGateOpenAndNotArmed(t *testing
 	}
 }
 
-// Main's resumeTask (workflow/awaiting_reconcile.go) says of an approval that answered
+// An earlier release's resumeTask (workflow/awaiting_reconcile.go) says of an approval that answered
 // the wait whether a person approved, from armed alone, whatever gate the step in question holds:
 //
 //	case armed && gateOff: "The design gate on %s was off when your wait was answered, so no person approved your %s %s then; …"
@@ -101,7 +101,7 @@ func TestAResumeOfAnOpenGateThatIsNotArmedNamesTheGateOpenAndNotArmed(t *testing
 // A wait on one step's approval is answered as soon as that step's document is approved
 // (answerOpenGates, waitGateOpen reads the waited document's gate alone), and where the deployment
 // gates two steps and the root has not registered the second yet, the resume's step in question
-// is that second step, which holds no gate row (stepInQuestion's nil). Main then said "Your spec
+// is that second step, which holds no gate row (stepInQuestion's nil). That release then said "Your spec
 // version 3 on LEGION-208 was approved." where the design gate is armed, and "The design gate on
 // LEGION-208 is off, so no approval of your spec version 3 is asked for." where it is not.
 // go/architect-root.md tells the two apart by `gate_armed` alone ("`approved`: … where the design

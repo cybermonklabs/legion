@@ -26,8 +26,9 @@ func putChild(t *testing.T, records *Postgres, tx pgx.Tx, seq int64, key, parent
 // one of them finds the same order.
 //
 // Thirty children of one parent hold statuses from five places in the lifecycle and ranks that
-// run out of key order, and two of them, of one status, hold one rank; a second parent's children
-// are read in the same call, and each parent's own come back in that order.
+// run out of key order, and two of them, of one status, hold one rank; a child of another project
+// stands among them; a second parent's children are read in the same call, and each parent's own
+// come back in that order.
 func TestDispatchChildrenComeInDispatchsListingOrder(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -56,6 +57,9 @@ func TestDispatchChildrenComeInDispatchsListingOrder(t *testing.T) {
 		{"LEGION-953", "backlog", "B"},
 		{"LEGION-954", "triage", "z"},
 	}
+	// INFRA-1, a child of another project, holds the status and the rank of LEGION-901, so only
+	// their keys tell them apart.
+	foreign := child{"INFRA-1", "todo", "0"}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		seq := int64(100)
@@ -67,11 +71,12 @@ func TestDispatchChildrenComeInDispatchsListingOrder(t *testing.T) {
 			seq++
 			putChild(t, records, tx, seq, c.key, "LEGION-801", c.status, c.rank)
 		}
-		// A child of another project's parent of the same key is no child of these.
-		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "INFRA-1", Project: "INFRA", Seq: 200,
-			Status: Carry("todo"), Parent: Carry("LEGION-800"), Blockers: Carry[[]string](nil), Rank: Carry("0")}))
+		// A child of another project under LEGION-800 is a child of it as well, in the same order:
+		// Dispatch takes a parent of any project.
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: foreign.key, Project: "INFRA", Seq: 200,
+			Status: Carry(foreign.status), Parent: Carry("LEGION-800"), Blockers: Carry[[]string](nil), Rank: Carry(foreign.rank)}))
 
-		got, err := records.DispatchChildren(t.Context(), tx, "LEGION", []string{"LEGION-800", "LEGION-801"})
+		got, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-800", "LEGION-801"})
 		if err != nil {
 			t.Fatalf("read the children of LEGION-800 and LEGION-801: %v", err)
 		}
@@ -89,7 +94,7 @@ func TestDispatchChildrenComeInDispatchsListingOrder(t *testing.T) {
 				strings.Compare(a.rank, b.rank),
 				strings.Compare(a.key, b.key))
 		}
-		for parent, listed := range map[string][]child{"LEGION-800": children, "LEGION-801": other} {
+		for parent, listed := range map[string][]child{"LEGION-800": append(slices.Clone(children), foreign), "LEGION-801": other} {
 			want := slices.Clone(listed)
 			slices.SortFunc(want, order)
 			wantNamed := make([]string, len(want))
@@ -136,7 +141,7 @@ func TestDispatchChildrenPutAStatusOutsideTheLifecycleLast(t *testing.T) {
 		putChild(t, records, tx, 1, "LEGION-901", "LEGION-800", "in_review", "0")
 		putChild(t, records, tx, 2, "LEGION-902", "LEGION-800", "done", "z")
 		putChild(t, records, tx, 3, "LEGION-903", "LEGION-800", "todo", "z")
-		got, err := records.DispatchChildren(t.Context(), tx, "LEGION", []string{"LEGION-800"})
+		got, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-800"})
 		if err != nil {
 			t.Fatalf("read the children of LEGION-800: %v", err)
 		}

@@ -199,7 +199,8 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 // notice's owner, not by its base, and a retarget on GitHub changes the base under the head it
 // keeps (a synchronize that names the new base) while the workflow queues no other notice for the
 // head it has told. The row holds the base the pull request had when it was queued; the delivery
-// tells the base it has when the owner's session holds the role, as main's text, drawn then, did.
+// tells the base it has when the owner's session holds the role, as an earlier release's text,
+// drawn then, did.
 func TestAConflictNoticeNamesTheBaseThePullRequestHasWhenItIsDelivered(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -250,8 +251,8 @@ func TestAConflictNoticeNamesTheBaseThePullRequestHasWhenItIsDelivered(t *testin
 	}
 }
 
-// A conflict notice main's release queued is a role message with its body and its conflict
-// delivery and no kind. Main's delivery drew the record of the conflict from the pull request at
+// A conflict notice an earlier release queued is a role message with its body and its conflict
+// delivery and no kind. That release's delivery drew the record of the conflict from the pull request at
 // delivery and left the body unread, so the runner tells the same record, at the urgency the list
 // gives the conflict notice for the tester, under the kind's summary, whatever base the body
 // names: the pull request is retargeted after the row was queued, under the head the row's
@@ -280,7 +281,7 @@ func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsTheRecordDrawnAtD
 	if _, err := pool.Exec(context.Background(), `update outbox
 		set payload = jsonb_build_object('role', payload->'role', 'body', $2::text, 'conflict', payload->'conflict')
 		where id = $1`, rows[0].ID, body); err != nil {
-		t.Fatalf("write the row as main's release queued it: %v", err)
+		t.Fatalf("write the row as an earlier release queued it: %v", err)
 	}
 	applyFact(t, pool, "github", "retargeted", intake.PullRequestSynchronized{
 		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: "release", HeadSHA: read.HeadSHA, Before: read.HeadSHA,

@@ -300,7 +300,7 @@ func retroTaskLine(issue record.Issue) string {
 }
 
 // opensAsTheRetroTask says whether task opens with the retro's task line on issue (retroTaskLine)
-// and names no working directory: main's line named the branch alone ("Working copy: branch %s."),
+// and names no working directory: an earlier release's line named the branch alone ("Working copy: branch %s."),
 // and the field that follows the branch line is the directory.
 func opensAsTheRetroTask(task string, issue record.Issue) bool {
 	_, named := testfield.Fields(task)["directory"]

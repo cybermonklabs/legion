@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -225,7 +226,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			"merge_commit", merged.MergeSHA, "branch", merged.Branch, "stacked_pull_request", ref))
 	// pr-merged-into-base: a child's pull request merged into a branch that is not the default
 	// branch, by each way the change reaches the default branch (with the production check where
-	// main's builder named it), an issue that was done before the merge, and a root.
+	// an earlier release's builder named it), an issue that was done before the merge, and a root.
 	into := record.Issue{Key: r.key(150), Tree: r.key(99), DefaultBranch: "main-" + r.words("merged-into-base/default", 5), Phase: phase.Merging}
 	intoPR := record.PullRequest{Issue: into.Key, Repo: r.repo, Number: 900 + r.n, Base: "legion/" + r.key(151)}
 	intoRef, carrierRef := texts.PullRequestRef(r.repo, intoPR.Number), texts.PullRequestRef(r.repo, 910+r.n)
@@ -259,6 +260,13 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	implementerTopic := "notifications.role." + string(r.token(t, issue.Key, claim.RoleImplementer))
 	b.notice(r, "missing", arch, workflow.PullRequestMissingNotice(issue.Key, commit, r.repo, claim.IssueBranch(issue.Key), implementerTopic),
 		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", claim.IssueBranch(issue.Key), "topic", implementerTopic))
+	// The same kind of a completion that waits while the pull request the record holds open on the
+	// branch stands at another head (workflow's tellPullRequestAtAnotherHead): it names that pull
+	// request and its head too.
+	atHead := record.PullRequest{Issue: issue.Key, Repo: r.repo, Number: 710 + r.n, Branch: claim.IssueBranch(issue.Key), HeadSHA: r.sha("missing/head")}
+	b.notice(r, "at-another-head", arch, workflow.PullRequestAtAnotherHeadNotice(issue.Key, commit, atHead, implementerTopic),
+		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", atHead.Branch, "topic", implementerTopic,
+			"pull_request", texts.PullRequestRef(r.repo, atHead.Number), "head", atHead.HeadSHA))
 
 	// message-refused: a worker's backward move whose reason went as a message of its own (the
 	// move wrote no status), a status write whose reason Dispatch refused beside it, of a close and
@@ -319,7 +327,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 				"begins", begins.Text, "words.begins.by", texts.ByDaemon, "words.begins.at", queued, "words.begins.rest", begins.Rest))
 		// A message of the daemon's own whose first line is empty, ended by a carriage return and a
 		// line feed: begins quotes nothing, and the notice says that the first line is empty, as
-		// main's said that such a message begins "".
+		// an earlier release's notice said that such a message begins "".
 		blank := "\r\n" + r.words("refused/blank", dispatchbody.BlockUnits+120)
 		answer = goldenPostRefused(t, issue.Key, blank)
 		refused = messagePostRefused(issue.Key, record.MessagePost{Body: blank}, answer)
@@ -686,7 +694,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		project := r.prefix
 		workingAt, personAt, issueAt, idleAt := r.at(71), r.at(72), r.at(73), r.at(74)
 		waitSlotAt, noSlotAt := r.at(75), r.at(76)
-		slots := &record.SlotsReading{
+		slots := &record.SlotsReading{SlotsReading: texts.SlotsReading{
 			InUse: 4 + r.n, Cap: 3 + r.n, P0: r.n,
 			Working:            record.StateCount{Count: r.n, Oldest: &workingAt},
 			Stopped:            record.StateCount{Count: 1},
@@ -696,7 +704,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 			WaitOnlyForSlot:    record.StateCount{Count: r.n, Oldest: &waitSlotAt},
 			StartedWithoutSlot: record.StateCount{Count: 1 + r.n, Oldest: &noSlotAt},
 			BelowFirstWaiting:  record.BelowFirstWaiting{Count: 2 + r.n, First: r.key(205)},
-		}
+		}}
 		b.notice(r, "tick", ctl, admit.TickNotice(project, held, blocked, silent, slots),
 			goldenWant("issue", project, "held#", len(held), "blocked#", len(blocked), "silent#", len(silent),
 				"held[0].issue", held[0].Issue, "blocked[0].issue", blocked[0].Issue, "silent[0].issue", silent[0].Issue,
@@ -880,6 +888,46 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				"counted_from", r.at(-100-r.n), "counted_from_event", texts.CountedFromEntryConfirmed, "entry", 6+int64(r.n)))
 	}
 
+	// pod-wait-held, of starts that wait for a pod built before their roles, in each case of what
+	// holds the pod: a held suspension, with a claim the operator suspended and one the controller
+	// suspended (releaseUnownedPod); and, where no claim records the pod (the start's fence,
+	// podlessWaitNotice), of one start, with what the pod was built without (podWaitLacks): no idle
+	// release, of a pod built before the role of a claim named for it; the decline on record of a
+	// read that found work, of a pod built without the slot of a second agent of the role; and the
+	// decline of a read that failed, of a pod built without both.
+	{
+		names := [][]string{{"checker"}, {"critic", "linter"}}[r.n-1]
+		waiting := make([]claim.Role, len(names))
+		for i, name := range names {
+			waiting[i] = claim.Role(name)
+		}
+		operator, controller := claim.RoleImplementer, claim.RoleTester
+		if r.n == 2 {
+			operator, controller = claim.RolePlanner, claim.RoleReviewer
+		}
+		suspended := []texts.SuspendedClaim{
+			{Role: operator, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByOperator)},
+			{Role: controller, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController)},
+		}
+		idle := 20 + 10*r.n
+		b.notice(r, "suspension", ctl, podWaitHeldNotice(r.key(245), waiting, suspended, time.Duration(idle)*time.Minute),
+			goldenWant("issue", r.key(245), "waiting_roles", names, "holds", texts.PodHeldBySuspension,
+				"suspended[0].role", operator, "suspended[0].state", string(supervise.StateSuspended),
+				"suspended[0].suspended_by", string(supervise.SuspendedByOperator),
+				"suspended[1].role", controller, "suspended[1].state", string(supervise.StateSuspended),
+				"suspended[1].suspended_by", string(supervise.SuspendedByController), "idle_minutes", idle))
+		pod := "pod-" + r.id("pod-wait/pod")
+		role, slot := waiting[0], claim.Agent(names[0]+"-2")
+		b.notice(r, "no-idle-release", ctl, podWaitWithNoReleaseNotice(r.key(246), pod, role, claim.Agent(role), runtime.PodLack{Role: true}),
+			goldenWant("issue", r.key(246), "waiting_roles", names[0], "holds", texts.PodHeldNoIdleRelease, "pod", pod, "lacks_role", names[0]))
+		b.notice(r, "unpushed-work", ctl, podWaitDeclinedNotice(r.key(247), pod, role, slot, runtime.PodLack{Slot: true}, workflow.IdleHoldUnownedUnpushedWork),
+			goldenWant("issue", r.key(247), "waiting_roles", names[0], "holds", texts.PodHeldUnpushedWork, "pod", pod, "round_opens", false,
+				"lacks_slot", string(slot)))
+		b.notice(r, "workspace-unread", ctl, podWaitDeclinedNotice(r.key(248), pod, role, slot, runtime.PodLack{Slot: true, Role: true}, workflow.IdleHoldUnownedWorkspaceUnread),
+			goldenWant("issue", r.key(248), "waiting_roles", names[0], "holds", texts.PodHeldWorkspaceUnread, "pod", pod, "round_opens", false,
+				"retry_after", pods.DeclineUnreadRetry.String(), "lacks_slot", string(slot), "lacks_role", names[0]))
+	}
+
 	// memory-guard-kill, under the project key: the guard's kill of one of the controller's
 	// processes, the kernel's kill of a command in a microVM controller pod, and the kernel's kill
 	// of one of the processes that run the controller's session.
@@ -1036,9 +1084,11 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 				"merge_state", string(stuck.MergeState), "list_passed", texts.ListPassed(r.repo, stuck.Number)))))
 	}
 
-	// memory-kill: the guard's kill, the kernel's kill of a command, and the kernel's kill of a
-	// process that runs the role's session; each says where heavy work runs.
-	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected} {
+	// memory-kill: the guard's kill, the kernel's kill of a command, the kernel's kill of a
+	// process that runs the role's session, and the guard's end of the role's own agent; each says
+	// where heavy work runs.
+	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected,
+		shimwire.MemoryKillCauseGuardAgent} {
 		report := shimwire.LauncherMemoryKill{PID: 4000 + r.n, Executable: "node-" + r.words("kill/exe", 5), SizeBytes: uint64(3+r.n) << 30,
 			ReadingBytes: uint64(6+r.n) << 30, CounterBytes: uint64(7+r.n) << 30, LimitBytes: 8 << 30, Cause: cause}
 		variant, word := "guard", texts.KillGuard
@@ -1047,6 +1097,8 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			variant, word = "kernel", texts.KillKernel
 		case shimwire.MemoryKillCauseKernelProtected:
 			variant, word = "kernel-protected", texts.KillKernelProtected
+		case shimwire.MemoryKillCauseGuardAgent:
+			variant, word = "guard-agent", texts.KillGuardAgent
 		}
 		reader := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1]
 		b.roleMessage(r, variant, reader, issue, workflow.MemoryKillMessage(issue, report), texts.UrgencyOf(texts.MemoryKill, reader, texts.Variant{}),
@@ -1261,7 +1313,7 @@ func (b *goldenBuild) catchUps(r goldenRendering) {
 			want["catch_up.gates[0].step"], want["catch_up.gates[0].version"] = "spec", fmt.Sprint(tree.gate.LatestVersion)
 			want["catch_up.gates[0].open"], want["catch_up.gates[0].document"] = "false", "dispatch://"+tree.owner.Key+"/spec"
 			want["relaunch.cause"] = ended.Cause
-			// A turn cut off whose record names no work that stopped and no report: main's note said
+			// A turn cut off whose record names no work that stopped and no report: an earlier release's note said
 			// that every other subagent and background job of the process is gone too.
 			if !ended.Reported {
 				want["relaunch.process_background_work"] = texts.ProcessBackgroundWorkGone
@@ -1434,7 +1486,7 @@ func (s *goldenStore) TreeIssues(context.Context, pgx.Tx, string) ([]record.Issu
 	return slices.Clone(s.tree.members), nil
 }
 
-func (s *goldenStore) DispatchChildren(_ context.Context, _ pgx.Tx, _ string, parents []string) (map[string][]record.DispatchIssueRow, error) {
+func (s *goldenStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := map[string][]record.DispatchIssueRow{}
 	for _, parent := range parents {
 		if rows := s.tree.children[parent]; len(rows) > 0 {

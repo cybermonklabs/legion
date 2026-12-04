@@ -11,9 +11,9 @@ import (
 )
 
 // A member of the tree whose holder row owes the gate's opening and no item is told by a task of
-// its own: record.OwedNews on main (record/design_news.go) owes it "that opening, with
+// its own: record.OwedNews of an earlier release (record/design_news.go) owes it "that opening, with
 // no item where it is owed none", since "no role message told this opening, and a task of its own
-// does (MemberNews with no Items)". Main's summary said of such a member only what was true,
+// does (MemberNews with no Items)". That release's summary said of such a member only what was true,
 // "owed news of the approved design" (workflow/design_news.go, memberWords). dispatch://INFRA-175's
 // R5, which dispatch://INFRA-3686's R8 keeps, has "The root architect's message names each issue
 // with what changed for it", and R2 has a text state "the state that the reader acts on that its

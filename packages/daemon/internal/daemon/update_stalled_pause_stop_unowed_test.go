@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
+// An earlier release's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
 // waitingOf: "Each is marked with whether it has already answered this round") and said
 // nothing of who suspended a claim. The change marks a suspended claim with who suspended it. Its
 // own pauseStopped says why a claim a project's pause stopped must not be named so: "Named

@@ -68,7 +68,7 @@ type PhaseFinishedRecord struct {
 //
 // A role that does not work the issue's phase also says that nothing is held (NothingHeld): its
 // failure holds no phase. What that means for the architect is its prompt's
-// (go/architect-common.md). dispatch://INFRA-2009's R5 keeps the reason main's notice built, which
+// (go/architect-common.md). dispatch://INFRA-2009's R5 keeps the reason an earlier release's notice built, which
 // said so ("the %s does not work %s's phase %s; nothing is held"), and R8 of dispatch://INFRA-3686
 // keeps it as a field.
 //
@@ -245,10 +245,10 @@ type HeldRecord struct {
 // PRBlockedRecord is the notice that an issue reached the review round cap (workflow's
 // recordRound): the cap, the rounds counted and the conflict rounds not counted, 0 included, since
 // dispatch://INFRA-1442's R5 has the notice name how many conflict rounds were not counted, as
-// main's cap message did on every cap ("%d conflict rounds not counted"), and, where the request
+// an earlier release's cap message did on every cap ("%d conflict rounds not counted"), and, where the request
 // for changes that reached the cap moved the issue into awaiting_children, the open Dispatch
 // children that hold the implementing start, so no implementing round started (Children), as
-// main's cap message named them (dispatch://INFRA-3320 R10).
+// that release's cap message named them (dispatch://INFRA-3320 R10).
 // Its builder is workflow's PRBlockedNotice.
 type PRBlockedRecord struct {
 	NoticeHead
@@ -261,7 +261,7 @@ type PRBlockedRecord struct {
 // PRMergedRecord is the notice that an issue's pull request merged (workflow's merged and
 // closeMergedTelling): the pull request, the phase the issue stood in where it was not merging,
 // and each issue the close waits for. A notice whose close waits (WaitingFor) keeps, word for word
-// as main's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
+// as an earlier release's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
 // which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
 // eight things of record.EndChildRule (EndChildRule). A notice of a merge that closed the issue or
 // found it out of merging carries neither. What the notice means for the architect is its prompt's
@@ -286,7 +286,7 @@ type PRMergedRecord struct {
 // Reach word): through the merge of the pull request Through names into the branch ThroughBase
 // names, or through a later merge of the branch WaitsFor names; and whether the project's
 // production check follows that path (ProductionCheck). A child's notice keeps, word for word as
-// main's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
+// an earlier release's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
 // which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
 // eight things of record.EndChildRule (EndChildRule). A root's notice says that the issue is a
 // root (RootIssue) and carries neither. What the merge means for the issue, and what these fields
@@ -341,14 +341,20 @@ type PRClosedUnmergedRecord struct {
 // PullRequestMissingRecord is the notice that the implementer completed and GitHub shows no open
 // pull request on its branch (workflow's pullRequestMissing): the handoff commit, the repository,
 // the branch, and the topic of the implementer to tell (Topic): the role topic of the claim that
-// works the implementer's step, not a topic spelled from the role.
-// Its builder is workflow's PullRequestMissingNotice.
+// works the implementer's step, not a topic spelled from the role. The same kind tells of a
+// completion that waits while the pull request the daemon records open on the branch stands at
+// another head than the handoff commit (workflow's tellPullRequestAtAnotherHead): that notice also
+// names the pull request (PullRequest) and the head it stands at (Head), which the first notice
+// never names, so the two are told apart by their fields.
+// Its builders are workflow's PullRequestMissingNotice and PullRequestAtAnotherHeadNotice.
 type PullRequestMissingRecord struct {
 	NoticeHead
 	HandoffCommit string `json:"handoff_commit,omitempty"`
 	Repo          string `json:"repo"`
 	Branch        string `json:"branch"`
 	Topic         string `json:"topic,omitempty"`
+	PullRequest   string `json:"pull_request,omitempty"`
+	Head          string `json:"head,omitempty"`
 }
 
 // The words of what Dispatch refused (MessageRefusedRecord.Refused).
@@ -383,7 +389,7 @@ const BeforeFirstPhase = "before_first_phase"
 // as the line endings they end with, are no words.
 // Every other first line, such a sentence with no words after it among them, is the daemon's own,
 // and Begins gives it whole. A first line that is empty gives no Begins: FirstLineEmpty says so,
-// as main's notice said the body begins "". Begins is a words field, which the words object names
+// as an earlier release's notice said the body begins "". Begins is a words field, which the words object names
 // with its author, the role whose words it holds (the asker of the move, the architect of the
 // close) or ByDaemon for the daemon's own text, with the time the daemon queued the write, and,
 // where the words go on past what Begins holds, with the count of the rest (rest): every unit of
@@ -480,7 +486,7 @@ type ChildStatusRecord struct {
 
 // ChildrenFirstRecord is the notice that a parent's own first phase waits for its open children
 // (workflow's ChildrenFirstNotice): every open child, and the eight things of record.EndChildRule
-// word for word as main's notice gave them (EndChildRule), which dispatch://INFRA-3178's R6 has
+// word for word as an earlier release's notice gave them (EndChildRule), which dispatch://INFRA-3178's R6 has
 // such a notice say and R8 of dispatch://INFRA-3686 keeps. What the notice means for the architect
 // is its prompt's (go/architect-common.md).
 type ChildrenFirstRecord struct {
@@ -506,7 +512,7 @@ const (
 	StallAttemptsSpent       = "attempts-spent"
 	StallRecoveredUnrecorded = "recovered-unrecorded"
 	// StallLetGoNoTodo is a repository the daemon no longer waits for GitHub to answer for,
-	// because no todo issue labelled for Legion or under a parent names it now.
+	// because no todo issue labelled for Legion or under a parent of its own project names it now.
 	StallLetGoNoTodo = "let-go-no-todo"
 )
 
@@ -581,7 +587,7 @@ type CatchUpRecord struct {
 // issue it owns and is still in the workflow (Resting, CatchUpResting). Kept is what a person
 // decided on the tree while nobody could hear it, with the words of each decision. Decided is the
 // text of those decisions that an older daemon wrote, which this daemon writes no more. Relaunch is
-// the sentence of what the architect's last process ended, which a row main's release queued
+// the sentence of what the architect's last process ended, which a row an earlier release queued
 // carries in the catch-up: this daemon writes none, since the facts of that are CatchUpRecord's
 // own Relaunch, and the key is here so that such a row still queued decodes (record.CatchUp says
 // why, and the daemon's recomposedCatchUp.told what the delivery tells of it).
@@ -712,10 +718,10 @@ type DecisionMark struct {
 // ChecksRedRecord is the notice that the daemon asked a role to merge the base forward onto a
 // head that conflicts with its base (workflow's mergeForward): the phase the issue stays in, what
 // holds the issue where it is held (a Hold word: HoldFailure, HoldEscalation, HoldStoppedTask or
-// HoldChildren; main's notice said such an issue "stays held from" that phase), the base, the
+// HoldChildren; an earlier release's notice said such an issue "stays held from" that phase), the base, the
 // head, the pull request, why the daemon acted (record.ConflictWhy's word) and the role asked
 // (Asked, record.MergeForwardAsker): the implementer before merging, and in merging the merger,
-// which main's notice named in its reason ("the %s is asked to merge %s forward"). A held issue
+// which that release's notice named in its reason ("the %s is asked to merge %s forward"). A held issue
 // stays in the phase its hold came from, and no worker
 // holds that phase (checksRedUrgency). The base is absent where the daemon has not recorded it, as
 // for a pull request recorded before the daemon kept the base (record.PullRequest.Base).
@@ -957,7 +963,7 @@ type PlanVersionFacts struct {
 // a root resting on its approval, or an open child), each issue the retro waits for
 // (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, where
 // the hold is over issues beneath it or open children, the two texts dispatch://INFRA-3178's R6
-// has such a notice say, word for word as main's notice gave them, which R8 of
+// has such a notice say, word for word as an earlier release's notice gave them, which R8 of
 // dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the eight things
 // of record.EndChildRule (EndChildRule); a hold over a resting root carries neither. What the
 // notice means for the architect is its prompt's (go/architect-common.md). The daemon starts the
@@ -981,7 +987,7 @@ type RetroHeldRecord struct {
 // turns. Where that turn ran a prompt of the daemon's, the daemon keeps its task and sends it
 // again, and RetryEvery names how often at most. Where it ran none — a phase reminder, an Envoy
 // message or a background job's result — LastTurnUnprompted says so, and the notice names no
-// RetryEvery: the daemon has no task to send again for that turn. Main's notice said
+// RetryEvery: the daemon has no task to send again for that turn. An earlier release's notice said
 // each in its reason ("%d turns in a row%s ended in %s; %s", the last part either "the daemon keeps
 // the task and sends it again every %s at most" or "the last of them ran no prompt of the daemon's
 // (a phase reminder, an Envoy message or a background job's result), so the daemon sends no task
@@ -1014,7 +1020,7 @@ type ProviderErrorsRecord struct {
 // rule word in its place: bigint-fit, int4-fit, json-encode or pause-stop, a row the store
 // refused before it sent a statement, or other-delivery, a retirement it refused because the
 // claim's row holds another delivery than the one the retirement deletes. A server that named no
-// constraint leaves Constraint absent. Main's notice said each in its reason ("The
+// constraint leaves Constraint absent. An earlier release's notice said each in its reason ("The
 // daemon did not keep the new state of the %s claim of %s at generation %d, because the store
 // refused the claim write. The store call was %s. The state in the store is %s, and the refused
 // state was %s. The SQLSTATE is %s, and the constraint is %s."), and R8 of dispatch://INFRA-3686
@@ -1122,7 +1128,7 @@ type BaseMergedRecord struct {
 // none), the tester's verdict, and the handoff's reference where the replaced notice had one: its
 // phase word, its version and its commit (HandoffPhase, HandoffVersion, HandoffCommit, as
 // PhaseFinishedRecord names them). The notice carries the rules for ending a child word for word
-// as main's notice gave them (EndChildRule, record.EndChildRule), which R8 of
+// as an earlier release's notice gave them (EndChildRule, record.EndChildRule), which R8 of
 // dispatch://INFRA-3686 keeps. The return names the phase it left (Phase, awaiting_children), the
 // phase the parent is back in (To), the start the wait held (HeldStart) and why the return took
 // it there (Why, a ReturnWhy word). What the wait does and what ends it are the architect's

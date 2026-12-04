@@ -16,8 +16,8 @@ import (
 //
 // The last look's task gives the second and the third (unobserved_requirement: fail, pending:
 // only_with_no_deploy_only_requirement). No look's task gives the first: a deploy-only
-// requirement a look observes as not met is a fail, on every look, the last among them. Main's
-// task said it on every look ("a requirement observed as not met ... is a defect"). Here every
+// requirement a look observes as not met is a fail, on every look, the last among them. An earlier
+// release's task said it on every look ("a requirement observed as not met ... is a defect"). Here every
 // look's task states it.
 func TestEveryLooksTaskSaysARequirementObservedAsNotMetFails(t *testing.T) {
 	t.Parallel()

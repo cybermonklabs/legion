@@ -1055,10 +1055,10 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
 			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != want {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, want)
+		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
+			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
 		}
 		capped := gateNotices(t, pool, spParent, texts.PRBlocked)
 		if len(capped) != 1 || capped[0].Cap != pwRoundCap || capped[0].Counted != pwRoundCap || capped[0].ConflictRounds == nil || *capped[0].ConflictRounds != 0 ||

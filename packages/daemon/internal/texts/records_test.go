@@ -17,11 +17,11 @@ import (
 
 // Every kind on the list names the record type that declares its fields, a struct of its own.
 // A task's record opens with the kind and the issue, apart from the look task (its lead names the
-// issue) and the controller's start message (its text is main's, word for word); a notice's opens
-// with the kind, the issue and the resend count; a role message's with the kind and the issue,
-// apart from the hook prompt, which is published as its text. A notice or role message holds no
-// Words and declares the words key exactly where it has a words field; a task holds its words in
-// Words fields and has no map.
+// issue) and the controller's start message (its text word for word as an earlier release sent
+// it); a notice's opens with the kind, the issue and the resend count; a role message's with the
+// kind and the issue, apart from the hook prompt, which is published as its text. A notice or role
+// message holds no Words and declares the words key exactly where it has a words field; a task
+// holds its words in Words fields and has no map.
 func TestEveryEntryHasARecord(t *testing.T) {
 	owner := map[reflect.Type]Kind{}
 	wordsMap := reflect.TypeFor[map[string]WordsMeta]()
@@ -99,8 +99,8 @@ func TestEveryEntryHasARecord(t *testing.T) {
 }
 
 // Each task record renders, with two samples that differ in every field, as lines that open with
-// its kind and its issue (the look task with its lead, the controller's start message as main's
-// text), and each of its fields is a line or a block of one of the two.
+// its kind and its issue (the look task with its lead, the controller's start message as the text
+// an earlier release sent), and each of its fields is a line or a block of one of the two.
 func TestEveryTaskRecordRendersItsKindAndIssueFirst(t *testing.T) {
 	for _, entry := range Entries() {
 		if entry.Form != Task {
@@ -121,7 +121,7 @@ func TestEveryTaskRecordRendersItsKindAndIssueFirst(t *testing.T) {
 			switch entry.Kind {
 			case ControllerStart:
 				if text != ControllerStartMessage {
-					t.Errorf("the controller's start message renders %q, want main's %q", text, ControllerStartMessage)
+					t.Errorf("the controller's start message renders %q, want the words an earlier release sent, %q", text, ControllerStartMessage)
 				}
 				continue
 			case CheckLook:
@@ -228,11 +228,11 @@ func TestEveryNoticeAndRoleMessageRecordMarshalsAnObject(t *testing.T) {
 }
 
 // A notice stays one record.Notice on the wire (the plan's decision 4), so a key has one Go type
-// in every notice record that declares it, and a key of main's record.Notice keeps main's JSON
-// shape: the same type of value, the same omitempty, and, for a nested object, each of main's
-// members with its shape, beside new members that are all omitempty. The one change of omitempty
-// allowed is a member of zeroMeansNone gaining it. The keys that main's notice lacks are logged,
-// which is the list record.Notice gains.
+// in every notice record that declares it, and a key of an earlier release's record.Notice keeps
+// that release's JSON shape: the same type of value, the same omitempty, and, for a nested object,
+// each of that release's members with its shape, beside new members that are all omitempty. The
+// one change of omitempty allowed is a member of zeroMeansNone gaining it. The keys that that
+// release's notice lacks are logged, which is the list record.Notice gains.
 func TestEachNoticeKeyHasOneShape(t *testing.T) {
 	onMain := map[string]jsonField{}
 	for _, field := range jsonFields(reflect.TypeFor[mainNotice]()) {
@@ -272,7 +272,7 @@ func TestEachNoticeKeyHasOneShape(t *testing.T) {
 			entry, _ := Lookup(kind)
 			for _, field := range jsonFields(reflect.TypeOf(entry.Record)) {
 				if field.name == name && field.optional != was.optional && !mayLeaveOutItsZero(name, field.optional, shapeOf(was.typ)) {
-					t.Errorf("%s declares %s with omitempty %t, and main's notice with %t", kind, name, field.optional, was.optional)
+					t.Errorf("%s declares %s with omitempty %t, and an earlier release's notice with %t", kind, name, field.optional, was.optional)
 				}
 			}
 		}
@@ -282,15 +282,15 @@ func TestEachNoticeKeyHasOneShape(t *testing.T) {
 	}
 }
 
-// zeroMeansNone is each member of main's record.Notice, by its path, whose zero value says that
-// there is nothing to state, and which a record now leaves out when it is zero (omitzero or
-// omitempty) where main wrote it. Decision 4 keeps the one record.Notice shape because a notice
-// comes back whole: the listener echoes it in a role-lane exception, and the daemon decodes that
-// into record.Notice with unknown fields refused (internal/daemon/notice_exceptions.go,
-// DisallowUnknownFields). A key left out decodes to the zero value, which is what main wrote for
-// it, so every reader deployed, main's daemon among them, reads the same value either way. Only a
-// time, a duration or a text may be listed (mayLeaveOutItsZero), and the list names each by its
-// path, so a member added to it is an edit that a reviewer sees.
+// zeroMeansNone is each member of an earlier release's record.Notice, by its path, whose zero value
+// says that there is nothing to state, and which a record now leaves out when it is zero (omitzero
+// or omitempty) where that release wrote it. Decision 4 keeps the one record.Notice shape because a
+// notice comes back whole: the listener echoes it in a role-lane exception, and the daemon decodes
+// that into record.Notice with unknown fields refused (internal/daemon/notice_exceptions.go,
+// DisallowUnknownFields). A key left out decodes to the zero value, which is what that release
+// wrote for it, so every reader deployed, an earlier release's daemon among them, reads the same
+// value either way. Only a time, a duration or a text may be listed (mayLeaveOutItsZero), and the
+// list names each by its path, so a member added to it is an edit that a reviewer sees.
 var zeroMeansNone = map[string]bool{
 	// The last step of a worker whose claim's record holds no step of its agent, which only a
 	// background stall, judged by its report, names (admit's silentWorkers), and the time quiet
@@ -303,9 +303,10 @@ var zeroMeansNone = map[string]bool{
 	"update.reasons": true,
 }
 
-// mayLeaveOutItsZero says whether a member of main's notice at path, of main's shape was, may be
-// optional (omitempty or omitzero) where main's was not: a member of zeroMeansNone that is a time,
-// a duration or a text, gaining omitempty and never losing it.
+// mayLeaveOutItsZero says whether a member of an earlier release's notice at path, of that
+// release's shape was, may be optional (omitempty or omitzero) where that release's was not: a
+// member of zeroMeansNone that is a time, a duration or a text, gaining omitempty and never losing
+// it.
 func mayLeaveOutItsZero(path string, optional bool, was jsonShape) bool {
 	return optional && zeroMeansNone[path] && (was.kind == "time" || was.kind == "string" || was.kind == reflect.Int64.String())
 }
@@ -701,12 +702,12 @@ func shapeOf(typ reflect.Type) jsonShape {
 	return jsonShape{kind: typ.Kind().String()}
 }
 
-// keepsShape lists how got fails to keep main's shape at path: another kind of value, a member of
-// main's gone or with another omitempty (bar a member of zeroMeansNone gaining it), or a new
-// member that is not omitempty.
+// keepsShape lists how got fails to keep an earlier release's shape at path: another kind of value,
+// a member of that release's gone or with another omitempty (bar a member of zeroMeansNone gaining
+// it), or a new member that is not omitempty.
 func keepsShape(got, main jsonShape, path string) []string {
 	if got.kind != main.kind {
-		return []string{fmt.Sprintf("%s is a %s in the records, and a %s in main's notice", path, got.kind, main.kind)}
+		return []string{fmt.Sprintf("%s is a %s in the records, and a %s in an earlier release's notice", path, got.kind, main.kind)}
 	}
 	var problems []string
 	switch got.kind {
@@ -718,10 +719,10 @@ func keepsShape(got, main jsonShape, path string) []string {
 			is, ok := got.members[name]
 			switch {
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s.%s, a key of main's notice, is gone", path, name))
+				problems = append(problems, fmt.Sprintf("%s.%s, a key of an earlier release's notice, is gone", path, name))
 				continue
 			case is.optional != was.optional && !mayLeaveOutItsZero(path+"."+name, is.optional, was.shape):
-				problems = append(problems, fmt.Sprintf("%s.%s has omitempty %t, and main's %t", path, name, is.optional, was.optional))
+				problems = append(problems, fmt.Sprintf("%s.%s has omitempty %t, and an earlier release's %t", path, name, is.optional, was.optional))
 			}
 			problems = append(problems, keepsShape(is.shape, was.shape, path+"."+name)...)
 		}
@@ -769,12 +770,12 @@ func atPath(payload any, path string) any {
 	return value
 }
 
-// mainNotice is main's record.Notice (packages/daemon/internal/record/outbox.go), with
-// its nested types, field for field and tag for tag: the JSON shape that each of its keys keeps.
-// Pause is the account of a project-paused or project-resumed notice, Count and GiveUps are the
-// count and the names of an intake-gave-up notice, OwnerStep is the run an owner-step notice
+// mainNotice is an earlier release's record.Notice (packages/daemon/internal/record/outbox.go),
+// with its nested types, field for field and tag for tag: the JSON shape that each of its keys
+// keeps. Pause is the account of a project-paused or project-resumed notice, Count and GiveUps are
+// the count and the names of an intake-gave-up notice, OwnerStep is the run an owner-step notice
 // tells, and CatchUp's Relaunch is the sentence of what the architect's last process ended, each
-// in main's shape.
+// in that release's shape.
 type mainNotice struct {
 	Kind             string             `json:"kind"`
 	Role             claim.Role         `json:"role,omitempty"`

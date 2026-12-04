@@ -150,7 +150,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // StopUnreturnedNotice is the task-stopped notice of task of issue, which a failed step stopped:
 // the step at place, whose role is role, standing in phase, failed, and no step before it of the
-// type implementation can take the work back (texts.TaskStoppedNoReturn), as main's reason said
+// type implementation can take the work back (texts.TaskStoppedNoReturn), as an earlier release's reason said
 // ("step %d (%s) failed and no earlier step of the type implementation can take the work").
 func StopUnreturnedNotice(issue, task string, place int, role claim.Role, at phase.Phase) texts.TaskStoppedRecord {
 	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,

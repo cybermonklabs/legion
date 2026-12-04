@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's third arm (admit/architect_stall.go:architectSlowBeforeGate) counts from the
-// first confirmation of the entry's task by a turn of the architect wherever that is later than
+// An earlier release's third arm (admit/architect_stall.go:architectSlowBeforeGate) counted from
+// the first confirmation of the entry's task by a turn of the architect wherever that is later than
 // the moment it would count from, with or without a pause: " That time is counted from %s, when a
 // turn of its architect first confirmed a task of phase entry %d." The branch writes that as
 // counted_from_event: entry-confirmed with no pause_id. The notice of a root no pause touched,

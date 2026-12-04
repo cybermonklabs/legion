@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Main's note of the memory guard's kill (workflow/engine.go, memoryGuardNote and
+// An earlier release's note of the memory guard's kill (workflow/engine.go, memoryGuardNote and
 // memoryKillHeavyWork) ends: "Heavy work — a build, a whole test suite,
 // anything that needs much memory — runs where your deployment's instructions say, not in this pod:
 // read skill://legion-worker/references/tools.md before you run it again." dispatch://INFRA-3557's
@@ -44,7 +44,7 @@ func TestAGuardMemoryKillSaysAsAFieldWhereHeavyWorkRuns(t *testing.T) {
 	}
 }
 
-// Main's note of the memory guard's kill (workflow/engine.go, memoryGuardNote)
+// An earlier release's note of the memory guard's kill (workflow/engine.go, memoryGuardNote)
 // says what its two sizes measure: "%s (pid %d) held %s of anonymous memory while the
 // pod's anonymous memory read %s of its %s limit." The kernel's note measures the pod's memory
 // counter instead: "held %s when the pod's memory read %s of its %s limit" (kernelKillLead). The

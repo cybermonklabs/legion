@@ -206,7 +206,7 @@ func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
 // class"): the "CI settled" line and the line of the notice for a head GitHub will not merge "say
 // once, where any check is `skipped`, that a skipped check ran nothing on that head", and the task
 // that wakes a released worker on a settlement "names each skipped check `skipped` too, says once
-// that a skipped check ran nothing". Main's #4541 puts that fact in each of those texts
+// that a skipped check ran nothing". An earlier release put that fact in each of those texts
 // (workflow/review.go's skippedRanNothing, "a skipped check ran nothing on this head"). Here each
 // text of a head with a skipped check carries it as a field.
 func TestEachTextOfAHeadWithASkippedCheckSaysOnceThatItRanNothing(t *testing.T) {

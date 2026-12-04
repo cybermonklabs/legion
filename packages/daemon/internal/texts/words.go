@@ -293,7 +293,7 @@ func Joined(records ...string) string {
 // or as its second behind the lead line of a kind whose record has one (CheckLookRecord.Lead). It
 // is how a caller tells, from the text itself, whether this release drew it. A task an earlier
 // release queued is prose and holds no record line, though it carries a run as a task of this
-// release does, and so does an operator's task, which carries none; main's look task opens with
+// release does, and so does an operator's task, which carries none; an earlier release's look task opens with
 // the lead this release's opens with, and goes on with prose. The controller's start message, a
 // fixed sentence with no field (ControllerStartRecord), holds no record line either, nor a block,
 // so InFront and InFrontOfWords send it alike.
@@ -530,6 +530,16 @@ func FirstRecord(text string) (fields int, blocks []Span) {
 		blocks = append(blocks, Span{Start: d.start, End: d.end, Tag: d.tag, Words: d.words})
 	}
 	return at, blocks
+}
+
+// RecordEnd is where the first record of text ends (FirstRecord): after its last block, or after
+// its fields where it has no block.
+func RecordEnd(text string) int {
+	fields, blocks := FirstRecord(text)
+	if len(blocks) == 0 {
+		return fields
+	}
+	return blocks[len(blocks)-1].End
 }
 
 // Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It

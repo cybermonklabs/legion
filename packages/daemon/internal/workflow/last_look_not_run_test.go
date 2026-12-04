@@ -12,7 +12,7 @@ import (
 // look that nobody reported gives no verdict, and the daemon closes it as not run, which is no
 // pass." The last look's task gives the first sentence in three fields and nothing of the second:
 // that an unreported last look closes the check as not run, the one consequence of that look's
-// silence, is in the checking role's prompt alone. Main's last-look task said it ("This last look's
+// silence, is in the checking role's prompt alone. An earlier release's last-look task said it ("This last look's
 // pending carries no wake_at and closes the check as not run").
 func TestTheLastLooksTaskSaysAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 	t.Parallel()

@@ -98,9 +98,11 @@ type ApprovedRoundStuckRecord struct {
 }
 
 // The words of what stopped a process for memory (MemoryKillRecord.Cause,
-// MemoryGuardKillRecord.Cause).
+// MemoryGuardKillRecord.Cause). KillGuardAgent is the memory guard's end of a role's own agent
+// (shimwire.MemoryKillCauseGuardAgent), which only an issue pod's guard makes.
 const (
 	KillGuard           = "guard"
+	KillGuardAgent      = "guard-agent"
 	KillKernel          = "kernel"
 	KillKernelProtected = "kernel-protected"
 )
@@ -108,7 +110,7 @@ const (
 // MemoryKillRecord is the message to a role whose process was stopped for memory (workflow's
 // MemoryKillMessage): what stopped it (a Kill word), the
 // process's executable and pid, how much it held, the pod's memory reading and its limit, each in
-// binary units, and where heavy work runs (HeavyWorkRuns, MemoryKillHeavyWork): main's note said
+// binary units, and where heavy work runs (HeavyWorkRuns, MemoryKillHeavyWork): an earlier release's note said
 // so after every cause, as dispatch://INFRA-3557's W4 has it say, and R8 of
 // dispatch://INFRA-3686 keeps it as a field.
 type MemoryKillRecord struct {
@@ -138,7 +140,7 @@ const MemoryKillHeavyWork = "where_deployment_instructions_say"
 // recorded it (record.PullRequest.Base); the conflict is stated all the same.
 // dispatch://INFRA-4374's R0 and R1 have the ask say that the head conflicts with its base and that
 // the implementer merges the base forward and pushes, and R8 of dispatch://INFRA-3686 keeps the
-// conflict as HeadConflictsWithBase and the branch pushed to as PushTo. Main's ask said that a
+// conflict as HeadConflictsWithBase and the branch pushed to as PushTo. An earlier release's ask said that a
 // second read of GitHub confirmed the conflict, and the merger's prompt says that the message says
 // two reads found the head conflicting (roles/merger.md, #4979), so the count is a field too. What
 // the merger's ask said beside them - that the merge and its conflict are its own, and that, once
@@ -148,7 +150,7 @@ const MemoryKillHeavyWork = "where_deployment_instructions_say"
 // An ask whose why is that a check the base requires has not passed on the head
 // (record.ConflictCheckNotGreen) also says that GitHub runs no check on that head
 // (ChecksOnHead, ChecksOnHeadNone), so the required check cannot pass on it until a merge lands:
-// R0 of dispatch://INFRA-4374 has the ask say that GitHub runs no required check on it, as main's
+// R0 of dispatch://INFRA-4374 has the ask say that GitHub runs no required check on it, as an earlier release's
 // ask said for that why ("GitHub runs no checks on a head that conflicts with its base"), and R8
 // of dispatch://INFRA-3686 keeps it as a field.
 type MergeForwardAskRecord struct {
@@ -179,14 +181,14 @@ const ChecksOnHeadNone = "none"
 // (record.MergeForwardMessage, its hold): the facts of the ask, and the role asked to merge the
 // base forward (Asked), which on every hold is the implementer: before merging the implementer is
 // the role asked (record.MergeForwardAsker), and the merger is held only behind an ask of the
-// implementer that has not landed (record.MergeForwardHolds). Main's hold said "The implementer is
+// implementer that has not landed (record.MergeForwardHolds). An earlier release's hold said "The implementer is
 // asked to merge %s forward", and the merger's prompt says that such a message says the
 // implementer is asked (roles/merger.md, #4979), so it is a field. Which roles share the issue's
 // workspace with the implementer is the prompt's (go/worker-common.md).
 //
 // The reviewer shares no workspace with the implementer: it reads from a clone of its own, which
 // the merge does not change, and the daemon starts its process again in a clone at the new head
-// before it tells it that head (supervise's ReviewHeadHolds). Main's hold to the reviewer said so,
+// before it tells it that head (supervise's ReviewHeadHolds). An earlier release's hold to the reviewer said so,
 // that it was to stop its review where every other worker was to stop writing the workspace, and
 // that its session was kept while the relaunch ended its process and the jobs of its turn. The
 // reviewer's hold alone carries the two fields that say so: Workspace (HoldWorkspaceOwnClone) and
@@ -233,7 +235,7 @@ type MergeForwardLandedRecord struct {
 // on an issue whose task's reviewer step already ran (record.MergeForwardMessage, its review): the
 // facts of the landed, the phase being the one the issue stands in, and the review it asks for
 // (ReviewAsked, MergeForwardReviewAsked): an approval of the new head by its SHA, with the Legion
-// footer of the review naming that head, or a request for changes, as main's review said ("Then
+// footer of the review naming that head, or a request for changes, as an earlier release's review said ("Then
 // approve the new head %s by its SHA, with the Legion footer of your review naming that head, or
 // request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to read the merge and
 // approve the new head, and R8 of dispatch://INFRA-3686 keeps the review it asks for as a field
@@ -312,7 +314,7 @@ func (r HookPromptRecord) Text() (string, error) {
 // is asked the same two steps of background work with no commit and no push in them:
 // UpdateBackgroundStepNoCommit (let each subagent and each background job finish, or stop one that
 // cannot end before the round ends) and UpdateLateBackgroundWorkNoCommit (answer again with the
-// same round, before that turn ends), as main's ask to such a role said.
+// same round, before that turn ends), as an earlier release's ask to such a role said.
 const (
 	UpdateAnswerOp                   = "ready_for_update"
 	UpdateRestartsIn                 = "same_session"
@@ -443,7 +445,7 @@ const (
 // holds a change (changed) with the commit it sits on where it does (head), the count of the
 // commits on a working copy or a bookmark that origin does not hold (commits), and their ids
 // (commit_ids), the first ones the read names (shimwire.MaxWorkspaceWorkCommits at most), with the
-// count of the others where the read named fewer than the count (more_commit_ids). Main's message
+// count of the others where the read named fewer than the count (more_commit_ids). An earlier release's message
 // gave the rest as sentences: that the idle release does not take a pod whose workspace holds such
 // work, so the pod stays and the release waits for the role's push; that the daemon does not push
 // for it; the step, to push the work it keeps to legion/<KEY> and abandon the rest; and that it is

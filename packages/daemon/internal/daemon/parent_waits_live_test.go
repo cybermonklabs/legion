@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
@@ -440,10 +441,19 @@ func (r *parentWaitsLive) rootComesBack() {
 		t.Fatalf("render the children-merged record of %s: %v", r.key, err)
 	}
 	prompt := r.imp.takeTask(merged)
-	for _, unsaid := range []string{"merge the default branch", "full test round"} {
-		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
-		}
+	firstEnd, blocks := texts.FirstRecord(prompt.Message)
+	head := testfield.Fields(prompt.Message[:firstEnd])
+	// The task names no forward-merge fields (merged_forward, landed) whatever the return asks: the
+	// workflow sets them only in a merging task (workflow.PhaseAssignment), and this one is
+	// implementing. A forward-merge ask fails the check after this one, that nothing follows the
+	// children-merged record.
+	if !isPhaseRecord(head, phase.Implementing) || head["issue"] != r.key || len(blocks) != 0 {
+		t.Fatalf("the implementer's return task = %q (fields %v), want an implementing phase task of %s with no blocks",
+			prompt.Message, head, r.key)
+	}
+	if after := prompt.Message[firstEnd:]; after != "\n\n"+merged {
+		t.Fatalf("after its first record the implementer's return task has %q, want only the children-merged record %q and nothing after it: the return asks for no forward merge",
+			after, "\n\n"+merged)
 	}
 	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
 }

@@ -169,9 +169,9 @@ type stepModelsStandin struct {
 	// pane asks for. They are one model everywhere in the chain. Only the capture that measures
 	// what a transcript holds of a model that never answered serves another.
 	served, asked string
-	// marker is what the prompt that starts a step carries: the pane's own phase in a task of the
-	// daemon's, or the capture's one prompt.
-	marker string
+	// match reports whether a text block of a turn starts a step: a phase task for the pane's own
+	// phase (isPhaseTask), or the capture's one prompt.
+	match func(string) bool
 	// subagentLine is what only an Oh My Pi subagent's own system prompt holds
 	// (deepWorkerSystemLine), empty for a Claude Code pane, whose subagent's request carries
 	// stepModelsSubagentMarker instead.
@@ -183,7 +183,7 @@ type stepModelsStandin struct {
 	stopped <-chan struct{}
 
 	mu sync.Mutex
-	// next is the step the next prompt carrying marker starts, and step the one being answered.
+	// next is the step the next prompt matching match starts, and step the one being answered.
 	// inStep is how many responses of the agent's own conversation it has served within it. inTurn
 	// is whether its turn is still open: a step ends with the text that ends its turn.
 	next, step, inStep int
@@ -199,12 +199,12 @@ type stepModelsStandin struct {
 // newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
 // also the provider half of its model (standinModel). For a Claude Code pane it is a label alone.
 // subagentLine is the stand-in's subagentLine.
-func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
+func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked string, match func(string) bool, token claim.Token, steps []stepModelsStep,
 	events chan<- stepModelsEvent, stopped <-chan struct{},
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
-		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
+		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, match: match,
 		steps: steps, events: events, stopped: stopped,
 	}
 	s.serve(t, s)
@@ -397,16 +397,16 @@ func (s *stepModelsStandin) subagentInput() map[string]any {
 }
 
 // place is the step this response of the agent's own conversation belongs to, its script and its
-// place in that step, 1 to 4. It is step -1 and place 0 for a turn that is no step's. A prompt that
-// carries the stand-in's marker starts the next step of the script. Any other prompt, a reminder or
-// a notice among them, is a turn of its own, answered with the WAITING text. A request whose newest
-// message is a tool's result goes on with the turn it belongs to. A step's turn ends with the text
-// that ends it.
+// place in that step, 1 to 4. It is step -1 and place 0 for a turn that is no step's. A prompt
+// whose text block satisfies the stand-in's match predicate starts the next step of the script. Any
+// other prompt, a reminder or a notice among them, is a turn of its own, answered with the WAITING
+// text. A request whose newest message is a tool's result goes on with the turn it belongs to. A
+// step's turn ends with the text that ends it.
 func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !turn.continues {
-		if !strings.Contains(turn.text, s.marker) || s.next >= len(s.steps) {
+		if !slices.ContainsFunc(turn.blocks, s.match) || s.next >= len(s.steps) {
 			s.inTurn = false
 			return -1, stepModelsStep{}, 0
 		}
@@ -471,6 +471,7 @@ func (s *stepModelsStandin) mainResponsesBetween(after, until time.Time) int {
 // says whether the request is the plugin's own side question (isSideQuestion).
 type stepModelsTurn struct {
 	model, system, firstUser, text string
+	blocks                         []string
 	tools                          []string
 	continues, side                bool
 	// shape says what asked for this answer. It holds the roles of the messages after the last
@@ -504,6 +505,7 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 		}
 	}
 	blocks := turnOf(request)
+	turn.blocks = textBlocks(blocks)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
 	turn.shape = stepModelsShape(request, blocks, turn.text)
@@ -1122,9 +1124,9 @@ func (r *stepModelsLive) serveStandins() {
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
 		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
-			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
+			func(s string) bool { return isPhaseTask(s, phase.Implementing) }, issue.implementer, script[0], r.events, r.done)
 		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
-			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+			func(s string) bool { return isPhaseTask(s, phase.Testing) }, issue.tester, script[1], r.events, r.done)
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	// Registered after every stand-in's own close, so it runs first. An answer held for a record
@@ -2145,7 +2147,8 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 			t.Fatal(err)
 		}
 	}
-	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
+	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel,
+		func(text string) bool { return strings.Contains(text, stepModelsCaptureMarker) },
 		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
 	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
 	stdout, err := os.Create(capture.stream)

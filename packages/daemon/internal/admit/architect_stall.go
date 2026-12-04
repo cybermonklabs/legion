@@ -616,8 +616,8 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	}
 	slow := &texts.ArchitectStalledRecord{Since: since.UTC(), Bound: workflow.ArchitectGateWake.String()}
 	if event == texts.CountedFromEntryConfirmed {
-		// The moment is that entry's confirmation, so the notice names the entry, as main's
-		// "first confirmed a task of phase entry %d" did.
+		// The moment is that entry's confirmation, so the notice names the entry, as an earlier
+		// release's "first confirmed a task of phase entry %d" did.
 		slow.Entry = row.Entry
 	}
 	if event != "" {

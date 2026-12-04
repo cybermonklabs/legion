@@ -23,10 +23,10 @@
 // What is stood in for lies outside the records. The broker is a native nats-server the script
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
-// one open pull request of the branch that completes rounds here, and nothing else). The Apps'
-// tokens are workflowTokenRecorder's placeholders, Envoy's listener is the package's
-// noticeListener, and no
-// agent runs: each claim is launched by the package's fake runtime, which provisions its workspace
+// one open pull request of the branch that completes rounds here at the head its implementer last
+// pushed, and nothing else). The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
+// listener is the package's noticeListener, and no agent runs: each claim is launched by the
+// package's fake runtime, which provisions its workspace
 // in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
 // (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
 // relaunches are seeded through the store, as every daemon test seeds its fixture; every
@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -99,6 +100,9 @@ type handoffRecordsLive struct {
 	claimants map[claim.Token]*handoffClaimant
 	// a10Existing is the record the A10 completion names while Dispatch is stopped.
 	a10Existing handoffWritten
+	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
+	// pushed: the daemon refuses an implementer's completion at any other commit.
+	renewHead handoffRecordsHead
 }
 
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
@@ -216,8 +220,10 @@ func (r *handoffRecordsLive) seed() {
 		t.Fatal(err)
 	}
 	// The implementer's completion of implementing reads GitHub for the open pull request on its
-	// branch, so GitHub lists the one the record holds for the issue that completes rounds here.
-	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2)
+	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
+	// the head the record holds until its implementer pushes a round.
+	r.renewHead.pushed("head-" + r.renew)
+	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
 		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: int(number) + 1, head: "head-" + r.a7},
@@ -444,13 +450,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPrompt()
-	lines := strings.Split(task.Message, "\n")
-	for _, want := range []string{"kind: phase-assignment", "handoff_phase: test", fmt.Sprintf("handoff_version: %d", rewritten.version)} {
-		if !slices.Contains(lines, want) {
-			t.Fatalf("the reviewer was prompted %q, want its phase-assignment record to carry the line %q", task.Message, want)
-		}
-	}
+	task := reviewer.awaitPhasePrompt(phase.Reviewing, "kind: "+string(texts.PhaseAssignment)+"\n", handoffLine("test", rewritten.version))
 	r.note("the reviewer's shim was prompted: %q", task.Message)
 	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", rewritten.version, rewritten.id)) || !strings.Contains(meta, tester.session) {
@@ -468,6 +468,7 @@ func (r *handoffRecordsLive) notNew() {
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	first := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 1"))
 	r.note("handoff-write as %s: %s", implementer.session, first.line)
+	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, HandoffID: first.id, HandoffVersion: first.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-1 completion = %d %+v, want 200", status, failure)
@@ -504,6 +505,7 @@ func (r *handoffRecordsLive) notNew() {
 
 	second := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 2"))
 	r.note("handoff-write as %s: %s", implementer.session, second.line)
+	r.renewHead.pushed("round-2-" + r.renew)
 	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, HandoffID: second.id, HandoffVersion: second.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-2 completion naming its new record = %d %+v, want 200", status, failure)
@@ -1061,24 +1063,40 @@ func (c *handoffClaimant) endTurn() {
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
+// of want, and returns it (awaitPromptWhere). A caller that names its round's task reads that task
+// and no other message the daemon sent the claim; a caller naming nothing takes the next prompt.
 func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
+	c.r.t.Helper()
+	return c.awaitPromptWhere(fmt.Sprintf("task holding %q", want), func(message string) bool { return holdsAll(message, want) })
+}
+
+// awaitPhasePrompt is awaitPrompt for a phase task of p: it holds the prompt to a phase-assignment
+// or phase-resume record of p (isPhaseTask), plus each additional substring in want.
+func (c *handoffClaimant) awaitPhasePrompt(p phase.Phase, want ...string) shimwire.Prompt {
+	c.r.t.Helper()
+	return c.awaitPromptWhere(fmt.Sprintf("%s phase task holding %q", p, want), func(message string) bool {
+		return isPhaseTask(message, p) && holdsAll(message, want)
+	})
+}
+
+// awaitPromptWhere waits for the next task the daemon prompts this claim with whose message match
+// holds true of, and returns it. A prompt before it that match refuses is noted and passed over.
+// It waits two minutes, or what is left of the test binary's deadline less a second when that is
+// sooner (testwait.Bounded), and its failure names the prompt it waited for (what) and the bound
+// it waited.
+func (c *handoffClaimant) awaitPromptWhere(what string, match func(string) bool) shimwire.Prompt {
 	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {
 		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
+			if match(prompt.Message) {
 				return prompt
 			}
 			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
 		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
+			c.r.t.Fatalf("%s was prompted with no %s within %s", c.token, what, bound)
 			return shimwire.Prompt{}
 		}
 	}
@@ -1095,10 +1113,12 @@ func holdsAll(text string, parts []string) bool {
 }
 
 // handoffLine is the part of a task that names the handoff of word at version: the two fields of
-// its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a line of its
-// own. The issue the caller names is the task's issue field, which this part does not hold.
-func handoffLine(_, word string, version int) string {
-	return fmt.Sprintf("handoff_phase: %s\nhandoff_version: %d", word, version)
+// its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a whole line
+// with the new lines around it, so a task naming handoff_version: 21 does not hold the part of
+// version 2. A field follows handoff_version in each task this part is waited for in:
+// tester_verdict after a tester's pass, handoff_commit after an implementer's completion.
+func handoffLine(word string, version int) string {
+	return fmt.Sprintf("\nhandoff_phase: %s\nhandoff_version: %d\n", word, version)
 }
 
 // complete posts a completion for this claim with a grant minted for it now, as the `legion`
@@ -1261,9 +1281,9 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 
 // handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of branch are the one numbered
-// number, which the implementer's completion of implementing reads before it moves its issue on.
-// Every other route is a 404: nothing else of GitHub is read here.
-func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string {
+// number, at the head head holds, which the implementer's completion of implementing reads before
+// it moves its issue on. Every other route is a 404: nothing else of GitHub is read here.
+func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -1272,11 +1292,33 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string 
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
 			repo := parts[0] + "/" + parts[1]
-			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":"head-child","repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
-				number, branch, repo, repo)
+			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
+				number, branch, head.at(), repo, repo)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
+}
+
+// handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
+// pushed to its branch (pushed), read by the stand-in's answer while the daemon serves (at).
+type handoffRecordsHead struct {
+	mu  sync.Mutex
+	sha string
+}
+
+// pushed is the implementer's push of sha to the pull request's branch, which GitHub then shows
+// the pull request at.
+func (h *handoffRecordsHead) pushed(sha string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sha = sha
+}
+
+// at is the head GitHub shows the pull request at now.
+func (h *handoffRecordsHead) at() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sha
 }

@@ -668,7 +668,7 @@ check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) acr
 # from, so a change to the settings changes no case here.
 command=$("$script_dir/postgres-service-settings.sh" --command)
 
-echo "case: a Postgres service off the settings' command line, or with no read-back of it, is refused, and one with both passes"
+echo "case: a Postgres service off the settings' command line, or with no read-back of it or one whose own env: does not set the workflow revision, is refused, and one with all of them passes"
 root=$(fixture service-settings)
 cat > "$root/.github/workflows/ci.yaml" <<YAML
 name: Build
@@ -680,7 +680,10 @@ jobs:
       postgres:
         image: ghcr.io/example/ci@sha256:aaaa
     steps:
-      - run: echo .github/scripts/postgres-service-settings.sh
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: echo .github/scripts/postgres-service-settings.sh
       # .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
       - run: go test ./...
   by-image:
@@ -690,7 +693,10 @@ jobs:
         image: pgvector/pgvector:pg17
         command: postgres -c fsync=off
     steps:
-      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.db.id }}" db
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.db.id }}" db
       - run: go test ./...
   other-id:
     runs-on: ubuntu-latest
@@ -699,7 +705,10 @@ jobs:
         image: ghcr.io/example/ci@sha256:aaaa
         command: $command
     steps:
-      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.other.id }}" postgres
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.other.id }}" postgres
       - run: go test ./...
   two:
     runs-on: ubuntu-latest
@@ -711,7 +720,10 @@ jobs:
         image: ghcr.io/example/ci@sha256:aaaa
         command: $command
     steps:
-      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres-a.id }}" postgres-a
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres-a.id }}" postgres-a
       - run: go test ./...
   misplaced:
     runs-on: ubuntu-latest
@@ -720,7 +732,10 @@ jobs:
         image: ghcr.io/example/ci@sha256:aaaa
         command: $command
     steps:
-      - run: |
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: |
           # .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
           .github/scripts/postgres-service-settings.sh --command
           echo "\${{ job.services.postgres.id }}"
@@ -734,7 +749,10 @@ jobs:
           ${command% -c *}
           -c ${command##* -c }
     steps:
-      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
       - run: go test ./...
   safe:
     runs-on: ubuntu-latest
@@ -744,6 +762,9 @@ jobs:
         command: $command
     steps:
       - name: Read the service's settings back
+        env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
       - run: go test ./...
   nats-only:
@@ -753,20 +774,114 @@ jobs:
         image: nats:2.15.1
     steps:
       - run: go test ./...
+  no-env:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - run: go test ./...
+  repository-only:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - run: go test ./...
+  wrong-value:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ github.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - run: go test ./...
+  swapped:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_sha }}
+          WORKFLOW_SHA: \${{ job.workflow_repository }}
+        run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - run: go test ./...
+  revision-elsewhere:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - env:
+          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+          WORKFLOW_SHA: \${{ job.workflow_sha }}
+        run: go test ./...
+  job-env:
+    runs-on: ubuntu-latest
+    env:
+      WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}
+      WORKFLOW_SHA: \${{ job.workflow_sha }}
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres
+      - run: go test ./...
+  positional:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres "\${{ job.workflow_repository }}" "\${{ job.workflow_sha }}"
+      - run: go test ./...
+  unquoted:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: $command
+    steps:
+      - env:
+          WORKFLOW_REPOSITORY: "\${{job.workflow_repository}}"
+          WORKFLOW_SHA: "\${{job.workflow_sha}}"
+        run: .github/scripts/postgres-service-settings.sh \${{ job.services.postgres.id }} postgres
+      - run: go test ./...
 YAML
 run_check "$root"
+# env_refusal <step line> <job> <service line> <what is off>: the refusal of a read-back step
+# whose own env: does not set the workflow revision, up to the reason it gives.
+env_refusal() {
+  echo "^::error file=.github/workflows/ci.yaml,line=$1::.github/workflows/ci.yaml${colon}$1: job $2 reads back the Postgres service 'postgres' (line $3) in a step whose own \`env:\` does not set WORKFLOW_REPOSITORY to \`\${{ job.workflow_repository }}\` and WORKFLOW_SHA to \`\${{ job.workflow_sha }}\`: $4\. "
+}
 check "exits 1" "$(is "$status" 1)"
 check "names the service with no command: line" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=7::.github/workflows/ci.yaml${colon}7: job bare runs the Postgres service 'postgres' with no command: line, not the one")"
 check "and its job, whose step only echoes the script's path, for the read-back" \
   "$(contains "$out" "line=7::.github/workflows/ci.yaml${colon}7: job bare runs the Postgres service 'postgres' and no step of it runs .github/scripts/postgres-service-settings.sh")"
 check "names the service whose command: line is another, Postgres by its image alone" \
-  "$(contains "$out" "line=16::.github/workflows/ci.yaml${colon}16: job by-image runs the Postgres service 'db' on the command: line 'postgres -c fsync=off', not the one")"
+  "$(contains "$out" "line=19::.github/workflows/ci.yaml${colon}19: job by-image runs the Postgres service 'db' on the command: line 'postgres -c fsync=off', not the one")"
 check "says which command: line to write" "$(contains "$out" "Write \`command: $command\`")"
 check "names the service whose job reads another service's id" \
-  "$(contains "$out" "line=25::.github/workflows/ci.yaml${colon}25: job other-id runs the Postgres service 'postgres' and no step")"
-check "says which step to add, with the service's own id" \
-  "$(contains "$out" 'run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres')"
+  "$(contains "$out" "line=31::.github/workflows/ci.yaml${colon}31: job other-id runs the Postgres service 'postgres' and no step")"
+check "says which step to add: the run line with the service's own id, and the workflow revision in that step's env:" \
+  "$(contains "$out" 'before its tests: `run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres` with, in that step.s own `env:`, `WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}` and `WORKFLOW_SHA: \${{ job.workflow_sha }}`\.$')"
 check "names the second service of a job whose step reads only the first" \
   "$(contains "$out" "job two runs the Postgres service 'postgres-b' and no step")"
 check "not the first" "$(is "$(contains "$out" "service 'postgres-a'")" false)"
@@ -775,12 +890,33 @@ check "names the service whose id is only in a comment and an echo beside the --
 check "nor the folded command: line with the same words" "$(is "$(contains "$out" 'job folded ')" false)"
 check "nor the job with both" "$(is "$(contains "$out" 'job safe ')" false)"
 check "nor the job with no Postgres service" "$(is "$(contains "$out" 'job nats-only ')" false)"
-check "refuses those six and nothing else" "$(contains "$out" '^6 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+check "names the read-back step with no env:, by its line" \
+  "$(contains "$out" "$(env_refusal 111 no-env 107 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
+check "says why the read-back names the revision" \
+  "$(contains "$out" "a push run of a branch runs main's ci-results.yaml, so without the revision the read-back holds main's server to the branch's list")"
+check "says why the revision is in env: and not in the arguments" \
+  "$(contains "$out" "because main's step runs a branch's copy of the script, and a copy older than the variables refuses more arguments and ignores a variable")"
+check "says which run: line and env: lines to write" \
+  "$(contains "$out" 'list\. .* Write `run: .github/scripts/postgres-service-settings.sh "\${{ job.services.postgres.id }}" postgres` with, in that step.s own `env:`, `WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}` and `WORKFLOW_SHA: \${{ job.workflow_sha }}`\.$')"
+check "names the read-back step whose env: sets only WORKFLOW_REPOSITORY" \
+  "$(contains "$out" "$(env_refusal 120 repository-only 116 'it does not set WORKFLOW_SHA')")"
+check "names the read-back step whose env: sets WORKFLOW_SHA to \${{ github.workflow_sha }}" \
+  "$(contains "$out" "$(env_refusal 131 wrong-value 127 'it sets WORKFLOW_SHA to `${{ github.workflow_sha }}`')")"
+check "names the read-back step whose env: sets each variable to the other's expression" \
+  "$(contains "$out" "$(env_refusal 143 swapped 139 'it sets WORKFLOW_REPOSITORY to `${{ job.workflow_sha }}`, and it sets WORKFLOW_SHA to `${{ job.workflow_repository }}`')")"
+check "names the read-back step whose revision is in another step's env:" \
+  "$(contains "$out" "$(env_refusal 155 revision-elsewhere 151 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
+check "names the read-back step whose revision is in its job's env: alone" \
+  "$(contains "$out" "$(env_refusal 170 job-env 166 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
+check "names the read-back step that passes the revision as its third and fourth arguments, with no env:" \
+  "$(contains "$out" "$(env_refusal 179 positional 175 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
+check "nor the job whose container id is unquoted and whose env: values have no spaces inside the braces" "$(is "$(contains "$out" 'job unquoted ')" false)"
+check "refuses those thirteen and nothing else" "$(contains "$out" '^13 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"
 mkdir -p "$broken"
-cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$broken/"
+cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"

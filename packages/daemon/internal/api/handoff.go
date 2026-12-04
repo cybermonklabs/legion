@@ -39,7 +39,7 @@ import (
 // merger's own completion stands on. The entry fence reads it against the head the record holds
 // (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
 // phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
-// pull request on its branch, or a merged one recorded (implementationPullRequest:
+// pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
 // written) and a Verdict of pass, pending or fail; a tester's completion a Verdict of pass or fail.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
@@ -382,10 +382,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row is completing, read above.
+	// store would keep it (storetext.Text). The implementer's row is completing, read above. A
+	// completion the route could not read GitHub for says so on its fact
+	// (intake.HandoffComplete.GitHubUnread), which the workflow holds to the record.
+	githubUnread := false
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
 		storetext.Text(reported) != completing.LastHandoff {
-		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
+		var goesOn bool
+		if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.pullRequest, req.Commit, eventID); !goesOn {
 			return
 		}
 	}
@@ -395,7 +399,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
 	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
 	if err != nil {
@@ -628,58 +632,71 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // the completion is applied, the open pull request on the issue's branch (claim.IssueBranch) is
 // read as the implement App, minted for the owner of the issue's repository in GitHub's spelling
 // (record.Issue.GitHubRepo, which the webhook's facts name it by), and it says whether the
-// completion goes on:
+// completion goes on. commit is the completion's: the head its handoff record names, which the
+// next step's task names.
 //
-//   - one open: when the record does not already hold it open, the intake.PullRequestOpened its
-//     webhook would have carried is applied first, a reopen when the record holds the same pull
-//     request closed, under the read's stable id (intake.OpenedRead). The completion then
-//     moves the issue to its task's next step. A failure to apply it is FACT_APPLY_FAILED, with
-//     the completion not applied.
+//   - one open at commit: when the record does not already hold it open, the
+//     intake.PullRequestOpened its webhook would have carried is applied first, a reopen when the
+//     record holds the same pull request closed, under the read's stable id (intake.OpenedRead).
+//     The completion then moves the issue to its task's next step. A failure to apply it is
+//     FACT_APPLY_FAILED, with the completion not applied.
+//   - one open at another head: HANDOFF_NO_PULL_REQUEST, 409, naming both heads, and nothing is
+//     applied, not even the pull request's opened: the move would hand the issue's next step a
+//     commit the pull request does not hold. The refusal names both heads and the way on for each
+//     of the two ways they part, each one the `legion` tool takes, which holds an implementing
+//     round's record to the commit the workspace stands on, `@-`, and that commit to the branch at
+//     origin: where the pull request's head holds the completion's commit, stand on that head and
+//     write the record there; where the completion's commit is newer, GitHub did not move the pull
+//     request onto the push, so carry it with an empty commit, push it and complete there.
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
 //   - none otherwise: HANDOFF_NO_PULL_REQUEST, 409, and nothing is applied, so the completion at
-//     the same commit is applied once the pull request is open. When the record holds the pull
-//     request closed without merging, the refusal names it: the close told the architect, which
-//     decides the phase.
+//     the same commit is applied once the pull request is open at it. When the record holds the
+//     pull request closed without merging, the refusal names it: the close told the architect,
+//     which decides the phase.
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one.
+//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
+//     so the workflow moves the issue on it only on a pull request the record holds open at its
+//     commit, or merged, and holds it otherwise until a pull request event records one open at
+//     its commit (workflow's heldImplementationReady).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
 // not linger and whose handoff record is not the one the implementer named for its previous phase
-// (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
-// count as handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
+// (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
+// answer, and whether it goes on with GitHub unread. Its mint and its read count as
+// handoffPullRequestCaller's (githubrate.WithCaller).
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, commit, eventID string) (goesOn, unread bool) {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return false
+		return false, false
 	}
 	if applied[eventID] {
-		return true
+		return true, false
 	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return false
+		return false, false
 	}
 	branch := claim.IssueBranch(issue.Key)
-	logUnread := func(err error) {
+	goesOnUnread := func(err error) (bool, bool) {
 		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
 		}
 		s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
+		return true, true
 	}
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
 	if err != nil {
-		logUnread(err)
-		return true
+		return goesOnUnread(err)
 	}
 	// This read is GitHub's own, so it is minted for and addressed at the repository GitHub holds
 	// the recorded one under now (ghrepo.Renames.Serving, whose doc says why both halves are
@@ -689,8 +706,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
-		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
-		return true
+		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
 	// The owner this asks under is the resolved repository's, and it has to be: the read is the
@@ -703,8 +719,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// (githubrest.OpenPullRequestOn).
 	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
 	if err != nil {
-		logUnread(err)
-		return true
+		return goesOnUnread(err)
 	}
 	if !found {
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
@@ -712,25 +727,36 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true
+			return true, false
 		}
 		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
-		return false
+		return false, false
+	}
+	if pull.Head.SHA != commit {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
+			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
+				"If %s holds %s, stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write the handoff record with `head` set to %s, and complete again. "+
+				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there.",
+			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, branch, pull.Head.SHA, commit, issue.Key))
+		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return true
+		return true, false
 	}
+	// The completion that follows in this request decides the issue, so the opened its read
+	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
+	// completion (intake.PullRequestOpened.ForCompletion).
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
-		return false
+		return false, false
 	}
-	return true
+	return true, false
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which

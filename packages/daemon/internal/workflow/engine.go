@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,6 +62,12 @@ type Config struct {
 	// one spelling of the project and a wake can file no row under another. Nil, as in every
 	// engine built without the pod tables, wakes nothing and records no listener report.
 	Pods Pods
+	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
+	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
+	// until their fact commits. The status repair asks it, and never waits on it, since it runs
+	// under the fact lock those acts' facts wait for (correctStatuses). Nil, as in every engine a
+	// test builds without one, has no acceptance under way.
+	IssueLocks *issuelock.Locks
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
@@ -459,9 +466,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
 	// in or none (dispatch://INFRA-3320, R1), so this, which queues the pending-basis seed of each
 	// step its event is a cue for, runs before the record's own fences and before an unrecorded
-	// issue's return.
-	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
+	// issue's return. The event of a sign_off's own retro write is no cue (signOffWriteAhead).
+	if !signOffWriteAhead(issue, fact) {
+		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
@@ -580,6 +589,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// wrote, applied ahead of events the consumer has not delivered, so it is a move whatever the
 	// record last saw Dispatch show.
 	if fact.Status == issue.DispatchStatus && !fact.StatusMove {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	// The event of a close_root's own done write, which reaches Dispatch before the close's fact,
+	// leaves nothing while the record holds the issue in the workflow (closeRootWriteAhead): the
+	// observation is recorded with the status kept (keepStatus), which stops admission at its
+	// sequence fence, and the fact decides the close, taken or with the route writing the status
+	// back.
+	if closeRootWriteAhead(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
@@ -1360,8 +1377,18 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	case phase.Planning:
 		return intake.Result{}, e.transition(ctx, tx, *issue, TriggerPlannerCompleted, "", row, pr, "")
 	case phase.Implementing:
+		// A completion the route applied with GitHub unread has only the record to say where its
+		// pull request stands, so a record holding that pull request open at another head than
+		// the completion's commit holds the completion, as no pull request does, until a pull
+		// request event brings the head to that commit (heldImplementationReady), and the
+		// architect is told why it waits (tellPullRequestAtAnotherHead). A completion the route
+		// read GitHub for found its pull request open at its commit, which the record's head can
+		// lag, and moves on the record as it stands.
 		if pr == nil {
 			return intake.Result{}, nil
+		}
+		if fact.GitHubUnread && pr.State == record.PullRequestOpen && pr.HeadSHA != row.HandoffCommit {
+			return intake.Result{}, e.tellPullRequestAtAnotherHead(ctx, tx, *issue, row, *pr)
 		}
 		return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, pr)
 	case phase.Testing:
@@ -1642,7 +1669,7 @@ func WorkerDied(issue string, role claim.Role, at phase.Phase, failure *record.N
 
 // WorkerDiedNotWorking is the worker-died notice of a role whose claim failed while issue works a
 // phase the role does not work (claimFailed): the notice WorkerDied builds, with the phase the
-// issue works (Working) and that the failure holds nothing (NothingHeld), the fact main's notice
+// issue works (Working) and that the failure holds nothing (NothingHeld), the fact an earlier release's notice
 // gave ("; nothing is held"), which dispatch://INFRA-2009's R5 keeps. That the phase runs on and
 // nothing waits on the architect's retry_or_escalate is the architect's prompt's reading
 // (go/architect-common.md).
@@ -1664,7 +1691,7 @@ func HeldFailureNotice(issue string, role claim.Role, from phase.Phase, failure 
 // its account of the start each whole and on one line with every character kept (lineEscaped),
 // each line break and each backslash written as Go writes it in a string, so two texts never read
 // alike, a blank line stays in its place, and a reader that unescapes the value gets the text as
-// it came, as main carried it whole. The account of a death ends in a tail of the role's log over
+// it came, as an earlier release carried it whole. The account of a death ends in a tail of the role's log over
 // many lines, a sentence of refused turns holds the provider's message, and a start's account can
 // run over lines too, so as they came each would be a value over several lines, which the card
 // that shows the notice can write only with an escaped new line. It is a copy where any of the
@@ -1800,7 +1827,7 @@ func oneBoundedLine(text string) (string, bool) {
 // writes it in a string (escapedInLine), `\n` for a line feed, `\u2028` for the line separator and
 // `\\` for a backslash, and every other byte as it was. The backslash is written so too because a
 // name a role chose may hold one followed by an `n`, which would otherwise read as the line feed
-// of another name (main wrote each such name with %q, which tells the two apart). Text that holds
+// of another name (an earlier release wrote each such name with %q, which tells the two apart). Text that holds
 // neither is returned as it is.
 func lineEscaped(text string) string {
 	at := strings.IndexFunc(text, escapedInLine)
@@ -2199,10 +2226,13 @@ func ClaimWriteRefusedNotice(issue string, fact intake.ClaimWriteRefused) texts.
 // The report's cause chooses the record's cause and the pod's reading it names: the kernel's
 // (texts.KillKernel) for shimwire.MemoryKillCauseKernel, a command of the role's; the kernel's for
 // one of the processes that run the role's session (texts.KillKernelProtected) for
-// shimwire.MemoryKillCauseKernelProtected, each beside the pod's memory counter; and the guard's
+// shimwire.MemoryKillCauseKernelProtected, each beside the pod's memory counter; the guard's of the
+// role's own agent (texts.KillGuardAgent) for shimwire.MemoryKillCauseGuardAgent; and the guard's
 // (texts.KillGuard) for shimwire.MemoryKillCauseGuard, the only other cause the launcher session
-// lets through (shimwire.LauncherMemoryKill.Validate), beside the pod's anonymous memory reading.
-// The line logged names the cause.
+// lets through (shimwire.LauncherMemoryKill.Validate), each of the guard's two beside the pod's
+// anonymous memory reading. The line logged names the cause. The message is all this handler
+// does: the agent's end ends the role's generation, and the role starts again in its own session
+// through that generation's exit (supervise's died), as for any exit of a role's process.
 //
 // An issue the daemon does not record has no role of the workflow's to tell, so the fact is
 // logged and dropped.
@@ -2224,6 +2254,8 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 		told = "workflow: the role whose process the pod's kernel stopped is told why"
 	case texts.KillKernelProtected:
 		told = "workflow: the role whose session's own process the pod's kernel stopped is told why"
+	case texts.KillGuardAgent:
+		told = "workflow: the role whose agent the memory guard stopped is told why"
 	}
 	slot, _ := fact.Token.Slot()
 	reader := claim.Role(slot)
@@ -2244,7 +2276,7 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 // (printable), its pid, how much it held, and the pod's memory against its
 // limit: the anonymous memory reading for the guard, the memory counter for the kernel
 // (memoryKillCause). The sizes are binary units a reader can compare at a glance (binarySize).
-// Every cause says where heavy work runs (texts.MemoryKillHeavyWork), as main's note ended every
+// Every cause says where heavy work runs (texts.MemoryKillHeavyWork), as an earlier release's note ended every
 // cause with it and dispatch://INFRA-3557's W4 has the guard's note say it.
 func MemoryKillMessage(issue string, report shimwire.LauncherMemoryKill) texts.MemoryKillRecord {
 	cause, pod := memoryKillCause(report)
@@ -2257,15 +2289,19 @@ func MemoryKillMessage(issue string, report shimwire.LauncherMemoryKill) texts.M
 // memory reading that cause names in bytes: the kernel's (texts.KillKernel) for
 // shimwire.MemoryKillCauseKernel, a command, and the kernel's for one of the processes that run
 // the session (texts.KillKernelProtected) for shimwire.MemoryKillCauseKernelProtected, each with
-// the pod's memory counter; and the guard's (texts.KillGuard) for shimwire.MemoryKillCauseGuard,
-// the only other cause the launcher session lets through (shimwire.LauncherMemoryKill.Validate),
-// with the pod's anonymous memory reading.
+// the pod's memory counter; the guard's of the role's own agent (texts.KillGuardAgent) for
+// shimwire.MemoryKillCauseGuardAgent; and the guard's (texts.KillGuard) for
+// shimwire.MemoryKillCauseGuard, the only other cause the launcher session lets through
+// (shimwire.LauncherMemoryKill.Validate), each of the guard's two with the pod's anonymous memory
+// reading.
 func memoryKillCause(report shimwire.LauncherMemoryKill) (string, uint64) {
 	switch report.Cause {
 	case shimwire.MemoryKillCauseKernel:
 		return texts.KillKernel, report.CounterBytes
 	case shimwire.MemoryKillCauseKernelProtected:
 		return texts.KillKernelProtected, report.CounterBytes
+	case shimwire.MemoryKillCauseGuardAgent:
+		return texts.KillGuardAgent, report.ReadingBytes
 	}
 	return texts.KillGuard, report.ReadingBytes
 }
@@ -2280,10 +2316,12 @@ func memoryKillCause(report shimwire.LauncherMemoryKill) (string, uint64) {
 //
 // The report's cause chooses the notice's cause and the pod's reading it names, as
 // memoryGuardKill's does (memoryKillCause). The controller's pod in gVisor runs the guard, whose
-// reports carry no cause; the controller's pod in a microVM runs the guest watch over the
-// launcher's controllerClassifier in its place, and reports the kernel's kills with their causes,
-// where the daemon's acknowledgement carried KernelKills (runtime/sandbox's launcherHelloAck sets
-// it on the controller's). So texts.KillKernel answers shimwire.MemoryKillCauseKernel, a command
+// reports carry no cause: the daemon's acknowledgement to the controller's launcher carries no
+// AgentKills, so its guard ends no agent (shimwire.MemoryKillCauseGuardAgent). The controller's
+// pod in a microVM runs the guest watch over the launcher's controllerClassifier in its place, and
+// reports the kernel's kills with their causes, where the daemon's acknowledgement carried
+// KernelKills (runtime/sandbox's launcherHelloAck sets it on the controller's). So
+// texts.KillKernel answers shimwire.MemoryKillCauseKernel, a command
 // of the controller's; texts.KillKernelProtected answers shimwire.MemoryKillCauseKernelProtected,
 // one of the processes that run the controller's session; and texts.KillGuard answers
 // shimwire.MemoryKillCauseGuard. The line logged names the cause.
@@ -2337,9 +2375,9 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 // cause names (memoryKillCause), the process by its executable as the launcher sent it, with every
 // character that does not print written as its Go escape (printable) and none
 // of its arguments, its pid, how much it held and the pod's limit, each size in binary units
-// (binarySize), as MemoryKillMessage writes them for a role. It names no role: main's notice named
+// (binarySize), as MemoryKillMessage writes them for a role. It names no role: an earlier release's notice named
 // `role: controller`, the role of its one reader on every cause, which the controller's card would
-// print (texts.MemoryGuardKillRecord). What main's notice said beside them, which differs by cause,
+// print (texts.MemoryGuardKillRecord). What that release's notice said beside them, which differs by cause,
 // is the controller's prompt's (roles/controller-root.md).
 func ControllerMemoryGuardKillNotice(project string, report shimwire.LauncherMemoryKill) texts.MemoryGuardKillRecord {
 	cause, pod := memoryKillCause(report)
@@ -2806,6 +2844,16 @@ func endChildrenFirst(hold string) string {
 // ending a child as a field of their own (ChildrenFirstNotice, awaitingChildrenNotice).
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
+// otherProjectChild is what each refusal that tells a parent's architect to release and run each
+// open Dispatch child says of a child of another project, which counts as an open child of the
+// parent though no act of the parent's tree moves it: the sign-off's and the close's refusals over
+// an open Dispatch child (childrenAcceptedAfter, acceptanceHolds) and the WAITING_ON_CHILDREN
+// refusal (waitingRefusal). The notices that name a parent's open children, the children-first,
+// the awaiting-children, the retro-held and the review-cap's pr-blocked, carry no such sentence:
+// the architect's prompt says it (go/architect-common.md).
+const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+	"once it has the legion label, and its own architect or a person moves it."
+
 // The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
 // holds (dispatch://INFRA-3320, R8).
@@ -2861,7 +2909,7 @@ const (
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released."
+	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 
@@ -2919,7 +2967,7 @@ var acceptanceHolds = map[string]holdTexts{
 		holding: openChildHolding,
 		refusals: map[architectAct]string{
 			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + ownTreeChildMover + " " + endChildrenFirst("close"),
+			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 		},
 		childRules: true,
 	},
@@ -3008,7 +3056,7 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
 // all, which is what the guard on every phase start reads (childrenHolding).
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
-	mirrored, err := e.store.DispatchChildren(ctx, tx, e.cfg.Project, []string{issue.Key})
+	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
 	}
@@ -3057,32 +3105,19 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // it together, so it is accepted after them, before the admission pass that would move it. A
 // parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
 // on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
+// The judgement is SignOffRefusal's, which the sign_off route asks first in a read-only
+// transaction of its own, before it writes anything in Dispatch.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if issue.Phase == phase.AwaitingChildren {
-		w, err := e.walk(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.waitingRefusal(ctx, tx, *issue, w, actSignOff, claim.RoleArchitect)
-	}
-	if issue.Phase != phase.Accepting {
-		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)), nil
-	}
-	held, err := e.acceptanceHeld(ctx, tx, *issue)
-	if err != nil {
-		return intake.Result{}, err
+	if refusal, err := e.signOffRefusal(ctx, tx, *issue); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	w, err := e.walk(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
-	}
-	if held.code != "" {
-		refusal, _ := held.refusal(actSignOff, issue.Key, heldAcceptanceBack(w))
-		return refusal, nil
 	}
 	accepted, err := acceptedRoleOn(*issue, w)
 	if err != nil {
@@ -3095,6 +3130,16 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	// A sign-off that accepts the issue is taken, so the acceptance its route sent is recorded: the
+	// set-back of retro the route queued before its write, and any session's set-back of a retro,
+	// which the acceptance now stands for, are dropped in this transaction (the API's queueSetBack),
+	// so no release, an earlier one after a rollback included, writes them. A sign-off its plan moves
+	// to a later step accepts nothing and keeps them: a session's retro is still set back.
+	if signOffAccepts(*issue, w, pr) {
+		if err := e.store.DropSetBacksOver(ctx, tx, issue.Key, PhaseStatus(phase.Retro)); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, "", report, pr, "")
 }
@@ -3111,6 +3156,83 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
 
+// SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
+// issue now, nil where the sign-off is taken: the fences every architect's request meets
+// (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
+// then every hold of signOff, read and never written, so the sign_off route judges a sign-off in a
+// read-only transaction before it writes anything in Dispatch, and the fact judges it again in its
+// own. accepts says whether the sign-off accepts the issue (signOffAccepts): only such a sign-off
+// writes retro in Dispatch ahead of its fact, and one its plan moves to a later step writes nothing
+// ahead, since its transition's status row writes that step's status. An issue the daemon does not
+// record is refused nothing and answers accepts, for the fact's handler to decide.
+func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return nil, err == nil, err
+	}
+	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return refusal, false, err
+	}
+	if refusal, err := e.signOffRefusal(ctx, tx, *issue); err != nil || refusal != nil {
+		return refusal, false, err
+	}
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil {
+		return nil, false, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, signOffAccepts(*issue, w, pr), nil
+}
+
+// signOffAccepts says whether the sign-off of issue moves it into a phase that shows retro, the
+// acceptance's status (PhaseStatus), by the row of w, the issue's walk, that transition takes,
+// read with the snapshot transition reads it with (transitionSnapshot) and pr, the issue's
+// pull-request row the caller read. A plan can put the owner's acceptance before a tester's or a
+// reviewer's step (plan's validate), and the sign-off then moves the issue to that step, which the
+// daemon records as no acceptance.
+func signOffAccepts(issue record.Issue, w Walk, pr *record.PullRequest) bool {
+	row, ok := w.row(issue.Phase, TriggerSignOff, "", transitionSnapshot(issue, pr))
+	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
+}
+
+// transitionSnapshot is the snapshot a transition of issue looks its walk's row up with, pr the
+// issue's pull-request row: the one builder transition and signOffAccepts share, so the judgement
+// of whether a sign-off accepts reads the row the transition takes.
+func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
+	return Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
+}
+
+// signOffRefusal is SignOffRefusal of issue as the caller read it.
+func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue) (*intake.Refusal, error) {
+	if issue.Phase == phase.AwaitingChildren {
+		w, err := e.walk(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		result, err := e.waitingRefusal(ctx, tx, issue, w, actSignOff, claim.RoleArchitect)
+		return result.Refusal, err
+	}
+	if issue.Phase != phase.Accepting {
+		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
+	}
+	held, err := e.acceptanceHeld(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if held.code == "" {
+		return nil, nil
+	}
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	refusal, _ := held.refusal(actSignOff, issue.Key, heldAcceptanceBack(w))
+	return refusal.Refusal, nil
+}
+
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
 	// The row comes from the table of the issue's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk).
@@ -3121,7 +3243,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// ended is the role whose step this move ends (record.Issue.WorkerAt), read once on the issue
 	// before the move.
 	ended := issue.WorkerAt(issue.Phase)
-	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
+	snapshot := transitionSnapshot(issue, pr)
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	if !ok {
 		return nil
@@ -3492,7 +3614,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 // (decision 9 of the plan), and the handoff commit), and whole where it names none.
 //
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
-// kind the architect's prompt routes on, says that it is that move (moved_back: true), as main's
+// kind the architect's prompt routes on, says that it is that move (moved_back: true), as an earlier release's
 // "moved back to <to> by the <role>" did whatever the words, and carries in reason the words the
 // role that moved it gave, whole, by that role at now: Dispatch's own bound already holds them,
 // since the move posts them on the issue (backwardReasonRefusal). The handoff row a move writes is
@@ -3641,8 +3763,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // role's own token (record.SuperviseClaimNamed); a row of a role's own claim, and a row of a role
 // whose worker claim is no stored claim, name the role alone, and a reader of a row's claim reads
 // such a row as the role's own claim (record.SuperviseRequest.ClaimOf). So with no plan that names
-// a key no row carries a claim. The executor at this head reads the role alone and stops that
-// role's own token (the daemon's outbox), not the claim a row names.
+// a key no row carries a claim. The executor acts on the claim each row stands for (the daemon's
+// outbox, by ClaimOf), so a row that names a stored claim reaches that claim.
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {

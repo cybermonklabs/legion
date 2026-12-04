@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's cap message, which recordRound posts on the issue and puts in the pr-blocked notice's
+// An earlier release's cap message, which recordRound posts on the issue and puts in the pr-blocked notice's
 // reason (workflow/review.go, recordRound), names both counts on every cap it tells,
 // none excused included: "Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds
 // not counted." dispatch://INFRA-1442's R5 (approved at version 15, done, and main holds it) has

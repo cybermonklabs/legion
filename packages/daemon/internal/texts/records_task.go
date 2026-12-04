@@ -248,7 +248,7 @@ type PhaseResumeRecord struct {
 // verdict reports that approval current for (CurrentFor), which is the version the gate stands
 // at: below DocumentVersion while a newer version owes its digest (dispatch://INFRA-6065 R3). A
 // step with no gate, as a question asked before any step of the gate
-// was registered has, names no gate state: GateOpen is nil, as main's resume wrote no gate
+// was registered has, names no gate state: GateOpen is nil, as an earlier release's resume wrote no gate
 // sentence for it, and so is GateArmed, but on an approval (ActApproved). An approval of such a
 // step names GateArmed all the same; the root architect's prompt (go/architect-root.md) says what
 // GateArmed means for whether a person approved. A document an approval, a changes request or a
@@ -327,7 +327,7 @@ const (
 // dispatch://INFRA-4533's R1 has every look's task state: a requirement of the issue that only the
 // deploy can show and that a look observes as not met is a fail, on every look, the last among them
 // (CheckLookRecord.NotMetRequirement); one that is still unobserved at the last look is a fail too,
-// which every look states, as main's task said it on every look ("or still unobserved when no look
+// which every look states, as an earlier release's task said it on every look ("or still unobserved when no look
 // follows this one ... is a defect") and as INFRA-4533's R3 holds it for each look before the last
 // (CheckLookRecord.UnobservedRequirement); the last look's pending is only for an issue with no
 // such requirement (CheckLookRecord.Pending); and a last look that nobody reported gives no verdict,

@@ -279,7 +279,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		"existingCluster", "existingDatabaseInstance", "existingNamespace", "formerOrigins",
 		"frontDoorPdbMinAvailable", "frontDoorReplicas", "frontDoorToolsImage", "hostname", "iapAudience",
 		"legionStatusScope", "listenerPdbMinAvailable", "listenerReplicas", "loadBalancerSourceRanges",
-		"mergeWindowImage", "namespace", "natsAudience", "natsInCluster", "natsReplicas",
+		"mergeWindowImage", "mergeWindowRepos", "namespace", "natsAudience", "natsInCluster", "natsReplicas",
 		"natsSeedGrantsByUid", "natsSeedSecret", "natsUrl", "networkEndpointGroupName", "oidcAudience",
 		"oidcIssuer", "outsideOrigin", "parentStatusRule", "pprofPort", "preStopSeconds",
 		"priorityClassName", "projectOwnerFallback", "proxyCpu", "proxyEphemeralStorage", "proxyMemory",

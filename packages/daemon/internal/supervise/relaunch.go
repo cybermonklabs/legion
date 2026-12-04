@@ -46,7 +46,7 @@ func RelaunchNote(issue string, ended EndedWork, task bool) texts.RelaunchNoteRe
 //     flight were never answered, and the subagents and background jobs of that turn are gone,
 //     whatever report the record holds, for the reason reported gives below;
 //   - process_background_work: every subagent and background job started in the process is gone
-//     (texts.ProcessBackgroundWorkGone), said where main's note said it: where no report speaks of
+//     (texts.ProcessBackgroundWorkGone), said where an earlier release's note said it: where no report speaks of
 //     the process's last turn (reported, below), for a process in no turn, and for a turn cut off
 //     whose record names no work that stopped (no stopped, no background). A report, or a turn cut
 //     off whose record names what stopped, says no more of the process's work than the record
@@ -197,7 +197,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // queued here would make the start procedure wait behind a note; the start message is a delivery,
 // which carries the note in front of it instead. A claim whose fresh session has not yet told the
 // session it abandoned (Claim.Abandoned) is given one as any other is: a record that tells here is
-// one of the fresh session's own processes (forgetSession), and the delivery carries the
+// one of the fresh session's own processes (forgetStored), and the delivery carries the
 // abandoned session's note and then the record's (Delivery.message).
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork

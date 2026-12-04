@@ -13,10 +13,10 @@ import (
 // finished, since no worker runs there and the architect's sign-off is the next act (the
 // architect's ruling: dispatch://INFRA-3686/comment/e6303092-ce07-478f-b717-ba1b45cc47aa).
 //
-// Main writes a phase-finished row with no `to` (workflow's noticeFor: role, phase,
+// An earlier release writes a phase-finished row with no `to` (workflow's noticeFor: role, phase,
 // summary and verdict, and for a worker's own move back a reason "moved back to <phase> by the
-// <role>: ..."), and main already lets an owner's plan put acceptance:owner right after the
-// implementer or the tester. So a row main queued for such a move, still undelivered when this
+// <role>: ..."), and already lets an owner's plan put acceptance:owner right after the implementer
+// or the tester. So a row an earlier release queued for such a move, still undelivered when this
 // release starts (its architect's pod released, the row held for its next session), is delivered by
 // this release. The head reads the urgency from the row's variant alone (noticeUrgency), and a
 // tester's, an implementer's or a merger's row that names no `to` reads low: no delivery wake, so
@@ -26,7 +26,7 @@ import (
 // accepting, where those rows left it.
 //
 // The first case, the row this release writes for the same move (it names `to: accepting`), is the
-// control: it wakes the architect at the head, where the rows main wrote do not.
+// control: it wakes the architect at the head, where the rows an earlier release wrote do not.
 func TestAPhaseFinishedRowAnEarlierReleaseQueuedForAMoveIntoAcceptingWakesTheArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -36,11 +36,11 @@ func TestAPhaseFinishedRowAnEarlierReleaseQueuedForAMoveIntoAcceptingWakesTheArc
 		{name: "this release's row of a tester's pass into accepting",
 			notice: record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Issue: urgencyIssue, To: phase.Accepting,
 				Summary: "Every check passed.", Verdict: "pass"}},
-		{name: "main's row of a tester's pass into accepting",
+		{name: "an earlier release's row of a tester's pass into accepting",
 			notice: record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Every check passed.", Verdict: "pass"}},
-		{name: "main's row of an implementer's completion into accepting",
+		{name: "an earlier release's row of an implementer's completion into accepting",
 			notice: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing, Summary: "Built it."}},
-		{name: "main's row of a merger's move back into accepting",
+		{name: "an earlier release's row of a merger's move back into accepting",
 			notice: record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging,
 				Reason: "moved back to accepting by the merger: the approval is for another head"}},
 	} {

@@ -2339,6 +2339,216 @@
       "quote": "Before you act on any of that session's work, read the daemon's state with `read_state` and the Dispatch records your start procedure reads."
     },
     {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
       "kind": "out-of-memory-note",
       "sentence": "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.",
       "reader": "planner",
@@ -2809,17 +3019,17 @@
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. ",
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "Tell the implementer with `envoy_publish` to the topic the notice names (`topic`), the role topic of the claim that works the implementer's step, to open the pull request from that branch."
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. ",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "Once it is open, the daemon records it and moves the issue to the task's next step."
+      "quote": "Once the pull request is open at the commit the completion reports, the daemon records it and moves the issue to the task's next step."
     },
     {
       "kind": "pull-request-missing",
@@ -2827,6 +3037,34 @@
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "When the work should not go on, decide the issue's phase as for a `pr-closed-unmerged` notice."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A notice that names the pull request (`pull_request`) open at another head (`head`) is the same wait: the daemon moves the issue on only on a pull request at the commit the completion reports."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Pass the implementer, on that topic, the way on for the two heads it names: where `head` holds the handoff commit, stand on that head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/<issue>@origin`) and complete there with a handoff record whose `head` names it"
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "where the handoff commit is newer, GitHub did not move the pull request onto the push, so carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), push it and complete at that new commit, the new `@-`, with a handoff record that names it."
+    },
+    {
+      "kind": "pull-request-missing",
+      "sentence": "The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Once the pull request is open at the commit the completion reports, the daemon records it and moves the issue to the task's next step."
     },
     {
       "kind": "message-refused",
@@ -3884,6 +4122,118 @@
       "reader": "controller",
       "file": "roles/controller-root.md",
       "quote": "`awaits_person: true` means that the root waits on a person, and the daemon queues the next start of its architect when that wait is answered."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon removes such a pod when it has had no activity for `idle_minutes` minutes, but not while the operator or you hold a claim of it."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Resume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "Resume or stop that claim: then the daemon replaces or removes the pod, and the waiting roles start in a new pod."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The start of %s waits until an operator acts.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "the start of the waiting role waits until an operator acts."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The disk of that pod can hold work that a role did not push.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The disk of that pod can hold work that a role did not push, so do not delete the pod, and ask nobody to delete it."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The daemon keeps the pod and opens no update round for %s while that read stands.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon keeps the pod and opens no update round for the waiting roles while that read stands."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The wait ends when a role of %s starts or runs a turn, or when the pod goes.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `holds: unpushed-work`, the wait ends when a role of the issue starts or runs a turn, or when the pod goes"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Have a role push that work first.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "have a role push that work first."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `holds: workspace-unread`, the wait ends one hour after that read (`retry_after`), or before that when a role of the issue starts or runs a turn, or when the pod goes."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "then the daemon opens the update round of the pod once the wait ends, and the round asks each role to push and replaces the pod only if its read finds no such work"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "You can also ask for an update round of the pod now.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "you can also ask for an update round of the pod now, with `replace_pod`."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "`round_opens: false` says that no role runs in the pod, so the daemon opens no update round for it: then the idle release reads the workspace again before it releases the pod"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon keeps the pod and opens no update round for it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon keeps the pod and opens no update round for the waiting roles while that read stands."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon keeps the pod and opens no update round for it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "`round_opens: false` says that no role runs in the pod, so the daemon opens no update round for it"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Then the idle release reads the workspace again before it releases the pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "then the idle release reads the workspace again before it releases the pod"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "If no role of %s runs, start one in this pod, for example with `legion claims resume`.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "if no role of the issue runs, start one in this pod, for example with `legion claims resume`."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "You are told this once.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "You are told each of these waits once."
     },
     {
       "kind": "memory-guard-kill",
@@ -5788,6 +6138,216 @@
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "With `cause: kernel` or `cause: kernel-protected`, `pod_memory` is the pod's memory counter when the kernel stopped the process."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
     },
     {
       "kind": "hook-prompt",
@@ -10275,6 +10835,34 @@
       "reader": "controller",
       "file": "roles/controller-root.md",
       "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "children-first",
+      "sentence": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it."
+    },
+    {
+      "kind": "awaiting-children",
+      "sentence": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it."
+    },
+    {
+      "kind": "retro-held",
+      "sentence": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it."
+    },
+    {
+      "kind": "pr-blocked",
+      "sentence": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it."
     }
   ]
 }

@@ -15,7 +15,7 @@ import (
 // says that two reads found the head conflicting", "When a merge-forward message says instead that
 // the implementer is asked to merge the base forward ... wait for the message that names the new
 // head". Indirect speech names facts, not words (the architect's ruling): each fact that
-// line says a merge-forward message gives is a field of the record the merger receives, as main's
+// line says a merge-forward message gives is a field of the record the merger receives, as an earlier release's
 // messages gave it ("conflicts with its base branch %s, and a second read of GitHub confirmed it";
 // "The implementer is asked to merge %s forward"; "the new head is %s"). texts.Entries lists the
 // merger among the readers of merge-forward-ask, merge-forward-hold and merge-forward-landed.

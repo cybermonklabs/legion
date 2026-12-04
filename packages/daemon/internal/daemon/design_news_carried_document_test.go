@@ -18,17 +18,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A carried root whose gate rows record no document issue: rows a daemon on main wrote, which the
-// migration's backfill leaves null where the store holds no registration of the document (the old
-// root's re-admission cleared its rows before the upgrade), and which a carry main made during a
-// rollback leaves null whether or not it does. The architect-start task and the catch-up name such
-// a row's document by the rule of workflow's stepDocuments: the old root's where the store holds
-// its registration, else Dispatch at the send, else the bare artifact reference, and never a wrong
-// issue. The design-news record of an approved version of that tree, sent to the carried root's
-// implementer through the daemon's own send (workflowRuntime.designNews), names each item's
-// document and the gate's document by record.DesignGate.DocumentOf, the carried root's own
-// document for such a row, a document no person approves. INFRA-3686's R2 ("a dispatch:// link for
-// each Dispatch item") and R8 (the carried-gate facts).
+// A carried root whose gate rows record no document issue: rows an earlier release's daemon wrote,
+// which the migration's backfill leaves null where the store holds no registration of the document
+// (the old root's re-admission cleared its rows before the upgrade), and which a carry an earlier
+// release made during a rollback leaves null whether or not it does. The architect-start task and
+// the catch-up name such a row's document by the rule of workflow's stepDocuments: the old root's
+// where the store holds its registration, else Dispatch at the send, else the bare artifact
+// reference, and never a wrong issue. The design-news record of an approved version of that tree,
+// sent to the carried root's implementer through the daemon's own send
+// (workflowRuntime.designNews), names each item's document and the gate's document by
+// record.DesignGate.DocumentOf, the carried root's own document for such a row, a document no
+// person approves. INFRA-3686's R2 ("a dispatch:// link for each Dispatch item") and R8 (the
+// carried-gate facts).
 func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
 	t.Parallel()
 	const (

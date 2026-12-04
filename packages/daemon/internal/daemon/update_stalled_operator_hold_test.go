@@ -13,7 +13,7 @@ import (
 
 // R2 of dispatch://INFRA-3686: the fields are those "the state that the reader acts on that its
 // event has", and R3: "A list in a daemon text names each item its reader acts on, such as ... the
-// claims an `update-stalled` names". Main's notice of an operator's hold named the claims the
+// claims an `update-stalled` names". An earlier release's notice of an operator's hold named the claims the
 // operator suspended ("An operator suspended tester (suspended). The daemon does not replace the
 // pod until the operator resumes each of them.", podupdate.go's operatorHoldReason), which the
 // controller's finding ask passes to the operator. The notice's list names every claim with a

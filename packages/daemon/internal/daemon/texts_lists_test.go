@@ -49,7 +49,7 @@ import (
 //     and the 5 children not yet released whole, which are the 25 that are not done; the 35 done
 //     ones by key alone; and the 3 waiting in accepting for this architect's acceptance, in the
 //     catch-up's accepting list. The record has no reason (texts.CatchUpRecord): the accepting
-//     list is where main's reason named them.
+//     list is where an earlier release's reason named them.
 //   - The children-first notice names all 30 open children.
 //   - A tick names its held and blocked lists and its 30 silent workers whole.
 //   - The CI settlement, the review-stuck reason of a head GitHub will not merge, and the
@@ -488,6 +488,11 @@ var listRules = []listRule{
 	{kind: texts.TreeStalled, path: "members", rule: listWhole},
 	{kind: texts.TreeStalled, path: "members[].turns", rule: listWhole},
 	{kind: texts.TreeStalled, path: "decide", rule: listWhole},
+	// The roles whose start waits for the pod, and each claim whose held suspension keeps the pod,
+	// which the controller resumes or stops: of one issue they are few, and the daemon reads them
+	// whole (pods.IdleView, the start's own row), so the notice names each.
+	{kind: texts.PodWaitHeld, path: "waiting_roles", rule: listWhole},
+	{kind: texts.PodWaitHeld, path: "suspended", rule: listWhole},
 	// R8 keeps INFRA-1575's spec: the notice names at most 100 give-ups (record's giveUpNoticeNames)
 	// and counts them all.
 	{kind: texts.IntakeGaveUp, path: "giveUps", rule: listSource, count: "count"},

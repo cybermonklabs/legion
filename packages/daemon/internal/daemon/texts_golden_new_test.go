@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// newKinds adds the samples of the kinds main's texts joined the list as: the children-merged and
+// newKinds adds the samples of the kinds an earlier release's texts joined the list as: the children-merged and
 // resting-roots parts of a task, the notices of a parent's wait on its children, of a step's wait
 // on an ancestor's approval, of an undelivered hook prompt, of a pod kept or taken, of a claim
 // write the store refused and of the owner's acceptance (owner-step), and the role messages of a

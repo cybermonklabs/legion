@@ -519,7 +519,7 @@ func (r *retroLive) closedInRetro() {
 	r.walkTo(c, phase.Retro)
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
-	if testfield.Fields(retro.Message)["phase"] != "retro" {
+	if !isPhaseTask(retro.Message, phase.Retro) {
 		r.fail("%s's implementer was given %q in its retro, want the retro's task", c, firstLine(retro.Message))
 	}
 	session := r.d.claim(implementer.token).Session
@@ -561,9 +561,9 @@ func (r *retroLive) closedInRetro() {
 }
 
 // merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
-// while the issue is open, names the test root's architect as where a requirement it finds unmet
-// goes and says that one another open child carries is pending; the retro completes; the child closes
-// by its merge at merging, and no retro task follows that close.
+// while the issue is open, carries `phase: retro`, `findings_to` naming the test root's architect's
+// role topic, and no `closed` field; the retro completes; the child closes by its merge at merging,
+// and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -575,7 +575,7 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	if fields := testfield.Fields(retro.Message); fields["phase"] != "retro" || fields["findings_to"] != topic || fields["closed"] != "" {
+	if fields := testfield.Fields(retro.Message); !isPhaseTask(retro.Message, phase.Retro) || fields["findings_to"] != topic || fields["closed"] != "" {
 		r.fail("%s's retro task, while the issue is open, names phase %q, findings_to %q and closed %q, want the retro, %s as findings_to and no closed: %s",
 			c, fields["phase"], fields["findings_to"], fields["closed"], topic, firstLine(retro.Message))
 	}
@@ -1939,8 +1939,7 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 
 // retroTaskText says whether message is a retro's task, and, with closed, one after a close.
 func retroTaskText(message string, closed bool) bool {
-	fields := testfield.Fields(message)
-	return fields["phase"] == "retro" && (!closed || fields["closed"] == "true")
+	return isPhaseTask(message, phase.Retro) && (!closed || testfield.Fields(message)["closed"] == "true")
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and
@@ -2030,10 +2029,11 @@ func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 func (r *retroLive) requireR2(issue, tree, task string, owning ...*retroAgent) {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(tree, claim.RoleArchitect))
-	if fields := testfield.Fields(task); fields["findings_to"] != topic {
+	fields := testfield.Fields(task)
+	if fields["findings_to"] != topic {
 		r.fail("%s's retro task names findings_to %q, want the test root's architect's role topic %s: %s", issue, fields["findings_to"], topic, firstLine(task))
 	}
-	if fields := testfield.Fields(task); fields["phase"] != "retro" || fields["closed"] != "true" {
+	if !isPhaseTask(task, phase.Retro) || fields["closed"] != "true" {
 		r.fail("%s's retro task names phase %q and closed %q, want the retro of a closed issue: %s", issue, fields["phase"], fields["closed"], task)
 	}
 	for _, architect := range owning {

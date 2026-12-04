@@ -112,6 +112,59 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	}
 }
 
+// A role's agent that the launcher's memory guard stopped (cause guard-agent) is told to the role
+// whose connection reported it, as one memory-kill message at med with a cause of its own: the
+// agent's executable, its pid, its size and the pod's anonymous memory reading (not its memory
+// counter) against its limit, and where heavy work runs, which every cause says. Why the guard
+// stopped the agent, in words true at both places the guard does so, where the commands held less
+// than the floor and where the wait after a kill passed while flat commands held more; that its
+// turn and every process of the role ended with the agent; and what the daemon does next, the same
+// session started again with the task the turn was running sent again, as for one of the
+// processes that run the session that a microVM's kernel stopped, are the role's prompt's
+// (roles/mechanics/headless.md, go/architect-common.md), which never says the session goes on for
+// that cause. One report is of each place, and each is applied twice under its own id, as a report
+// a launcher sends again on its next connection is: the role is told of each once.
+func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedTestingIssue(t, pool, "LEGION-209")
+	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	agentKill := func(sequence uint64, pid int, size, reading uint64) shimwire.LauncherMemoryKill {
+		return shimwire.LauncherMemoryKill{Guard: "guard-9a1b", Sequence: sequence, PID: pid, Executable: "omp",
+			SizeBytes: size, ReadingBytes: reading, CounterBytes: 7 << 30, LimitBytes: 8 << 30,
+			At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC), Cause: shimwire.MemoryKillCauseGuardAgent}
+	}
+	agentTold := func(pid int, size, pod string) roleTold {
+		return toldMed(string(token), texts.MemoryKillRecord{RoleHead: texts.RoleHead{Kind: texts.MemoryKill, Issue: "LEGION-209"},
+			Cause: texts.KillGuardAgent, Process: "omp", PID: pid, Size: size, PodMemory: pod, Limit: "8.00 GiB",
+			HeavyWorkRuns: texts.MemoryKillHeavyWork})
+	}
+	var want []roleTold
+	for _, tc := range []struct {
+		name   string
+		report shimwire.LauncherMemoryKill
+		told   roleTold
+	}{
+		{"where the commands held less than the floor", agentKill(4, 4243, 5<<29, 25<<28), agentTold(4243, "2.50 GiB", "6.25 GiB")},
+		{"where the wait passed while flat commands held more", agentKill(5, 4250, 7<<29, 13<<29), agentTold(4250, "3.50 GiB", "6.50 GiB")},
+	} {
+		id := fmt.Sprintf("memory-guard-kill:%s:%d", tc.report.Guard, tc.report.Sequence)
+		for range 2 {
+			if _, err := intake.ApplyFact(t.Context(), pool, "launcher", id, intake.MemoryGuardKill{
+				Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: tc.report,
+			}, engine, admissionStub{}); err != nil {
+				t.Fatalf("%s: apply the kill: %v", tc.name, err)
+			}
+		}
+		want = append(want, tc.told)
+		assertRoleMessages(t, pool, "LEGION-209", want)
+	}
+	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 2 {
+		t.Fatalf("the outbox holds %d rows of LEGION-209, want one role message for each of the two kills", rows)
+	}
+}
+
 // A kill that names an issue the daemon does not record has no role of the workflow's to tell:
 // it queues nothing and says so in one line.
 func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *testing.T) {

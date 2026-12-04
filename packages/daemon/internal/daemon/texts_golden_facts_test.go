@@ -8,13 +8,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// goldenMainFacts is, for each kind, the facts its builder on main put in its text:
+// goldenMainFacts is, for each kind, the facts its builder in an earlier release put in its text:
 // each id, reference, version, commit, phase and gate state, with the builder each was read from
-// (file:function, under packages/daemon/internal/, as main had it). A sample
+// (file:function, under packages/daemon/internal/, as that release had it). A sample
 // of the kind must carry each with the value the test gave the builder (goldenFactsOf.problems); a
-// Dispatch item among them is a dispatch:// link. Where main named a pull request by its number
-// alone, the sample names it owner/name#n. A kind whose builder on main wrote no fact has a row
-// with no key, which says so. Every kind of the list has a row here or in goldenKept
+// Dispatch item among them is a dispatch:// link. Where that release named a pull request by its
+// number alone, the sample names it owner/name#n. A kind whose builder in that release wrote no
+// fact has a row with no key, which says so. Every kind of the list has a row here or in goldenKept
 // (TestEveryKindOnTheListStatesItsFields).
 var goldenMainFacts = []goldenFactsOf{
 	// Tasks.
@@ -127,7 +127,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"armed_for"}},
 	{kind: texts.PodWake, from: "workflow/wake.go:WakeTask (what stopped the session: an idle release or a project's pause)",
 		keys: []string{"stopped_by"}},
-	// main's start message is one fixed sentence, which R8 keeps word for word (goldenKept).
+	// The start message an earlier release sent is one fixed sentence, which R8 keeps word for word (goldenKept).
 	{kind: texts.ControllerStart, from: "daemon/controller.go:ControllerStartMessage (no fact: the one sentence of the start)"},
 	{kind: texts.DesignNews, from: "workflow/design_news.go:RenderNews (the tree; the issue a holder holds, or the tree's root for its architect)",
 		keys: []string{"issue", "tree"}},
@@ -171,23 +171,26 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.RelaunchNote, variants: []string{"plain-death"}, from: "supervise/endedwork.go:endDied, plain_cause.go:diskNote " +
 		"(the kind of a death told in plain words, which chose its note; the pod's test database counted)",
 		keys: []string{"death"}},
-	// main's note is one sentence, which R8 keeps word for word with the cause inside it (goldenKept).
+	// The note an earlier release sent is one sentence, which R8 keeps word for word with the cause inside it (goldenKept).
 	{kind: texts.CutTurnNote, from: "supervise/delivery.go:interruptedTask (no fact of its own: the cause is a part of the note's sentence)"},
 	{kind: texts.CutTurnNote, variants: []string{"cut-turn-plain-death"}, from: "supervise/endedwork.go:endDied, plain_cause.go:diskNote " +
 		"(the kind of a death told in plain words, which chose its note, in the cause the sentence names)",
 		keys: []string{"death"}},
 	{kind: texts.AbandonedSessionNote, from: "supervise/delivery.go:abandonedTask (the session, why)",
 		keys: []string{"session", "why"}},
-	{kind: texts.AbandonedSessionNote, variants: []string{"worker"}, from: "supervise/delivery.go:abandonedTask (the branch)",
+	{kind: texts.AbandonedSessionNote, variants: []string{"worker", "another-agent"}, from: "supervise/delivery.go:abandonedTask (the branch)",
 		keys: []string{"branch"}},
+	{kind: texts.AbandonedSessionNote, variants: []string{"another-agent"}, from: "supervise/delivery.go:abandonedTask, AbandonedSession.OfAnotherAgent " +
+		"(You are a new agent on this step. The session this claim ran before this one, <session>, was another agent's, of an earlier step)",
+		keys: []string{"of_another_agent"}},
 	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory"}, from: "supervise/delivery.go:outOfMemoryTask (OOMKilled)",
 		keys: []string{"reason"}},
-	// main's note behind a death whose cause names the memory limit is its guidance alone
+	// The note an earlier release sent behind a death whose cause names the memory limit is its guidance alone
 	// (supervise/delivery.go:outOfMemoryNote, outOfMemoryGuidance), which R8 keeps (goldenKept).
 	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory-limit"}, from: "supervise/delivery.go:outOfMemoryNote (no fact of its own: the guidance alone)"},
 	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:providerErrorCause (the HTTP status)",
 		keys: []string{"http_status"}},
-	// main's sentence of a task sent again names no value: it says the daemon read the process as
+	// The sentence an earlier release sent of a task sent again names no value: it says the daemon read the process as
 	// ended, and that the process did not end.
 	{kind: texts.SentAgainNote, from: "supervise/delivery.go:sentAgainTask (read wrongly as ended; the process did not end)",
 		keys: []string{"read_as", "process"}},
@@ -284,8 +287,11 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"root_issue"}},
 	{kind: texts.PRClosedUnmerged, from: "workflow/pullrequest.go:closed (the pull request, the phase)",
 		keys: []string{"issue", "pull_request", "phase"}},
-	{kind: texts.PullRequestMissing, from: "workflow/pullrequest.go:pullRequestMissing (the commit, the repository, the branch, the implementer's topic)",
+	{kind: texts.PullRequestMissing, variants: []string{"missing"}, from: "workflow/pullrequest.go:pullRequestMissing (the commit, the repository, the branch, the implementer's topic)",
 		keys: []string{"issue", "handoff_commit", "repo", "branch", "topic"}},
+	{kind: texts.PullRequestMissing, variants: []string{"at-another-head"},
+		from: "workflow/pullrequest.go:tellPullRequestAtAnotherHead (the commit, the pull request's number, repository and branch, the head it is open at, the implementer's topic)",
+		keys: []string{"issue", "handoff_commit", "pull_request", "repo", "branch", "head", "topic"}},
 	{kind: texts.MessageRefused, from: "daemon/outbox.go:messagePostRefused, statusWriteRefused",
 		keys: []string{"issue", "refused"}},
 	{kind: texts.MessageRefused, variants: []string{"message", "message-own"}, from: "daemon/outbox.go:messagePostRefused (its length)",
@@ -514,9 +520,28 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.ArchitectStalled, variants: []string{"slow-confirmed"}, from: "admit/architect_stall.go:architectSlowBeforeGate " +
 		"(when a turn of its architect first confirmed a task of phase entry <n>, and that entry)",
 		keys: []string{"since", "counted_from", "counted_from_event", "entry"}},
+	{kind: texts.PodWaitHeld, from: "daemon/idle.go:podWaitHeldWords, daemon/outbox.go:podWaitWithNoReleaseWords, podWaitDeclinedWords " +
+		"(<roles> of <KEY> cannot start, and what holds the pod: a held suspension, idle_minutes: 0, the work the last read found or its failure)",
+		keys: []string{"issue", "waiting_roles", "holds"}},
+	{kind: texts.PodWaitHeld, variants: []string{"suspension"}, from: "daemon/idle.go:podWaitHeldWords, heldSuspensions " +
+		"(The operator suspended <role> (<state>). The controller suspended <role> (<state>). The idle period in minutes.)",
+		keys: []string{"suspended[0].role", "suspended[0].state", "suspended[0].suspended_by", "suspended[1].role", "suspended[1].state",
+			"suspended[1].suspended_by", "idle_minutes"}},
+	{kind: texts.PodWaitHeld, variants: []string{"no-idle-release", "unpushed-work", "workspace-unread"},
+		from: "daemon/outbox.go:podWaitWithNoReleaseWords, podWaitDeclinedWords (The pod <pod> of <KEY>)", keys: []string{"pod"}},
+	{kind: texts.PodWaitHeld, variants: []string{"unpushed-work", "workspace-unread"}, from: "daemon/outbox.go:podWaitDeclinedWords " +
+		"(round: whether the daemon opens the update round of the pod, or no role runs in it and it opens none)", keys: []string{"round_opens"}},
+	{kind: texts.PodWaitHeld, variants: []string{"workspace-unread"}, from: "daemon/outbox.go:podWaitDeclinedWords " +
+		"(The wait ends one hour after that read)", keys: []string{"retry_after"}},
+	{kind: texts.PodWaitHeld, variants: []string{"no-idle-release", "workspace-unread"}, from: "daemon/outbox.go:podMade, podWaitWithNoReleaseWords, " +
+		"podWaitDeclinedWords, runtime.PodLack.Names (The pod <pod> of <KEY> was made before the deployment defined <role>, or without <role>, the role of its step)",
+		keys: []string{"lacks_role"}},
+	{kind: texts.PodWaitHeld, variants: []string{"unpushed-work", "workspace-unread"}, from: "daemon/outbox.go:podMade, podWaitWithNoReleaseWords, " +
+		"podWaitDeclinedWords, runtime.PodLack.Names (The pod <pod> of <KEY> was made without <slot>, the slot of the claim's agent)",
+		keys: []string{"lacks_slot"}},
 	{kind: texts.MemoryGuardKill, from: "workflow/engine.go:controllerMemoryGuardKill, controllerMemoryGuardNote, controllerKernelKillNote, " +
 		"controllerKernelProtectedKillNote (the process, its pid, its size, the pod's reading, the limit, under the project key; " +
-		"main's role: controller is the role of its one reader, which R4 keeps off its card)",
+		"the role: controller an earlier release's notice gave is the role of its one reader, which R4 keeps off its card)",
 		keys: []string{"issue", "cause", "process", "pid", "size", "pod_memory", "limit"}},
 	{kind: texts.ProjectPaused, from: "pause/pause.go:pausedNotice (the pause, who paused, when, why)",
 		keys: []string{"issue", "pause.id", "pause.by.kind", "pause.at", "pause.reason"}},
@@ -543,7 +568,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: goldenStatusKeys},
 	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, shownAs (each check run of the head GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
-	{kind: texts.MemoryKill, from: "workflow/engine.go:memoryGuardNote, kernelKillNote (the process, its pid)",
+	{kind: texts.MemoryKill, from: "workflow/engine.go:memoryGuardNote, kernelKillNote, guardAgentKillNote (the process, its pid)",
 		keys: []string{"issue", "cause", "process", "pid"}},
 	{kind: texts.MergeForwardAsk, variants: []string{"ask"}, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, the head, the base, the phase it stays in, why)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "phase", "why"}},
@@ -578,21 +603,21 @@ var goldenMainFacts = []goldenFactsOf{
 }
 
 // goldenStatusKeys is where a sample of a head's CI names the commit statuses that did not pass:
-// their count, and the first with its state. main's text names every status with its state; the
+// their count, and the first with its state. An earlier release's text names every status with its state; the
 // record names those in state failure or error and counts the others apart from the checks that
 // passed (passed_statuses beside passed).
 var goldenStatusKeys = []string{"not_passed_statuses#", "not_passed_statuses[0].context", "not_passed_statuses[0].state", "passed", "passed_statuses"}
 
 // goldenSkippedKeys is where a sample of a head's CI names the checks GitHub skipped
 // (dispatch://INFRA-4135's R1): their count, the first, and the field that says once that a
-// skipped check ran nothing on the head. main's text names each check by GitHub's
+// skipped check ran nothing on the head. An earlier release's text names each check by GitHub's
 // word, a skipped one skipped, and says once that a skipped check ran nothing on this head; the
 // record names the skipped checks in a list of their own, apart from the checks that did not pass
 // and from the count of those that passed, under the key skipped, and says the rest in a field of
 // its own (each_skipped_check: ran_nothing).
 var goldenSkippedKeys = []string{"skipped#", "skipped[0]", "each_skipped_check"}
 
-// goldenCutTurnNote is the cut-turn note of a task taken back, word for word as main's
+// goldenCutTurnNote is the cut-turn note of a task taken back, word for word as an earlier release's
 // interruptedTask wrote it (supervise/delivery.go and relaunch.go's relaunchSentence,
 // with a record of a turn and the task's turn cut off, no background work named and no report).
 func goldenCutTurnNote(cause string) string {
@@ -606,14 +631,14 @@ func goldenCutTurnNote(cause string) string {
 		"Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task."
 }
 
-// goldenControllerStart is the controller's start message as main wrote it
+// goldenControllerStart is the controller's start message as an earlier release wrote it
 // (daemon/controller.go:ControllerStartMessage).
 const goldenControllerStart = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
 
 // goldenKept is what R8 keeps of the daemon's texts, each with the prompt, skill or requirement that
 // keeps it. A sample of the kind lacks none of it (goldenKeptOf.problems).
 var goldenKept = []goldenKeptOf{
-	{kind: texts.CutTurnNote, what: "the cut-turn note of a task taken back, word for word as on main",
+	{kind: texts.CutTurnNote, what: "the cut-turn note of a task taken back, word for word as an earlier release sent it",
 		keptBy: "dispatch://INFRA-3353's R2",
 		lines:  func(want map[string]string) []string { return []string{goldenCutTurnNote(want["cause"])} }},
 	{kind: texts.ControllerStart, what: "the controller's start message, word for word",
@@ -705,12 +730,12 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "push_and_answer_again"}
 		}},
-	// The reviewer creates no commit and pushes nothing, so main's ask to it (supervise/table.go:
+	// The reviewer creates no commit and pushes nothing, so an earlier release's ask to it (supervise/table.go:
 	// UpdateTask and createsNoCommit: "1. You create no commit, so you push nothing.")
 	// gives no push instruction and asks no commit or push of what its background work made.
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the round's id, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
 		"that only the role's own push keeps its work, and what goes with the pod, with no push instruction to a role that creates no commit",
-		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
+		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys: []string{"round", "ends_at", "answer", "every_answer_brings_it_forward", "no_answer_delays_it", "kept_by_push_only",
 			"goes_with_pod", "restart", "next_task_held"},
 		values: func(want map[string]string) map[string]string {
@@ -719,14 +744,14 @@ var goldenKept = []goldenKeptOf{
 				"goes_with_pod": "turn,subagents,background_jobs,named_services,unpushed_work,test_database,caches", "restart": "same_session", "next_task_held": "true"}
 		}},
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the step of the reviewer's background work before it answers: let each subagent and each background job finish, or stop one that cannot end before the round ends, with no commit or push",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys:   []string{"background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"background_work": "finish_or_stop"}
 		}},
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the rest of the reviewer's steps in their order: put a scratch file needed as evidence on Dispatch before the answer, end the turn after it, " +
 		"and, where background work ends after the answer, answer again with the same round",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, and an earlier release's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys:   []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "answer_again"}
@@ -744,7 +769,7 @@ var goldenKept = []goldenKeptOf{
 			return map[string]string{"launcher_lookup": "failed", "resumed_by_id": "false"}
 		}},
 	{kind: texts.CheckLook, what: "the rule of every look's verdict, the last among them: a requirement only the deploy can show that the look observes as not met is a fail, " +
-		"and one still unobserved at the last look is a fail, as main's task said on every look",
+		"and one still unobserved at the last look is a fail, as an earlier release's task said on every look",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-4533's R1, which states dispatch://INFRA-904's R7, " +
 			"and whose R3 holds it for the task of each look before the last (the architect's ruling)",
 		keys: []string{"not_met_requirement", "unobserved_requirement"},
@@ -758,7 +783,7 @@ var goldenKept = []goldenKeptOf{
 			return map[string]string{"pending": "only_with_no_deploy_only_requirement"}
 		}},
 	{kind: texts.CheckLook, variants: []string{"bound-last"}, what: "the last of R7's rules beside last: true: a last look that nobody reported gives no verdict, and the daemon closes the check as not run, " +
-		"as main's last-look task said (This last look's pending carries no wake_at and closes the check as not run)",
+		"as an earlier release's last-look task said (This last look's pending carries no wake_at and closes the check as not run)",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field), the architect's ruling on dispatch://INFRA-4533's R1, " +
 			"which states dispatch://INFRA-904's R7, its second sentence",
 		keys: []string{"unreported"},
@@ -781,51 +806,51 @@ var goldenKept = []goldenKeptOf{
 		values: func(want map[string]string) map[string]string {
 			return map[string]string{"ends_round": want["ends_round"]}
 		}},
-	{kind: texts.PRMerged, variants: []string{"waiting"}, what: "the sentence on a status the daemon has not taken yet, word for word as main's notice of a close that waits gave it (record.StatusNotTakenYet)",
+	{kind: texts.PRMerged, variants: []string{"waiting"}, what: "the sentence on a status the daemon has not taken yet, word for word as an earlier release's notice of a close that waits gave it (record.StatusNotTakenYet)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"status_not_taken_yet"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"status_not_taken_yet": record.StatusNotTakenYet}
 		}},
 	{kind: texts.PRMergedIntoBase, variants: []string{"reached", "later", "later-checked", "older", "unordered", "unconfirmed"},
-		what:   "the sentence on a status the daemon has not taken yet, word for word as main's notice of a child's merge into another base gave it (record.StatusNotTakenYet)",
+		what:   "the sentence on a status the daemon has not taken yet, word for word as an earlier release's notice of a child's merge into another base gave it (record.StatusNotTakenYet)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"status_not_taken_yet"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"status_not_taken_yet": record.StatusNotTakenYet}
 		}},
 	{kind: texts.PRMergedIntoBase, variants: []string{"reached", "later", "later-checked", "older", "unordered", "unconfirmed"},
-		what:   "the eight things a text that tells an architect to end a child says, word for word as main's notice of a child's merge into another base gave them (record.EndChildRule)",
+		what:   "the eight things a text that tells an architect to end a child says, word for word as an earlier release's notice of a child's merge into another base gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.PRMerged, variants: []string{"waiting"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's notice of a close that waits gave them (record.EndChildRule)",
+	{kind: texts.PRMerged, variants: []string{"waiting"}, what: "the eight things a text that tells an architect to end a child says, word for word as an earlier release's notice of a close that waits gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.ChildrenFirst, what: "the eight things a text that tells an architect to end a child says, word for word as main's notice gave them (record.EndChildRule)",
+	{kind: texts.ChildrenFirst, what: "the eight things a text that tells an architect to end a child says, word for word as an earlier release's notice gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.AwaitingChildren, variants: []string{"wait", "thirty-open", "whole-summary", "review-cut"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's awaiting-children notice gave them (record.EndChildRule)",
+	{kind: texts.AwaitingChildren, variants: []string{"wait", "thirty-open", "whole-summary", "review-cut"}, what: "the eight things a text that tells an architect to end a child says, word for word as an earlier release's awaiting-children notice gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.RetroHeld, what: "the sentence on a status the daemon has not taken yet, word for word as main's retro-held notice gave it (record.StatusNotTakenYet)",
+	{kind: texts.RetroHeld, what: "the sentence on a status the daemon has not taken yet, word for word as an earlier release's retro-held notice gave it (record.StatusNotTakenYet)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice gave it",
 		keys:   []string{"status_not_taken_yet"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"status_not_taken_yet": record.StatusNotTakenYet}
 		}},
-	{kind: texts.RetroHeld, what: "the eight things a text that tells an architect to end a child says, word for word as main's retro-held notice gave them (record.EndChildRule)",
+	{kind: texts.RetroHeld, what: "the eight things a text that tells an architect to end a child says, word for word as an earlier release's retro-held notice gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice gave it",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
@@ -850,26 +875,26 @@ var goldenKept = []goldenKeptOf{
 		values: func(want map[string]string) map[string]string {
 			return map[string]string{"head_conflicts_with_base": "true", "push_to": claim.IssueBranch(want["issue"])}
 		}},
-	{kind: texts.MergeForwardHold, variants: []string{"hold-reviewer"}, what: "that the reviewer's $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and that the daemon starts its process again in a clone at the new head before it tells it that head, as main's hold to the reviewer said",
+	{kind: texts.MergeForwardHold, variants: []string{"hold-reviewer"}, what: "that the reviewer's $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and that the daemon starts its process again in a clone at the new head before it tells it that head, as an earlier release's hold to the reviewer said",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and the reviewer's own clone of cybermonklabs/legion#6377",
 		keys:   []string{"workspace", "relaunch"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"workspace": texts.HoldWorkspaceOwnClone, "relaunch": texts.HoldRelaunchAtNewHead}
 		}},
-	{kind: texts.MemoryKill, what: "where heavy work runs: where the deployment's instructions say, not in the pod, as main's note said after every cause",
+	{kind: texts.MemoryKill, what: "where heavy work runs: where the deployment's instructions say, not in the pod, as an earlier release's note said after every cause",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-3557's W4",
 		keys:   []string{"heavy_work_runs"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"heavy_work_runs": texts.MemoryKillHeavyWork}
 		}},
-	{kind: texts.ArchitectStalled, what: "the arm in the words the controller's skill quotes it by, word for word as main's reason began",
+	{kind: texts.ArchitectStalled, what: "the arm in the words the controller's skill quotes it by, word for word as an earlier release's reason began",
 		keptBy: "skills/legion-controller/references/wakes.md, which names each arm by its words, and R8 of dispatch://INFRA-3686 (the architect's ruling)",
 		keys:   []string{"reason"},
 		values: func(want map[string]string) map[string]string {
 			return map[string]string{"reason": record.ArchitectStallArm(want["arm"]).Words()}
 		}},
 	{kind: texts.RelaunchNote, what: "what a turn cut off lost: its tool calls in flight were never answered, and the subagents and background jobs of that turn are gone, " +
-		"as main's note said of every turn cut off",
+		"as an earlier release's note said of every turn cut off",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-714's R6",
 		keys:   []string{"in_flight_tool_calls", "turn_background_work"},
 		values: func(want map[string]string) map[string]string {
@@ -885,7 +910,7 @@ var goldenKept = []goldenKeptOf{
 			return map[string]string{"relaunch.in_flight_tool_calls": texts.ToolCallsNeverAnswered, "relaunch.turn_background_work": texts.TurnBackgroundWorkGone}
 		}},
 	{kind: texts.RelaunchNote, variants: []string{"no-report"}, what: "that every subagent and background job of the process is gone, where no report speaks of its last turn " +
-		"and it was in no turn, or the turn cut off names no work that stopped, as main's note said",
+		"and it was in no turn, or the turn cut off names no work that stopped, as an earlier release's note said",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field), dispatch://INFRA-714's R6 and dispatch://INFRA-3276's R3",
 		keys:   []string{"process_background_work"},
 		values: func(want map[string]string) map[string]string {
@@ -912,7 +937,7 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"large_files": texts.LargeFilesUnderTmpdir}
 		}},
-	{kind: texts.OutOfMemoryNote, what: "the pointer to the part of the worker skill to read before heavy work runs again, as main's note gave it",
+	{kind: texts.OutOfMemoryNote, what: "the pointer to the part of the worker skill to read before heavy work runs again, as an earlier release's note gave it",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-1229's R2",
 		keys:   []string{"read_before_heavy_work"},
 		values: func(map[string]string) map[string]string {
@@ -924,7 +949,7 @@ var goldenKept = []goldenKeptOf{
 		values: func(want map[string]string) map[string]string {
 			return map[string]string{"review_id": want["review_id"]}
 		}},
-	{kind: texts.MergeForwardAsk, what: "that GitHub runs no check on the head, on an ask whose why is a required check that has not passed, as main's ask said for that why",
+	{kind: texts.MergeForwardAsk, what: "that GitHub runs no check on the head, on an ask whose why is a required check that has not passed, as an earlier release's ask said for that why",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-4374's R0",
 		keys:   []string{"checks_on_head"},
 		values: func(want map[string]string) map[string]string {
@@ -939,12 +964,12 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"review_asked": texts.MergeForwardReviewAsked}
 		}},
-	{kind: texts.WorkerDied, variants: []string{"working", "merge-forward-own"}, what: "that the failure of a role that does not work the issue's phase holds nothing, as main's notice said (; nothing is held)",
+	{kind: texts.WorkerDied, variants: []string{"working", "merge-forward-own"}, what: "that the failure of a role that does not work the issue's phase holds nothing, as an earlier release's notice said (; nothing is held)",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-2009's R5",
 		keys:   []string{"nothing_held"},
 		values: func(map[string]string) map[string]string { return map[string]string{"nothing_held": "true"} }},
 	{kind: texts.TreeStalled, what: "the step the controller takes first, read the tree, and what it decides among once it has read it: ask a role what it waits on, " +
-		"or move the tree's root to backlog (since cybermonklabs/legion#4622 main's notice names no move back, which no operation of the controller's makes)",
+		"or move the tree's root to backlog (an earlier release's notice named no move back, which no operation of the controller's makes)",
 		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field) and dispatch://INFRA-2560's R5",
 		keys:   []string{"first", "decide"},
 		values: func(map[string]string) map[string]string {

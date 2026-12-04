@@ -1378,8 +1378,7 @@ type DuplicateCandidate struct {
 
 // WriteSuggestion is one item the related-item check judges like what was just filed: a search
 // hit of the asking project in Suggestions.Related, and of another project in
-// Suggestions.OtherProjects. Ask is where an ask item stands (its latest answer, who gave
-// it, when and the options chosen; or its resolution; or open).
+// Suggestions.OtherProjects. An ask suggestion shows its state. Its answer stays on the ask.
 type WriteSuggestion struct {
 	Kind     string          `json:"kind"`
 	Owner    SearchOwner     `json:"owner"`
@@ -1387,7 +1386,11 @@ type WriteSuggestion struct {
 	ID       string          `json:"id"`
 	Snippet  string          `json:"snippet"`
 	Href     string          `json:"href"`
-	Ask      *SearchAsk      `json:"ask,omitempty"`
+	Ask      *RelatedAsk     `json:"ask,omitempty"`
+}
+
+type RelatedAsk struct {
+	State string `json:"state" enum:"open,answered,resolved"`
 }
 
 // Suggestions is the related-item check's result on a newly created issue or ask: the
@@ -5010,8 +5013,9 @@ type Route struct {
 
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
 // work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
-// who owns the status only there), and one spelling is better than two.
-const IssueStatusTriage = "triage"
+// who owns the status only there), and it is the spelling IssueStatuses holds
+// (issuestatus.Triage), since one spelling is better than two.
+const IssueStatusTriage = issuestatus.Triage
 
 // IssueStatuses is the canonical Legion issue lifecycle, in the order Dispatch lists issues in.
 // The list is the public package issuestatus's (issuestatus.Order), the one source of it: the

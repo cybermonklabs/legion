@@ -52,7 +52,7 @@ type goldenSample struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// want is the value of each fact the builder was given, by the field path the sample names it
-	// at (goldenFields): what main's builder of the kind put in its text, which the sample must
+	// at (goldenFields): what an earlier release's builder of the kind put in its text, which the sample must
 	// carry (goldenMainFacts), and, for words the builder was given past their bound, the words
 	// whole at path@whole (goldenWordsProblems). The test sets it from its own inputs, never from
 	// the builder's output.
@@ -96,7 +96,7 @@ func (s goldenSample) id() string {
 // acts past texts.EachOfSeveral for one of them, and for a worker's summary past texts.Summary.
 //
 // It fails on each rule of the check (goldenProblems, goldenPairProblems), R1's rules of carried
-// words among them (goldenWordsProblems), on each fact main's builders wrote that a sample lacks
+// words among them (goldenWordsProblems), on each fact an earlier release's builders wrote that a sample lacks
 // (goldenMainFacts), on a kind of the list that neither goldenMainFacts nor goldenKept names, on
 // each sentence and field R8 keeps that a sample lacks (goldenKept), on a kind of goldenWords with
 // no sample that shows its cut, and on a golden file that differs from what the builders write now.
@@ -129,7 +129,7 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 		}
 		if !slices.ContainsFunc(goldenMainFacts, func(f goldenFactsOf) bool { return f.kind == entry.Kind }) &&
 			!slices.ContainsFunc(goldenKept, func(k goldenKeptOf) bool { return k.kind == entry.Kind }) {
-			t.Errorf("kind %s of the list has no row in goldenMainFacts, the facts main's builder of it wrote (a row with no key where it wrote none), "+
+			t.Errorf("kind %s of the list has no row in goldenMainFacts, the facts an earlier release's builder of it wrote (a row with no key where it wrote none), "+
 				"and none in goldenKept", entry.Kind)
 		}
 	}
@@ -144,7 +144,7 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 	}
 	for _, facts := range goldenMainFacts {
 		if !slices.ContainsFunc(samples, func(s goldenSample) bool { return facts.covers(&s) }) {
-			t.Errorf("main's facts of %s (%s, from %s) match no sample", facts.kind, strings.Join(facts.variants, ","), facts.from)
+			t.Errorf("the facts an earlier release wrote of %s (%s, from %s) match no sample", facts.kind, strings.Join(facts.variants, ","), facts.from)
 		}
 	}
 	for _, kept := range goldenKept {
@@ -206,7 +206,7 @@ func goldenCut(s string) string {
 }
 
 // The sentences of a text about a person's act that send its reader to fetch the words the text
-// could carry (R1), as main's resume and kept-decisions tasks wrote them.
+// could carry (R1), as an earlier release's resume and kept-decisions tasks wrote them.
 var goldenFetchPhrases = []string{
 	"read that thread", "read it.", "Read each before you continue", "Read the review", "Read its thread",
 	"read the issue's asks and its spec",
@@ -938,7 +938,7 @@ func goldenSharedRun(a, b string, n int) string {
 	return ""
 }
 
-// goldenFactsOf is a kind's facts that main's builder of it wrote (each id, reference, version,
+// goldenFactsOf is a kind's facts that an earlier release's builder of it wrote (each id, reference, version,
 // commit, phase and gate state), read from the builder each row names, for the variants named
 // (none: every variant). A key is the field path the sample carries the fact at. A link is a
 // Dispatch item, which the sample names by a dispatch:// link and never by a bare id.

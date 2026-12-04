@@ -78,11 +78,12 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftUnreadableShape, Reason: "A recorded shape this daemon cannot read says nothing it can " +
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +
-		"built with, and every one of them keeps working in it. Only a role the deployment defined since " +
-		"cannot start in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with " +
-		"no row is refused with a wait that names the pod and is charged nothing (AwaitsPodUpdate); " +
-		"neither writes anything. So the drift opens a round only where a start or a claim of such a " +
-		"role waits, and that round, whose read keeps a pod that holds work, asks each role to push first."},
+		"built with, and every one of them keeps working in it. Only a role the deployment defined since, or an " +
+		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
+		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
+		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. So " +
+		"the drift opens a round only where a start or a claim of such a role waits, or where the plan names " +
+		"such an agent, and that round, whose read keeps a pod that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
@@ -162,6 +163,13 @@ type DriftReason struct {
 func MovedSetting(kind DriftKind, key, text string) DriftReason {
 	return DriftReason{Kind: kind, DriftItem: DriftItem{Key: key}, Text: text}
 }
+
+// SlotsDriftKey is the key of the item of a reason that a pod was built without a slot
+// (DriftItem.Key, of DriftRoles): the slots of the pod, its launchers, one for each slot, which a
+// round's ask names by this key alone. The Sandbox runtime's slotsDrift names a slot of the plan by
+// it, and internal/daemon's waitingStartDrift the slot of a start that waits on the pod
+// (PodLack.Slot), as both name a role the pod lacks by the key of DriftRoles.
+const SlotsDriftKey = "slots"
 
 // DriftReasons is every reason one read of a pod's drift gave.
 type DriftReasons []DriftReason

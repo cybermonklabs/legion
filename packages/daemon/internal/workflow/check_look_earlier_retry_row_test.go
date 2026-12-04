@@ -9,13 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
+// An earlier release's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and its wokenBy
-// tells the look that row starts as "the wake named at the last look — " + detail. Main's tester
-// prompt (go/tester.md) says what that reason is: "`the wake named at the last look —
+// tells the look that row starts as "the wake named at the last look — " + detail. That release's
+// tester prompt (go/tester.md) says what that reason is: "`the wake named at the last look —
 // <reason>` for a look your own `wake_at` started, the reason being the summary you sent, or for
-// the retry of a look nobody reported, the reason being that retry's sentence". Main never said
-// that the checking role wrote a retry's words.
+// the retry of a look nobody reported, the reason being that retry's sentence". That release never
+// said that the checking role wrote a retry's words.
 //
 // The branch tells such a row's look as the checking role's own wake: a row with no retry mark
 // (record.CheckWakeDue.Retry) is woken_by: named, its reason in a summary block by the checking
@@ -25,7 +25,7 @@ import (
 // upgrade for any check whose look went unreported in the two hours before it (CheckLookBound),
 // most of all for the checks this release leaves with the implementer.
 //
-// The input carries the fact: the row's reason is main's retry sentence, and the check holds no
+// The input carries the fact: the row's reason is the retry sentence an earlier release wrote, and the check holds no
 // time of a report (record.ProductionCheck.ReportedAt, which an earlier release never wrote and
 // which this release's endLook clears), while every unmarked row this release writes comes from a
 // pending report, whose record keeps that report's time (checkReported).
@@ -64,7 +64,7 @@ func TestARetryWakeAnEarlierReleaseQueuedIsNotToldAsTheCheckingRolesSummary(t *t
 		t.Fatalf("decode the earlier release's row %s: %v", earlier, err)
 	}
 	if due.Look != 1 || due.Reason != "the retry of a look nobody reported: look bound" || due.Retry {
-		t.Fatalf("the earlier release's row = %+v, want look 1's retry in main's words with no mark", due)
+		t.Fatalf("the earlier release's row = %+v, want look 1's retry in that release's words with no mark", due)
 	}
 	rig.clock.now = ended.Add(CheckLookBound)
 	rig.apply("look-1-retry", intake.CheckWakeDue{Issue: issue, Look: due.Look, OpenedAt: due.OpenedAt, Reason: due.Reason, Retry: due.Retry})

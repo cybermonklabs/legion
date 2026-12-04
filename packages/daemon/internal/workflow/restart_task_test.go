@@ -100,7 +100,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		if got := len(hookPrompts(t, pool)); got != prompts {
 			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
 		}
-		// The task names the restart as a field (restarted: todo), main's "Reason: the issue was
+		// The task names the restart as a field (restarted: todo), an earlier release's "Reason: the issue was
 		// set to todo while its task was stopped.".
 		row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
 		if row.Entry != entry+1 || !row.EntryMovedBack || readTaskOf(t, row.EntryTask).fields["restarted"] != RestartedByTodo {

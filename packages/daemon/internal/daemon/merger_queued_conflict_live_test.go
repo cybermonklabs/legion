@@ -293,7 +293,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
 		return sessionsSetup, stopped, false
 	}
-	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
+	member.tasks[claim.RoleMerger] = r.queuedTask(member, workspace)
 	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
@@ -424,13 +424,28 @@ func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 }
 
 // queuedTask is the merger's task, as the daemon's move from retro into merging writes it
-// (workflow's task, taskOpening and standingText): the working copy line, then the continue line
-// with the task's id and its Steps line, the retro's handoff commit, the head, and the pull
-// request. It names nothing of the scenario.
-func queuedTask(member *sessionsMember, workspace string) string {
-	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
-		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: #%d.",
-		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, member.number)
+// (workflow.PhaseAssignment and texts.Render): the phase-assignment record with the issue's title,
+// merging phase, working copy (branch and directory), task id and steps, the retro's handoff
+// commit, and the pull request. It names nothing of the scenario.
+func (r *sessionsRun) queuedTask(member *sessionsMember, workspace string) string {
+	r.t.Helper()
+	task, err := texts.Render(texts.PhaseAssignmentRecord{
+		TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: member.key},
+		Title:    member.title,
+		Phase:    phase.Merging,
+		Standing: texts.Standing{
+			Branch:    claim.IssueBranch(member.key),
+			Directory: workspace,
+			Task:      queuedTaskID,
+			Steps:     []string{"implementer", "tester", "reviewer", "acceptance:owner"},
+		},
+		HandoffCommit: member.head,
+		PullRequest:   texts.PullRequestRef(r.repo, member.number),
+	})
+	if err != nil {
+		r.t.Fatalf("render the merger's queued task for %s: %v", member.key, err)
+	}
+	return task
 }
 
 // queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it

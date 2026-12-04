@@ -817,14 +817,13 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 }
 
 // No news text names a notice kind as a notice does. A phase worker's session holds no notice:
-// every kind is an architect's or the controller's, and the end-to-end proof fails a run whose
-// worker session holds a delivery reading `summary: <kind> on …` (scripts/e2e/lib/workflow.sh,
-// worker_notices). So no kind of more than one word appears anywhere, and no kind appears in the
+// every kind is an architect's or the controller's. So no kind of more than one word appears
+// anywhere, and no kind appears in the
 // form a notice's summary takes. A kind of one word is an English word as well — "held", which
 // the gate's own merge field says and which names a phase — and may stand as one. The kinds are
 // the one list's own, asked of it one word at a time (noticeKind), so a kind added to the list is
-// held here with no list to keep. A member that waits on a person, whose state is spelled as the
-// controller's notice kind, is among the forms.
+// held here with no list to keep. A member that awaits its children is among the forms: its
+// NewsState is the one of them (`awaiting-children`) spelled as an architect's notice kind.
 func TestNewsNamesNoNoticeKind(t *testing.T) {
 	t.Parallel()
 	if !noticeKind("phase-finished") || !noticeKind("triage") || noticeKind("approved") || noticeKind(string(texts.DesignNews)) {

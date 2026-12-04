@@ -22,7 +22,7 @@ const heldParentChild = "LEGION-209"
 // workflow beneath it: the retro and its implementer, the hold that holds it (the issues beneath it
 // still in the workflow, signOffChildInWorkflow), the issue the retro waits for, and the daemon's
 // sentence on a status not taken yet and its rules for ending a child, each a field of its own, as
-// the pr-merged notice carries them. The rest of main's reason ("A parent is accepted only once no
+// the pr-merged notice carries them. The rest of an earlier release's reason ("A parent is accepted only once no
 // issue beneath it is still in the workflow. ...", and what starts the retro) is the architect's
 // prompt's.
 var heldParentNotice = record.Notice{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro,

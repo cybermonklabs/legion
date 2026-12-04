@@ -4,16 +4,17 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // StateCount is how many slot holders, or members of the waiting line, one count of the slots
 // reading names, and the oldest time among them: the time each entered the state the count is of.
-type StateCount struct {
-	Count int `json:"count"`
-	// Oldest is the oldest of the times known among the counted, nil where the record holds a
-	// time for none of them (HolderStateOf's time, a returned member's place in the line).
-	Oldest *time.Time `json:"oldest,omitempty"`
-}
+// Oldest is nil where the record holds a time for none of them (HolderStateOf's time, a returned
+// member's place in the line). It is the shape the tick's record declares (texts.StateCount), named
+// here as BlockedIssue is, so the tick notice and the state carry one shape rather than two that
+// could drift.
+type StateCount = texts.StateCount
 
 // BelowFirstWaiting is how many slot holders rank below the first issue that waits for a slot,
 // and which issue that is. An issue that waits for a slot is a member of the waiting line that
@@ -22,47 +23,37 @@ type StateCount struct {
 // line's own order (Waiting). A holder ranks below it where it comes after it in that same order,
 // which puts priority first: by the band of the priority that places each (PriorityOf, P0 first
 // and an issue with none after P3), and within one band in RankLess order over its tree root's
-// record and then its own.
-type BelowFirstWaiting struct {
-	Count int `json:"count"`
-	// First is the key of the first issue that waits for a slot, "" where none waits.
-	First string `json:"first,omitempty"`
-}
+// record and then its own. First is the key of the first issue that waits for a slot, "" where
+// none waits. It is the shape the tick's record declares (texts.BelowFirstWaiting), as StateCount
+// is.
+type BelowFirstWaiting = texts.BelowFirstWaiting
 
 // SlotsReading is what the slots in use are spent on, as `legion state`, its JSON body
 // (api.Admission.Slots) and the controller's tick notice (Notice.Slots) all give it: the slots in
 // use and the cap, how many of those holders are P0, the holders counted by state (HolderState),
 // the two readings of started work that waits without a slot, and the holders that rank below the
-// first issue that waits for a slot. Line is the same reading as one sentence (SlotsLine), so
-// `legion state` and its JSON body print one text; the tick notice states the counts as its record's
-// fields and carries no Line (texts.SlotsReading).
+// first issue that waits for a slot. Those counts are the tick's record's (texts.SlotsReading),
+// embedded, so the state and the tick notice carry one shape of them, and a count added to it
+// reaches both. Line is the same reading as one sentence (SlotsLine), so `legion state` and its
+// JSON body print one text; the tick notice states the counts as its record's fields and carries
+// no Line (texts.SlotsReading).
 //
 // Every holder is a slot in use and in one of the five states, a P0 holder too, so InUse can be
-// more than Cap and the five states add up to InUse.
+// more than Cap and the five states add up to InUse. P0 is how many of the holders are P0: the
+// holders admission treats as P0, which start and hold their slot outside the cap
+// (Issue.StartsNow). It is counted by SlotHolders.Add, which counts HoldersOf's P0 into
+// `admission.p0Holders`, so the two numbers are one count of one record, and it is never a count
+// of the holders that the priority placing them in the line (PriorityOf) puts in the P0 band,
+// which reads a tree root's too.
+//
+// WaitOnlyForSlot is reading (a): the members of the line's returned part that hold no slot and
+// stand in no row of admission.blocked, a member released for a wait whose wait has ended among
+// them although its kind stays waiting_on_issue until its promotion. StartedWithoutSlot is
+// reading (b): every started issue before its review that holds no slot, its waits on other
+// issues included: each member of the line's returned part that holds no slot, and each started
+// parent that waits in awaiting_children holding none, which stands in no line.
 type SlotsReading struct {
-	InUse int `json:"inUse"`
-	Cap   int `json:"cap"`
-	// P0 is how many of the holders are P0: the holders admission treats as P0, which start and
-	// hold their slot outside the cap (Issue.StartsNow). It is counted by SlotHolders.Add, which
-	// counts HoldersOf's P0 into `admission.p0Holders`, so the two numbers are one count of one
-	// record, and it is never a count of the holders that the priority placing them in the line
-	// (PriorityOf) puts in the P0 band, which reads a tree root's too.
-	P0      int        `json:"p0"`
-	Working StateCount `json:"working"`
-	Stopped StateCount `json:"stopped"`
-	Person  StateCount `json:"person"`
-	Issue   StateCount `json:"issue"`
-	Idle    StateCount `json:"idle"`
-	// WaitOnlyForSlot is reading (a): the members of the line's returned part that hold no slot
-	// and stand in no row of admission.blocked, a member released for a wait whose wait has ended
-	// among them although its kind stays waiting_on_issue until its promotion.
-	WaitOnlyForSlot StateCount `json:"waitOnlyForSlot"`
-	// StartedWithoutSlot is reading (b): every started issue before its review that holds no slot,
-	// its waits on other issues included: each member of the line's returned part that holds no
-	// slot, and each started parent that waits in awaiting_children holding none, which stands in
-	// no line.
-	StartedWithoutSlot StateCount        `json:"startedWithoutSlot"`
-	BelowFirstWaiting  BelowFirstWaiting `json:"belowFirstWaiting"`
+	texts.SlotsReading
 	// Line is the reading as the one sentence SlotsLine writes, and nothing else writes.
 	Line string `json:"line"`
 }
@@ -118,7 +109,7 @@ type SlotHolder struct {
 // entry's LineEntry.Priority and the holder's SlotHolder.Priority; then by the Dispatch rank of
 // its tree root and its own.
 func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue) SlotsReading {
-	reading := SlotsReading{InUse: len(holders), Cap: cap}
+	reading := SlotsReading{SlotsReading: texts.SlotsReading{InUse: len(holders), Cap: cap}}
 	counts := map[HolderState]*StateCount{
 		HolderWorking: &reading.Working, HolderStopped: &reading.Stopped, HolderPerson: &reading.Person,
 		HolderIssue: &reading.Issue, HolderIdle: &reading.Idle,
@@ -127,7 +118,7 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 	for _, holder := range holders {
 		held.Add(holder.Issue)
 		if count, known := counts[holder.State]; known {
-			count.add(holder.Since)
+			countOne(count, holder.Since)
 		}
 	}
 	reading.P0 = held.P0
@@ -138,9 +129,9 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		}
 		if member.Entry.Part == PartReturned {
 			since := KnownTime(member.Entry.Since)
-			reading.StartedWithoutSlot.add(since)
+			countOne(&reading.StartedWithoutSlot, since)
 			if !member.Blocked {
-				reading.WaitOnlyForSlot.add(since)
+				countOne(&reading.WaitOnlyForSlot, since)
 			}
 		}
 		if first == nil && !member.HeldBack && !member.Blocked && !member.Held {
@@ -152,7 +143,7 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		if parent.ChildrenWait != nil {
 			since = KnownTime(parent.ChildrenWait.Since)
 		}
-		reading.StartedWithoutSlot.add(since)
+		countOne(&reading.StartedWithoutSlot, since)
 	}
 	if first != nil {
 		reading.BelowFirstWaiting.First = first.Entry.Issue.Key
@@ -167,9 +158,9 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 	return reading
 }
 
-// add counts one more member whose time is at, nil where the record holds none, keeping the
-// oldest known time.
-func (c *StateCount) add(at *time.Time) {
+// countOne counts one more member of c whose time is at, nil where the record holds none, keeping
+// the oldest known time.
+func countOne(c *StateCount, at *time.Time) {
 	c.Count++
 	if at != nil && (c.Oldest == nil || at.Before(*c.Oldest)) {
 		utc := at.UTC()
@@ -217,10 +208,10 @@ const slotsLineMinute = "2006-01-02T15:04Z"
 func SlotsLine(r SlotsReading) string {
 	var line strings.Builder
 	fmt.Fprintf(&line, "slots: %d of %d in use (%d P0): %s, %s, %s, %s, %s. ", r.InUse, r.Cap, r.P0,
-		r.Working.said("working"), r.Stopped.said("stopped"), r.Person.said("person"), r.Issue.said("issue"),
-		r.Idle.said("idle"))
-	fmt.Fprintf(&line, "Started work without a slot: %s, %s. ", r.WaitOnlyForSlot.said("wait only for a slot"),
-		r.StartedWithoutSlot.said("in all"))
+		countSaid(r.Working, "working"), countSaid(r.Stopped, "stopped"), countSaid(r.Person, "person"),
+		countSaid(r.Issue, "issue"), countSaid(r.Idle, "idle"))
+	fmt.Fprintf(&line, "Started work without a slot: %s, %s. ", countSaid(r.WaitOnlyForSlot, "wait only for a slot"),
+		countSaid(r.StartedWithoutSlot, "in all"))
 	switch below := r.BelowFirstWaiting; {
 	case below.First == "":
 		line.WriteString("No issue waits for a slot.")
@@ -232,9 +223,9 @@ func SlotsLine(r SlotsReading) string {
 	return line.String()
 }
 
-// said is one count as the slots line prints it: the number, what it counts, and the oldest time
-// where the count has members and a time is known for one of them.
-func (c StateCount) said(what string) string {
+// countSaid is one count as the slots line prints it: the number, what it counts, and the oldest
+// time where the count has members and a time is known for one of them.
+func countSaid(c StateCount, what string) string {
 	if c.Count == 0 || c.Oldest == nil {
 		return fmt.Sprintf("%d %s", c.Count, what)
 	}

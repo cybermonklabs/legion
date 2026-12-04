@@ -25,19 +25,21 @@ type roleRecipient struct {
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, the role and the agent of the recipient that named it first, every role of the
-// recipients that resolved to that token (in the given order and without duplicates), and the issue
-// its outbox row belongs to. Each role is the recipient's and never read off the token, which names
-// the claim's agent: the worker on a role's step need not be the role's own claim. Where more than
-// one role resolves to one token, the one copy it gets takes the highest urgency any of those roles
-// gets (urgency).
+// is published to, the agent of the recipient that named it first, every role of the recipients
+// that resolved to that token in the given order and without duplicates (the first, role, is that
+// recipient's), and the issue its outbox row belongs to. Each role is the recipient's and never
+// read off the token, which names the claim's agent: the worker on a role's step need not be the
+// role's own claim. Where more than one role resolves to one token, the one copy it gets takes the
+// highest urgency any of those roles gets (urgency).
 type addressedRole struct {
 	token claim.Token
-	role  claim.Role
 	roles []claim.Role
 	agent claim.Agent
 	issue string
 }
+
+// role is the role of the recipient that named a's token first.
+func (a addressedRole) role() claim.Role { return a.roles[0] }
 
 // urgency is the highest urgency kind gets across every role that resolved to a's token, with
 // variantOf choosing the variant for each role (texts.Med beats texts.Low). A nil variantOf passes
@@ -116,7 +118,7 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 			}
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, role: recipient.role, roles: []claim.Role{recipient.role}, agent: recipient.agent, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, roles: []claim.Role{recipient.role}, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }

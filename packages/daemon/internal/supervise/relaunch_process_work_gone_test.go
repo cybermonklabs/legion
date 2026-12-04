@@ -23,7 +23,7 @@ func relaunchNoteKeys(t *testing.T, ended EndedWork, task bool) (string, []strin
 	return text, keys
 }
 
-// Main's relaunch sentence (supervise/relaunch.go:relaunchSentence) says that the
+// An earlier release's relaunch sentence (supervise/relaunch.go:relaunchSentence) says that the
 // work a relaunch ended is lost beyond the turn it cut off wherever no report shows that work:
 // for a process in no turn, "The daemon has no report of the background work of your last turn.
 // So every subagent and background job that you started in that process is gone.", and for a
@@ -36,7 +36,7 @@ func relaunchNoteKeys(t *testing.T, ended EndedWork, task bool) (string, []strin
 // (turn_background_work: gone); the loss of every other subagent and background job of the
 // process is still only the role prompts' reading of absent fields ("Without `reported`, ... every
 // subagent and background job that you started in that process is gone"). So the note states it
-// as a field where main said it, and not where main did not: a process whose report speaks of its
+// as a field where an earlier release said it, and not where it did not: a process whose report speaks of its
 // last turn, and a turn cut off whose record names what stopped.
 func TestARelaunchNoteOfAnUnreportedProcessSaysAsAFieldThatAllItsBackgroundWorkIsGone(t *testing.T) {
 	known := []string{"kind", "issue", "cause", "in_turn", "task_turn", "in_flight_tool_calls", "turn_background_work",

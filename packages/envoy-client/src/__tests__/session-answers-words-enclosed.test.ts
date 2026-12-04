@@ -72,6 +72,7 @@ function expectEnclosed(rendered: string, words: string): void {
   );
   expect(starts).toHaveLength(1);
   const [start] = starts;
+  if (start === undefined) throw new Error("the words stand nowhere in what was rendered");
   const before = lines[start - 1];
   const after = lines[start + own.length];
   expect(before).toBeDefined();

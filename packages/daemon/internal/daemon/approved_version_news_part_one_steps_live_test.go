@@ -100,12 +100,13 @@ func versionNewsFirstLine(task string) string {
 	return line
 }
 
-// versionNewsRecords is each design-news record of text (parseNewsRecords), none where text holds a
-// record that cannot be read.
-func versionNewsRecords(text string) []newsRecord {
+// versionNewsRecords is each design-news record of text (parseNewsRecords), failing the proof on
+// a record that cannot be read.
+func (r *versionNewsLive) versionNewsRecords(text string) []newsRecord {
+	r.t.Helper()
 	records, err := parseNewsRecords(text)
 	if err != nil {
-		return nil
+		r.fail("parse design-news records: %v:\n%s", err, text)
 	}
 	return records
 }
@@ -113,8 +114,9 @@ func versionNewsRecords(text string) []newsRecord {
 // versionNewsNamesVersion says whether the news of text names version n of a document: as the
 // version an item tells (`version`) or as the version its reader took (`taken`), a whole value of
 // its column, never the "2" of "21".
-func versionNewsNamesVersion(text string, n int) bool {
-	for _, rec := range versionNewsRecords(text) {
+func (r *versionNewsLive) versionNewsNamesVersion(text string, n int) bool {
+	r.t.Helper()
+	for _, rec := range r.versionNewsRecords(text) {
 		for _, item := range rec.rows["items"] {
 			if item["version"] == strconv.Itoa(n) || item["taken"] == strconv.Itoa(n) {
 				return true
@@ -128,8 +130,9 @@ func versionNewsNamesVersion(text string, n int) bool {
 // type check whose id block is check, the one check of each tree's Verification document, the
 // document's own text. A bare check id is no proof: `c-a7` can stand inside a UUID the news prints,
 // and the whole id block is what keeps `c-a7` from matching `c-a7-open`.
-func versionNewsNamesCheck(text, check string) bool {
-	for _, rec := range versionNewsRecords(text) {
+func (r *versionNewsLive) versionNewsNamesCheck(text, check string) bool {
+	r.t.Helper()
+	for _, rec := range r.versionNewsRecords(text) {
 		for i, block := range rec.rows["blocks"] {
 			if block["type"] == "check" && rec.words[fmt.Sprintf("blocks[%d].id", i)] == check {
 				return true
@@ -141,8 +144,9 @@ func versionNewsNamesCheck(text, check string) bool {
 
 // versionNewsNamesSection says whether the news of text names the `##` section headed heading as
 // changed: a section row whose heading block is heading.
-func versionNewsNamesSection(text, heading string) bool {
-	for _, rec := range versionNewsRecords(text) {
+func (r *versionNewsLive) versionNewsNamesSection(text, heading string) bool {
+	r.t.Helper()
+	for _, rec := range r.versionNewsRecords(text) {
 		for i, section := range rec.rows["sections"] {
 			if section["unit"] == "section" && rec.words[fmt.Sprintf("sections[%d].heading", i)] == heading {
 				return true
@@ -153,8 +157,9 @@ func versionNewsNamesSection(text, heading string) bool {
 }
 
 // versionNewsHolds says whether the news of text is a holder's news of issue in phase p.
-func versionNewsHolds(text, issue string, p phase.Phase) bool {
-	for _, rec := range versionNewsRecords(text) {
+func (r *versionNewsLive) versionNewsHolds(text, issue string, p phase.Phase) bool {
+	r.t.Helper()
+	for _, rec := range r.versionNewsRecords(text) {
 		if rec.fields["audience"] == "holder" && rec.fields["issue"] == issue && rec.fields["phase"] == string(p) {
 			return true
 		}
@@ -164,8 +169,9 @@ func versionNewsHolds(text, issue string, p phase.Phase) bool {
 
 // versionNewsNamesChange says whether the news of text names a change of the work: an item whose
 // changes says that something changed, rather than the same text or decision blocks alone.
-func versionNewsNamesChange(text string) bool {
-	for _, rec := range versionNewsRecords(text) {
+func (r *versionNewsLive) versionNewsNamesChange(text string) bool {
+	r.t.Helper()
+	for _, rec := range r.versionNewsRecords(text) {
 		for _, item := range rec.rows["items"] {
 			if item["changes"] != "same_text" && item["changes"] != "decision_blocks_only" {
 				return true
@@ -217,8 +223,8 @@ func (r *versionNewsLive) a2() {
 	if task.delivery != queued.ID {
 		r.fail("%s's first task after its turn is delivery %q, want %s, the one queued behind the turn", reviewer.name(), task.delivery, queued.ID)
 	}
-	if !versionNewsNamesSection(task.message, "Design") || versionNewsNamesSection(task.message, "Summary") ||
-		!versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesSection(task.message, "Design") || r.versionNewsNamesSection(task.message, "Summary") ||
+		!r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed section \"Design\", not the unchanged \"Summary\", and versions 2 and 1: %q",
 			reviewer.name(), versionNewsFirstLine(task.message), task.message)
 	}
@@ -317,8 +323,8 @@ func (r *versionNewsLive) a3() {
 	r.approve(accepting.verification, 2)
 	task := owner.awaitPrompt("the news of the accepting root's checks", mark)
 	r.note("%s was prompted:\n%s", owner.name(), task.message)
-	if !versionNewsNamesCheck(task.message, accepting.check) || !strings.Contains(task.message, accepting.root().key) ||
-		!versionNewsHolds(task.message, accepting.root().key, phase.Accepting) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesCheck(task.message, accepting.check) || !strings.Contains(task.message, accepting.root().key) ||
+		!r.versionNewsHolds(task.message, accepting.root().key, phase.Accepting) || !r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s of %s, which it holds in accepting, and versions 2 and 1: %q",
 			owner.name(), versionNewsFirstLine(task.message), accepting.check, accepting.root().key, task.message)
 	}
@@ -334,8 +340,8 @@ func (r *versionNewsLive) a3() {
 	r.approve(implementing.verification, 2)
 	task = implementer.awaitPrompt("the news of the implementing root's checks", mark)
 	r.note("%s was prompted:\n%s", implementer.name(), task.message)
-	if !versionNewsNamesCheck(task.message, implementing.check) || versionNewsNamesSection(task.message, "Design") ||
-		!versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesCheck(task.message, implementing.check) || r.versionNewsNamesSection(task.message, "Design") ||
+		!r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s and versions 2 and 1, and no spec section: %q",
 			implementer.name(), versionNewsFirstLine(task.message), implementing.check, task.message)
 	}
@@ -377,7 +383,7 @@ func (r *versionNewsLive) a5() {
 	reviewer := r.connect(tree.root(), claim.RoleReviewer, before)
 	task := reviewer.awaitPrompt("the reviewer's start task", mark)
 	r.note("%s was prompted:\n%s", reviewer.name(), task.message)
-	if !versionNewsNamesCheck(task.message, tree.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesCheck(task.message, tree.check) || !r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's start task names %s, want the changed check %s and versions 2 and 1: %q", reviewer.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
 	r.held("%s's start task names the changed check %s and versions 1 and 2", reviewer.name(), tree.check)
@@ -406,10 +412,7 @@ func (r *versionNewsLive) a5() {
 	r.note("%s was prompted:\n%s", childReviewer.name(), start.message)
 	// A change shows as an item of a news record whose changes names one (versionNewsNamesChange). A
 	// bare check id is not read: it can stand inside a UUID the task prints.
-	names := func(message string) bool {
-		return versionNewsNamesChange(message)
-	}
-	if names(start.message) {
+	if r.versionNewsNamesChange(start.message) {
 		r.fail("%s's start task names a change; want none, since version 2 of %s's checks changed nothing %s holds: %q", childReviewer.name(),
 			other.root().key, child.key, start.message)
 	}
@@ -462,7 +465,7 @@ func (r *versionNewsLive) a6() {
 	r.approve(tree.spec, 2)
 	task := reviewer.awaitPrompt("the news of the spec", mark)
 	r.note("%s was prompted:\n%s", reviewer.name(), task.message)
-	if !versionNewsNamesSection(task.message, "Design") || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesSection(task.message, "Design") || !r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the section \"Design\" and versions 2 and 1: %q", reviewer.name(), versionNewsFirstLine(task.message), task.message)
 	}
 	r.held("%s, unmerged in reviewing, was sent the task naming \"Design\" and versions 1 and 2", reviewer.name())
@@ -556,11 +559,11 @@ func (r *versionNewsLive) a7() {
 	r.note("%s was prompted:\n%s", merger.name(), task.message)
 	opening := "gate: open"
 	opened := false
-	for _, rec := range versionNewsRecords(task.message) {
+	for _, rec := range r.versionNewsRecords(task.message) {
 		opened = opened || (rec.fields["issue"] == closed.root().key && rec.fields["gate"] == "open")
 	}
-	if strings.Index(task.message, "\n\n"+newsKindLine+"\n") <= 0 || !opened || !versionNewsNamesCheck(task.message, closed.check) ||
-		!versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if strings.Index(task.message, "\n\n"+newsKindLine+"\n") <= 0 || !opened || !r.versionNewsNamesCheck(task.message, closed.check) ||
+		!r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's start task names %s, want the start's own text, then a news record with %q and the changed check %s with versions 2 and 1: %q", merger.name(), versionNewsFirstLine(task.message), opening, closed.check, task.message)
 	}
 	r.held("the approval launched %s, whose start task holds its own text, then a news record with %q, and names the changed check %s and versions 1 and 2", merger.name(), opening, closed.check)
@@ -580,14 +583,14 @@ func (r *versionNewsLive) r6() {
 	r.approve(tree.verification, 2)
 	task := holder.awaitPrompt("the news of the root's checks", mark)
 	r.note("%s was prompted:\n%s", holder.name(), task.message)
-	if !versionNewsNamesCheck(task.message, tree.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+	if !r.versionNewsNamesCheck(task.message, tree.check) || !r.versionNewsNamesVersion(task.message, 2) || !r.versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s and versions 2 and 1: %q", holder.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
 	r.held("the root's checks-only approval reached %s, at entry %d of its phases row and given that entry, naming the changed check %s and versions 1 and 2",
 		holder.name(), r.standingEntry(holder), tree.check)
 	summary := architect.awaitPrompt("the root architect's summary of the root's checks", mark)
 	r.note("%s was prompted:\n%s", architect.name(), summary.message)
-	if !versionNewsNamesCheck(summary.message, tree.check) || !versionNewsNamesVersion(summary.message, 2) || !versionNewsNamesVersion(summary.message, 1) {
+	if !r.versionNewsNamesCheck(summary.message, tree.check) || !r.versionNewsNamesVersion(summary.message, 2) || !r.versionNewsNamesVersion(summary.message, 1) {
 		r.fail("%s's summary names %s, want the changed check %s and versions 2 and 1: %q", architect.name(), versionNewsFirstLine(summary.message), tree.check, summary.message)
 	}
 	r.held("the same approval reached %s, at entry %d of its phases row and given that entry, with a summary naming the changed check %s and versions 1 and 2",

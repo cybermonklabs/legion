@@ -9,8 +9,8 @@ import (
 
 // A start row an earlier release queued carries that release's task as prose, and the outbox of
 // this release runs it: where the claim is owed news of the approved design at that start,
-// newsForStart renders the news after the task (renderNews, followedBy). Main's phase task ends with
-// the backward move's reason as its author wrote it ("Reason: " + reason + ".", workflow's task),
+// newsForStart renders the news after the task (renderNews, followedBy). That release's phase task
+// ends with the backward move's reason as its author wrote it ("Reason: " + reason + ".", workflow's task),
 // and a tester's reason can hold a log in two `<details>` sections. That reason is no
 // record Render drew: texts' drawnBlocks says "such a text is never read here, since its caller
 // joins it as its author wrote it", and this change's handoff says an undrawn text goes as written,

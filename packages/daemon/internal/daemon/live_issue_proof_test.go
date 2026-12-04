@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -413,6 +414,19 @@ func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	}
 	c.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	c.startTurn(prompt.ID)
+	return prompt
+}
+
+// takePhaseTask is takeTask for a phase worker's start or resume task of p: it holds the prompt to
+// a phase-assignment or phase-resume record of p (isPhaseTask), rather than matching a bare
+// substring that a pod-wake or design-news record can also hold.
+func (c *liveClaimant) takePhaseTask(p phase.Phase) shimwire.Prompt {
+	t := c.p.t
+	t.Helper()
+	prompt := c.takeTask("")
+	if !isPhaseTask(prompt.Message, p) {
+		t.Fatalf("the %s was prompted %q, want a phase task (%s or %s) of %s", c.role, prompt.Message, texts.PhaseAssignment, texts.PhaseResume, p)
+	}
 	return prompt
 }
 

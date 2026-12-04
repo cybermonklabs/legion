@@ -273,14 +273,14 @@ func queuedRetry(fact intake.CheckWakeDue) bool {
 // bound of 0s, a check bound at its own open, is named as such.
 //
 // Every look states the rule of its verdict as dispatch://INFRA-4533's R1 has it state
-// dispatch://INFRA-904's R7, as main's task said it on every look ("a requirement observed as not
+// dispatch://INFRA-904's R7, as an earlier release's task said it on every look ("a requirement observed as not
 // met, or still unobserved when no look follows this one, whether or not production carries the
 // merge, is a defect"): a requirement only the deploy can show that the look observes as not met
 // is a fail (not_met_requirement), and one still unobserved at the last look is a fail
 // (unobserved_requirement), which INFRA-4533's R3 holds for the task of each look before the last
 // too. The last look also states, in two fields beside them and last, that its pending is only for
 // an issue with no such requirement (pending), and that a last look nobody reported closes the
-// check as not run (unreported), R7's second sentence, which main's last look said of its pending
+// check as not run (unreported), R7's second sentence, which an earlier release's last look said of its pending
 // ("closes the check as not run").
 //
 // What woke it is the cause (texts.WokenByMerge and the others): the merge that opened the check

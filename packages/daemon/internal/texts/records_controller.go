@@ -142,12 +142,12 @@ const (
 // Dispatch event of the approval (ApprovalSeq), the first later event that changed the root's status
 // (StatusChangedSeq), the status Dispatch showed the root at when the daemon read the approval,
 // after that change (Status), that the approval queued nothing (NotQueued), and the issue whose
-// todo brings the root back (SetTodo). Main's notice said each but Status in its reason ("the
+// todo brings the root back (SetTodo). An earlier release's notice said each but Status in its reason ("the
 // approval, at Dispatch event %d, came before a change of %s's status: its status changed after
 // the approval, by event %d, so Legion did not queue %s as the person's handover; set %s to todo
 // to bring it back"), and R8 of dispatch://INFRA-3686 keeps each as a field; the step of setting
 // the root to todo is the controller's prompt's (roles/controller-root.md), and the status is a
-// fact the daemon read that main's sentence did not name.
+// fact the daemon read that an earlier release's sentence did not name.
 type KeptDecisionRecord struct {
 	NoticeHead
 	Decision         string               `json:"decision,omitempty"`
@@ -274,8 +274,8 @@ type UpdateWaiting struct {
 // (First, TreeStalledFirst: read the tree) and what it decides among once it has read the tree
 // (Decide, TreeStalledChoices): ask a role what it waits on, or move the tree's root to backlog.
 // dispatch://INFRA-2560's R5 has the notice tell the controller to read the tree and decide, and
-// main's notice says it ("Read the tree and decide what it needs. You can ask a role what it waits
-// on. You can park the tree."), and names no move of an issue back a phase: no operation of the
+// an earlier release's notice said it ("Read the tree and decide what it needs. You can ask a role what it waits
+// on. You can park the tree."), and named no move of an issue back a phase: no operation of the
 // controller's `legion` tool makes that move. R8 of dispatch://INFRA-3686 keeps that step as
 // fields: the read in First, the decision in Decide.
 type TreeStalledRecord struct {
@@ -297,7 +297,7 @@ const (
 	DecideBacklog = "move_root_to_backlog"
 )
 
-// TreeStalledChoices is the list a tree-stalled notice carries in Decide, in main's order: ask a
+// TreeStalledChoices is the list a tree-stalled notice carries in Decide, in an earlier release's order: ask a
 // role what it waits on, move the tree's root to backlog. What the controller does with them is
 // the controller's prompt's (roles/controller-root.md). Each call is a list of its own, so no
 // notice holds a list another can write.
@@ -337,7 +337,7 @@ type TreeMember struct {
 //
 // Reason is the arm in the words skills/legion-controller/references/wakes.md quotes it by ("the
 // architect took nothing", "the architect's claim cannot be reached", "the root is slow before its
-// gate", record.ArchitectStallArm.Words), word for word as main's reason began: that skill reads
+// gate", record.ArchitectStallArm.Words), word for word as an earlier release's reason began: that skill reads
 // the notice's reason as beginning with its arm, and R8 of dispatch://INFRA-3686 keeps a sentence
 // a skill names by its words.
 type ArchitectStalledRecord struct {
@@ -368,6 +368,65 @@ const (
 	CountedFromEntryConfirmed = "entry-confirmed"
 )
 
+// PodWaitHeldRecord is the notice that the start of a role waits for the issue's pod, which was
+// built before the deployment defined that role, or without the slot of the start's claim (the
+// outbox's roleWaitsForItsPod), while something holds back what would end that wait (the daemon's
+// podWaitHeldNotice, podWaitWithNoReleaseNotice and podWaitDeclinedNotice): the roles whose start
+// waits (WaitingRoles), the pod where the start's fence tells it, and what holds the pod (Holds, a
+// PodHeld word). Where the start's fence tells it, the notice names what the pod was built without
+// (runtime.PodLacks' answer): the slot of the claim's agent (LacksSlot), a name no role has that
+// the issue's plan gave a second agent of one role (`implementer-2`), and the role of the start's
+// step, which the deployment defined after the pod was built (LacksRole); one of them, or both. A
+// held suspension (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its
+// role, its state and who suspended it (Suspended), and the time with no activity after which the
+// daemon releases such a pod (IdleMinutes, the deployment's idle_minutes); its waiting roles are
+// each a role the deployment defined after the pod was built, and it names neither LacksSlot nor
+// LacksRole. A decline on record (PodHeldUnpushedWork, PodHeldWorkspaceUnread) says whether the
+// daemon opens the pod's update round once the decline ends (RoundOpens), and for a read that
+// failed, how long after it the decline holds the pod (RetryAfter). An earlier release's notice said these in its reason, with the first waiting role as its role;
+// R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
+// steps that release's reason gave (resume or stop the claim, have a role push its work, ask for an update
+// round, start a role in the pod, what ends the wait, and that the pod's disk can hold work a role
+// did not push, so nobody deletes the pod) are the controller's prompt's (roles/controller-root.md).
+type PodWaitHeldRecord struct {
+	NoticeHead
+	WaitingRoles []claim.Role     `json:"waiting_roles"`
+	Pod          string           `json:"pod,omitempty"`
+	LacksSlot    claim.Agent      `json:"lacks_slot,omitempty"`
+	LacksRole    claim.Role       `json:"lacks_role,omitempty"`
+	Holds        string           `json:"holds"`
+	Suspended    []SuspendedClaim `json:"suspended,omitempty"`
+	IdleMinutes  int              `json:"idle_minutes,omitempty"`
+	RoundOpens   *bool            `json:"round_opens,omitempty"`
+	RetryAfter   string           `json:"retry_after,omitempty"`
+}
+
+// The words of what holds the pod a pod-wait-held notice names (PodWaitHeldRecord.Holds). A
+// suspension that the operator or the controller holds over a claim of the issue keeps the pod
+// against the release of a pod no claim owns (PodHeldBySuspension), and the notice is told once
+// for each streak of that hold. Otherwise no claim records the pod, no update round is open over it
+// and no pause's hold keeps it, so no round can open, and the deployment's idle release is off
+// (PodHeldNoIdleRelease), or the decline of the pod on record holds it against that release: the
+// last read of its workspace that did not fail found work that no branch or tag on origin holds
+// (PodHeldUnpushedWork), or the last read failed (PodHeldWorkspaceUnread). Each of these is told
+// once for each wait, by the start's fence.
+const (
+	PodHeldBySuspension    = "suspension"
+	PodHeldNoIdleRelease   = "no-idle-release"
+	PodHeldUnpushedWork    = "unpushed-work"
+	PodHeldWorkspaceUnread = "workspace-unread"
+)
+
+// SuspendedClaim is one claim whose suspension keeps the pod a pod-wait-held notice names (the
+// daemon's heldSuspensions): its role, its state, and who suspended it, a supervise.SuspendSource
+// word that names one of the two suspensions no rule of the daemon undoes: operator for the
+// operator's, controller for the controller's own.
+type SuspendedClaim struct {
+	Role        claim.Role `json:"role"`
+	State       string     `json:"state"`
+	SuspendedBy string     `json:"suspended_by"`
+}
+
 // MemoryGuardKillRecord is the notice that one of the controller's own processes was stopped for
 // memory (workflow's ControllerMemoryGuardKillNotice), whose issue is the project key, as a tick's
 // is: what stopped it (a Kill word: the memory guard of the controller's pod, or the microVM pod's
@@ -377,11 +436,11 @@ const (
 // memory-kill message names them (MemoryKillRecord). The pod's reading is its anonymous memory for
 // the guard and its memory counter for the kernel. It names no role: the process is the
 // controller's on every cause, the controller is the notice's one reader, and a card for a daemon
-// notice carries no role of its reader (dispatch://INFRA-3686's R4), so main's `role: controller`
-// is no field, as main's `role: architect` is none of the checks-red notice.
+// notice carries no role of its reader (dispatch://INFRA-3686's R4), so an earlier release's `role: controller`
+// is no field, as its `role: architect` is none of the checks-red notice.
 // dispatch://INFRA-3531's R2, which the approved R1 of its parent dispatch://INFRA-3368 covers, has
 // the notice carry the pid, the executable's base name, the size, the pod's reading and the limit,
-// and no argument; R8 of dispatch://INFRA-3686 keeps each as a field. What main's notice said
+// and no argument; R8 of dispatch://INFRA-3686 keeps each as a field. What an earlier release's notice said
 // beside them (that the controller's session and the pod's other processes go on, what to run in
 // place of the same program, and what the end of one of the session's own processes does) is the
 // controller's prompt's (roles/controller-root.md): no approved requirement fixes those words.
@@ -439,10 +498,10 @@ type PauseActor struct {
 // of its record, the consumer that delivered it and its subject (GiveUps); the controller reads
 // the rest in the state, which counts each consumer's open give-ups. It names no role: the message
 // is the intake's, of no issue an architect runs, and the controller is the notice's one reader,
-// which replays or discards each give-up (dispatch://INFRA-1575). Main's notice carried
+// which replays or discards each give-up (dispatch://INFRA-1575). An earlier release's notice carried
 // its kind, the count and the give-ups under these keys and nothing else, so it gave its reader no
 // sentence and no step; R8 of dispatch://INFRA-3686 keeps each as a field, and the record adds the
-// project key as its issue. Both keys keep main's shape, omitempty, though the outbox refuses a
+// project key as its issue. Both keys keep that release's shape, omitempty, though the outbox refuses a
 // notice of this kind that counts or names none.
 //
 // It has no urgency rule (rules.go), so it is Med for the controller, its one reader. Each

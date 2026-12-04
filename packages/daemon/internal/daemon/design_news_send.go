@@ -178,14 +178,7 @@ type renderedNews struct {
 // A reviewer's task that ends with the daemon's two sentences of its review round says so by a
 // fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
 // a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them: the text is carried's Task cut before them (reviewround.Split), the news
-// records, and then the two sentences. Where news records follow the task's own text, the two go
-// on a line of their own after the last record, whichever form the task gave them (a task an
-// earlier release stored ends with Sentences after a space), so the closing line of a record's
-// last block stands alone, as a reader of the block needs it. Where none follows, the task is
-// sent as it stood, the two joined as the task joined them (reviewround.Split gives them with what
-// joins them to the text before, or alone where they are the whole task). A task that does not
-// end with them as Sentences or Ending writes them is rendered whole, as any other.
+// prompt reads them, the news records put before them (beforeRound).
 func renderNews(sent newsAtSend, carried record.DeliveryNews, encoded []byte, roundNamed bool,
 	issueOf func(artifact string) (string, bool)) (renderedNews, error) {
 	records := make([]string, len(sent.news))
@@ -198,17 +191,7 @@ func renderNews(sent newsAtSend, carried record.DeliveryNews, encoded []byte, ro
 		}
 		records[i] = workflow.RenderNews(news)
 	}
-	body, round := carried.Task, ""
-	if roundNamed {
-		if cut, sentences, named := reviewround.Split(carried.Task); named {
-			body, round = cut, sentences
-		}
-	}
-	text := followedBy(body, records...)
-	if text != body && round != "" {
-		round = "\n" + strings.TrimLeft(round, " \n")
-	}
-	rendered := renderedNews{task: text + round, says: sent.says, dropped: sent.dropped}
+	rendered := renderedNews{task: beforeRound(carried.Task, roundNamed, records...), says: sent.says, dropped: sent.dropped}
 	switch {
 	case sent.kept.Empty():
 	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items) &&
@@ -221,6 +204,30 @@ func renderNews(sent newsAtSend, carried record.DeliveryNews, encoded []byte, ro
 		}
 	}
 	return rendered, nil
+}
+
+// beforeRound is task with records after its own text (followedBy), and, where roundNamed says the
+// task ends with the daemon's two sentences of its review round, before those two, so they stay
+// the last two of the text: the text is task cut before them (reviewround.Split), the records,
+// and then the two sentences. Where a record follows the task's own text, the two go on a line of
+// their own after the last record, whichever form the task gave them (a task an earlier release
+// stored ends with Sentences after a space), so the closing line of a record's last block stands
+// alone, as a reader of the block needs it. Where none follows, the task is as it stood, the two
+// joined as the task joined them (reviewround.Split gives them with what joins them to the text
+// before, or alone where they are the whole task). A task that does not end with them as
+// Sentences or Ending writes them is followed by the records whole, as any other.
+func beforeRound(task string, roundNamed bool, records ...string) string {
+	body, round := task, ""
+	if roundNamed {
+		if cut, sentences, named := reviewround.Split(task); named {
+			body, round = cut, sentences
+		}
+	}
+	text := followedBy(body, records...)
+	if text != body && round != "" {
+		round = "\n" + strings.TrimLeft(round, " \n")
+	}
+	return text + round
 }
 
 // newsAtSend is what a delivery's news says at its send: the news of each audience it speaks to,
@@ -807,8 +814,8 @@ func boolOrder(b bool) int {
 // speaks to after it, all joined by texts.Joined: a blank line between each two, and every block of
 // every record this release drew drawn again under a tag chosen against all the other text of the
 // task, with or without a note in front of it, so no record's words open or close the tag of
-// another's block. A start's text an earlier release queued, a start row main queued that this
-// release's outbox runs with news owed (newsForStart), is prose that holds no record line
+// another's block. A start's text an earlier release queued, a start row that release queued that
+// this release's outbox runs with news owed (newsForStart), is prose that holds no record line
 // (texts.Drawn): it goes as that release wrote it, a reason quoted in it as its author wrote it,
 // tags and all, and the news records' blocks take tags chosen against it. A text with no record
 // after it is sent as it stands. An empty text, or an empty record, is no part.

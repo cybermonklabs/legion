@@ -2,8 +2,7 @@
 
 Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim.
 Check each in `read_state` before you act.
-A notice's fields are the daemon's own account: quote them, never rewrite them.
-A block in a notice holds another author's words: quote it as it stands.
+Quote a notice's fields, the daemon's own account, and each block in it, another author's words, as they stand.
 
 ## Trees waiting on a root claim
 
@@ -38,7 +37,7 @@ When the root reads `done` by the time you read it, the tree is parked: take not
 Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
 Where it carries `owner_restart`, it is the owner of the root's acceptance, which only it is told: `owner_restart: now` says the daemon started it again just now, and `owner_restart: queued` says a start of it was queued already, so take nothing.
 Where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as your role prompt says.
-Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it.
 
 ## `worker-stalled` (architect)
 
@@ -57,6 +56,10 @@ It tells an architect too, except for a tree root architect's own run, which com
 Name the run and its model in the day's report, and send no architect anything.
 When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused.
 A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+
+## `workspace-kept`, `workspace-taken`
+
+Read `skill://legion-controller/references/workspace-notices.md`.
 
 ## A root architect's stuck tool call
 

@@ -1,5 +1,5 @@
 import type { DedupeIdentity, DeliveryClaim } from "@legion/envoy-client/delivery";
-import { ledgerIdentity } from "@legion/envoy-client/delivery-ledger";
+import { type LedgerIdentity, ledgerIdentity } from "@legion/envoy-client/delivery-ledger";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { CardMode } from "./card-wake";
 import { type HeldReplayNotice, type HeldStoredCard, writtenCardIdentity } from "./missed-messages";
@@ -194,10 +194,7 @@ export interface UnwrittenFramesHost {
  * its dedupe key, as the ledger knows it (`ledgerIdentity`), so the written card names it
  * by either. None for a frame the ledger keeps nothing of.
  */
-export function unwrittenCardKeys(identity: {
-  readonly event_id?: string;
-  readonly dedupe_key?: string;
-}): string[] {
+export function unwrittenCardKeys(identity: LedgerIdentity): string[] {
   return [
     ...(identity.event_id === undefined ? [] : [`event:${identity.event_id}`]),
     ...(identity.dedupe_key === undefined ? [] : [`key:${identity.dedupe_key}`]),
