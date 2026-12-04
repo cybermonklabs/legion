@@ -418,7 +418,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		// Migrated through the outbox kinds and no migration above them, whose own way back would
+		// run before theirs, as TestTheWayBackOfDoneByChecks builds its store.
+		store := emptyStore(t)
+		migrateThrough(t, store, migrations.OutboxKinds)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
