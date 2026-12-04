@@ -134,8 +134,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleReviewer, false)
-		return err
+		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
@@ -158,8 +157,11 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 // seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
 // once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
 // and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
-// are the implementer and the reviewer, waiting at no act. This release takes no plan of two tasks
-// (plan.Supported), so the rows are written through the record.
+// are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
+// their agents as a version that holds that task alone names them (record.NameAgents): the roles
+// of its steps, which is what b's are once a is gone, so the claim each step's start names, its
+// role's own (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported),
+// so the rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -170,9 +172,11 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	for _, id := range []string{"a", "b"} {
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: id, PlanVersion: 2, BlockText: "Build the widget.",
 			State: record.TaskWaiting})
+		var own []record.PlanStep
 		for i, role := range []string{"implementer", "reviewer"} {
-			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: id, Position: i + 1, Role: role, Type: roles[role].Type})
+			own = append(own, record.PlanStep{Issue: key, Generation: generation, Task: id, Position: i + 1, Role: role, Type: roles[role].Type})
 		}
+		steps = append(steps, record.NameAgents(nil, own, nil)...)
 	}
 	store := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -210,8 +214,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleImplementer, false)
-		return err
+		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
 	})
 	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
 
@@ -243,8 +246,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
 		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
 		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows) and gives
-		// that task its branch (startTaskCopy) before the transition composes the task.
+		// step writes the one task default on the project's default steps (defaultRows), and its
+		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
@@ -417,8 +420,7 @@ func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T
 				if err != nil {
 					return err
 				}
-				_, err = tc.engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleTester, false)
-				return err
+				return tc.engine.startPromotedOn(ctx, tx, *issue, claim.RoleTester)
 			})
 
 			if resumed, want := lastStart(t, pool, root.Key, claim.RoleTester), tc.working+"\nContinue root. Issue: LEGION-208. Phase: testing."+
@@ -731,11 +733,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					w, err := engine.walk(ctx, tx, issue)
+					s, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
-					work, err = engine.returnTask(ctx, tx, held, issue, w, Standing{}, nil, false)
+					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 					return err
 				})
 				return work
@@ -763,11 +765,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
 					pr := &record.PullRequest{State: record.PullRequestMerged}
-					w, err := engine.walk(ctx, tx, issue)
+					s, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
-					returned, err := engine.returnTask(ctx, tx, held, issue, w, Standing{}, pr, false)
+					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
 					if err != nil {
 						return err
 					}
@@ -854,16 +856,16 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	var twice, sent, unplanned string
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		once, err := engine.returnTask(ctx, tx, held, issue, w, Standing{}, nil, false)
+		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, issue, w, Standing{}, nil, false); err != nil {
+		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
 			return err
 		}
 		inTesting := issue

@@ -456,15 +456,9 @@ func (s *server) openAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	// The check's own reader: an answered ask it offers carries the tree of that answer where
-	// this request asked for the trees, as every other answer of this response does
-	// (newShapedAsk). It is resolved before the response is written.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
-		trees: trees,
 	})
-	trees.resolve()
 	return ask, advice, suggestions, true
 }
 
@@ -1148,37 +1142,25 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
 // oldest first, so a reader can see each version the question went through.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, `
-		select payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = $1
-		order by id asc
-	`, askID)
+	edits, err := s.loadAskEditsByAsk(ctx, q, []string{askID})
 	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	edits := []model.AskEdit{}
-	for rows.Next() {
-		var previous, editedBy []byte
-		var at time.Time
-		if err := rows.Scan(&previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan ask edit: %w", err)
-		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode ask edit previous: %w", err)
-		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
-		edits = append(edits, edit)
+	return edits[askID], nil
+}
+
+// askEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
+// (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
+// that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
+// and the test of each event's ask id, which a read of one type takes through
+// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
+// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
+// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
+func askEventsSource(ctx context.Context) (from, filter string) {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	return edits, nil
+	return `events e`, `e.payload->>'id' = any($1::text[])`
 }
 
 // A document settlement can restore an answered block and write the same answer under its
@@ -1191,10 +1173,11 @@ const (
 	answerEventOrder = `order by ` + answerEventKey + `, e.id asc`
 )
 
-// answerEventsQuery selects one event per answer for the caller's own answer history.
-func answerEventsQuery(columns, filter string) string {
+// answerEventsQuery selects one event per answer from events aliased e.
+// readMyAnswers filters by person; at a cut, askEventsSource restricts the source by ask ID.
+func answerEventsQuery(columns, from, filter string) string {
 	return `select distinct on (` + answerEventKey + `) ` + columns + `
-		from events e
+		from ` + from + `
 		where e.type = 'ask.answered' and ` + answerEventActorMatch + ` and ` + filter + `
 		` + answerEventOrder
 }
@@ -1211,18 +1194,24 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	// Keep the actor predicate out of the keyed read so PostgreSQL can seek by ask ID
-	// instead of scanning the index over answers by users.
-	rows, err := q.Query(ctx, `
+	const columns = `e.payload->>'id', e.payload->'answer', e.id`
+	// At the present, keep the actor predicate out of the keyed read so PostgreSQL can
+	// seek by ask ID instead of scanning the index over answers by users.
+	statement := `
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
 			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
 		)
-		select distinct on (`+answerEventKey+`) e.payload->>'id', e.payload->'answer', e.id
+		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e
-		where `+answerEventActorMatch+`
-		`+answerEventOrder, askIDs)
+		where ` + answerEventActorMatch + `
+		` + answerEventOrder
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		from, filter := askEventsSource(ctx)
+		statement = answerEventsQuery(columns, from, filter)
+	}
+	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
@@ -1274,7 +1263,7 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
 	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL+`
+		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`
 		`+askReadFrom+`
 		where a.id = $1
 	`, id), &openedEventID)

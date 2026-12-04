@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx, so one query
@@ -17,14 +19,15 @@ type Queryer interface {
 // ask.opened, ask.answered, ask.resolved and ask.edited events. The opening event
 // comes first unless it was pruned from a legacy ask.
 //
-// The lists and anchor refresh use this read (or QueueOpenedEventIDs in a batch).
-// AskOpenedEventIDSQL uses the same selection when reading one ask with its row.
+// It reads the asks' events at the cut that ctx carries, or at the present where it
+// carries none. QueueOpenedEventIDs runs the same query and scan in a batch;
+// AskOpenedEventIDSQL reads the same identity for one ask with its row.
 func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))
 	if len(askIDs) == 0 {
 		return result, nil
 	}
-	rows, err := q.Query(ctx, openedEventIDsStatement, askIDs)
+	rows, err := q.Query(ctx, openedEventIDsQuery(ctx), askIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -35,42 +38,73 @@ func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string
 	return result, nil
 }
 
-// QueueOpenedEventIDs is the batched half: it queues OpenedEventIDs's statement in b and reads its
-// rows into into, keyed by ask id. No ask queues nothing and leaves into as it is, so a caller
-// need not ask whether it has any.
-func QueueOpenedEventIDs(b *pgx.Batch, askIDs []string, into map[string]int64) {
+// QueueOpenedEventIDs is the batched half: it queues in b OpenedEventIDs's statement for the cut
+// that ctx carries, or for the present where it carries none (openedEventIDsQuery), and reads its
+// rows into into, keyed by ask id. The caller sends b under ctx. No ask queues nothing and leaves
+// into as it is, so a caller need not ask whether it has any.
+func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, into map[string]int64) {
 	if len(askIDs) == 0 {
 		return
 	}
-	b.Queue(openedEventIDsStatement, askIDs).Query(func(rows pgx.Rows) error {
+	b.Queue(openedEventIDsQuery(ctx), askIDs).Query(func(rows pgx.Rows) error {
 		return scanOpenedEventIDs(rows, into)
 	})
 }
 
 // Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
+const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
+
 const openedEventIDFrom = `
 		from events e
-		where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
+		where e.type in ` + openedEventTypes + `
 		  and e.payload->>'id'`
 
 const openedEventIDSelect = `min(e.id)` + openedEventIDFrom
 
 const openedEventIDGroup = `group by e.payload->>'id'`
 
-// AskOpenedEventIDSQL is the identity of the ask aliased a, or SQL NULL when
-// no matching event exists. Keep the grouping even for one ask so that the planner
-// can aggregate the matching rows by ask id instead of walking the events primary key for min.
-const AskOpenedEventIDSQL = `(select ` + openedEventIDSelect + ` = a.id::text
+// AskOpenedEventIDSQL selects the identity of the ask aliased a at the cut ctx
+// carries, or at the present, and returns SQL NULL if no event qualifies.
+// Group by ask id so the planner can aggregate the matching rows instead of
+// walking the events primary key for min.
+func AskOpenedEventIDSQL(ctx context.Context) string {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return `(select min(e.id)
+			from ` + asof.AskEventsAtCut("array[a.id::text]", cut.Literal()) + `
+			where e.type in ` + openedEventTypes + `
+			` + openedEventIDGroup + `)`
+	}
+	return `(select ` + openedEventIDSelect + ` = a.id::text
 		` + openedEventIDGroup + `)`
+}
 
-// AskOpenedEventExistsSQL checks the same events for the ask aliased a without selecting its id.
+// AskOpenedEventExistsSQL checks for a qualifying event for the ask aliased a
+// without selecting its id. The write path only reads at the present.
 const AskOpenedEventExistsSQL = `exists (select 1` + openedEventIDFrom + ` = a.id::text)`
 
+// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids.
 const openedEventIDsStatement = `
 		select e.payload->>'id', ` + openedEventIDSelect + ` = any($1)
 		` + openedEventIDGroup
 
-// scanOpenedEventIDs reads the rows openedEventIDsStatement returns into result, keyed by ask id.
+// openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:
+// openedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
+// from asof.AskEventsAtCut and tests the types and groups outside it; the present keeps its own
+// statement, since only a read at a cut may take events_ask_state (migration 20261120004316).
+func openedEventIDsQuery(ctx context.Context) string {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return openedEventIDsStatement
+	}
+	return `
+		select e.payload->>'id', min(e.id)
+		from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
+		where e.type in ` + openedEventTypes + `
+		` + openedEventIDGroup
+}
+
+// scanOpenedEventIDs reads the rows openedEventIDsQuery's statement returns into result, keyed by
+// ask id.
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
 	for rows.Next() {
 		var askID string
